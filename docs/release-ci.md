@@ -10,7 +10,7 @@ Versioning and the steps to release are in [RELEASE.md](RELEASE.md).
 | File | Runs on | Triggers | What it does |
 | --- | --- | --- | --- |
 | `.github/workflows/ci.yml` | `macos-15`, `windows-2025` | pull request, push to `main`, nightly, manual | Sets `core.autocrlf=false` and `core.longpaths=true`, then runs every native gate once with `CI=true`, its own target directory and an isolated test temp directory. The Windows gates run as parallel jobs that a pull request's changed files select (see [Windows jobs](#windows-jobs-and-what-a-pull-request-runs)). |
-| `.github/workflows/audit.yml` | `ubuntu-24.04` | changes to manifests, lockfiles or `deny.toml`; push to `main`; daily; manual | `cargo deny` for both manifests, `cargo audit` for both lockfiles, `npm audit --omit=dev --audit-level=high` for the shipped desktop tree (the dev tree is audited as a warning). |
+| `.github/workflows/audit.yml` | `ubuntu-24.04` | changes to manifests, lockfiles or `deny.toml`; push to `main`; daily; manual | `cargo deny` for both manifests, `cargo audit` for both lockfiles, `npm audit --omit=dev --audit-level=high` for the shipped desktop tree (the dev tree is audited as a warning). `cargo-deny` and `cargo-audit` binaries are cached by `actions/cache`, keyed on their pinned versions, so a cache hit skips the `cargo install`. |
 | `.github/workflows/release.yml` | `macos-15`, `windows-2025`; `publish` on `ubuntu-latest` | tag `v*`; manual; dispatched by `release-please.yml` | Builds the macOS app and the Windows NSIS installer; it does not re-run `ci.yml` or `audit.yml`, because the release pull request's checks are the gate. Signs when secrets are present. Uploads each build's artifacts. For a `v*` tag with `publish` set (or a tag push), the `publish` job publishes the GitHub release (see [Publishing a release](#publishing-a-release)). |
 | `.github/workflows/release-please.yml` | `ubuntu-24.04` | push to `main` | Opens or updates the release pull request. When a release pull request has merged, creates the annotated `v*` tag and dispatches `release.yml` on it with `publish=true`. Publishes nothing itself (see [RELEASE.md](RELEASE.md)). |
 
@@ -72,10 +72,11 @@ to fit a run; a change needs a reason in the commit that edits it.
 
 ### Windows jobs and what a pull request runs
 
-The Windows gates run as seven parallel jobs beside a harness job: engine build, engine tests (a) and (b), tauri
-build, tauri tests, desktop, and desktop package. `scripts/ci/windows-jobs.mjs` holds the job table, the rules that
-pick the jobs for a change, and the verdict. `gates (windows)` is the one check over all of them, and it keeps the
-name that branch protection watches.
+The Windows gates run as nine parallel jobs beside a harness job: engine build, engine daemon tests (a 19-way
+matrix: 16 unit shards, 2 `conversation_runtime` shards and one `other` shard), engine tests (a), engine store
+tests (a 7-way matrix), engine tests (b), tauri build, tauri tests, desktop, and desktop package.
+`scripts/ci/windows-jobs.mjs` holds the job table, the rules that pick the jobs for a change, and the verdict.
+`gates (windows)` is the one check over all of them, and it keeps the name that branch protection watches.
 
 | Changed files on a pull request | Jobs that run |
 | --- | --- |
@@ -84,7 +85,13 @@ name that branch protection watches.
 
 The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v1.md`), implemented once in `scripts/ci/assignment-profile.mjs`. `docs/fixtures/check-assignment-profile-cases-v1.mjs` checks that module against the decision fixtures. Any change that is not docs-only runs every group, including a frontend-only one.
 
-A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as three parallel legs of the `macos` matrix job (`macos: engine`, `macos: crates`, `macos: desktop`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no leg runs much over eight minutes. A pull request that is not docs-only runs all three legs, and every other event runs them too. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole.
+A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as parallel legs of the `macos` matrix job (14 `daemon-unit-*` shards, 2 `daemon-conv-*` shards, `daemon-int`, 7 `store-*` shards, `crates`, 2 `workspace-*` shards, `desktop-ui`, `desktop-e2e`, `tauri`, and `desktop-package`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`), so no leg runs much over five minutes. A pull request that is not docs-only runs every selected leg, and every other event runs them too. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole; it is sharded across `workspace-1` and `workspace-2` on macOS (`WORKSPACE_TEST_SHARD`).
+
+`daemon-tests` and `store-tests` are sharded by `scripts/ci/cargo-shard.mjs`, which partitions tests by a
+deterministic FNV-1a hash of the leaf test name (`daemon-tests`) or by test binary (`store-tests`: `--lib` plus
+striped `tests/*.rs` files), so every pinned test name in `windows-test-names.json` and `macos-test-names.json`
+still maps to exactly one shard and a renamed or deleted pinned test still fails the run (`DAEMON_TEST_SHARD`
+and `STORE_TEST_SHARD` select the shard; see `scripts/ci/cargo-shard.mjs`).
 
 The rules above choose every group for a pull request's first run and for a follow-up push without a verified baseline. A
 follow-up push with one chooses its groups and legs from its own delta instead (see [Follow-up pushes](#follow-up-pushes)).
@@ -645,7 +652,8 @@ Local checks (below) prove the YAML, the shell and the harness logic. They do no
   runbook's derived values until a Windows host measures them);
 - the NSIS download, the Windows installer build and the sidecar being bundled;
 - that `cargo install --locked` builds the pinned `cargo-deny` and `cargo-audit` within the job's
-  time limit and that the advisory database is reachable from the runner;
+  time limit on a cache miss, that `actions/cache` restores them on a cache hit, and that the
+  advisory database is reachable from the runner;
 - the Apple and Windows signing, notarization and timestamp paths with real certificates;
 - artifact upload, `environment: release` behavior, and wall-clock time against the 180-minute
   and 120-minute limits;
