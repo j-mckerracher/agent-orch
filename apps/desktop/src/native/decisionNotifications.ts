@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import { insideTauri } from "./tauriConnector";
 
-export type NotificationPermission = "granted" | "denied" | "prompt" | "unavailable";
+/** `unknown`: the system does not report this app's notification permission here, so none is claimed. */
+export type NotificationPermission = "granted" | "denied" | "prompt" | "unavailable" | "unknown";
 
 export interface DecisionNotificationSnapshot {
   enabled: boolean;
@@ -13,8 +14,10 @@ export interface DecisionNotificationSnapshot {
 }
 
 export interface DecisionNotificationSettings {
-  enabled: boolean;
-  reminder_interval_minutes: number | null;
+  /** null keeps the saved state, so an interval save cannot switch notifications on or off. */
+  enabled: boolean | null;
+  /** Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. */
+  reminder_interval_minutes?: number | null;
   request_permission: boolean;
 }
 
@@ -52,9 +55,8 @@ function validSettings(value: unknown): value is DecisionNotificationSettings {
     typeof value === "object" &&
     value !== null &&
     "enabled" in value &&
-    typeof value.enabled === "boolean" &&
-    "reminder_interval_minutes" in value &&
-    validInterval(value.reminder_interval_minutes) &&
+    (value.enabled === null || typeof value.enabled === "boolean") &&
+    (!("reminder_interval_minutes" in value) || validInterval(value.reminder_interval_minutes)) &&
     "request_permission" in value &&
     typeof value.request_permission === "boolean"
   );
@@ -81,7 +83,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     !("reminder_interval_minutes" in value) ||
     !validInterval(value.reminder_interval_minutes) ||
     !("permission" in value) ||
-    !["granted", "denied", "prompt", "unavailable"].includes(String(value.permission)) ||
+    !["granted", "denied", "prompt", "unavailable", "unknown"].includes(String(value.permission)) ||
     !("pending_count" in value) ||
     !(value.pending_count === null || (typeof value.pending_count === "number" && Number.isInteger(value.pending_count) && value.pending_count >= 0)) ||
     !("error" in value) ||
@@ -90,7 +92,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     throw new Error("Native notifications returned invalid status.");
   }
   const permission = value.permission;
-  if (permission !== "granted" && permission !== "denied" && permission !== "prompt" && permission !== "unavailable") {
+  if (permission !== "granted" && permission !== "denied" && permission !== "prompt" && permission !== "unavailable" && permission !== "unknown") {
     throw new Error("Native notifications returned invalid status.");
   }
   return {
@@ -112,6 +114,26 @@ function isNativeHost(): boolean {
 }
 
 export function createDecisionNotificationsClient(): DecisionNotificationsClient {
+  // This page's turn-ons and turn-offs are ordered in one session that the host issues, and counted within it. The
+  // host refuses a click of an older session, or an older count of this one, so a closed window cannot undo a newer one.
+  let session: number | undefined;
+  let sessionRequest: Promise<number> | undefined;
+  let toggles = 0;
+  // The host's session for this page. A failed request is not kept, so the next turn-on or turn-off asks again rather
+  // than sending an unordered one.
+  const sessionOf = async (): Promise<number> => {
+    if (session !== undefined) return session;
+    sessionRequest ??= invoke<unknown>("decision_notifications_session")
+      .then((value) => {
+        if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Notification session is invalid.");
+        session = value;
+        return value;
+      })
+      .finally(() => {
+        sessionRequest = undefined;
+      });
+    return sessionRequest;
+  };
   return {
     async get() {
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
@@ -125,7 +147,11 @@ export function createDecisionNotificationsClient(): DecisionNotificationsClient
       if (!validSettings(settings)) throw new Error("Notification settings are invalid.");
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
       try {
-        return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings }));
+        // A turn-on or turn-off is ordered when it is sent: this page's session and its count. Without a session it is
+        // not sent at all. An interval save keeps the saved state and needs no order.
+        const order = settings.enabled === null ? null : { session: await sessionOf(), sequence: ++toggles };
+        const ordered = order === null ? settings : { ...settings, order };
+        return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings: ordered }));
       } catch (error) {
         throw new Error(reasonOf(error, "Notification settings could not be saved."));
       }

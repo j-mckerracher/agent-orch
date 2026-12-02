@@ -1,3 +1,13 @@
+#[cfg(target_os = "macos")]
+use block2::RcBlock;
+#[cfg(target_os = "macos")]
+use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSBundle, NSError};
+#[cfg(target_os = "macos")]
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNNotificationSettings, UNUserNotificationCenter,
+};
 use orchestrator_ipc::{Capability, Relay, RelayError, RelayEvent};
 use orchestrator_private_fs::{create_private_dir, create_private_file, is_owner_only};
 use serde::{Deserialize, Serialize};
@@ -6,12 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::{NotificationExt, PermissionState};
+use tauri_plugin_notification::NotificationExt;
 
 const SETTINGS_FILE: &str = "decision-notifications.json";
 const MAX_STATE_BYTES: u64 = 1_048_576;
@@ -26,6 +38,7 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(15);
 const AGGREGATE_WINDOW: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const EVENT_CAPACITY: usize = 2048;
+const OS_UNAVAILABLE: &str = "OS notifications are unavailable.";
 /// The notifier only reads. Every request it sends must be on this list, so no code path here
 /// can grant, decide, approve or reject an approval (`approvals.resolve`, `review.*`).
 const READ_ONLY_METHODS: [&str; 3] = ["events.subscribe", "approvals.list", "queue.snapshot"];
@@ -66,17 +79,14 @@ struct Marker {
     deferred_until: Option<u64>,
 }
 
-impl Default for Permission {
-    fn default() -> Self {
-        Self::Unavailable
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DurableState {
     version: u8,
     settings: Settings,
     markers: BTreeMap<String, Marker>,
+    /// An enable notice of the pending count is owed until it is delivered. Turning notifications off drops it.
+    #[serde(default)]
+    enable_notice_owed: bool,
 }
 
 impl Default for DurableState {
@@ -85,16 +95,20 @@ impl Default for DurableState {
             version: 1,
             settings: Settings::default(),
             markers: BTreeMap::new(),
+            enable_notice_owed: false,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Permission {
     Granted,
     Denied,
     Prompt,
+    /// Windows and Linux do not report this app's permission, so none is claimed. Delivery is still attempted.
+    Unknown,
+    #[default]
     Unavailable,
 }
 
@@ -107,21 +121,46 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+/// A turn-on or turn-off's place in the order its page made them: the session of the page load it came from, and its
+/// count within that session. A session starts over with each page load.
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(deny_unknown_fields)]
+struct ToggleOrder {
+    session: u64,
+    sequence: u64,
+}
+
+/// Reads a field that may be absent, `null` or a number. Serde reads `null` as absent for a nested `Option`, so an
+/// explicit `null` (reminders off) would keep the saved interval; this keeps `null` distinct from absent.
+fn present_interval<'de, D>(deserializer: D) -> Result<Option<Option<u16>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u16>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetRequest {
-    enabled: bool,
-    reminder_interval_minutes: Option<u16>,
+    /// `None` keeps the saved state, so an interval save cannot switch notifications on or off.
+    enabled: Option<bool>,
+    /// Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. `null` is off.
+    #[serde(default, deserialize_with = "present_interval")]
+    reminder_interval_minutes: Option<Option<u16>>,
     request_permission: bool,
+    /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
+    order: Option<ToggleOrder>,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
-    if input.get("reminder_interval_minutes").is_none() {
+    if input.get("enabled").is_none() {
         return Err("Invalid notification settings.");
     }
     let request = serde_json::from_value::<SetRequest>(input)
         .map_err(|_| "Invalid notification settings.")?;
-    if !valid_interval(request.reminder_interval_minutes) {
-        return Err("Reminder interval must be 5–1440 minutes or off.");
+    if let Some(interval) = request.reminder_interval_minutes {
+        if !valid_interval(interval) {
+            return Err("Reminder interval must be 5–1440 minutes or off.");
+        }
     }
     Ok(request)
 }
@@ -132,26 +171,36 @@ fn apply_settings(
     request: &SetRequest,
 ) -> Result<bool, &'static str> {
     let updated = Settings {
-        enabled: request.enabled,
-        reminder_interval_minutes: request.reminder_interval_minutes,
+        enabled: request.enabled.unwrap_or(state.settings.enabled),
+        reminder_interval_minutes: request
+            .reminder_interval_minutes
+            .unwrap_or(state.settings.reminder_interval_minutes),
     };
     if state.settings == updated {
         return Ok(false);
     }
     let mut next = state.clone();
+    // Turning notifications on owes one notice of the pending count; turning them off drops it.
+    next.enable_notice_owed =
+        updated.enabled && (state.enable_notice_owed || !state.settings.enabled);
     next.settings = updated;
     save_state(path, &next).map_err(|_| "Unable to save notification settings.")?;
     *state = next;
     Ok(true)
 }
-fn update_settings(
-    path: &Path,
-    state: &mut DurableState,
-    input: Value,
-) -> Result<SetRequest, &'static str> {
-    let request = parse_set_request(input)?;
-    apply_settings(path, state, &request)?;
-    Ok(request)
+/// Accepts a turn-on or turn-off unless one from a newer page session, or a newer click of the same session, has been
+/// accepted. The service numbers page sessions as pages start, so a closed window's late click is refused once a newer
+/// window has clicked. No clock is read.
+fn accept_toggle(last: &mut ToggleOrder, order: ToggleOrder) -> bool {
+    if order.session > last.session {
+        *last = order;
+        return true;
+    }
+    if order.session < last.session || order.sequence < last.sequence {
+        return false;
+    }
+    last.sequence = order.sequence;
+    true
 }
 
 /// A local action on the current notice. It changes only this app's reminder state; the decisions
@@ -224,7 +273,46 @@ struct RuntimeState {
     /// Pending decisions whose task is waiting on a dependency (excluded from reminders).
     /// `None` when that is unknown, which also pauses reminders.
     held_ids: Option<BTreeSet<String>>,
+    /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
+    permission_issued: u64,
+    permission_applied: u64,
+    /// Bumped when a fresh snapshot is wanted: a permission change or an enable. A snapshot
+    /// decides an enable notice only when it was requested after the latest bump.
+    refresh_generation: u64,
 }
+
+/// Takes the next ticket for a permission read or answer, in the order they begin.
+fn take_permission_ticket(runtime: &mut RuntimeState) -> u64 {
+    runtime.permission_issued += 1;
+    runtime.permission_issued
+}
+
+/// Applies a permission result unless a newer one already was, so a read that began before an answer cannot
+/// overwrite it. A change bumps the refresh generation under the same lock, so a snapshot that sees the new
+/// permission also sees a newer generation. Returns whether the result was applied.
+fn apply_permission(runtime: &mut RuntimeState, ticket: u64, permission: Permission) -> bool {
+    if ticket <= runtime.permission_applied {
+        return false;
+    }
+    runtime.permission_applied = ticket;
+    if runtime.permission != permission {
+        runtime.permission = permission;
+        runtime.refresh_generation += 1;
+    }
+    true
+}
+
+fn current_generation(inner: &Inner) -> u64 {
+    inner
+        .runtime
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .refresh_generation
+}
+
+/// What a waiting OS prompt request ends with: the callback's result, or `Ok(())` when a Disable or a newer request
+/// ended the wait without one.
+type PromptAnswer = Result<(), &'static str>;
 
 struct Inner {
     app: AppHandle,
@@ -235,6 +323,16 @@ struct Inner {
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
     last_published: Mutex<Option<Status>>,
+    /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
+    /// only while no newer enable has been made.
+    enable_epoch: AtomicU64,
+    /// The newest turn-on or turn-off accepted, by page session and count. Read and written under the prompt lock.
+    toggle_order: Mutex<ToggleOrder>,
+    /// The page sessions this service has issued. Each page that starts takes the next number.
+    page_sessions: AtomicU64,
+    /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
+    /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
+    prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
 }
 
 #[derive(Clone)]
@@ -256,6 +354,9 @@ impl Service {
             error: load_error,
             pending_ids: BTreeSet::new(),
             held_ids: None,
+            permission_issued: 0,
+            permission_applied: 0,
+            refresh_generation: 0,
         };
         Ok(Self(Arc::new(Inner {
             app,
@@ -266,6 +367,10 @@ impl Service {
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
+            enable_epoch: AtomicU64::new(0),
+            toggle_order: Mutex::new(ToggleOrder::default()),
+            page_sessions: AtomicU64::new(0),
+            prompt_waiter: Mutex::new(None),
         })))
     }
 
@@ -292,36 +397,82 @@ impl Service {
         }
     }
 
-    pub fn get(&self) -> Status {
-        refresh_permission(&self.0);
+    pub async fn get(&self) -> Status {
+        refresh_permission_async(&self.0).await;
         let snapshot = status(&self.0);
         publish(&self.0, &snapshot)
     }
 
     /// Saves the settings. A rejected or unsaved change is an `Err` with a reason the person can act on, so the
     /// caller's button can say why (DPES-1170); the snapshot's `error` stays for background faults.
-    pub fn set(&self, input: Value) -> Result<Status, String> {
-        let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let request = update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
-        drop(durable);
-        let mut failed = None;
-        if request.request_permission {
-            match self.0.app.notification().request_permission() {
-                Ok(state) => {
-                    self.0
-                        .runtime
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .permission = permission(state);
-                }
-                // The settings are saved; only the OS prompt failed. Publish them, then report the failure.
-                Err(_) => failed = Some("Unable to request OS notification permission.".to_owned()),
-            }
+    pub async fn set(&self, input: Value) -> Result<Status, String> {
+        let answer = self.save_and_begin_prompt(input)?;
+        if answer.is_some() {
+            // The setting is saved, so it shows as on while the system answers.
+            publish(&self.0, &status(&self.0));
         }
-        refresh_permission(&self.0);
+        let requested = match answer {
+            Some(answer) => await_os_answer(answer).await,
+            None => Ok(()),
+        };
+        refresh_permission_async(&self.0).await;
         let snapshot = status(&self.0);
         let snapshot = publish(&self.0, &snapshot);
-        failed.map_or(Ok(snapshot), Err)
+        requested.map(|()| snapshot).map_err(str::to_owned)
+    }
+
+    /// Saves the settings and starts or ends the OS prompt they call for. The prompt slot is held across the save and
+    /// the prompt, so a Disable cannot fall between an Enable's save and its prompt: the cancel that a Disable makes
+    /// then always finds the waiter the Enable installed. A turn-on or turn-off that a newer one has overtaken is
+    /// refused without a change. Returns the answer to wait for, when a prompt was started.
+    fn save_and_begin_prompt(
+        &self,
+        input: Value,
+    ) -> Result<Option<mpsc::Receiver<PromptAnswer>>, String> {
+        let request = parse_set_request(input).map_err(str::to_owned)?;
+        let mut waiting = self
+            .0
+            .prompt_waiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if request.enabled.is_some() && request.order.is_none() {
+            // A turn-on or turn-off must carry its place in the order, or a delayed one could undo a later one.
+            return Err("Invalid notification settings.".to_owned());
+        }
+        if let Some(order) = request.order {
+            let mut last = self
+                .0
+                .toggle_order
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !accept_toggle(&mut last, order) {
+                return Ok(None);
+            }
+        }
+        let enabled = {
+            let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
+            let was_owed = durable.enable_notice_owed;
+            apply_settings(&self.0.path, &mut durable, &request).map_err(str::to_owned)?;
+            if durable.enable_notice_owed && !was_owed {
+                // An enable transition, recorded under the state lock. A snapshot or send that began before it
+                // predates it, so it decides or settles nothing for the new obligation.
+                self.0.enable_epoch.fetch_add(1, Ordering::AcqRel);
+                self.0
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .refresh_generation += 1;
+            }
+            durable.settings.enabled
+        };
+        if !enabled {
+            cancel_waiting(&mut waiting);
+        }
+        Ok(if enabled && request.request_permission {
+            begin_os_permission(&self.0, &mut waiting)
+        } else {
+            None
+        })
     }
 }
 
@@ -348,6 +499,11 @@ impl Service {
         let snapshot = status(&self.0);
         Ok(publish(&self.0, &snapshot))
     }
+
+    /// The next page session. The service numbers each page as it starts, so a later page outranks an earlier one.
+    pub fn page_session(&self) -> u64 {
+        self.0.page_sessions.fetch_add(1, Ordering::AcqRel) + 1
+    }
 }
 
 fn unavailable_status(error: &str) -> Status {
@@ -361,20 +517,34 @@ fn unavailable_status(error: &str) -> Status {
 }
 
 #[tauri::command]
-pub fn decision_notifications_get(service: tauri::State<'_, Result<Service, String>>) -> Status {
+pub async fn decision_notifications_get(
+    service: tauri::State<'_, Result<Service, String>>,
+) -> Result<Status, String> {
     match service.inner() {
-        Ok(service) => service.get(),
-        Err(error) => unavailable_status(error),
+        Ok(service) => Ok(service.get().await),
+        Err(error) => Ok(unavailable_status(error)),
+    }
+}
+
+/// Issues this page its session number, which orders the page's turn-ons and turn-offs. Sessions are numbered by the
+/// service as pages start, so a later page outranks an earlier one, whichever window it is in.
+#[tauri::command]
+pub fn decision_notifications_session(
+    service: tauri::State<'_, Result<Service, String>>,
+) -> Result<u64, String> {
+    match service.inner() {
+        Ok(service) => Ok(service.page_session()),
+        Err(error) => Err(error.clone()),
     }
 }
 
 #[tauri::command]
-pub fn decision_notifications_set(
+pub async fn decision_notifications_set(
     service: tauri::State<'_, Result<Service, String>>,
     settings: Value,
 ) -> Result<Status, String> {
     match service.inner() {
-        Ok(service) => service.set(settings),
+        Ok(service) => service.set(settings).await,
         Err(error) => Ok(unavailable_status(error)),
     }
 }
@@ -530,27 +700,148 @@ fn set_error(inner: &Inner, message: Option<&str>) {
         .error = message.map(str::to_owned);
 }
 
-fn permission(state: PermissionState) -> Permission {
-    match state {
-        PermissionState::Granted => Permission::Granted,
-        PermissionState::Denied => Permission::Denied,
-        PermissionState::Prompt | PermissionState::PromptWithRationale => Permission::Prompt,
+/// The notification permission the OS holds for this app, or `None` when the OS does not answer in time.
+#[cfg(target_os = "macos")]
+fn os_permission() -> Option<Permission> {
+    if !bundled_app() {
+        // An unbundled binary has no notification identity to ask about, so nothing is claimed.
+        return Some(Permission::Unknown);
+    }
+    const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+    let (sender, receiver) = mpsc::channel();
+    let handler = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the notification center passes a settings object that is valid for this call.
+        let authorization = unsafe { settings.as_ref() }.authorizationStatus();
+        let _ = sender.send(authorization.0);
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&handler);
+    permission_from_authorization(receiver.recv_timeout(QUERY_TIMEOUT).ok()?)
+}
+
+/// Windows and Linux do not report an app's notification permission, so none is claimed.
+#[cfg(not(target_os = "macos"))]
+fn os_permission() -> Option<Permission> {
+    Some(Permission::Unknown)
+}
+
+/// Maps `UNAuthorizationStatus`: 0 not determined, 1 denied, 2 authorized, 3 provisional, 4 ephemeral.
+#[cfg(any(target_os = "macos", test))]
+fn permission_from_authorization(authorization: isize) -> Option<Permission> {
+    match authorization {
+        0 => Some(Permission::Prompt),
+        1 => Some(Permission::Denied),
+        2..=4 => Some(Permission::Granted),
+        _ => None,
+    }
+}
+
+/// UserNotifications needs an app bundle with an identifier; an unbundled binary would raise an exception.
+#[cfg(target_os = "macos")]
+fn bundled_app() -> bool {
+    NSBundle::mainBundle().bundleIdentifier().is_some()
+}
+
+/// Ends a waiting prompt request without an answer, so its Enable returns. Returns whether one was waiting. A callback
+/// that arrives later still updates the permission, but it enables nothing, so a setting turned off stays off.
+fn cancel_waiting(waiting: &mut Option<mpsc::Sender<PromptAnswer>>) -> bool {
+    waiting
+        .take()
+        .is_some_and(|waiter| waiter.send(Ok(())).is_ok())
+}
+
+/// Asks macOS for notification permission and returns the receiver of its answer, or `None` when nothing is asked.
+/// Only the Enable or Retry button starts this, so the system prompt never appears on its own.
+#[cfg(target_os = "macos")]
+fn begin_os_permission(
+    inner: &Arc<Inner>,
+    waiting: &mut Option<mpsc::Sender<PromptAnswer>>,
+) -> Option<mpsc::Receiver<PromptAnswer>> {
+    const REQUEST_FAILED: &str = "Unable to request OS notification permission.";
+    if !bundled_app() {
+        return None;
+    }
+    let (answered, answer) = mpsc::channel();
+    // A newer request supersedes a waiting one, so at most one request waits for an answer at a time.
+    cancel_waiting(waiting);
+    *waiting = Some(answered.clone());
+    let callback_inner = Arc::clone(inner);
+    {
+        let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+            let outcome = if error.is_null() {
+                let state = if granted.as_bool() {
+                    Permission::Granted
+                } else {
+                    Permission::Denied
+                };
+                {
+                    let mut runtime = callback_inner
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let ticket = take_permission_ticket(&mut runtime);
+                    apply_permission(&mut runtime, ticket, state);
+                }
+                Ok(())
+            } else {
+                Err(REQUEST_FAILED)
+            };
+            publish(&callback_inner, &status(&callback_inner));
+            let _ = answered.send(outcome);
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert,
+                &handler,
+            );
+    }
+    Some(answer)
+}
+
+/// Windows and Linux have no desktop notification permission prompt, so nothing is asked and nothing waits.
+#[cfg(not(target_os = "macos"))]
+fn begin_os_permission(
+    _inner: &Arc<Inner>,
+    _waiting: &mut Option<mpsc::Sender<PromptAnswer>>,
+) -> Option<mpsc::Receiver<PromptAnswer>> {
+    None
+}
+
+/// Waits on a worker thread for the answer to an OS prompt request, so the Enable that started it settles with it.
+async fn await_os_answer(answer: mpsc::Receiver<PromptAnswer>) -> Result<(), &'static str> {
+    match tauri::async_runtime::spawn_blocking(move || answer.recv()).await {
+        Ok(Ok(outcome)) => outcome,
+        // The request was released without an answer, so there is no answer to apply.
+        _ => Ok(()),
     }
 }
 
 fn refresh_permission(inner: &Inner) {
-    let (state, error) = match inner.app.notification().permission_state() {
-        Ok(state) => (permission(state), None),
-        Err(_) => (
-            Permission::Unavailable,
-            Some("OS notifications are unavailable."),
-        ),
+    let ticket = {
+        let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        take_permission_ticket(&mut runtime)
+    };
+    let (state, error) = match os_permission() {
+        Some(state) => (state, None),
+        None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
     };
     let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-    runtime.permission = state;
-    if let Some(error) = error {
-        runtime.error = Some(error.into());
+    // A read that began before a newer answer must not overwrite it.
+    if !apply_permission(&mut runtime, ticket, state) {
+        return;
     }
+    match error {
+        Some(error) => runtime.error = Some(error.into()),
+        None if runtime.error.as_deref() == Some(OS_UNAVAILABLE) => runtime.error = None,
+        None => {}
+    }
+}
+
+/// Refreshes the permission on a worker thread. The synchronous commands run on the UI thread, and the
+/// macOS query can wait for the system, so it must not run there.
+async fn refresh_permission_async(inner: &Arc<Inner>) {
+    let inner = Arc::clone(inner);
+    let _ = tauri::async_runtime::spawn_blocking(move || refresh_permission(&inner)).await;
 }
 
 fn publish(inner: &Inner, snapshot: &Status) -> Status {
@@ -778,6 +1069,7 @@ fn run(inner: Arc<Inner>) {
             continue;
         }
         next_id += 1;
+        let mut outstanding_generation = current_generation(&inner);
         let mut outstanding = match request_snapshot(&relay, &mut next_id, queue_available) {
             Ok(outstanding) => Some(outstanding),
             Err(_) => {
@@ -816,9 +1108,12 @@ fn run(inner: Arc<Inner>) {
                 mark_unknown(&inner, "Pending decision snapshot timed out.");
                 break;
             }
-            let snapshot_due =
-                now >= snapshot_deadline || new_deadline.is_some_and(|deadline| now >= deadline);
+            let refresh_requested = current_generation(&inner) != outstanding_generation;
+            let snapshot_due = refresh_requested
+                || now >= snapshot_deadline
+                || new_deadline.is_some_and(|deadline| now >= deadline);
             if snapshot_due && outstanding.is_none() {
+                outstanding_generation = current_generation(&inner);
                 match request_snapshot(&relay, &mut next_id, queue_available) {
                     Ok(pending) => outstanding = Some(pending),
                     Err(_) => {
@@ -831,6 +1126,7 @@ fn run(inner: Arc<Inner>) {
             }
             if now >= reminder_deadline && initial {
                 refresh_permission(&inner);
+                publish(&inner, &status(&inner));
                 send_due_reminder(&inner);
                 reminder_deadline = now + Duration::from_secs(30);
             }
@@ -887,7 +1183,9 @@ fn run(inner: Arc<Inner>) {
                             refresh_known_count(&inner);
                             initial = true;
                             baseline_done = true;
-                            notify_new(&inner);
+                            // Decided under the state lock, which an enable also takes, so a snapshot that
+                            // predates the latest refresh or enable decides nothing.
+                            notify_new(&inner, outstanding_generation);
                             pending_ack.clear();
                             snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
                             publish(&inner, &status(&inner));
@@ -1362,10 +1660,34 @@ fn reminders_due(
 }
 
 fn notification_allowed(enabled: bool, permission: Permission) -> bool {
-    enabled && permission == Permission::Granted
+    enabled && matches!(permission, Permission::Granted | Permission::Unknown)
 }
 fn delivery_allowed(known: bool, enabled: bool, permission: Permission) -> bool {
     known && notification_allowed(enabled, permission)
+}
+
+/// The announced decisions whose reminder is due now. Reminders wait while an enable notice is owed: that notice
+/// counts the same decisions and restarts their interval, so a reminder first would repeat them.
+fn due_reminders(
+    durable: &DurableState,
+    pending: &BTreeSet<String>,
+    held: Option<&BTreeSet<String>>,
+    now: u64,
+) -> Vec<String> {
+    if durable.enable_notice_owed {
+        return Vec::new();
+    }
+    let interval = durable.settings.reminder_interval_minutes;
+    reminders_due(&durable.markers, pending, held, now, interval)
+        .into_iter()
+        // Announced first (see `notify_new`), so an enable notice is never doubled by a reminder.
+        .filter(|id| {
+            durable
+                .markers
+                .get(id)
+                .is_some_and(|marker| marker.new_notification_attempted)
+        })
+        .collect()
 }
 
 fn send_due_reminder(inner: &Inner) {
@@ -1374,12 +1696,11 @@ fn send_due_reminder(inner: &Inner) {
         let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let interval = durable.settings.reminder_interval_minutes;
-        let due = reminders_due(
-            &durable.markers,
+        let due = due_reminders(
+            &durable,
             &runtime.pending_ids,
             runtime.held_ids.as_ref(),
             now,
-            interval,
         );
         (
             durable.settings.enabled,
@@ -1393,19 +1714,7 @@ fn send_due_reminder(inner: &Inner) {
         return;
     }
     let count = due.len();
-    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    for id in due {
-        if let Some(marker) = durable.markers.get_mut(&id) {
-            marker.last_reminded_at = Some(now);
-        }
-    }
-    let saved = save_state(&inner.path, &durable).is_ok();
-    drop(durable);
-    if !saved {
-        set_error(inner, Some("Unable to save notification history."));
-        publish(inner, &status(inner));
-        return;
-    }
+    // Sent before it is recorded, so a reminder that could not be delivered is due again on the next tick.
     let delivered = inner
         .app
         .notification()
@@ -1414,9 +1723,22 @@ fn send_due_reminder(inner: &Inner) {
         .body(notification_body(count))
         .show()
         .is_ok();
+    if !delivered {
+        set_error(inner, Some("Unable to deliver OS notification."));
+        publish(inner, &status(inner));
+        return;
+    }
+    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+    for id in &due {
+        if let Some(marker) = durable.markers.get_mut(id) {
+            marker.last_reminded_at = Some(now);
+        }
+    }
+    let saved = save_state(&inner.path, &durable).is_ok();
+    drop(durable);
     set_error(
         inner,
-        (!delivered).then_some("Unable to deliver OS notification."),
+        (!saved).then_some("Unable to save notification history."),
     );
     publish(inner, &status(inner));
 }
@@ -1429,56 +1751,146 @@ fn notification_body(count: usize) -> String {
     }
 }
 
-fn notify_new(inner: &Inner) {
-    let now = unix_now();
-    let (enabled, permission, known, eligible) = {
-        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let eligible = runtime
-            .pending_ids
-            .iter()
-            .filter(|id| durable.markers.get(*id).is_some_and(should_notify_new))
-            .cloned()
-            .collect::<Vec<_>>();
-        (
-            durable.settings.enabled,
-            runtime.permission,
-            runtime.pending_count.is_some(),
-            eligible,
-        )
-    };
-    if !known || eligible.is_empty() {
-        return;
+/// The decisions the next notice announces, or none while the pending state or the system permission does
+/// not allow one. An owed enable notice covers every unanswered decision; otherwise each new decision is
+/// announced once.
+fn notice_decisions(
+    durable: &DurableState,
+    pending: &BTreeSet<String>,
+    known: bool,
+    permission: Permission,
+) -> Vec<String> {
+    if !delivery_allowed(known, durable.settings.enabled, permission) {
+        return Vec::new();
     }
-    let should_send = delivery_allowed(known, enabled, permission);
-    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    for id in &eligible {
+    let owed = durable.enable_notice_owed;
+    // An enable notice counts the decisions it can mark, so it waits while one can still get a marker.
+    // Once the marker map is full, the rest are announced when a slot frees, so the notice does not wait on them.
+    let room = durable.markers.len() < MAX_MARKERS;
+    if owed && room && pending.iter().any(|id| !durable.markers.contains_key(id)) {
+        return Vec::new();
+    }
+    pending
+        .iter()
+        .filter(|id| match durable.markers.get(*id) {
+            Some(marker) if owed => !marker.acknowledged,
+            Some(marker) => should_notify_new(marker),
+            None => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether an owed enable notice has nothing left to count, so it is settled without a send: no decision is
+/// unanswered, or the marker map is full and every decision it could count is answered. The permission must allow
+/// a notice. A later launch then treats decisions that arrive as its baseline, not as a fresh enable count.
+fn enable_notice_settled(
+    durable: &DurableState,
+    unanswered: Option<usize>,
+    nothing_to_count: bool,
+    permission: Permission,
+) -> bool {
+    let counted = unanswered == Some(0)
+        || (nothing_to_count && unanswered.is_some() && durable.markers.len() >= MAX_MARKERS);
+    durable.enable_notice_owed
+        && counted
+        && delivery_allowed(true, durable.settings.enabled, permission)
+}
+
+/// Records that a notice announced these decisions. `owed_delivered` says the notice settled the enable
+/// obligation it was made for, which is cleared only if no newer enable has been made since.
+fn record_announced(
+    durable: &mut DurableState,
+    decisions: &[String],
+    now: u64,
+    owed_delivered: bool,
+) {
+    let interval = durable.settings.reminder_interval_minutes;
+    if owed_delivered {
+        durable.enable_notice_owed = false;
+    }
+    for id in decisions {
         if let Some(marker) = durable.markers.get_mut(id) {
             marker.new_notification_attempted = true;
-            if should_send {
-                marker.last_notified_at = Some(now);
+            marker.last_notified_at = Some(now);
+            // A decision already due for a reminder is reminded by this notice, so its next
+            // reminder comes a full interval later.
+            if reminder_due(marker, now, interval) {
+                marker.last_reminded_at = Some(now);
             }
         }
     }
-    let saved = save_state(&inner.path, &durable).is_ok();
-    drop(durable);
-    if !saved {
-        set_error(inner, Some("Unable to save notification history."));
+}
+
+fn notify_new(inner: &Inner, generation: u64) {
+    let now = unix_now();
+    let (decisions, epoch, settled) = {
+        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        // Checked under the state lock, which an enable also takes, so a snapshot that predates an enable
+        // cannot send a partial count.
+        if runtime.refresh_generation != generation {
+            return;
+        }
+        let decisions = notice_decisions(
+            &durable,
+            &runtime.pending_ids,
+            runtime.pending_count.is_some(),
+            runtime.permission,
+        );
+        let settled = enable_notice_settled(
+            &durable,
+            runtime.pending_count,
+            decisions.is_empty(),
+            runtime.permission,
+        );
+        (
+            decisions,
+            inner.enable_epoch.load(Ordering::Acquire),
+            settled,
+        )
+    };
+    if settled {
+        let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+        // Settled only for the enable it was decided for: a newer enable owes its own notice.
+        if inner.enable_epoch.load(Ordering::Acquire) == epoch {
+            durable.enable_notice_owed = false;
+            let saved = save_state(&inner.path, &durable).is_ok();
+            drop(durable);
+            set_error(
+                inner,
+                (!saved).then_some("Unable to save notification history."),
+            );
+            publish(inner, &status(inner));
+        }
+        return;
+    }
+    if decisions.is_empty() {
+        return;
+    }
+    // Sent before its decisions are marked, so a notice that could not be delivered stays owed.
+    let delivered = inner
+        .app
+        .notification()
+        .builder()
+        .title("Decision needed")
+        .body(notification_body(decisions.len()))
+        .show()
+        .is_ok();
+    if !delivered {
+        set_error(inner, Some("Unable to deliver OS notification."));
         publish(inner, &status(inner));
         return;
     }
-    let delivered = !should_send
-        || inner
-            .app
-            .notification()
-            .builder()
-            .title("Decision needed")
-            .body(notification_body(eligible.len()))
-            .show()
-            .is_ok();
+    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+    // Clears the obligation only if no enable has been made while this send was in flight.
+    let owed_delivered = inner.enable_epoch.load(Ordering::Acquire) == epoch;
+    record_announced(&mut durable, &decisions, now, owed_delivered);
+    let saved = save_state(&inner.path, &durable).is_ok();
+    drop(durable);
     set_error(
         inner,
-        (!delivered).then_some("Unable to deliver OS notification."),
+        (!saved).then_some("Unable to save notification history."),
     );
     publish(inner, &status(inner));
 }
@@ -1493,6 +1905,43 @@ fn sleep_or_stop(inner: &Inner, duration: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parses and applies a settings request in one step, for tests that set the durable state directly.
+    fn update_settings(
+        path: &Path,
+        state: &mut DurableState,
+        input: Value,
+    ) -> Result<SetRequest, &'static str> {
+        let request = parse_set_request(input)?;
+        apply_settings(path, state, &request)?;
+        Ok(request)
+    }
+
+    #[test]
+    fn an_explicit_null_interval_turns_reminders_off_and_an_absent_one_keeps_it() {
+        let absent =
+            parse_set_request(serde_json::json!({"enabled": true, "request_permission": false}))
+                .unwrap();
+        assert_eq!(absent.reminder_interval_minutes, None);
+        let off = parse_set_request(serde_json::json!({"enabled": true, "reminder_interval_minutes": null, "request_permission": false})).unwrap();
+        assert_eq!(off.reminder_interval_minutes, Some(None));
+        let sixty = parse_set_request(serde_json::json!({"enabled": true, "reminder_interval_minutes": 60, "request_permission": false})).unwrap();
+        assert_eq!(sixty.reminder_interval_minutes, Some(Some(60)));
+    }
+
+    #[test]
+    fn an_older_toggle_that_arrives_late_is_refused() {
+        let mut last = ToggleOrder::default();
+        let order = |session, sequence| ToggleOrder { session, sequence };
+        assert!(accept_toggle(&mut last, order(1, 1)));
+        assert!(accept_toggle(&mut last, order(1, 2)));
+        assert!(!accept_toggle(&mut last, order(1, 1)));
+        assert!(accept_toggle(&mut last, order(1, 2)));
+        // A newer page session outranks every click of the older one.
+        assert!(accept_toggle(&mut last, order(2, 1)));
+        // A closed window's late click cannot undo a click from the newer window.
+        assert!(!accept_toggle(&mut last, order(1, 3)));
+    }
 
     fn marker() -> Marker {
         Marker {
@@ -1550,8 +1999,9 @@ mod tests {
     }
 
     #[test]
-    fn delivery_requires_known_state_enabled_setting_and_granted_permission() {
+    fn delivery_requires_known_state_enabled_setting_and_a_granted_or_unreported_permission() {
         assert!(delivery_allowed(true, true, Permission::Granted));
+        assert!(delivery_allowed(true, true, Permission::Unknown));
         assert!(!delivery_allowed(false, true, Permission::Granted));
         assert!(!delivery_allowed(true, false, Permission::Granted));
         for permission in [
@@ -2016,6 +2466,110 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_prompt_releases_its_waiter_once() {
+        let (waiter, answer) = mpsc::channel();
+        let mut waiting = Some(waiter);
+        assert!(cancel_waiting(&mut waiting));
+        assert_eq!(answer.recv(), Ok(Ok(())));
+        // Nothing waits any more, so a second cancel finds no prompt.
+        assert!(!cancel_waiting(&mut waiting));
+    }
+
+    #[test]
+    fn permission_change_bumps_the_refresh_generation_once() {
+        let mut runtime = RuntimeState::default();
+        let granted = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, granted, Permission::Granted));
+        assert_eq!(runtime.refresh_generation, 1);
+
+        // The same permission again is no change, so outstanding snapshots stay valid.
+        let repeat = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, repeat, Permission::Granted));
+        assert_eq!(runtime.refresh_generation, 1);
+
+        // A read that began before the last answer is discarded and bumps nothing.
+        let stale = take_permission_ticket(&mut runtime);
+        let denied = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, denied, Permission::Denied));
+        assert!(!apply_permission(&mut runtime, stale, Permission::Granted));
+        assert_eq!(runtime.permission, Permission::Denied);
+        assert_eq!(runtime.refresh_generation, 2);
+    }
+
+    #[test]
+    fn enable_notice_at_the_marker_cap_counts_marked_decisions_without_waiting() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        let mut pending = BTreeSet::new();
+        for index in 0..MAX_MARKERS {
+            let id = format!("approval-{index}");
+            durable.markers.insert(id.clone(), marker());
+            pending.insert(id);
+        }
+        pending.insert("approval-overflow".to_owned());
+        let counted = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert_eq!(counted.len(), MAX_MARKERS);
+        assert!(!counted.contains(&"approval-overflow".to_owned()));
+    }
+
+    #[test]
+    fn enable_notice_waits_for_markers_while_the_map_has_room() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("approval-0".into(), marker());
+        let pending = BTreeSet::from(["approval-0".to_owned(), "approval-1".to_owned()]);
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(2),
+            true,
+            Permission::Granted
+        ));
+    }
+
+    #[test]
+    fn enable_notice_at_the_marker_cap_settles_when_nothing_is_countable() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        let mut pending = BTreeSet::new();
+        for index in 0..MAX_MARKERS {
+            let id = format!("approval-{index}");
+            durable.markers.insert(
+                id.clone(),
+                Marker {
+                    acknowledged: true,
+                    ..marker()
+                },
+            );
+            pending.insert(id);
+        }
+        pending.insert("approval-overflow".to_owned());
+        let decisions = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert!(decisions.is_empty());
+        assert!(enable_notice_settled(
+            &durable,
+            Some(1),
+            decisions.is_empty(),
+            Permission::Granted
+        ));
+        assert!(!enable_notice_settled(
+            &durable,
+            None,
+            decisions.is_empty(),
+            Permission::Granted
+        ));
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(1),
+            decisions.is_empty(),
+            Permission::Denied
+        ));
+    }
+
+    #[test]
     fn unavailable_status_preserves_native_command_failure_contract() {
         let status = unavailable_status("service initialization failed");
         let serialized = serde_json::to_value(&status).unwrap();
@@ -2058,5 +2612,215 @@ mod tests {
         assert_ne!(pending.rgba(), clear.rgba());
         assert_ne!(unknown.rgba(), clear.rgba());
         assert_ne!(pending.rgba(), unknown.rgba());
+    }
+
+    #[test]
+    fn permission_from_authorization_maps_every_system_state() {
+        assert_eq!(permission_from_authorization(0), Some(Permission::Prompt));
+        assert_eq!(permission_from_authorization(1), Some(Permission::Denied));
+        for authorized in [2, 3, 4] {
+            assert_eq!(
+                permission_from_authorization(authorized),
+                Some(Permission::Granted)
+            );
+        }
+        assert_eq!(permission_from_authorization(5), None);
+        assert_eq!(permission_from_authorization(-1), None);
+    }
+
+    #[test]
+    fn enabling_owes_one_notice_that_covers_every_unanswered_decision() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut state = DurableState::default();
+        // One decision was announced before notifications were turned off, and one arrived while they were off.
+        state.markers.insert(
+            "announced".into(),
+            Marker {
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        state.markers.insert("unseen".into(), marker());
+        // Answered, but still listed as pending before the next snapshot: it is not counted.
+        state.markers.insert(
+            "answered".into(),
+            Marker {
+                acknowledged: true,
+                ..marker()
+            },
+        );
+        let pending = BTreeSet::from([
+            "announced".to_owned(),
+            "unseen".to_owned(),
+            "answered".to_owned(),
+        ]);
+        let enable = serde_json::json!({
+            "enabled": true,
+            "reminder_interval_minutes": 240,
+            "request_permission": true
+        });
+        update_settings(&path, &mut state, enable).unwrap();
+        assert!(state.enable_notice_owed);
+
+        let decisions = notice_decisions(&state, &pending, true, Permission::Granted);
+        assert_eq!(decisions, ["announced".to_owned(), "unseen".to_owned()]);
+        record_announced(&mut state, &decisions, 1_000, true);
+        assert!(!state.enable_notice_owed);
+        assert_eq!(state.markers["unseen"].last_notified_at, Some(1_000));
+        assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn an_owed_notice_waits_for_known_state_and_permission_and_is_dropped_when_turned_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut state = DurableState::default();
+        state.markers.insert("pending".into(), marker());
+        let pending = BTreeSet::from(["pending".to_owned()]);
+        let enable = serde_json::json!({
+            "enabled": true,
+            "reminder_interval_minutes": 240,
+            "request_permission": true
+        });
+        update_settings(&path, &mut state, enable).unwrap();
+
+        // Before the first snapshot, or while the system has not allowed notifications, the notice waits.
+        assert!(notice_decisions(&state, &pending, false, Permission::Granted).is_empty());
+        assert!(notice_decisions(&state, &pending, true, Permission::Prompt).is_empty());
+        assert!(state.enable_notice_owed);
+
+        let disable = serde_json::json!({
+            "enabled": false,
+            "reminder_interval_minutes": 240,
+            "request_permission": false
+        });
+        update_settings(&path, &mut state, disable).unwrap();
+        assert!(!state.enable_notice_owed);
+        assert!(notice_decisions(&state, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn reminders_wait_for_an_owed_enable_notice() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        // One decision was announced earlier and is overdue; another arrived while notifications were off.
+        durable.markers.insert(
+            "announced".into(),
+            Marker {
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        durable.markers.insert("unseen".into(), marker());
+        let pending = BTreeSet::from(["announced".to_owned(), "unseen".to_owned()]);
+        let held = BTreeSet::new();
+        let overdue = 1_000 + FOUR_HOURS;
+        durable.enable_notice_owed = true;
+        assert!(due_reminders(&durable, &pending, Some(&held), overdue).is_empty());
+
+        // The enable notice counts both decisions and restarts their intervals, so nothing is due right after it.
+        let counted = notice_decisions(&durable, &pending, true, Permission::Granted);
+        record_announced(&mut durable, &counted, overdue, true);
+        assert!(due_reminders(&durable, &pending, Some(&held), overdue).is_empty());
+        assert_eq!(
+            due_reminders(&durable, &pending, Some(&held), overdue + FOUR_HOURS),
+            ["announced".to_owned(), "unseen".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_notice_that_could_not_be_sent_stays_owed_for_the_next_snapshot() {
+        let pending = BTreeSet::from(["decision".to_owned()]);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("decision".into(), marker());
+        let owed = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert_eq!(owed, ["decision".to_owned()]);
+        // The send failed, so nothing is marked: the next snapshot still owes the same notice.
+        assert_eq!(
+            notice_decisions(&durable, &pending, true, Permission::Granted),
+            owed
+        );
+        // The send succeeded on a later attempt, and only then is the notice settled.
+        record_announced(&mut durable, &owed, 1_000, true);
+        assert!(!durable.enable_notice_owed);
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+    }
+
+    #[test]
+    fn a_permission_read_that_began_before_an_answer_cannot_overwrite_it() {
+        let mut runtime = RuntimeState::default();
+        let read = take_permission_ticket(&mut runtime);
+        let answer = take_permission_ticket(&mut runtime);
+        assert!(apply_permission(&mut runtime, answer, Permission::Granted));
+        assert!(!apply_permission(&mut runtime, read, Permission::Prompt));
+        assert_eq!(runtime.permission, Permission::Granted);
+    }
+
+    #[test]
+    fn a_send_made_for_an_earlier_enable_does_not_settle_a_newer_one() {
+        let pending = BTreeSet::from(["decision".to_owned()]);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("decision".into(), marker());
+        let sent = notice_decisions(&durable, &pending, true, Permission::Granted);
+        // A newer enable was made while the send was in flight, so it owes its own notice. The
+        // obligation this send was made for is not cleared.
+        record_announced(&mut durable, &sent, 1_000, false);
+        assert!(durable.enable_notice_owed);
+        assert_eq!(durable.markers["decision"].last_notified_at, Some(1_000));
+    }
+
+    #[test]
+    fn an_enable_notice_waits_until_every_counted_decision_has_a_marker() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("tracked".into(), marker());
+        let pending = BTreeSet::from(["tracked".to_owned(), "untracked".to_owned()]);
+        // Without a marker a decision has no slot, so the notice waits rather than count it.
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+        durable.markers.insert("untracked".into(), marker());
+        assert_eq!(
+            notice_decisions(&durable, &pending, true, Permission::Granted),
+            ["tracked".to_owned(), "untracked".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_enable_notice_with_nothing_unanswered_settles_and_stays_settled_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        // An unknown pending state, or a permission that does not allow a notice, never settles it.
+        assert!(!enable_notice_settled(
+            &durable,
+            None,
+            false,
+            Permission::Granted
+        ));
+        assert!(!enable_notice_settled(
+            &durable,
+            Some(0),
+            false,
+            Permission::Prompt
+        ));
+        assert!(enable_notice_settled(
+            &durable,
+            Some(0),
+            false,
+            Permission::Granted
+        ));
+        // A later launch loads the settled state, so decisions that arrive then are not an enable count.
+        durable.enable_notice_owed = false;
+        save_state(&path, &durable).unwrap();
+        let (loaded, error) = load_state(&path);
+        assert!(error.is_none());
+        assert!(!loaded.enable_notice_owed);
     }
 }

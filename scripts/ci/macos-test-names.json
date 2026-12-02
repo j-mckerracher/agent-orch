@@ -1553,7 +1553,7 @@
    "notifications::tests::buffered_ack_before_snapshot_marks_new_pending_id_ineligible",
    "notifications::tests::decisions_waiting_on_a_dependency_are_excluded_from_reminders",
    "notifications::tests::defaults_and_interval_bounds_are_supported",
-   "notifications::tests::delivery_requires_known_state_enabled_setting_and_granted_permission",
+   "notifications::tests::delivery_requires_known_state_enabled_setting_and_a_granted_or_unreported_permission",
    "notifications::tests::first_launch_baseline_is_silent_and_a_reconnect_announces_what_appeared_while_disconnected",
    "notifications::tests::invalid_settings_leave_memory_and_private_disk_state_unchanged",
    "notifications::tests::journal_timestamps_parse_in_the_sqlite_utc_format_and_rfc3339",

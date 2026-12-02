@@ -1,7 +1,7 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DecisionNotificationSnapshot, DecisionNotificationsClient } from "../../../native/decisionNotifications";
+import type { DecisionNotificationSettings, DecisionNotificationSnapshot, DecisionNotificationsClient } from "../../../native/decisionNotifications";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
@@ -29,7 +29,16 @@ function stub(fail: boolean): DecisionNotificationsClient {
     if (fail) throw new Error("Unable to save notification settings.");
     return snapshot();
   };
-  return { get: vi.fn(async () => snapshot()), set: vi.fn(answer), notice: vi.fn(answer), listen: vi.fn(async () => () => undefined) };
+  // A save answers with the state it saved, as the host does: a turn-on or turn-off is reflected, and an interval save
+  // (no enable value) keeps the state it had.
+  const saved = async (settings: DecisionNotificationSettings) => {
+    if (fail) throw new Error("Unable to save notification settings.");
+    return snapshot({
+      enabled: settings.enabled ?? true,
+      ...(settings.reminder_interval_minutes !== undefined ? { reminder_interval_minutes: settings.reminder_interval_minutes } : {}),
+    });
+  };
+  return { get: vi.fn(async () => snapshot()), set: vi.fn(saved), notice: vi.fn(answer), listen: vi.fn(async () => () => undefined) };
 }
 
 const services = (notifications: DecisionNotificationsClient) => createServices({ surfaces: createFixtureSurfaces(), notifications });
