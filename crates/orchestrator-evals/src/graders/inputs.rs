@@ -6,72 +6,68 @@ use crate::model::{layout, Error, Result, TaskInputs};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-/// The copies' directory names under `inputs/`.
-const TASK_COPY: &str = "task";
-const FIXTURE_COPY: &str = "fixture";
-/// Records which task the copies belong to.
-const INPUTS_JSON: &str = "inputs.json";
 /// Directories that copies, digests and walks all leave out.
 pub(crate) const SKIPPED: [&str; 3] = [".git", "node_modules", "target"];
 
+/// What a trial's `inputs.json` names. The two digests are of the task and fixture trees in the run's `inputs/`.
 #[derive(Serialize, Deserialize)]
 struct InputsRecord {
     task_id: String,
+    task_tree_sha256: String,
+    fixture_tree_sha256: String,
 }
 
 impl TaskInputs {
-    /// Copies `source`, a task's or a workflow scenario's directory, and the base fixture into `trial_dir/inputs/`.
+    /// Stores `source`, a task's or a workflow scenario's directory, and the base fixture in the run's `inputs/`. Writes the
+    /// trial's `inputs.json`, which names both trees.
     pub fn snapshot_dir(
         evals_dir: &Path,
         source: &Path,
         fixture: FixtureRef,
         task_id: &str,
+        run_dir: &Path,
         trial_dir: &Path,
     ) -> Result<Self> {
         let fixture_src = evals_dir.join("fixtures").join(fixture_name(fixture));
-        let inputs_dir = trial_dir.join(layout::INPUTS_DIR);
-        let task_dir = inputs_dir.join(TASK_COPY);
-        let fixture_dir = inputs_dir.join(FIXTURE_COPY);
-        copy_tree(source, &task_dir)?;
-        copy_tree(&fixture_src, &fixture_dir)?;
         let record = InputsRecord {
             task_id: task_id.to_owned(),
+            task_tree_sha256: store_tree(run_dir, source)?,
+            fixture_tree_sha256: store_tree(run_dir, &fixture_src)?,
         };
         fs::write(
-            inputs_dir.join(INPUTS_JSON),
+            trial_dir.join(layout::INPUTS_JSON),
             serde_json::to_vec_pretty(&record)?,
         )?;
-        let fixture_sha256 = fixture_digest(&fixture_dir, &task_dir)?;
-        Ok(Self {
-            task_id: task_id.to_owned(),
-            task_dir,
-            fixture_dir,
-            fixture_sha256,
-        })
+        Self::from_record(run_dir, &record)
     }
 
-    /// Reads the copies that `snapshot_dir` wrote. `None` when the trial has none.
+    /// Reads the record that `snapshot_dir` wrote. `None` when the trial has none.
     pub fn read(trial_dir: &Path) -> Result<Option<Self>> {
-        let inputs_dir = trial_dir.join(layout::INPUTS_DIR);
-        let record_path = inputs_dir.join(INPUTS_JSON);
+        let record_path = trial_dir.join(layout::INPUTS_JSON);
         if !record_path.is_file() {
             return Ok(None);
         }
         let record: InputsRecord = serde_json::from_slice(&fs::read(&record_path)?)?;
-        let task_dir = inputs_dir.join(TASK_COPY);
-        let fixture_dir = inputs_dir.join(FIXTURE_COPY);
+        Ok(Some(Self::from_record(run_dir_of(trial_dir)?, &record)?))
+    }
+
+    fn from_record(run_dir: &Path, record: &InputsRecord) -> Result<Self> {
+        let store = run_dir.join(layout::INPUTS_DIR);
+        let task_dir = store.join(&record.task_tree_sha256);
+        let fixture_dir = store.join(&record.fixture_tree_sha256);
         let fixture_sha256 = fixture_digest(&fixture_dir, &task_dir)?;
-        Ok(Some(Self {
-            task_id: record.task_id,
+        Ok(Self {
+            task_id: record.task_id.clone(),
             task_dir,
             fixture_dir,
             fixture_sha256,
-        }))
+        })
     }
 }
 
@@ -90,14 +86,60 @@ pub fn fixture_digest(fixture_dir: &Path, overlay_dir: &Path) -> Result<String> 
     file_digests(fixture_dir, "", &mut files)?;
     file_digests(&overlay_dir.join("repo"), "", &mut files)?;
     file_digests(&overlay_dir.join("dirty"), "dirty:", &mut files)?;
+    Ok(digest_of(&files))
+}
+
+/// SHA-256 over every file under `dir`, each entered by its relative path and its own digest.
+pub fn tree_digest(dir: &Path) -> Result<String> {
+    let mut files = BTreeMap::new();
+    file_digests(dir, "", &mut files)?;
+    Ok(digest_of(&files))
+}
+
+/// The digest of a set of files, each entered by its key and its digest.
+fn digest_of(files: &BTreeMap<String, String>) -> String {
     let mut hasher = Sha256::new();
-    for (path, digest) in &files {
+    for (path, digest) in files {
         hasher.update(path.as_bytes());
         hasher.update([0]);
         hasher.update(digest.as_bytes());
         hasher.update([b'\n']);
     }
-    Ok(hex(&hasher.finalize()))
+    hex(&hasher.finalize())
+}
+
+/// The run directory of a trial directory, which sits at `<run>/trials/<task>/<n>`.
+pub fn run_dir_of(trial_dir: &Path) -> Result<&Path> {
+    let under_trials = trial_dir.ancestors().nth(2).and_then(Path::file_name)
+        == Some(OsStr::new(layout::TRIALS_DIR));
+    match trial_dir.ancestors().nth(3) {
+        Some(run_dir) if under_trials => Ok(run_dir),
+        _ => Err(Error::Message(format!(
+            "{} is not a trial directory",
+            trial_dir.display()
+        ))),
+    }
+}
+
+/// Stores one copy of the tree `source` under `run_dir/inputs/<digest>/` and returns the digest. A tree that is already
+/// stored is not copied again. The copy must digest to the source's value.
+fn store_tree(run_dir: &Path, source: &Path) -> Result<String> {
+    let digest = tree_digest(source)?;
+    let store = run_dir.join(layout::INPUTS_DIR);
+    let stored = store.join(&digest);
+    if !stored.is_dir() {
+        fs::create_dir_all(&store)?;
+        let staging = store.join(format!(".staging-{digest}"));
+        copy_tree(source, &staging)?;
+        if tree_digest(&staging)? != digest {
+            return Err(Error::Message(format!(
+                "the copy of {} does not match its digest",
+                source.display()
+            )));
+        }
+        fs::rename(&staging, &stored)?;
+    }
+    Ok(digest)
 }
 
 /// Builds the starting tree in `dir`: the base fixture, then `repo/`, then `patch` when it is not empty. `dir` must not

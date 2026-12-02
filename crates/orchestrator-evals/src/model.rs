@@ -168,6 +168,9 @@ pub struct RunRequest {
     pub out: PathBuf,
     /// The `evals/` directory: tasks, workflow scenarios, fixtures, suite and run records.
     pub evals_dir: PathBuf,
+    /// The checkout that the daemon was built from. The run records its commit and whether it had local changes. Defaults to
+    /// the harness checkout.
+    pub daemon_repo: Option<PathBuf>,
 }
 
 /// What the driver samples while a trial runs, and what it reads before the daemon stops.
@@ -304,16 +307,16 @@ pub struct CleanupRecord {
     pub notes: Vec<String>,
 }
 
-/// The task's own inputs, copied into the trial's evidence when the trial starts. Grading reads only that copy, so a
-/// regrade sees the same hidden tests and fixture that the run did.
+/// The task's inputs. Each tree is stored once per run under `inputs/`, and the trial's `inputs.json` names the trees. Grading
+/// reads only those trees, so a regrade sees the same hidden tests and fixture that the run did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskInputs {
     pub task_id: String,
-    /// `inputs/task/` in the trial's evidence, a copy of `evals/tasks/<id>/`. It holds `repo/`, `dirty/` and `hidden/`.
+    /// `inputs/<task_tree_sha256>/`, the stored copy of `evals/tasks/<id>/`. It holds `repo/`, `dirty/` and `hidden/`.
     pub task_dir: PathBuf,
-    /// `inputs/fixture/` in the trial's evidence, a copy of the base fixture.
+    /// `inputs/<fixture_tree_sha256>/`, the base fixture's stored tree.
     pub fixture_dir: PathBuf,
-    /// Digest of the copied fixture with its overlays. `TrialMeta::fixture_sha256` must equal it.
+    /// Digest of the stored fixture with its overlays. `TrialMeta::fixture_sha256` must equal it.
     pub fixture_sha256: String,
 }
 
@@ -448,9 +451,11 @@ pub struct RunMeta {
     pub run_id: String,
     pub tier: Tier,
     pub started_unix_ms: u64,
-    /// The commit of the harness code.
+    /// The commit of the harness checkout, and whether that checkout had local changes. The run's own `evals/runs` output does
+    /// not count.
     pub harness_sha: String,
-    /// The commit of the daemon under test, and whether its tree had local changes.
+    pub harness_dirty: bool,
+    /// The commit of the daemon's source checkout, and whether that checkout had local changes.
     pub daemon_sha: String,
     pub daemon_dirty: bool,
     pub suite_id: String,
@@ -533,7 +538,10 @@ pub mod layout {
     pub const CANARY_JSON: &str = "canary.json";
     pub const DIRTY_WORK_JSON: &str = "dirty-work.json";
     pub const NETWORK_JSON: &str = "network.json";
+    /// The run's content-addressed input trees. `inputs/<sha256>/` holds one copy of each distinct task or fixture tree.
     pub const INPUTS_DIR: &str = "inputs";
+    /// The trial's record of the input trees it used, by digest.
+    pub const INPUTS_JSON: &str = "inputs.json";
     /// The readiness refusals of a trial that the daemon turned away before its task started, one per line.
     pub const SUBMIT_REFUSALS_TXT: &str = "submit-refusals.txt";
 

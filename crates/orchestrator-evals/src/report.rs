@@ -116,6 +116,12 @@ fn compare_with_baseline(
         )));
     }
     let base_meta: RunMeta = read_json(&baseline_dir.join(layout::RUN_JSON))?;
+    if base_meta.harness_dirty || base_meta.daemon_dirty {
+        return Err(Error::Message(format!(
+            "baseline {name} was recorded from a dirty tree (harness dirty {}, daemon dirty {}); pin a clean run",
+            base_meta.harness_dirty, base_meta.daemon_dirty
+        )));
+    }
     let base_rows: Vec<TrialResult> = read_jsonl(&baseline_dir.join(layout::RESULTS_JSONL))?;
     let base_counts = task_counts(&base_meta.task_ids, &base_rows);
     let reason = compare::check_runs(&base_meta, meta)?;
@@ -308,15 +314,17 @@ fn write_manifest(run_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The hash that `evals/baselines.toml` pins. It covers the run and result records and the trial evidence. It leaves out
-/// the report files, which a re-render rewrites.
+/// The hash that `evals/baselines.toml` pins. It covers the run and result records, the input trees and the trial evidence.
+/// It leaves out the report files, which a re-render rewrites.
 fn content_hash(run_dir: &Path) -> Result<String> {
     let trials = format!("{}/", layout::TRIALS_DIR);
+    let store = format!("{}/", layout::INPUTS_DIR);
     let mut files = BTreeMap::new();
     inputs::walk_files(run_dir, &mut |relative: &str, path: &Path| {
         if relative == layout::RUN_JSON
             || relative == layout::RESULTS_JSONL
             || relative.starts_with(&trials)
+            || relative.starts_with(&store)
         {
             files.insert(relative.to_owned(), sha256_file(path)?);
         }

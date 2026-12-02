@@ -56,6 +56,10 @@ pub struct RunArgs {
     /// The daemon binary under test. Defaults to `debug/orchestrator-daemon` under `CARGO_TARGET_DIR`, or under `target`.
     #[arg(long)]
     pub daemon_bin: Option<PathBuf>,
+    /// The checkout that the daemon binary was built from. The run records its commit and whether it had local changes.
+    /// Defaults to the harness checkout.
+    #[arg(long)]
+    pub daemon_repo: Option<PathBuf>,
     /// The directory that receives the run record.
     #[arg(long, default_value = "evals/runs")]
     pub out: PathBuf,
@@ -108,6 +112,7 @@ fn run(args: RunArgs) -> Result<()> {
         daemon_bin,
         out: args.out,
         evals_dir: PathBuf::from(EVALS_DIR),
+        daemon_repo: args.daemon_repo,
     };
     crate::driver::run_schedule(&request)
 }

@@ -86,7 +86,13 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
     let suite_sha256 = sha256_hex(&fs::read(request.evals_dir.join("suite.toml"))?);
     let started = unix_ms();
     let harness_sha = git_text(&repo_root, &["rev-parse", "HEAD"])?;
-    let daemon_dirty = !git_text(&repo_root, &["status", "--porcelain"])?.is_empty();
+    let harness_dirty = tree_dirty(&repo_root)?;
+    let daemon_repo = request
+        .daemon_repo
+        .clone()
+        .unwrap_or_else(|| repo_root.clone());
+    let daemon_sha = git_text(&daemon_repo, &["rev-parse", "HEAD"])?;
+    let daemon_dirty = tree_dirty(&daemon_repo)?;
     let run_id = format!(
         "{}-workflow-{}",
         utc_stamp(started / 1000),
@@ -139,7 +145,8 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
         tier: Tier::Workflow,
         started_unix_ms: started,
         harness_sha: harness_sha.clone(),
-        daemon_sha: harness_sha,
+        harness_dirty,
+        daemon_sha,
         daemon_dirty,
         suite_id: suite.id.clone(),
         suite_sha256,
@@ -575,6 +582,7 @@ impl<'a> Run<'a> {
             &spec.scenario_dir,
             spec.scenario.fixture,
             &spec.name,
+            &spec.run_dir,
             dir,
         )?;
         if inputs.fixture_sha256 != trial.fixture_sha256 {
@@ -1227,6 +1235,15 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 fn git_text(cwd: &Path, args: &[&str]) -> Result<String> {
     let bytes = evidence::git(cwd, args)?;
     Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
+/// Whether a checkout has local changes. The run's own `evals/runs` output does not count.
+fn tree_dirty(repo: &Path) -> Result<bool> {
+    Ok(!git_text(
+        repo,
+        &["status", "--porcelain", "--", ".", ":(exclude)evals/runs"],
+    )?
+    .is_empty())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
