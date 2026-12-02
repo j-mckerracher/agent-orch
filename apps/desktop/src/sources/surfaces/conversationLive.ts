@@ -491,7 +491,7 @@ export function createLiveConversation(
   provenance: Provenance,
   keys: IdempotencyTracker,
   now: () => number,
-): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer">> & {
+): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer" | "skills">> & {
   transcript: ConversationSource["transcript"];
   send: (
     target: ConversationTarget,
@@ -739,6 +739,11 @@ export function createLiveConversation(
     async setComposer(target, selection, permission, mode) {
       refuseFixture(target);
       await connection.api().conversationsSetComposer(toWireTarget(target), selection, permission, mode);
+    },
+
+    async skills(target) {
+      refuseFixture(target);
+      return (await connection.api().conversationsSkills(toWireTarget(target))).skills;
     },
 
     async cancel(target, turnId) {

@@ -703,6 +703,7 @@ impl RpcHandler for DaemonApi {
                 .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
             "conversations.set_composer" => self.conversations_set_composer(params),
+            "conversations.skills" => self.conversations_skills(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
             "review.request_changes" => self.review_request_changes(params),
@@ -3638,6 +3639,8 @@ use review::map_review_error;
 pub(crate) mod project_root;
 #[path = "api_settings.rs"]
 mod settings;
+#[path = "api_skills.rs"]
+mod skills;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]

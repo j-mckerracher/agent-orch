@@ -3,7 +3,7 @@ import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
 import { PROJECT_CONVERSATIONS_REQUIRED, imageRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
-import type { ProjectRow } from "../../../daemon/types";
+import type { ProjectRow, SkillSummary } from "../../../daemon/types";
 import type {
   ActionBlock,
   CliGrantsSnapshot,
@@ -490,6 +490,24 @@ function Conversation({
     `${option.key}#${nonce}`,
     surfaces.conversation.provenance,
   );
+  // The skills a message can invoke with `/name`, read on each target switch. An older daemon or a fixture target has none.
+  const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
+  useEffect(() => {
+    setSkills([]);
+    const found = surfaces.conversation.skills?.(target);
+    if (!found) return;
+    let current = true;
+    found.then(
+      (list) => {
+        if (current) setSkills(list);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+    // `target` is derived from `option.key`; re-running on the key is the contract.
+  }, [option.key, surfaces]);
   const transcript = useRetained(loaded, option.key);
 
   // "Ask about this" lands here with a proposal id: scroll to its card, then focus the box. The route object is new on
@@ -1176,6 +1194,7 @@ function Conversation({
         interrupting={interrupting}
         queued={queuedMessages}
         focusToken={focusToken}
+        skills={skills}
         images={staged}
         onAddImages={live ? addImages : undefined}
         onRemoveImage={removeImage}

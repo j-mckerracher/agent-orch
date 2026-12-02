@@ -9,6 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import type { SkillSummary } from "../../daemon/types";
 import { Button } from "../theme";
 import { CHAT_IMAGE_TYPES, imageFilesFrom, type PendingImage } from "./pendingImages";
 import "./chat.css";
@@ -20,6 +21,15 @@ export const COMPOSER_RESIZE_STEP = 20;
 export const COMPOSER_RESIZE_STEP_LARGE = 60;
 
 type ComposerHeight = number | null;
+
+const MAX_SKILL_SUGGESTIONS = 8;
+
+/** The skills whose names start with what follows a leading `/`, while the draft is only that one word. */
+function skillSuggestions(draft: string, skills: readonly SkillSummary[] | undefined): readonly SkillSummary[] {
+  const typed = /^\/(\S*)$/.exec(draft)?.[1].toLowerCase();
+  if (typed === undefined || !skills) return [];
+  return skills.filter((skill) => skill.name.toLowerCase().startsWith(typed)).slice(0, MAX_SKILL_SUGGESTIONS);
+}
 
 export interface ChatComposerProps {
   /** Accessible name of the form and the text box. */
@@ -53,6 +63,8 @@ export interface ChatComposerProps {
   queued?: ReadonlyArray<{ id: string; text: string }>;
   /** A new non-null value moves focus into the box with the caret at the end. Ordinary renders never move focus. */
   focusToken?: string | null;
+  /** Skills a draft that starts with `/` is completed from: Tab takes the highlighted one, Up/Down move, Esc closes. */
+  skills?: readonly SkillSummary[];
   /** Images staged for the next message, shown as removable thumbnails. Shown only when `onAddImages` is set. */
   images?: readonly PendingImage[];
   /** Gets image files from the attach button or a paste. Without it there is no image UI and paste is untouched. */
@@ -82,6 +94,7 @@ export function ChatComposer({
   interrupting = false,
   queued,
   focusToken,
+  skills,
   images,
   onAddImages,
   onRemoveImage,
@@ -96,6 +109,18 @@ export function ChatComposer({
   const cursorIndex = useRef<number | null>(null);
   const savedDraft = useRef("");
   const describedBy = blocked ? blockedId : undefined;
+  const skillListId = useId();
+  const [skillPick, setSkillPick] = useState(0);
+  // The draft Esc closed the suggestions at. Typing on opens them again.
+  const [skillsClosedAt, setSkillsClosedAt] = useState<string | null>(null);
+  const suggestions = skillsClosedAt === value ? [] : skillSuggestions(value, skills);
+  const pickedIndex = Math.min(skillPick, suggestions.length - 1);
+  const picked = suggestions[pickedIndex];
+  const completeSkill = (name: string) => {
+    cursorIndex.current = null;
+    setSkillPick(0);
+    onChange(`/${name} `);
+  };
 
   // Keyed on the token alone, so a re-render with the same token keeps the caret where the person left it.
   useEffect(() => {
@@ -162,6 +187,24 @@ export function ChatComposer({
   // and the newline is still suppressed, so Enter never adds a line the user did not ask for.
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
+    if (picked && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      switch (event.key) {
+        case "Tab":
+          event.preventDefault();
+          completeSkill(picked.name);
+          return;
+        case "ArrowDown":
+        case "ArrowUp":
+          event.preventDefault();
+          setSkillPick((pickedIndex + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length);
+          return;
+        case "Escape":
+          event.preventDefault();
+          setSkillsClosedAt(value);
+          return;
+      }
+    }
 
     if (event.key === "Escape") {
       if (running && onInterrupt) {
@@ -292,6 +335,27 @@ export function ChatComposer({
           {imageNotice}
         </p>
       )}
+      {picked && (
+        <ul id={skillListId} className="ws-skill-list" role="listbox" aria-label="Skills">
+          {suggestions.map((skill, index) => (
+            <li
+              key={skill.name}
+              id={`${skillListId}-${index}`}
+              role="option"
+              aria-selected={index === pickedIndex}
+              className="ws-skill-option"
+              // Mouse down, not click, so the text box keeps focus.
+              onMouseDown={(event) => {
+                event.preventDefault();
+                completeSkill(skill.name);
+              }}
+            >
+              <span className="ws-skill-name">/{skill.name}</span>
+              {skill.description && <span className="ws-skill-description">{skill.description}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         id={textareaId}
         ref={textareaRef}
@@ -302,8 +366,12 @@ export function ChatComposer({
         placeholder={placeholder}
         disabled={disabled}
         aria-describedby={describedBy}
+        aria-autocomplete={skills ? "list" : undefined}
+        aria-controls={picked ? skillListId : undefined}
+        aria-activedescendant={picked ? `${skillListId}-${pickedIndex}` : undefined}
         onChange={(event) => {
           cursorIndex.current = null;
+          setSkillPick(0);
           onChange(event.target.value);
         }}
         onKeyDown={onKeyDown}

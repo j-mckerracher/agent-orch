@@ -1061,6 +1061,12 @@ export interface ConversationSelectionWire {
   effort?: string;
 }
 
+/** A skill a message can invoke by starting with `/name` (`conversations.skills`). */
+export interface SkillSummary {
+  name: string;
+  description: string;
+}
+
 /** `conversations.send` delivery mode (DPES-1133). Default is `"send"`. */
 export type SendDelivery = "send" | "queue" | "steer";
 

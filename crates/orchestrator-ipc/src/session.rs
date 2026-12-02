@@ -721,6 +721,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "conversations.cancel"
         | "conversations.interrupt"
         | "conversations.set_composer"
+        // Only skill names and descriptions, so not user-only.
+        | "conversations.skills"
         | "conversations.steer" => Some(Capability::Coordinator),
         // DPES-1105 phase 4a: reading scout reports, and asking the orchestrator to relay one.
         // They share the coordinator capability. None is user-only: the desktop reads data it

@@ -48,6 +48,7 @@ use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
+use super::skills::{invocation, skill_roots};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
@@ -159,6 +160,9 @@ pub(crate) struct TurnRequest {
     /// Rendered `=== USER RULES ===` block from global and/or project rules.
     /// It is instructions, so the prompt places it outside the app state.
     pub rules: Option<String>,
+    /// The `=== INVOKED SKILL ===` block when the user's message starts with `/name` for a known
+    /// skill. It is instructions, so the prompt places it outside the app state.
+    pub skill: Option<String>,
     /// Working directory for a Full-tier turn (DPES-1105): the project's folder for a project or
     /// single-project workstream chat, or the configured `home_directory` for a global chat.
     /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
@@ -1743,6 +1747,11 @@ impl ConversationService {
                 ConversationTarget::Global => None,
             },
             rules,
+            // A wake turn's text is the app's, never the user's, so it invokes nothing.
+            skill: wake
+                .is_none()
+                .then(|| invocation(&skill_roots(&self.shared.store, target), text))
+                .flatten(),
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
                 .flatten(),

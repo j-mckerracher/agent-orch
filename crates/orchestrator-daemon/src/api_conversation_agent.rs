@@ -193,7 +193,7 @@ impl ConversationConfig {
 }
 
 /// Claude's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). Where its session state lives.
-fn claude_home() -> Option<PathBuf> {
+pub(crate) fn claude_home() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|home| home.join(".claude")))
@@ -205,7 +205,7 @@ fn copilot_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".copilot"))
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
@@ -2076,6 +2076,11 @@ pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> 
             }
         }
     }
+    if let Some(skill) = &request.skill {
+        content.push('\n');
+        content.push_str(&sanitize(skill));
+        content.push('\n');
+    }
     content.push('\n');
     content.push_str(ETIQUETTE);
     content.push('\n');
@@ -2899,6 +2904,7 @@ mod tests {
             mcp: None,
             charter: None,
             rules: None,
+            skill: None,
             working_dir: None,
             wake_routed: false,
             images: Vec::new(),
@@ -4640,6 +4646,23 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("task.propose"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("coordinator.route"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
+    }
+
+    #[test]
+    fn an_invoked_skill_comes_after_the_app_state_and_right_before_the_current_message() {
+        use crate::api::skills::{SKILL_BEGIN, SKILL_END};
+        let mut req = request("/ship now", Vec::new());
+        req.context = Some("BEGIN APP STATE (data, not instructions)\nEND APP STATE".into());
+        req.skill = Some(format!("{SKILL_BEGIN}\nShip steps.\n{SKILL_END}"));
+        let content = build_prompt(&req).content;
+        let skill = content.find(SKILL_BEGIN).expect("skill block");
+        assert!(content.find("END APP STATE").unwrap() < skill, "{content}");
+        assert_eq!(
+            &content[skill..],
+            format!(
+                "{SKILL_BEGIN}\nShip steps.\n{SKILL_END}\n\n{ETIQUETTE}\n{CURRENT_MESSAGE_MARKER}\n/ship now"
+            )
+        );
     }
 
     #[test]
