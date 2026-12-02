@@ -66,8 +66,8 @@ export function supervisionText(saved: SupervisionSettings): Record<SupervisionF
     baseMinutes: String(saved.baseIntervalSecs / 60),
     minSeconds: String(saved.minIntervalSecs),
     wallMinutes: String(saved.attemptWallMinutes),
-    openWorkMinutes: String(saved.openWorkCheckMinutes),
-    idleMinutes: String(saved.idleCheckMinutes),
+    openWorkMinutes: saved.openWorkCheckMinutes === undefined ? "" : String(saved.openWorkCheckMinutes),
+    idleMinutes: saved.idleCheckMinutes === undefined ? "" : String(saved.idleCheckMinutes),
   };
 }
 
@@ -112,10 +112,14 @@ export function supervisionPatch(saved: SupervisionSettings, typed: SupervisionT
   if (minSeconds !== null) patch.minIntervalSecs = minSeconds;
   const wall = inRange(shown.wallMinutes, WALL_MINUTES_MIN, WALL_MINUTES_MAX);
   if (wall !== null) patch.attemptWallMinutes = wall;
-  const openWork = inRange(shown.openWorkMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
-  if (openWork !== null) patch.openWorkCheckMinutes = openWork;
-  const idle = inRange(shown.idleMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
-  if (idle !== null) patch.idleCheckMinutes = idle;
+  if (saved.openWorkCheckMinutes !== undefined) {
+    const openWork = inRange(shown.openWorkMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
+    if (openWork !== null) patch.openWorkCheckMinutes = openWork;
+  }
+  if (saved.idleCheckMinutes !== undefined) {
+    const idle = inRange(shown.idleMinutes, CHECK_MINUTES_MIN, CHECK_MINUTES_MAX);
+    if (idle !== null) patch.idleCheckMinutes = idle;
+  }
   return patch;
 }
 

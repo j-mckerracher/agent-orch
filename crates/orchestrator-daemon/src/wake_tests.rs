@@ -3203,6 +3203,49 @@ fn monitoring_get_exposes_next_check_at_and_stored_composer_summary() {
     assert_eq!(global["mode_label"], "Auto · Default");
 }
 
+#[test]
+fn monitoring_get_resolves_native_claude_full_mode_and_reports_unknown_for_invalid_mode() {
+    let f = heartbeat_fixture();
+    f.api
+        .dispatch(
+            "conversations.set_composer",
+            json!({
+                "target": {"kind": "global"},
+                "selection": {"agent": "claude-code"},
+                "mode": {"permission": "bypassPermissions"},
+            }),
+        )
+        .unwrap();
+    let body = f.api.dispatch("monitoring.get", json!({})).unwrap();
+    let global = body["composers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["target"] == json!({"kind": "global"}))
+        .expect("global composer entry");
+    assert_eq!(global["level"], "full");
+
+    f.api
+        .dispatch(
+            "conversations.set_composer",
+            json!({
+                "target": {"kind": "global"},
+                "selection": {"agent": "claude-code"},
+                "mode": {"permission": "not-a-real-mode"},
+            }),
+        )
+        .unwrap();
+    let body = f.api.dispatch("monitoring.get", json!({})).unwrap();
+    let global = body["composers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["target"] == json!({"kind": "global"}))
+        .expect("global composer entry");
+    assert_eq!(global["level"], "unknown");
+    assert_eq!(global["mode_label"], "Unknown");
+}
+
 // ---- usage -------------------------------------------------------------------------------
 
 #[test]

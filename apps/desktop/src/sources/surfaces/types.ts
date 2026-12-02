@@ -926,10 +926,9 @@ export interface SupervisionSettings {
   baseIntervalSecs: number;
   minIntervalSecs: number;
   attemptWallMinutes: number;
-  /** The global check interval while work is open, in minutes. 15 when an older daemon does not send it. */
-  openWorkCheckMinutes: number;
-  /** The global check interval while nothing is open, in minutes. 60 when an older daemon does not send it. */
-  idleCheckMinutes: number;
+  /** Present when the daemon supports global heartbeat intervals; omitted on older daemons. */
+  openWorkCheckMinutes?: number;
+  idleCheckMinutes?: number;
 }
 /** Phase 3 limits on automatic replies per conversation. `null` is no limit. */
 export interface WakeLimitSettings {

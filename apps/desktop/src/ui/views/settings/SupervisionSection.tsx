@@ -152,7 +152,13 @@ function ChecksSection({
     return outcomeOf(result, SUPERVISION_SAVED_TEXT);
   });
   const inputs = previewInputs(saved, typed);
-  const fields: SupervisionField[] = ["baseMinutes", "minSeconds", "wallMinutes", "openWorkMinutes", "idleMinutes"];
+  const fields: SupervisionField[] = [
+    "baseMinutes",
+    "minSeconds",
+    "wallMinutes",
+    ...(saved.openWorkCheckMinutes === undefined ? [] : (["openWorkMinutes"] as const)),
+    ...(saved.idleCheckMinutes === undefined ? [] : (["idleMinutes"] as const)),
+  ];
 
   return (
     <Section title="Checks on running work" intro={SUPERVISION_INTRO}>

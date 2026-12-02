@@ -56,9 +56,12 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
             baseIntervalSecs: wire.supervision.base_interval_secs,
             minIntervalSecs: wire.supervision.min_interval_secs,
             attemptWallMinutes: wire.supervision.attempt_wall_minutes,
-            // An older daemon omits these two; 15 and 60 minutes are its defaults.
-            openWorkCheckMinutes: wire.supervision.open_work_check_minutes ?? 15,
-            idleCheckMinutes: wire.supervision.idle_check_minutes ?? 60,
+            ...(wire.supervision.open_work_check_minutes === undefined
+              ? {}
+              : { openWorkCheckMinutes: wire.supervision.open_work_check_minutes }),
+            ...(wire.supervision.idle_check_minutes === undefined
+              ? {}
+              : { idleCheckMinutes: wire.supervision.idle_check_minutes }),
           },
         }
       : {}),

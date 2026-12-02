@@ -199,10 +199,14 @@ describe("live D17 settings adapter", () => {
     });
   });
 
-  it("defaults_the_global_check_intervals_to_15_and_60_minutes_when_an_older_daemon_omits_them", async () => {
+  it("omits_the_global_check_intervals_when_an_older_daemon_omits_them", async () => {
     const fake = new FakeDaemon();
     fake.stub("settings.get", { ...WIRE, supervision: { base_interval_secs: 600, min_interval_secs: 60, attempt_wall_minutes: 120 } });
     const result = await (await settingsOf(fake)).get();
-    expect(result).toMatchObject({ status: "ok", data: { supervision: { openWorkCheckMinutes: 15, idleCheckMinutes: 60 } } });
+    expect(result).toMatchObject({ status: "ok", data: { supervision: { baseIntervalSecs: 600, minIntervalSecs: 60, attemptWallMinutes: 120 } } });
+    if (result.status === "ok") {
+      expect(result.data.supervision?.openWorkCheckMinutes).toBeUndefined();
+      expect(result.data.supervision?.idleCheckMinutes).toBeUndefined();
+    }
   });
 });
