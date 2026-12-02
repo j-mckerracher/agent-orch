@@ -413,6 +413,77 @@ describe("Agent dispatch defaults", () => {
     );
     expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
+
+  it("renders the implementation, scout and sub-orchestrator groups, each with a backup", async () => {
+    const { services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
+    page(services, "agents");
+    const implementation = await screen.findByRole("group", { name: "Implementation tasks" });
+    expect(within(implementation).getByLabelText("Default provider")).toBeInTheDocument();
+    expect(within(implementation).getByLabelText("Backup provider")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "Scout tasks" })).getByLabelText("Scout backup provider")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("group", { name: "Sub-orchestrators" })).getByLabelText("Sub-orchestrator backup provider"),
+    ).toBeInTheDocument();
+  });
+
+  it("saves a sub-orchestrator backup in settings.set", async () => {
+    const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
+    const user = userEvent.setup();
+    page(services, "agents");
+    await user.selectOptions(await screen.findByLabelText("Sub-orchestrator backup provider"), "claude-code");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
+    expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({
+      dispatch_defaults: { sub_orchestrator: { primary: null, backup: { agent: "claude-code", selection: {} } } },
+    });
+  });
+
+  it("refuses a backup identical to its primary and sends no settings.set", async () => {
+    const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: {} } });
+    const user = userEvent.setup();
+    page(services, "agents");
+    await user.selectOptions(await screen.findByLabelText("Backup provider"), "codex");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The implementation backup matches its primary.");
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
+  });
+
+  it("refuses a sub-orchestrator backup identical to the implementation default when no sub-orchestrator primary is set", async () => {
+    const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: "codex", providers: { codex: { model: "m1" } } } });
+    const user = userEvent.setup();
+    page(services, "agents");
+    await user.selectOptions(await screen.findByLabelText("Sub-orchestrator backup provider"), "codex");
+    await user.selectOptions(screen.getByLabelText("Sub-orchestrator backup model"), "m1");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The sub-orchestrator backup matches its primary.");
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
+  });
+
+  it("offers only codex, claude-code and github-copilot to sub-orchestrators, and every provider to scouts", async () => {
+    const OMP: ModelProvider = {
+      id: "omp", name: "omp", installed: true, launchable: true, modelSelection: "unsupported",
+      models: { status: "ok", value: [], ...NOW },
+      efforts: { status: "ok", value: [], ...NOW },
+      modes: { status: "unsupported", reason: "Chat modes are not used here." },
+    };
+    const { services } = await dispatchPage(
+      { ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } },
+      { providers: [...catalogWith(COPILOT).providers, OMP] },
+    );
+    page(services, "agents");
+    const sub = within(await screen.findByRole("group", { name: "Sub-orchestrators" }));
+    const optionsOf = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
+    expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
+      "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
+    ]);
+    expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
+      "No backup", "codex", "Claude Code", "GitHub Copilot",
+    ]);
+    const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
+    expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
+      "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
+    ]);
+  });
 });
 
 /** The list row for one repository, found by its folder name. */
