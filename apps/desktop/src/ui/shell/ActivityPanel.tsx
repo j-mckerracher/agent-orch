@@ -711,14 +711,17 @@ export function ActivityPanel() {
           >
             {fixture && <Placeholder id="D11" />}
             {blocks.length > 0 && (
-              <div className="activity-blocked" role="status" data-testid="activity-blocked">
-                <p>
+              <div className="activity-blocked" data-testid="activity-blocked">
+                {/* Only the headline is live: the reasons carry polled readings that change while the gate stays closed. */}
+                <p role="status">
                   <strong>
                     {queued.length > 0 ? `${queued.length} queued ${queued.length === 1 ? "task" : "tasks"} cannot start.` : "New tasks cannot start."}
                   </strong>
                 </p>
                 {blocks.map((block) => (
-                  <p key={block.kind}>{blockText(block)}</p>
+                  <p key={block.kind} data-testid={`activity-blocked-${block.kind}`}>
+                    {blockText(block)}
+                  </p>
                 ))}
               </div>
             )}

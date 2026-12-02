@@ -164,7 +164,8 @@ describe("live mode", () => {
     await user.click(pauseBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
     expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting");
-    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start. Work is paused.");
+    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
+    expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch below to let agents start.");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
     const resumeBtn = within(panel).getByRole("button", { name: "Resume dispatch" });
     await user.click(resumeBtn);
@@ -200,8 +201,9 @@ describe("live mode", () => {
     await waitFor(() => expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting"));
     expect(within(panel).getByTestId("activity-slots")).toHaveTextContent("1 / 2 · blocked");
     await expandSection(user, panel, "Agent slots");
-    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent(
-      "2 queued tasks cannot start. The machine load gate is closed. Average disk use is just over 80% over the last minute. " +
+    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
+    expect(within(panel).getByTestId("activity-blocked-load")).toHaveTextContent(
+      "The machine load gate is closed. Average disk use is just over 80% over the last minute. " +
         "Once closed, the gate opens only when disk use averages 80% or lower, 10 points under its 90% limit. " +
         "Free disk space on this machine, or raise the disk limit in Queue settings.",
     );
