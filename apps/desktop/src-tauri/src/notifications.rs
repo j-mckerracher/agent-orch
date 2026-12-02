@@ -124,12 +124,15 @@ pub struct Status {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetRequest {
-    enabled: bool,
+    /// `None` keeps the saved state, so an interval save cannot switch notifications on or off.
+    enabled: Option<bool>,
     reminder_interval_minutes: Option<u16>,
     request_permission: bool,
+    /// Orders a turn-on or turn-off as the person made it. An older one that arrives late is refused.
+    sequence: Option<u64>,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
-    if input.get("reminder_interval_minutes").is_none() {
+    if input.get("enabled").is_none() || input.get("reminder_interval_minutes").is_none() {
         return Err("Invalid notification settings.");
     }
     let request = serde_json::from_value::<SetRequest>(input)
@@ -146,7 +149,7 @@ fn apply_settings(
     request: &SetRequest,
 ) -> Result<bool, &'static str> {
     let updated = Settings {
-        enabled: request.enabled,
+        enabled: request.enabled.unwrap_or(state.settings.enabled),
         reminder_interval_minutes: request.reminder_interval_minutes,
     };
     if state.settings == updated {
@@ -161,14 +164,10 @@ fn apply_settings(
     *state = next;
     Ok(true)
 }
-fn update_settings(
-    path: &Path,
-    state: &mut DurableState,
-    input: Value,
-) -> Result<SetRequest, &'static str> {
-    let request = parse_set_request(input)?;
-    apply_settings(path, state, &request)?;
-    Ok(request)
+/// Accepts a turn-on or turn-off unless a newer one has been accepted. Clicks are ordered by the page, and an older one
+/// that arrives late must not undo the newer one. Returns whether it was accepted.
+fn accept_toggle(last: &AtomicU64, sequence: u64) -> bool {
+    sequence >= last.fetch_max(sequence, Ordering::AcqRel)
 }
 
 /// A local action on the current notice. It changes only this app's reminder state; the decisions
@@ -294,6 +293,8 @@ struct Inner {
     /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
     /// only while no newer enable has been made.
     enable_epoch: AtomicU64,
+    /// The newest turn-on or turn-off accepted so far. An older one that arrives late is refused.
+    toggle_sequence: AtomicU64,
     /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
     /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
@@ -332,6 +333,7 @@ impl Service {
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
+            toggle_sequence: AtomicU64::new(0),
             prompt_waiter: Mutex::new(None),
         })))
     }
@@ -385,21 +387,27 @@ impl Service {
 
     /// Saves the settings and starts or ends the OS prompt they call for. The prompt slot is held across the save and
     /// the prompt, so a Disable cannot fall between an Enable's save and its prompt: the cancel that a Disable makes
-    /// then always finds the waiter the Enable installed. Returns the answer to wait for, when a prompt was started.
+    /// then always finds the waiter the Enable installed. A turn-on or turn-off that a newer one has overtaken is
+    /// refused without a change. Returns the answer to wait for, when a prompt was started.
     fn save_and_begin_prompt(
         &self,
         input: Value,
     ) -> Result<Option<mpsc::Receiver<PromptAnswer>>, String> {
+        let request = parse_set_request(input).map_err(str::to_owned)?;
         let mut waiting = self
             .0
             .prompt_waiter
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let request = {
+        if let Some(sequence) = request.sequence {
+            if !accept_toggle(&self.0.toggle_sequence, sequence) {
+                return Ok(None);
+            }
+        }
+        let enabled = {
             let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
             let was_owed = durable.enable_notice_owed;
-            let applied =
-                update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?;
+            apply_settings(&self.0.path, &mut durable, &request).map_err(str::to_owned)?;
             if durable.enable_notice_owed && !was_owed {
                 // An enable transition, recorded under the state lock. A snapshot or send that began before it
                 // predates it, so it decides or settles nothing for the new obligation.
@@ -410,12 +418,12 @@ impl Service {
                     .unwrap_or_else(|e| e.into_inner())
                     .refresh_generation += 1;
             }
-            applied
+            durable.settings.enabled
         };
-        if !request.enabled {
+        if !enabled {
             cancel_waiting(&mut waiting);
         }
-        Ok(if request.enabled && request.request_permission {
+        Ok(if enabled && request.request_permission {
             begin_os_permission(&self.0, &mut waiting)
         } else {
             None
@@ -1835,6 +1843,27 @@ fn sleep_or_stop(inner: &Inner, duration: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parses and applies a settings request in one step, for tests that set the durable state directly.
+    fn update_settings(
+        path: &Path,
+        state: &mut DurableState,
+        input: Value,
+    ) -> Result<SetRequest, &'static str> {
+        let request = parse_set_request(input)?;
+        apply_settings(path, state, &request)?;
+        Ok(request)
+    }
+
+    #[test]
+    fn an_older_toggle_that_arrives_late_is_refused() {
+        let last = AtomicU64::new(0);
+        assert!(accept_toggle(&last, 5));
+        assert!(accept_toggle(&last, 7));
+        assert!(!accept_toggle(&last, 6));
+        assert!(accept_toggle(&last, 7));
+        assert!(accept_toggle(&last, 9));
+    }
 
     fn marker() -> Marker {
         Marker {
