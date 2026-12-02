@@ -2829,7 +2829,7 @@ fn omp_exit_after_grace(outcome: TurnOutcome) -> AgentExit {
 }
 
 /// Resolves once the turn is cancelled. The flag is polled as the pump polls it.
-async fn wait_for_cancel(cancelled: &AtomicBool) {
+pub(crate) async fn wait_for_cancel(cancelled: &AtomicBool) {
     while !cancelled.load(Ordering::Acquire) {
         tokio::time::sleep(POLL).await;
     }
