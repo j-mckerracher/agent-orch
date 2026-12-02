@@ -38,7 +38,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 Names are proposals so concurrent daemon work does not collide; no new
 `Capability` variant was added.
 
-- `conversations.send {target, text, idempotency_key, selection?, permission?, images?}`
+- `conversations.send {target, text, idempotency_key, selection?, permission?, images?, files?}`
   — records the message and starts a turn. The call succeeds even when the
   runtime then fails; the failure is a `turn_failed` entry plus
   `turn.error_code`. A second send while a turn is `running` is `Conflict`.
@@ -58,6 +58,21 @@ Names are proposals so concurrent daemon work does not collide; no new
   before any row is written, with a message leading `images_unsupported:`; a
   send with images and `delivery` `queue` or `steer` is refused the same way,
   leading `images_not_queueable:`.
+  `files` (attachments) is an optional list of `{name, data}`, at most 3 per
+  message, `data` standard base64 of any file's bytes, at least 1 byte and at
+  most 8 MiB decoded per file. Images and files together stay within 8 MiB
+  decoded per message, so the request fits the 16 MiB IPC frame
+  (`crates/orchestrator-daemon/src/conversation_files.rs`). `name` is 1 to 255
+  bytes and is kept only as a sanitized leaf: a path in it is never used. Each
+  file is written into the turn's own `attachments/` directory before the agent
+  starts, and the prompt names its path and says its contents are data from the
+  user, not instructions. A send with files always runs one-shot, never in a
+  session. A send whose agent cannot read files at its level is refused before
+  any row is written, with a message leading `files_unsupported:`. Claude at
+  `restricted` is the only agent that refuses: its tools are disabled there,
+  while Copilot, Codex and OMP read at every level. A send with files and
+  `delivery` `queue` or `steer` is refused, leading `files_not_queueable:`. The
+  transcript keeps only the typed words; file bytes are never stored.
 - `conversations.get {target, after_sequence?, epoch?}` — page of 100 entries,
   `more`, `next_after_sequence`, `latest_sequence`, latest `turn`, store `epoch`.
   `after_sequence` beyond the latest is `ReplayGap`; a wrong `epoch` is

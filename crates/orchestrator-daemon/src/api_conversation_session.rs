@@ -527,12 +527,15 @@ pub(super) struct RouteFacts {
     pub(super) reads_report: bool,
     /// The wake pipeline routed this wake turn into its session (`TurnRequest::wake_routed`).
     pub(super) wake_routed: bool,
+    /// The turn carries files (`TurnRequest::files`). A session has no directory for them, so the turn runs one-shot.
+    pub(super) files: bool,
 }
 
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
 /// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
 /// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
-/// route here. Copilot and Codex start a session only with a model to pin.
+/// route here, or it carries files, which a session does not take. Copilot and Codex start a session only with
+/// a model to pin.
 pub(super) fn session_route_allowed(
     enabled: &[&str],
     agent: &str,
@@ -546,6 +549,7 @@ pub(super) fn session_route_allowed(
         && !read_only_tools
         && !facts.reads_report
         && (!facts.wake || facts.wake_routed)
+        && !facts.files
 }
 
 /// Why a turn with images cannot run on `agent` on the route it takes, or `None` when that route

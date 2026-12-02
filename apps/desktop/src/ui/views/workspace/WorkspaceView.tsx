@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
-import { PROJECT_CONVERSATIONS_REQUIRED, imageRefusalOf } from "../../../sources/surfaces/conversationLive";
+import { PROJECT_CONVERSATIONS_REQUIRED, attachmentRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { ProjectRow } from "../../../daemon/types";
 import type {
@@ -24,7 +24,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
-import { usePendingImages } from "../../chat/pendingImages";
+import { usePendingAttachments } from "../../chat/pendingAttachments";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -436,22 +436,22 @@ function Conversation({
   proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history } = useServices();
-  // Pictures are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
+  // Attachments are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
   // they must not reach another conversation. A daemon refusal of them shows under the composer until the next change.
-  const pendingImages = usePendingImages();
-  const [imageRefusal, setImageRefusal] = useState<string | null>(null);
+  const pendingAttachments = usePendingAttachments();
+  const [attachmentRefusal, setAttachmentRefusal] = useState<string | null>(null);
   // Runs on a target switch only: the hook's `clear` is a new function on every render, so it is not a dependency.
   useEffect(() => {
-    pendingImages.clear();
-    setImageRefusal(null);
+    pendingAttachments.clear();
+    setAttachmentRefusal(null);
   }, [option.key]);
-  const addImages = (files: File[]) => {
-    setImageRefusal(null);
-    void pendingImages.addFiles(files);
+  const addAttachments = (files: File[]) => {
+    setAttachmentRefusal(null);
+    void pendingAttachments.addFiles(files);
   };
-  const removeImage = (id: string) => {
-    setImageRefusal(null);
-    pendingImages.remove(id);
+  const removeAttachment = (id: string) => {
+    setAttachmentRefusal(null);
+    pendingAttachments.remove(id);
   };
   const fetchAttachment = useCallback((id: string) => surfaces.conversation.attachment(id), [surfaces]);
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
@@ -730,7 +730,7 @@ function Conversation({
       : null;
 
   const draftBytes = utf8.encode(draft).length;
-  const staged = pendingImages.images;
+  const staged = pendingAttachments.attachments;
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -743,8 +743,11 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
-    // A picture goes only with a message that starts a turn: the daemon refuses it with `queue` or `steer`.
-    else if (staged.length > 0 && userRunning) blocked = "Images send when this conversation is idle.";
+    // Attachments go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
+    else if (staged.length > 0 && userRunning)
+      blocked = staged.every((attachment) => attachment.kind === "image")
+        ? "Images send when this conversation is idle."
+        : "Attachments send when this conversation is idle.";
   }
   const empty = draft.trim() === "" && staged.length === 0;
   const canSend = blocked === null && !empty && !busy;
@@ -754,12 +757,25 @@ function Conversation({
     const key = option.key;
     const sent = draft;
     const delivery = userRunning ? "queue" : undefined;
-    const sending = staged.length === 0 ? undefined : staged.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
+    const images = staged.filter((attachment) => attachment.kind === "image");
+    const files = staged.filter((attachment) => attachment.kind === "file");
+    const sendingImages =
+      images.length === 0 ? undefined : images.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
+    const sendingFiles = files.length === 0 ? undefined : files.map((file) => ({ id: file.id, name: file.name, data: file.base64 }));
     setBusy(true);
     setFeedback(null);
-    setImageRefusal(null);
+    setAttachmentRefusal(null);
     try {
-      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire, delivery, sending);
+      const receipt = await surfaces.conversation.send(
+        target,
+        sent,
+        choiceOnWire,
+        permissionOnWire,
+        modeOnWire,
+        delivery,
+        sendingImages,
+        sendingFiles,
+      );
       history.push(key, sent);
       if (receipt.simulated) {
         onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
@@ -771,14 +787,14 @@ function Conversation({
       }
       // Keep anything typed while the send was in flight.
       if (drafts.workspaceDraft(key) === sent) onDraft("");
-      // The pictures went with this message. Any staged since the send began stay.
-      for (const image of staged) pendingImages.remove(image.id);
+      // The attachments went with this message. Any staged since the send began stay.
+      for (const attachment of staged) pendingAttachments.remove(attachment.id);
     } catch (thrown) {
       const failure = asDaemonError(thrown);
-      // A refused picture stays staged. Its reason shows under the composer, where the picture is.
-      const refusal = imageRefusalOf(failure);
+      // A refused attachment stays staged. Its reason shows under the composer, where the attachment is.
+      const refusal = attachmentRefusalOf(failure);
       if (refusal === null) setFeedback({ key, notice: null, error: failure });
-      else setImageRefusal(refusal);
+      else setAttachmentRefusal(refusal);
     } finally {
       setBusy(false);
     }
@@ -1176,10 +1192,10 @@ function Conversation({
         interrupting={interrupting}
         queued={queuedMessages}
         focusToken={focusToken}
-        images={staged}
-        onAddImages={live ? addImages : undefined}
-        onRemoveImage={removeImage}
-        imageNotice={imageRefusal ?? pendingImages.notice}
+        attachments={staged}
+        onAddAttachments={live ? addAttachments : undefined}
+        onRemoveAttachment={removeAttachment}
+        attachmentNotice={attachmentRefusal ?? pendingAttachments.notice}
         controls={
           <>
             <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />

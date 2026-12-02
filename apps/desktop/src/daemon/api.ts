@@ -780,7 +780,7 @@ export class DaemonApi {
   /**
    * M7-08. Records the message and starts a turn; the turn can still fail (e.g. `runtime_unavailable`).
    * `selection` is omitted unless the caller has one, so an older daemon sees the request it always did.
-   * `images` is omitted when empty, for the same reason.
+   * `images` and `files` are omitted when empty, for the same reason.
    */
   async conversationsSend(
     target: ConversationWireTarget,
@@ -791,6 +791,7 @@ export class DaemonApi {
     mode?: ModeSelectionWire,
     delivery?: SendDelivery,
     images?: readonly { mime_type: string; data: string }[],
+    files?: readonly { name: string; data: string }[],
   ): Promise<ConversationSendResult> {
     return this.session.request("conversations.send", {
       target: realTarget(target),
@@ -803,6 +804,7 @@ export class DaemonApi {
       ...(mode === undefined ? {} : { mode }),
       ...(delivery === undefined ? {} : { delivery }),
       ...(images === undefined || images.length === 0 ? {} : { images }),
+      ...(files === undefined || files.length === 0 ? {} : { files }),
     });
   }
 

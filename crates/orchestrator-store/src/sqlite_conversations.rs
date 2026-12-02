@@ -284,6 +284,10 @@ pub enum ConversationError {
         agent: String,
         detail: String,
     },
+    /// The agent cannot read the message's attached files at the level it runs. Nothing was written.
+    FilesUnsupported {
+        agent: String,
+    },
 }
 
 impl fmt::Display for ConversationError {
@@ -307,6 +311,9 @@ impl fmt::Display for ConversationError {
             Self::QueueFull => formatter.write_str("conversation queue is full"),
             Self::ImagesUnsupported { agent, detail } => {
                 write!(formatter, "{agent} cannot carry images: {detail}")
+            }
+            Self::FilesUnsupported { agent } => {
+                write!(formatter, "{agent} cannot read attached files")
             }
         }
     }

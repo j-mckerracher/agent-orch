@@ -932,6 +932,7 @@ fn a_wake_turn_always_runs_at_restricted() {
             ModeRequest::Legacy(PermissionLevel::Full),
             true,
             Vec::new(),
+            Vec::new(),
         )
         .unwrap();
     assert_eq!(f.probe.last().level, PermissionLevel::Full);
@@ -1014,6 +1015,7 @@ fn a_wake_without_a_stored_selection_runs_at_the_newest_user_turns_level() {
             None,
             ModeRequest::Legacy(PermissionLevel::Full),
             true,
+            Vec::new(),
             Vec::new(),
         )
         .unwrap();

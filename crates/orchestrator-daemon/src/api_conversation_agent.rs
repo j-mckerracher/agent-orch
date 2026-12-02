@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::conversation_files;
 use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
@@ -905,6 +906,7 @@ impl ConversationRuntime for AgentRuntime {
         choice: Option<&Choice>,
         tier: PermissionLevel,
         offers_tools: bool,
+        files: bool,
     ) -> Option<&'static str> {
         let Some(Selection::Ready(selected)) = self.current(choice) else {
             return None;
@@ -914,6 +916,7 @@ impl ConversationRuntime for AgentRuntime {
             wake: false,
             reads_report: false,
             wake_routed: false,
+            files,
         };
         let session = super::conversation_session::session_route_allowed(
             &self.session_agents(),
@@ -923,6 +926,16 @@ impl ConversationRuntime for AgentRuntime {
             facts,
         );
         super::conversation_session::image_refusal(selected.agent, session)
+    }
+
+    /// Whether the selected agent can read the files a turn writes at `tier`.
+    fn files_readable(&self, choice: Option<&Choice>, tier: PermissionLevel) -> bool {
+        match self.current(choice) {
+            Some(Selection::Ready(selected)) => {
+                super::conversation_files::files_readable(selected.agent, tier)
+            }
+            _ => true,
+        }
     }
 
     /// The mode the selected agent runs `mode` with. A mode with no mapping for that
@@ -1050,6 +1063,18 @@ impl ConversationRuntime for AgentRuntime {
                 .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
             MAX_PROMPT_UNITS.saturating_sub(reserve)
         };
+        // A Full turn in a repository writes its files into a directory of its own, so none lands in the repository.
+        let custom_dir = (mode.tier == PermissionLevel::Full)
+            .then(|| request.working_dir.clone())
+            .flatten()
+            .filter(|dir| dir.is_dir());
+        let files_turn = match &custom_dir {
+            Some(_) if !request.files.is_empty() => {
+                Some(TurnDir::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?)
+            }
+            _ => None,
+        };
+        request.files_dir = files_turn.as_ref().map(|dir| dir.path().to_path_buf());
         let prompt = build_prompt_within(&request, budget);
         let (cli_role, project_code) = match &request.target {
             ConversationTarget::Project(id) => (
@@ -1065,10 +1090,6 @@ impl ConversationRuntime for AgentRuntime {
             mode.tier,
             project_code.as_deref(),
         );
-        let custom_dir = (mode.tier == PermissionLevel::Full)
-            .then(|| request.working_dir.clone())
-            .flatten()
-            .filter(|dir| dir.is_dir());
         let (launch, run, turn_dir, stdin) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
@@ -1141,6 +1162,15 @@ impl ConversationRuntime for AgentRuntime {
             };
             (launch, None, turn_dir, stdin)
         };
+        if !request.files.is_empty() {
+            // The files go into the turn's own directory before its agent starts. The prompt names them there.
+            let root = match &files_turn {
+                Some(dir) => dir.path(),
+                None => launch.working_dir.as_path(),
+            };
+            conversation_files::write_files(root, &request.files)
+                .map_err(|_| RuntimeFailure::Failed)?;
+        }
         help.check(selected.agent, &launch.args)
             .map_err(|error| match error {
                 CompatibilityError::MissingFlag(flag) => RuntimeFailure::MissingFlag(flag),
@@ -1166,6 +1196,7 @@ impl ConversationRuntime for AgentRuntime {
             agents: self.config.agents.clone(),
             run,
             _turn_dir: turn_dir,
+            _files: files_turn,
             _mcp: mcp.map(|(server, _)| server),
             sign_in: self.exec.copilot_sign_in.clone(),
             message,
@@ -1212,6 +1243,7 @@ impl AgentRuntime {
             wake: request.wake.is_some(),
             reads_report,
             wake_routed: request.wake_routed,
+            files: !request.files.is_empty(),
         };
         if !super::conversation_session::session_route_allowed(
             &self.session_agents(),
@@ -2076,6 +2108,13 @@ pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> 
             }
         }
     }
+    if !request.files.is_empty() {
+        content.push('\n');
+        content.push_str(&conversation_files::prompt_block(
+            &request.files,
+            request.files_dir.as_deref(),
+        ));
+    }
     content.push('\n');
     content.push_str(ETIQUETTE);
     content.push('\n');
@@ -2098,6 +2137,8 @@ struct Turn {
     run: Option<CopilotRun>,
     /// The Codex, Claude Code or OMP turn directory, held until the turn's handle drops.
     _turn_dir: Option<TurnDir>,
+    /// Files written outside the working directory (a Full turn in a repository), held until the turn's handle drops.
+    _files: Option<TurnDir>,
     /// The read-only MCP server of this turn. Dropping it closes the port and drops the
     /// secret, whether the turn ends, is cancelled, times out or panics.
     _mcp: Option<McpTurnServer>,
@@ -2902,7 +2943,32 @@ mod tests {
             working_dir: None,
             wake_routed: false,
             images: Vec::new(),
+            files: Vec::new(),
+            files_dir: None,
         }
+    }
+
+    #[test]
+    fn attached_files_are_named_ahead_of_the_message_and_their_bytes_stay_out_of_it() {
+        let plain = build_prompt(&request("hello", Vec::new())).joined();
+        assert!(!plain.contains("Files the user attached"));
+        let mut attached = request("read the board", Vec::new());
+        attached.files = vec![conversation_files::FileInput {
+            name: "board.json".into(),
+            data: b"secret-bytes-42".to_vec(),
+        }];
+        let prompt = build_prompt(&attached).joined();
+        let listed = prompt
+            .find("- board.json (15 bytes, attachments/board.json)")
+            .expect("the file is named with its size and path");
+        let message = prompt
+            .find(CURRENT_MESSAGE_MARKER)
+            .expect("the message marker");
+        assert!(listed < message, "the file list sits ahead of the message");
+        assert!(
+            !prompt.contains("secret-bytes-42"),
+            "the contents are never inlined"
+        );
     }
 
     #[test]

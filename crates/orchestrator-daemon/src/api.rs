@@ -3567,6 +3567,8 @@ mod cloud_execution_tests;
 pub(crate) mod conversation_agent;
 #[path = "conversation_images.rs"]
 pub(crate) mod conversation_images;
+#[path = "conversation_files.rs"]
+pub(crate) mod conversation_files;
 #[path = "api_conversation_orphans.rs"]
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]

@@ -41,6 +41,7 @@ use orchestrator_store::{
 };
 
 use super::actions::{task_denial, with_default_task_permission};
+use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
@@ -169,6 +170,12 @@ pub(crate) struct TurnRequest {
     /// The images the message carries, decoded (J2-01). Only a message the user sent carries them.
     /// A turn with images runs on a route its agent can carry them on, or is refused.
     pub images: Vec<ImageInput>,
+    /// The files the message carries, decoded. Only a message the user sent carries them. A turn with files runs
+    /// one-shot, and its prompt names where each file was written.
+    pub files: Vec<FileInput>,
+    /// Set by the runtime when the files are written outside the turn's working directory (a Full turn in a
+    /// repository). The prompt then names their full path.
+    pub files_dir: Option<PathBuf>,
 }
 
 /// Why a turn could not be answered. Maps to a stable code; runtime-supplied
@@ -359,14 +366,21 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     }
 
     /// Why a turn with images cannot run for `choice` at `tier`, or `None` when it can. It reads the
-    /// route `start_turn` takes, so a refusal never names a route that would have carried them.
+    /// route `start_turn` takes, so a refusal never names a route that would have carried them. `files` is set
+    /// when the turn also carries files, which take the one-shot route.
     fn images_refusal(
         &self,
         _choice: Option<&Choice>,
         _tier: PermissionLevel,
         _offers_tools: bool,
+        _files: bool,
     ) -> Option<&'static str> {
         None
+    }
+
+    /// Whether the agent for `choice` can read the files a turn writes at `tier`. Only a selected agent refuses them.
+    fn files_readable(&self, _choice: Option<&Choice>, _tier: PermissionLevel) -> bool {
+        true
     }
 
     fn start_turn(
@@ -1320,29 +1334,40 @@ impl ConversationService {
         mode: ModeRequest,
         negotiated: bool,
         images: Vec<ImageInput>,
+        files: Vec<FileInput>,
     ) -> Result<BegunTurn, ConversationError> {
         self.start_as(
-            target, turn_id, text, choice, mode, negotiated, None, None, false, images,
+            target, turn_id, text, choice, mode, negotiated, None, None, false, images, files,
         )
     }
 
-    /// The support pre-check of a message with images (J2-01). It reads only: a send runs it under the
-    /// gate before the idempotency key is claimed, and `start_as` runs it again before the turn is
-    /// written. A mode the agent refuses, or a selection that is not ready, is left to the turn to fail
-    /// with its own code; no agent runs in either case.
-    pub(crate) fn check_images(
+    /// The support pre-check of a message with attachments (J2-01 images, and files). It reads only: a send runs
+    /// it under the gate before the idempotency key is claimed, and `start_as` runs it again before the turn is
+    /// written. A mode the agent refuses, or a selection that is not ready, is left to the turn to fail with its own
+    /// code; no agent runs in either case.
+    pub(crate) fn check_attachments(
         &self,
         choice: Option<&Choice>,
         mode: &ModeRequest,
+        images: bool,
+        files: bool,
     ) -> Result<(), ConversationError> {
         let Ok(resolved) = self.runtime.permission(choice, mode) else {
             return Ok(());
         };
         // A runtime that resolves no mode runs at the default tier, as `launch` does.
         let tier = resolved.map_or(PermissionLevel::Restricted, |resolved| resolved.tier);
+        if files && !self.runtime.files_readable(choice, tier) {
+            return Err(ConversationError::FilesUnsupported {
+                agent: self.runtime.identity(choice).name,
+            });
+        }
+        if !images {
+            return Ok(());
+        }
         match self
             .runtime
-            .images_refusal(choice, tier, self.mcp_offered(false, false))
+            .images_refusal(choice, tier, self.mcp_offered(false, false), files)
         {
             None => Ok(()),
             Some(reason) => Err(ConversationError::ImagesUnsupported {
@@ -1422,6 +1447,7 @@ impl ConversationService {
             Some(brief),
             evidence,
             routed,
+            Vec::new(),
             Vec::new(),
         )
     }
@@ -1545,6 +1571,7 @@ impl ConversationService {
             Some(&evidence),
             false,
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -1565,6 +1592,7 @@ impl ConversationService {
         evidence: Option<&Evidence>,
         routed: bool,
         images: Vec<ImageInput>,
+        files: Vec<FileInput>,
     ) -> Result<BegunTurn, ConversationError> {
         // A user relay of agent text runs at Restricted with the default agent. A wake turn always
         // runs at the conversation's composer selection and mode, even when its input includes
@@ -1596,8 +1624,8 @@ impl ConversationService {
             _ => None,
         };
         // The support pre-check runs before anything is written, so a refused message leaves no turn.
-        if !images.is_empty() {
-            self.check_images(choice, &mode)?;
+        if !images.is_empty() || !files.is_empty() {
+            self.check_attachments(choice, &mode, !images.is_empty(), !files.is_empty())?;
         }
         let begin = |attachments: Vec<NewAttachment>| {
             store.begin_conversation_turn_as(
@@ -1636,7 +1664,7 @@ impl ConversationService {
             Ok(launched) => {
                 self.launch(
                     &identity, choice, launched, target, turn_id, text, actions, wake, block,
-                    routed, images,
+                    routed, images, files,
                 )
                 .or_else(|| record.and_then(|permission| self.record_launched(turn_id, permission)))
             }
@@ -1690,6 +1718,7 @@ impl ConversationService {
         relay: Option<&str>,
         routed: bool,
         images: Vec<ImageInput>,
+        files: Vec<FileInput>,
     ) -> Option<RuntimeFailure> {
         if let Some(failure) = self.pin_failure(choice) {
             return Some(failure);
@@ -1748,6 +1777,8 @@ impl ConversationService {
                 .flatten(),
             wake_routed: routed,
             images,
+            files,
+            files_dir: None,
         };
         let sink = ReplySink {
             shared: self.shared.clone(),
@@ -2003,6 +2034,7 @@ impl ConversationService {
             mode,
             negotiated,
             Vec::new(),
+            Vec::new(),
         )?;
         Ok(SteerResult::Restarted(begun))
     }
@@ -2030,6 +2062,7 @@ impl ConversationService {
             choice.as_ref(),
             mode,
             queued.actions,
+            Vec::new(),
             Vec::new(),
         );
     }
