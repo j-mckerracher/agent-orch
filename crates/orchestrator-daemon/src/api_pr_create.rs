@@ -1262,8 +1262,8 @@ fn evidence(
 
 /// The requester the approval names, as the pull request body shows it. The approval's `requested_by`
 /// actor has no GitHub login. The home's user is the identity the audit export carries for itself, so
-/// when an export is configured that user's requests name its `home.user_id`. Any other requester, or
-/// a home without an export, gets the local pseudonym for its own account. The account name stays
+/// with an enabled export that user's requests name its `home.user_id`. Any other requester, or a home
+/// without an enabled export, gets the local pseudonym for its own account. The account name stays
 /// inside `audit_identity`.
 fn requester(
     store: &SqliteStore,

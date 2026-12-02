@@ -439,7 +439,7 @@ fn the_pull_request_body_names_the_requester_as_its_accounts_pseudonym() {
 #[test]
 fn the_pull_request_body_names_the_configured_export_identity_for_the_home_user() {
     let pr = ready();
-    write_sink_config(&pr, false, false);
+    write_sink_config(&pr, true, false);
     let approval = pr.request_and_grant();
     pr.api.create_pull_request(TASK, &approval).unwrap();
 
