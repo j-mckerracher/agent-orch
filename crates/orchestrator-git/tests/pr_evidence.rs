@@ -616,6 +616,7 @@ fn requester_accepts_a_github_login_or_a_pseudonym_and_nothing_else() {
         "octocat",
         "a",
         "Octo-Cat",
+        "j_doe_corp",
         longest_login.as_str(),
         REQUESTER,
     ] {
@@ -631,7 +632,6 @@ fn requester_accepts_a_github_login_or_a_pseudonym_and_nothing_else() {
         "",
         "-octocat",
         "octocat-",
-        "octo_cat",
         "jane.doe@example.com",
         "jane doe",
         "octocat`\n## Ticket",
@@ -651,15 +651,19 @@ fn requester_accepts_a_github_login_or_a_pseudonym_and_nothing_else() {
 
 #[test]
 fn a_credential_shaped_requester_login_refuses_the_body() {
-    // The login form admits letters, digits and hyphens, so a token of that shape fits it. The token
-    // is built from parts so that no secret-shaped literal sits in the source.
-    let token = concat!("glp", "at-", "abcdefghijklmnopqrst");
-    let mut input = evidence(Vec::new());
-    input.requester = token.to_owned();
-    assert_eq!(
-        build(input),
-        Err(EvidenceError::CredentialLike {
-            field: "requester".to_owned()
-        })
-    );
+    // A token can fit the login form, which admits underscores and hyphens, so the prefix check still applies.
+    // The tokens are built from parts so that no secret-shaped literal sits in the source.
+    for token in [
+        concat!("glp", "at-", "abcdefghijklmnopqrst"),
+        concat!("gh", "p_", "0123456789abcdefghij0123456789abcdef"),
+    ] {
+        let mut input = evidence(Vec::new());
+        input.requester = token.to_owned();
+        assert_eq!(
+            build(input),
+            Err(EvidenceError::CredentialLike {
+                field: "requester".to_owned()
+            })
+        );
+    }
 }

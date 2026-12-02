@@ -526,9 +526,9 @@ fn screen_id(value: &str, kind: &'static str) -> Result<(), EvidenceError> {
     Ok(())
 }
 
-/// Accepts the requester as a GitHub login (1 to `MAX_LOGIN_BYTES` ASCII letters, digits or hyphens,
-/// with no hyphen at either end) or as the `hmac-sha256:` pseudonym of a local account. An email
-/// address fits neither form, so the body never shows one.
+/// Accepts the requester as a GitHub login (1 to `MAX_LOGIN_BYTES` ASCII letters, digits, hyphens or
+/// underscores, with no hyphen at either end) or as the `hmac-sha256:` pseudonym of a local account. An
+/// email address fits neither form, so the body never shows one.
 /// A token can fit the login form (`glpat-` followed by letters and digits), so the shared token-prefix
 /// rule applies to the accepted value too.
 fn screen_requester(value: &str) -> Result<(), EvidenceError> {
@@ -537,7 +537,7 @@ fn screen_requester(value: &str) -> Result<(), EvidenceError> {
         && !value.ends_with('-')
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     let pseudonym = value.strip_prefix(PSEUDONYM_PREFIX).is_some_and(|hex| {
         hex.len() == PSEUDONYM_HEX_DIGITS
             && hex
