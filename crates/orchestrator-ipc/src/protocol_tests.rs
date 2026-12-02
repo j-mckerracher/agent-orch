@@ -1,5 +1,6 @@
 use super::{
-    read, write, FrameError, Handshake, RpcId, RpcRequest, Welcome, HEADER_LEN, MAX_BODY, VERSION,
+    negotiate_max_body, read, write, FrameError, Handshake, RpcId, RpcRequest, Welcome, HEADER_LEN,
+    LEGACY_MAX_BODY, MAX_BODY, VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Cursor, Read};
@@ -124,4 +125,31 @@ fn a_welcome_without_an_approver_field_reads_as_not_an_approver() {
     }))
     .unwrap();
     assert!(granted.approver);
+}
+
+#[test]
+fn max_body_negotiation_defaults_absent_to_legacy_and_clamps_to_cap() {
+    assert_eq!(negotiate_max_body(None), Some(LEGACY_MAX_BODY));
+    assert_eq!(negotiate_max_body(Some(0)), None);
+    assert_eq!(
+        negotiate_max_body(Some(2 * 1024 * 1024)),
+        Some(2 * 1024 * 1024)
+    );
+    assert_eq!(negotiate_max_body(Some(MAX_BODY * 4)), Some(MAX_BODY));
+
+    let without: Handshake = serde_json::from_value(json!({
+        "token": "t", "versions": [1], "capabilities": []
+    }))
+    .unwrap();
+    assert!(without.max_body.is_none());
+    assert!(serde_json::to_value(&without)
+        .unwrap()
+        .get("max_body")
+        .is_none());
+
+    let with: Handshake = serde_json::from_value(json!({
+        "token": "t", "versions": [1], "capabilities": [], "max_body": MAX_BODY
+    }))
+    .unwrap();
+    assert_eq!(with.max_body, Some(MAX_BODY));
 }
