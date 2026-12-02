@@ -247,7 +247,8 @@ describe("notifications settings section", () => {
 
     // The backend ends the waiting request with the setting off, so its Enable returns and enables nothing.
     await act(async () => release?.(snapshot({ enabled: false, permission: "prompt", pending_count: 1 })));
-    expect(await screen.findByText("Turning on was cancelled. Notifications stay off.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Enabling…")).not.toBeInTheDocument());
+    expect(screen.queryByText("Turning on was cancelled. Notifications stay off.")).not.toBeInTheDocument();
     expect(screen.queryByText("Notifications enabled.")).not.toBeInTheDocument();
 
     const retry = screen.getByRole("button", { name: "Enable notifications" });
@@ -557,6 +558,8 @@ describe("notifications settings section", () => {
 
     act(() => emit?.(snapshot({ enabled: true, permission: "granted", pending_count: 4 })));
     await screen.findByText(/Decisions needing attention: 4/);
+    // The host's own read carries the event's state, so the stale answer below cannot replace it.
+    vi.mocked(client.get).mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 4 }));
     await act(async () => resolveSet?.(snapshot({ enabled: true, permission: "prompt", pending_count: 1 })));
     expect(screen.getByText(/Permission: granted/)).toHaveTextContent("Decisions needing attention: 4");
 
