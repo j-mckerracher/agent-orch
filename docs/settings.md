@@ -242,6 +242,8 @@ The **Monitoring** chip on the Orchestrator Workspace sets the monitoring mode:
 - **Away**: replies stay quiet, standing approvals keep working, and you get a summary when you return. It adds no permissions.
 - **Off**: no automatic replies. You still see a notice for each event, and every worker question comes straight to you.
 
+On Global, the chip's menu also shows the next scheduled global check, the conversation's stored composer (agent, model, effort), and `"Wakes act with your authority at <level · mode>"`, so you can see when the next heartbeat runs and what it runs as before it happens.
+
 **Pause new dispatch** in the Activity panel stops all orchestrators from assigning work: autonomous actions and standing approvals do not run, and the scheduler launches no queued task. Click **Resume dispatch** to start again.
 
 ## When settings are locked
