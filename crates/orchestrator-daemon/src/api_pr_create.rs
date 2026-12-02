@@ -1260,10 +1260,11 @@ fn evidence(
     })
 }
 
-/// The requester the approval names, as the pull request body shows it. The approval's
-/// `requested_by` actor has no GitHub login, so the body shows the pseudonym of that account: the
-/// `hmac-sha256:` id the audit envelope records for it in this home. A reviewer can join the two,
-/// and the account name stays inside `audit_identity`.
+/// The requester the approval names, as the pull request body shows it. The approval's `requested_by`
+/// actor has no GitHub login. The home's user is the identity the audit export carries for itself, so
+/// when an export is configured that user's requests name its `home.user_id`. Any other requester, or
+/// a home without an export, gets the local pseudonym for its own account. The account name stays
+/// inside `audit_identity`.
 fn requester(
     store: &SqliteStore,
     private_dir: &Path,
@@ -1278,6 +1279,13 @@ fn requester(
             _ => None,
         })
         .ok_or("internal")?;
+    let export = match by {
+        Actor::User(_) => siem_export::load_config(private_dir).map_err(|_| "internal")?,
+        Actor::Agent(_) | Actor::Approved(_) => None,
+    };
+    if let Some(export) = export {
+        return Ok(export.home.user_id);
+    }
     let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
     Ok(identity.user_id)
 }

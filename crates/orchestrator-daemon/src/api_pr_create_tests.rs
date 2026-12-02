@@ -437,6 +437,31 @@ fn the_pull_request_body_names_the_requester_as_its_accounts_pseudonym() {
 }
 
 #[test]
+fn the_pull_request_body_names_the_configured_export_identity_for_the_home_user() {
+    let pr = ready();
+    write_sink_config(&pr, false, false);
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    // The identity the audit export carries for the home's user. The derived pseudonym for the account
+    // differs from it, so a body that named the derived one would fail this test.
+    let configured = siem_export::load_config(pr._data.path())
+        .unwrap()
+        .unwrap()
+        .home
+        .user_id;
+    let derived = resolve_local_identity(pr._data.path(), pr.actor.id())
+        .unwrap()
+        .user_id;
+    assert_ne!(configured, derived);
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{configured}`")),
+        "{body}"
+    );
+}
+
+#[test]
 fn the_delivery_persists_a_uuid_v7_correlation_id_on_its_receipt() {
     let pr = ready();
     let approval = pr.request_and_grant();
