@@ -414,7 +414,7 @@ struct Env {
     log: PathBuf,
     pid_file: PathBuf,
     agent: PathBuf,
-    /// A home that holds the pstack plugin, without which the daemon refuses every launch (DPES-1126).
+    /// The daemon's home. The packaged app bundles pstack, so this home needs no plugin.
     home: PathBuf,
 }
 
@@ -541,7 +541,6 @@ fn scenario(options: &Options) -> Value {
         home: work.join("home"),
         work: work.clone(),
     };
-    seed::install_pstack_plugin(&env.home);
     let _stop_agents = StopAgents(env.pid_file.with_extension(AGENT_STOP_EXTENSION));
     LOG.set(env.log.clone()).ok();
     fs::create_dir_all(&env.data).unwrap();

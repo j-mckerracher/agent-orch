@@ -52,7 +52,6 @@ fn wait_for_state(client: &mut Client, task_id: &str, state: &str) {
 fn task_stderr_reaches_output_tail_and_limit_applies() {
     let layout = Layout::new();
     seed::init_repo(&layout.repo);
-    seed::install_pstack_plugin(&layout.home);
     let agent = fake_agent();
     let _daemon =
         Daemon::start_with_env(&layout, &[("AGENT_ORCH_CODEX_PROGRAM", agent.as_os_str())]);

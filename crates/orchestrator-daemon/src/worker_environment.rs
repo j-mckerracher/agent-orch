@@ -2,7 +2,7 @@
 //!
 //! The pstack workflow agent and the input files a task names are copied into the attempt's
 //! status directory, which is the one path outside the worktree the agent may write. The agent
-//! never reaches the shared plugin cache or the user's files. A preflight refuses a launch the
+//! never reaches the bundled plugin or the user's files. A preflight refuses a launch the
 //! environment cannot honour, before the agent starts, and each refusal is a `cannot_start:`
 //! reason the task records. No reason names a path, because a reason reaches the task page.
 
@@ -38,10 +38,10 @@ pub(crate) const RESTRICTED_NO_SHELL: &str = "cannot_start: this task is set to 
 pub(crate) const EXTENDED_READ_ONLY_SHELL: &str = "cannot_start: this task is set to extended \
     permission, which gives the agent only read-only git, and implementation work needs a shell \
     that runs tests and commits. Set the task to auto or full permission and start it again.";
+/// The packaged app always carries the pstack plugin, so its absence means a broken install.
 pub(crate) const PLUGIN_MISSING: &str =
-    "cannot_start: the pstack workflow agent plugin is not installed. Install pstack@mayo-skills \
-    from Settings > Agents, or run: claude plugin marketplace add mc-innersource/mayo-skills && \
-    claude plugin install pstack@mayo-skills";
+    "cannot_start: the bundled pstack workflow agent plugin is missing from this MCAO install. \
+    Reinstall MCAO, then start the task again.";
 pub(crate) const PLUGIN_UNSTAGEABLE: &str =
     "cannot_start: the pstack workflow agent plugin cannot be copied for this attempt";
 pub(crate) const STAGED_PLUGIN_MISSING: &str =
