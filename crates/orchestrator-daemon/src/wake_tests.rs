@@ -1690,7 +1690,7 @@ fn the_global_check_lists_each_open_item_with_its_id_age_and_reason() {
     tick(&f);
     advance(&f, DEBOUNCE_MS + 30_000);
     tick(&f);
-
+    tick(&f);
     let prompt = f.probe.last().prompt;
     assert!(
         prompt.contains("- task f-1, open 16 min; reason: boom; about: Fix the parser"),
@@ -1762,7 +1762,7 @@ fn a_work_check_notice_reads_as_a_user_line() {
         "Checking on 1 active work unit."
     );
     assert!(
-        f.probe.last().prompt.contains("name anything failed"),
+        f.probe.last().prompt.contains("unblock it yourself now"),
         "the instruction is in the prompt"
     );
 }

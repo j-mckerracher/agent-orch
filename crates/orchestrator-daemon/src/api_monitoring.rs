@@ -237,10 +237,9 @@ fn composer_mode_summary(
             level_label(*level).to_owned(),
         ),
         ModeRequest::Chosen(map) => {
-            let level = resolved
-                .as_ref()
-                .map(|r| r.tier.as_str())
-                .unwrap_or("unknown");
+            let Some(resolved) = resolved else {
+                return ("unknown".to_owned(), "Unknown".to_owned());
+            };
             let labels: Vec<&str> = agent_groups
                 .iter()
                 .filter_map(|group| {
@@ -254,12 +253,10 @@ fn composer_mode_summary(
                 .collect();
             let mode_label = if !labels.is_empty() {
                 labels.join(" · ")
-            } else if let Some(resolved) = resolved {
-                level_label(resolved.tier).to_owned()
             } else {
-                "Unknown".to_owned()
+                level_label(resolved.tier).to_owned()
             };
-            (level.to_owned(), mode_label)
+            (resolved.tier.as_str().to_owned(), mode_label)
         }
     }
 }
