@@ -118,6 +118,10 @@ impl CopilotAcpAdapter {
         })?;
 
         handle.session_id = session_id.clone();
+        handle.accepts_images = init
+            .pointer("/agentCapabilities/promptCapabilities/image")
+            .and_then(Value::as_bool)
+            == Some(true);
         handle.mode_ids = result
             .pointer("/modes/availableModes")
             .and_then(Value::as_array)
@@ -146,6 +150,9 @@ pub struct CopilotAcpHandle {
     next_id: i64,
     session_id: String,
     mode_ids: Vec<String>,
+    /// Whether `initialize` advertised `agentCapabilities.promptCapabilities.image`. Without it the
+    /// session is sent no image block.
+    accepts_images: bool,
     /// Request id of the in-flight `session/prompt`, if a turn is running.
     prompt_id: Option<i64>,
     /// Issued approval id to the JSON-RPC id of the server's permission request.
@@ -169,6 +176,7 @@ impl CopilotAcpHandle {
             next_id: 1,
             session_id: String::new(),
             mode_ids: Vec::new(),
+            accepts_images: false,
             prompt_id: None,
             pending_permissions: HashMap::new(),
             events: VecDeque::new(),
@@ -446,6 +454,11 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         }
         if self.prompt_id.is_some() {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
+        }
+        if !images.is_empty() && !self.accepts_images {
+            return Err(AgentError::Protocol(
+                "Copilot ACP did not advertise image prompts".to_owned(),
+            ));
         }
         let id = self.next_request_id();
         let frame = json!({

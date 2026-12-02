@@ -248,7 +248,7 @@ fn acp() {
         match frame["method"].as_str() {
             Some("initialize") => acp_reply(
                 id,
-                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false}}),
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false, "promptCapabilities": {"image": true}}}),
             ),
             Some("session/new") => acp_reply(
                 id,
