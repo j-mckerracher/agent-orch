@@ -181,6 +181,32 @@ describe("notifications settings section", () => {
     expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
   });
 
+  it("moves focus to Disable when Enable completes, since the pressed Enable is replaced", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set).mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+
+    const disable = await screen.findByRole("button", { name: "Disable notifications" });
+    await waitFor(() => expect(disable).toHaveFocus());
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+  });
+
+  it("moves focus to Enable when Disable completes, since the pressed Disable is replaced", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
+    vi.mocked(fake.client.set).mockResolvedValueOnce(snapshot({ enabled: false, permission: "granted", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Disable notifications" }));
+
+    const enable = await screen.findByRole("button", { name: "Enable notifications" });
+    await waitFor(() => expect(enable).toHaveFocus());
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));

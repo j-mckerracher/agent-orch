@@ -68,6 +68,9 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const revision = useRef(0);
   const lifecycle = useRef(0);
   const draftInterval = useRef<number | null | undefined>(undefined);
+  /** The toggle the person pressed, until its request completes and focus has settled. */
+  const pressedToggle = useRef<"enable" | "disable" | null>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -168,6 +171,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
+    pressedToggle.current = enable ? "enable" : "disable";
     const minutes = snapshot.reminder_interval_minutes;
     setSwitching(enable ? "enable" : "disable");
     void permission.run(enable ? "Enabling…" : "Disabling…", async () => {
@@ -175,6 +179,19 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       return enable ? enableOutcome(next) : { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
     });
   }
+
+  // A toggle that completes can unmount the button that was pressed, since the other toggle takes its place. Focus
+  // then falls to the body, so it moves to the remaining toggle. Focus that moved elsewhere is left alone.
+  useEffect(() => {
+    const pressed = pressedToggle.current;
+    if (pressed === null || permission.pending) return;
+    pressedToggle.current = null;
+    const controls = controlsRef.current;
+    const focus = document.activeElement;
+    const focusLost = !focus || focus === document.body || !focus.isConnected;
+    if (!controls || !focusLost || controls.querySelector(`[data-toggle="${pressed}"]`)) return;
+    controls.querySelector<HTMLButtonElement>(`[data-toggle="${pressed === "enable" ? "disable" : "enable"}"]`)?.focus();
+  }, [permission.pending, snapshot]);
 
   function notice(action: DecisionNoticeAction) {
     if (!snapshot || busy) return;
@@ -196,6 +213,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const enableButton = (
     <Button
       onClick={() => toggle(true)}
+      data-toggle="enable"
       pending={permission.pending && switching === "enable"}
       disabled={locked(permission, switching === "enable")}
     >
@@ -205,6 +223,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const disableButton = (
     <Button
       onClick={() => toggle(false)}
+      data-toggle="disable"
       pending={permission.pending && switching === "disable"}
       disabled={locked(permission, switching === "disable")}
     >
@@ -235,7 +254,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
           {retryPermission && !permission.pending && <p>Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then choose Retry permission.</p>}
-          <div className="settings-notification-controls">
+          <div ref={controlsRef} className="settings-notification-controls">
             {!unavailable && (
               <>
               <label>
