@@ -5,6 +5,52 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.85](https://github.com/mc-innersource/motif-mcao/compare/v0.1.84...v0.1.85) (2026-12-02)
+
+
+### Features
+
+* **chat:** DPES-1250 - Paste and show images in chat messages ([f001658](https://github.com/mc-innersource/motif-mcao/commit/f001658522eb22e75b372a391aab866c5c5dcfa2))
+* **chat:** DPES-1250 - Store and deliver chat message images ([e4f25db](https://github.com/mc-innersource/motif-mcao/commit/e4f25db9ee0508a773c93b815ee758076fcfc8f1))
+* **desktop:** DPES-1250 - Paste and show images in the chat composer ([e785331](https://github.com/mc-innersource/motif-mcao/commit/e78533173eec1a231e61d3c77b6c96b34f4ed04a))
+* **desktop:** DPES-856 - Read OS permission and announce on enable ([ee7075a](https://github.com/mc-innersource/motif-mcao/commit/ee7075addb156f97fd0948c7a95de3c0a521149c))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1106 - Keep agent probes from blocking chat sends ([a81d3c7](https://github.com/mc-innersource/motif-mcao/commit/a81d3c73cf6a8d142c2e54608891e544203518b2))
+* **desktop:** DPES-1106 - Present committed oversized results as applied ([b8a0494](https://github.com/mc-innersource/motif-mcao/commit/b8a049489af9ac31dffa3b6ab0f14ec71821b369))
+* **desktop:** DPES-856 - Order fallback reads apart from commands ([29454e8](https://github.com/mc-innersource/motif-mcao/commit/29454e86815b52137b06cddad99493163b43d568))
+* **ipc:** DPES-1106 - Address Copilot review on frame limits and committed outcomes ([b4d5f7f](https://github.com/mc-innersource/motif-mcao/commit/b4d5f7f485a0f8631da524a53a8227002e66d3cd))
+* **ipc:** DPES-1106 - Cap requests at 1 MiB and mark committed results ([1760ce7](https://github.com/mc-innersource/motif-mcao/commit/1760ce7ddd3ddcf5b4a28672eeedd7c2fd2b3b70))
+* **ipc:** DPES-1106 - Cap requests at 1 MiB and mark committed results ([753d9f3](https://github.com/mc-innersource/motif-mcao/commit/753d9f348b04bdde66679eef45d5f8d701a44fba))
+* **ipc:** DPES-1106 - Fail only the oversized relay request ([598b8c9](https://github.com/mc-innersource/motif-mcao/commit/598b8c9810c03ccad2e6c0a840753ca192dcbe0c))
+* **ipc:** DPES-1106 - Negotiate 16 MiB frame cap and mark committed results ([546d1c4](https://github.com/mc-innersource/motif-mcao/commit/546d1c4c62186f06ae9ff40cb57b3964557c2cf5))
+* **ipc:** DPES-1106 - Negotiate 16 MiB frame cap and mark committed results ([61244bc](https://github.com/mc-innersource/motif-mcao/commit/61244bc020f0cbce4e69464e667910471a868539))
+
+
+### Documentation
+
+* **ipc:** DPES-1106 - State what a committed oversized result proves ([4907392](https://github.com/mc-innersource/motif-mcao/commit/490739294daa67af2b1c94f2a988d41d450cbfa7))
+* Sync IPC frame cap and CommittedResultTooLarge docs ([ed40ccc](https://github.com/mc-innersource/motif-mcao/commit/ed40ccc3f7e38a90433d14572a12228deeb9d05f))
+* Sync IPC frame cap and CommittedResultTooLarge docs ([a4098ac](https://github.com/mc-innersource/motif-mcao/commit/a4098ace8299748d0384cb01a3d4f7f2bd2f8387))
+
+
+### Tests
+
+* **desktop:** DPES-856 - Keep a pending save when a read lands first ([e4d3644](https://github.com/mc-innersource/motif-mcao/commit/e4d3644d1602c827c858617dfc8c96f941fd569c))
+
+
+### CI
+
+* **gates:** DPES-1106 - Update IPC test-name pins ([0115b4d](https://github.com/mc-innersource/motif-mcao/commit/0115b4d31fe7c2987350ae9e79a9b04bc64fe018))
+
+
+### Reverts
+
+* **ipc:** DPES-1106 - Revert PR [#1865](https://github.com/mc-innersource/motif-mcao/issues/1865) ([ae9b946](https://github.com/mc-innersource/motif-mcao/commit/ae9b9463689e0857f8fe4499888ce76562fb39c1))
+* **ipc:** DPES-1106 - Revert PR [#1865](https://github.com/mc-innersource/motif-mcao/issues/1865) ([ea84522](https://github.com/mc-innersource/motif-mcao/commit/ea84522d680bf136137f3a72e4807421f8617d48))
+
 ## [0.1.84](https://github.com/mc-innersource/motif-mcao/compare/v0.1.83...v0.1.84) (2026-12-02)
 
 
