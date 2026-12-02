@@ -154,7 +154,8 @@ fn apply_settings(
     }
     let mut next = state.clone();
     // Turning notifications on owes one notice of the pending count; turning them off drops it.
-    next.enable_notice_owed = updated.enabled && (state.enable_notice_owed || !state.settings.enabled);
+    next.enable_notice_owed =
+        updated.enabled && (state.enable_notice_owed || !state.settings.enabled);
     next.settings = updated;
     save_state(path, &next).map_err(|_| "Unable to save notification settings.")?;
     *state = next;
@@ -612,7 +613,9 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .permission = state;
-                callback_inner.refresh_snapshot.store(true, Ordering::Release);
+                callback_inner
+                    .refresh_snapshot
+                    .store(true, Ordering::Release);
                 Ok(())
             } else {
                 Err(REQUEST_FAILED)
@@ -621,7 +624,10 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
             let _ = answered.send(outcome);
         });
         UNUserNotificationCenter::currentNotificationCenter()
-            .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &handler);
+            .requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert,
+                &handler,
+            );
     }
     match tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(PROMPT_TIMEOUT)).await {
         Ok(Ok(outcome)) => outcome,
