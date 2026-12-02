@@ -613,7 +613,9 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .permission = state;
-                callback_inner.refresh_generation.fetch_add(1, Ordering::AcqRel);
+                callback_inner
+                    .refresh_generation
+                    .fetch_add(1, Ordering::AcqRel);
                 Ok(())
             } else {
                 Err(REQUEST_FAILED)
@@ -1517,7 +1519,12 @@ fn send_due_reminder(inner: &Inner) {
         let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let interval = durable.settings.reminder_interval_minutes;
-        let due = due_reminders(&durable, &runtime.pending_ids, runtime.held_ids.as_ref(), now);
+        let due = due_reminders(
+            &durable,
+            &runtime.pending_ids,
+            runtime.held_ids.as_ref(),
+            now,
+        );
         (
             durable.settings.enabled,
             interval,
@@ -1552,7 +1559,10 @@ fn send_due_reminder(inner: &Inner) {
     }
     let saved = save_state(&inner.path, &durable).is_ok();
     drop(durable);
-    set_error(inner, (!saved).then_some("Unable to save notification history."));
+    set_error(
+        inner,
+        (!saved).then_some("Unable to save notification history."),
+    );
     publish(inner, &status(inner));
 }
 
@@ -1638,7 +1648,10 @@ fn notify_new(inner: &Inner) {
     mark_announced(&mut durable, &decisions, now);
     let saved = save_state(&inner.path, &durable).is_ok();
     drop(durable);
-    set_error(inner, (!saved).then_some("Unable to save notification history."));
+    set_error(
+        inner,
+        (!saved).then_some("Unable to save notification history."),
+    );
     publish(inner, &status(inner));
 }
 
@@ -2345,7 +2358,10 @@ mod tests {
         let owed = notice_decisions(&durable, &pending, true, Permission::Granted);
         assert_eq!(owed, ["decision".to_owned()]);
         // The send failed, so nothing is marked: the next snapshot still owes the same notice.
-        assert_eq!(notice_decisions(&durable, &pending, true, Permission::Granted), owed);
+        assert_eq!(
+            notice_decisions(&durable, &pending, true, Permission::Granted),
+            owed
+        );
         // The send succeeded on a later attempt, and only then is the notice settled.
         mark_announced(&mut durable, &owed, 1_000);
         assert!(!durable.enable_notice_owed);
