@@ -252,8 +252,9 @@ struct Inner {
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
     last_published: Mutex<Option<Status>>,
-    /// Set when a fresh snapshot is wanted now, so an enable notice is decided on the current pending state.
-    refresh_snapshot: AtomicBool,
+    /// Bumped whenever a fresh snapshot is wanted. A snapshot decides an enable notice only when it was
+    /// requested after the latest bump.
+    refresh_generation: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -285,7 +286,7 @@ impl Service {
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
-            refresh_snapshot: AtomicBool::new(false),
+            refresh_generation: AtomicU64::new(0),
         })))
     }
 
@@ -326,7 +327,7 @@ impl Service {
             update_settings(&self.0.path, &mut durable, input).map_err(str::to_owned)?
         };
         if request.enabled {
-            self.0.refresh_snapshot.store(true, Ordering::Release);
+            self.0.refresh_generation.fetch_add(1, Ordering::AcqRel);
         }
         let requested = if request.request_permission {
             request_os_permission(&self.0).await
@@ -612,9 +613,7 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .permission = state;
-                callback_inner
-                    .refresh_snapshot
-                    .store(true, Ordering::Release);
+                callback_inner.refresh_generation.fetch_add(1, Ordering::AcqRel);
                 Ok(())
             } else {
                 Err(REQUEST_FAILED)
@@ -887,6 +886,7 @@ fn run(inner: Arc<Inner>) {
             continue;
         }
         next_id += 1;
+        let mut outstanding_generation = inner.refresh_generation.load(Ordering::Acquire);
         let mut outstanding = match request_snapshot(&relay, &mut next_id, queue_available) {
             Ok(outstanding) => Some(outstanding),
             Err(_) => {
@@ -903,7 +903,6 @@ fn run(inner: Arc<Inner>) {
         let mut pending_ack = BTreeSet::<String>::new();
         let mut snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
         let mut new_deadline: Option<Instant> = None;
-        let mut refresh_wanted = false;
         let mut reminder_deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if inner.stop.load(Ordering::Acquire) {
@@ -926,11 +925,13 @@ fn run(inner: Arc<Inner>) {
                 mark_unknown(&inner, "Pending decision snapshot timed out.");
                 break;
             }
-            refresh_wanted |= inner.refresh_snapshot.swap(false, Ordering::AcqRel);
-            let snapshot_due = refresh_wanted
+            let refresh_requested =
+                inner.refresh_generation.load(Ordering::Acquire) != outstanding_generation;
+            let snapshot_due = refresh_requested
                 || now >= snapshot_deadline
                 || new_deadline.is_some_and(|deadline| now >= deadline);
             if snapshot_due && outstanding.is_none() {
+                outstanding_generation = inner.refresh_generation.load(Ordering::Acquire);
                 match request_snapshot(&relay, &mut next_id, queue_available) {
                     Ok(pending) => outstanding = Some(pending),
                     Err(_) => {
@@ -940,7 +941,6 @@ fn run(inner: Arc<Inner>) {
                 }
                 snapshot_deadline = now + SNAPSHOT_INTERVAL;
                 new_deadline = None;
-                refresh_wanted = false;
             }
             if now >= reminder_deadline && initial {
                 refresh_permission(&inner);
@@ -1001,7 +1001,12 @@ fn run(inner: Arc<Inner>) {
                             refresh_known_count(&inner);
                             initial = true;
                             baseline_done = true;
-                            notify_new(&inner);
+                            // A snapshot requested before the latest refresh may predate an enable, so it must
+                            // not decide the owed notice. The snapshot requested after that refresh does.
+                            let current = inner.refresh_generation.load(Ordering::Acquire);
+                            if outstanding_generation == current {
+                                notify_new(&inner);
+                            }
                             pending_ack.clear();
                             snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
                             publish(&inner, &status(&inner));
