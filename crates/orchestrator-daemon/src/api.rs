@@ -5,7 +5,7 @@
 //! Updated: 2026-11-08T12:21:37-07:00.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -135,6 +135,9 @@ pub(crate) struct DaemonApi {
     catalog_cache: Arc<models::CatalogCache>,
     /// Provider sign-ins in flight; each outlives its request (see `OmpLogins`).
     omp_logins: OmpLogins,
+    /// The OMP providers signed in at the last `agents.check_sign_in`, so a check that finds the same
+    /// ones keeps the OMP catalog. `None` until the first check.
+    omp_signed_in: Mutex<Option<BTreeSet<String>>>,
     /// The wake scheduler (DPES-1105 phase 3). Absent without an executor, as in tests that
     /// build their own with a manual clock.
     wake: Option<Arc<wake::WakeService>>,
@@ -480,6 +483,7 @@ impl DaemonApi {
             conversations,
             catalog_cache,
             omp_logins: Arc::default(),
+            omp_signed_in: Mutex::new(None),
             wake: None,
             stalls: Arc::new(wake::StallBoard::default()),
             grant_matcher: Mutex::new(None),
@@ -1866,6 +1870,11 @@ impl DaemonApi {
             .as_ref()
             .and_then(orchestrator_agents::omp::parse_login_providers)
             .unwrap_or_default();
+        let signed_in: BTreeSet<String> = providers
+            .iter()
+            .filter(|p| p.authenticated)
+            .map(|p| p.id.clone())
+            .collect();
         let wanted = requested_provider.as_deref();
         if let Some(wanted) = wanted {
             providers.retain(|p| p.id == wanted);
@@ -1875,7 +1884,16 @@ impl DaemonApi {
             .filter(|(provider, _)| wanted.is_none_or(|wanted| wanted == provider.as_str()))
             .filter_map(|(_, slot)| slot.clone())
             .collect();
-        self.catalog_cache.forget(OMP_AGENT);
+        // Dropping the catalog makes the next read start over, and an OMP read can outlast the picker's
+        // retries, so only a change in sign-in (including one made outside MCAO) drops it.
+        let previous = self
+            .omp_signed_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(signed_in.clone());
+        if previous != Some(signed_in) {
+            self.catalog_cache.forget(OMP_AGENT);
+        }
         serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers, logins })
             .map_err(|_| RpcError::Internal)
     }

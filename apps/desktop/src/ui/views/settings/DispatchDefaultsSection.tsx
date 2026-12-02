@@ -5,7 +5,7 @@ import { useGate, useServices, useSurface } from "../../services";
 import { ActionStatus, useAction } from "../../action";
 import { Button, Disclosure } from "../../theme";
 import { Notice } from "../../widgets";
-import { effortsFor } from "../workspace/ModelPicker";
+import { effortsFor, MAX_AUTO_RETRIES, RETRY_MS } from "../workspace/ModelPicker";
 import { outcomeOf, usePageSave, type Outcome } from "./pageSave";
 import { NOT_CONNECTED_REASON, saveFailureText } from "./settingsModel";
 import type { SettingsModel } from "./useSettings";
@@ -20,8 +20,6 @@ type Selection = { model?: string; effort?: string };
 const NO_MODELS = "This provider lists no models to choose from. It runs with its own default model.";
 const OWN_EFFORT = "It runs with its own default effort.";
 const NO_EFFORTS = `No effort levels to choose from. ${OWN_EFFORT}`;
-const COLD_RETRY_MS = 2000;
-const MAX_COLD_RETRIES = 15;
 
 /** One provider's model and effort pickers. `names` are the two labels. */
 function PairRows({
@@ -131,8 +129,8 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
       setColdRetries(0);
       return;
     }
-    if (coldRetries >= MAX_COLD_RETRIES) return;
-    const timer = setTimeout(() => setColdRetries((count) => count + 1), COLD_RETRY_MS);
+    if (coldRetries >= MAX_AUTO_RETRIES) return;
+    const timer = setTimeout(() => setColdRetries((count) => count + 1), RETRY_MS);
     return () => clearTimeout(timer);
   }, [cold, coldRetries]);
   const locked = model.live && !(gate.connected && gate.connection.approver);
