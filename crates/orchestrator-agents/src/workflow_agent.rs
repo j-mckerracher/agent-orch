@@ -20,6 +20,13 @@ pub struct WorkflowAgent {
     pub codex_instructions: String,
 }
 
+impl WorkflowAgent {
+    /// Path to the workflow agent prompt file inside `plugin_dir`.
+    pub fn agent_file(&self) -> PathBuf {
+        self.plugin_dir.join(AGENT_FILE)
+    }
+}
+
 /// The pstack plugin this build ships with, or `None` when it is missing.
 pub fn locate() -> Option<WorkflowAgent> {
     let exe = std::env::current_exe().ok()?;

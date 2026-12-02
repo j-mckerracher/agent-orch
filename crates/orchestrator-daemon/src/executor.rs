@@ -3054,7 +3054,7 @@ async fn spawn_omp(
             },
         }),
         auto_config_path,
-        append_system_prompt: workflow_agent.map(|w| w.plugin_dir.join("agent.md")),
+        append_system_prompt: workflow_agent.map(|w| w.agent_file()),
     };
     let args = orchestrator_agents::omp::build_argv(&launch);
     let adapter = orchestrator_agents::OmpAdapter::with_program(resolved.program.clone());
