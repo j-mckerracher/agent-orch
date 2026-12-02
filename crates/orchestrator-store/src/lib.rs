@@ -179,6 +179,10 @@ pub mod siem_export;
 mod siem_spool;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
+mod pr_outcomes;
+pub use pr_outcomes::{
+    count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes,
+};
 mod task_timeline;
 pub use task_timeline::{task_timeline, task_timeline_with_page_size, TimelineEntry};
 mod sqlite_reconcile;

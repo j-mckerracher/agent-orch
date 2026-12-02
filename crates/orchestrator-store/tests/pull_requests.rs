@@ -17,8 +17,8 @@ use orchestrator_core::landing::{
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::records::Project;
 use orchestrator_store::{
-    MergeClaim, MergeState, PullRequestChange, PullRequestError, PullRequestSeen, SqliteStore,
-    Store, StoreError, StoredCheck,
+    MergeClaim, MergeState, OutcomeCounts, PeriodOutcomes, PullRequestChange, PullRequestError,
+    PullRequestSeen, SqliteStore, Store, StoreError, StoredCheck,
 };
 use serde_json::json;
 use sqlx::migrate::Migrator;
@@ -1145,4 +1145,165 @@ fn pr_a_pull_request_has_at_most_one_merged_attempt() {
         claim(&store, "m3", "t1", 5),
         MergeClaim::Existing(_)
     ));
+}
+
+fn settle(
+    store: &SqliteStore,
+    task: &str,
+    project: &str,
+    number: u64,
+    state: PrState,
+    at: Option<&str>,
+) {
+    store
+        .observe_pull_request(&seen(task, project, number), NOW)
+        .unwrap();
+    let mut settled = seen(task, project, number);
+    settled.state = state;
+    match state {
+        PrState::Merged => settled.merged_at = at.map(str::to_owned),
+        PrState::Closed => settled.closed_at = at.map(str::to_owned),
+        PrState::Open => {}
+    }
+    store.observe_pull_request(&settled, NOW + 60_000).unwrap();
+}
+
+fn period(period: &str, merged: u64, closed_unmerged: u64) -> PeriodOutcomes {
+    PeriodOutcomes {
+        period: period.to_owned(),
+        counts: OutcomeCounts {
+            merged,
+            closed_unmerged,
+        },
+    }
+}
+
+#[test]
+fn pr_outcomes_count_settled_rows_by_utc_day_and_week_and_leave_out_open_ones() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-29T23:59:59Z"),
+    );
+    settle(
+        &store,
+        "t2",
+        "p1",
+        2,
+        PrState::Closed,
+        Some("2026-11-30T00:00:00Z"),
+    );
+    store
+        .observe_pull_request(&seen("t3", "p2", 3), NOW)
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(
+        outcomes.days,
+        [period("2026-11-29", 1, 0), period("2026-11-30", 0, 1)]
+    );
+    assert_eq!(
+        outcomes.weeks,
+        [period("2026-11-23", 1, 0), period("2026-11-30", 0, 1)]
+    );
+    assert_eq!(outcomes.unknown_time, OutcomeCounts::default());
+}
+
+#[test]
+fn pr_outcomes_filter_by_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    settle(
+        &store,
+        "t3",
+        "p2",
+        3,
+        PrState::Merged,
+        Some("2026-11-28T11:00:00Z"),
+    );
+    settle(
+        &store,
+        "t2",
+        "p1",
+        2,
+        PrState::Merged,
+        Some("2026-11-28T12:00:00Z"),
+    );
+
+    let p1 = store.pull_request_outcomes(Some("p1")).unwrap();
+    let all = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(p1.days, [period("2026-11-28", 2, 0)]);
+    assert_eq!(all.days, [period("2026-11-28", 3, 0)]);
+    assert!(store
+        .pull_request_outcomes(Some("no-such-project"))
+        .unwrap()
+        .days
+        .is_empty());
+}
+
+#[test]
+fn pr_outcomes_keep_a_settled_row_with_no_time_as_unknown() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(&store, "t1", "p1", 1, PrState::Merged, None);
+    settle(&store, "t2", "p1", 2, PrState::Closed, None);
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert!(outcomes.days.is_empty());
+    assert!(outcomes.weeks.is_empty());
+    assert_eq!(
+        outcomes.unknown_time,
+        OutcomeCounts {
+            merged: 1,
+            closed_unmerged: 1
+        }
+    );
+}
+
+#[test]
+fn pr_outcomes_put_a_late_settlement_in_its_own_period_and_not_the_poll_day() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    let before = store.pull_request_outcomes(None).unwrap();
+    assert_eq!(before.days, [period("2026-11-28", 1, 0)]);
+
+    settle(
+        &store,
+        "t2",
+        "p1",
+        2,
+        PrState::Closed,
+        Some("2026-11-20T10:00:00Z"),
+    );
+    let after = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(
+        after.days,
+        [period("2026-11-20", 0, 1), period("2026-11-28", 1, 0)]
+    );
+    assert_eq!(store.pull_request_outcomes(None).unwrap(), after);
 }
