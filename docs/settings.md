@@ -4,13 +4,17 @@ Open Settings from the sidebar. Each group has its own Save button.
 
 ## Agent dispatch defaults
 
-Choose a default provider, then set the model and effort for each provider. Save dispatch defaults to keep these choices across app and daemon restarts. Switching the default provider preserves the other providers' choices. Model and effort options come from the installed agents' catalogs; refresh the list if a catalog is still loading.
+Choose a default provider, then set the model and effort for each provider. Save changes to keep these choices across app and daemon restarts. Switching the default provider preserves the other providers' choices. Model and effort options come from the installed agents' catalogs; refresh the list if a catalog is still loading.
 
 Under **Per-provider overrides**, a model or effort picker with nothing to choose from is greyed out, with the reason beneath it. Pi lists no models or efforts. GitHub Copilot lists the models its account can use and the levels each supports, and shows an empty model picker only when the daemon could not read that list. A picker with nothing to choose means the provider runs with its own default. A choice you saved earlier stays selectable so you can switch it back to **Provider default**, which clears that provider's override.
 
 These settings apply to new app/daemon tasks across projects, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then the project's saved agent (see [Project defaults](project-defaults.md#agent)), then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
 
 Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. A new data directory starts with Claude Code as the default provider and the `haiku` model (the newest Haiku); the daemon or the CLI sets this when it first creates the store. An existing store is never reseeded, so your saved choices, including cleared defaults, are kept. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
+
+The page has three groups. **Implementation tasks** holds the default provider with its model and effort, the per-provider overrides, and a **Backup provider**. **Scout tasks** and **Sub-orchestrators** each hold a primary provider and a backup. Scout tasks start from **Same as implementation**, and sub-orchestrators start from **Same as the Global orchestrator**. Sub-orchestrators run only with Codex, Claude Code, or GitHub Copilot. Each backup is either **No backup** or a provider, and a backup is never inherited, so **No backup** means none. **Clear defaults** clears the default provider, its overrides and the implementation backup, and leaves the scout and sub-orchestrator rows as they are.
+
+A backup is used while its primary provider reports that it is out of usage. The choice applies to new tasks and new conversation turns only. The page refuses a backup with the same provider, model and effort as its primary.
 
 ## Work classes
 

@@ -28,6 +28,7 @@ How the settings save:
 | Find a setting, page menu, page switching | **Find a setting** | TC-ST-01, TC-ST-02 |
 | Storage search entries | `Storage use`, `Record retention`, `Database size limit`, `Live orchestrator sessions`, `Clean up now` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Default provider, model, effort; no default; Clear defaults | `Default provider`, `Default model`, `Default effort` | TC-ST-07 |
+| Backup providers; Scout tasks and Sub-orchestrators groups; No backup | `Backup provider`, `Scout provider`, `Sub-orchestrator provider`, `Same as implementation`, `Same as the Global orchestrator`, `No backup` | TC-ST-07A |
 | Per-provider overrides, the "N set" count, reset, Clear provider choice | `Per-provider overrides` | TC-ST-08 |
 | Installed adapters, Refresh models | `Installed adapters` | TC-ST-09 |
 | Agent detection | `Agent detection` | TC-ST-09 |
@@ -310,6 +311,31 @@ Purpose: the default provider, model and effort save together and read back. Cho
 **Known limitations:**
 
 - A saved default whose agent is gone shows `<id> (unavailable)`. Saving with an unavailable default is refused. The text is "The record is not in a state that allows this action. Refresh to see the current state before trying again." No control makes that state, so it is not tested here.
+
+## TC-ST-07A Agents: backups, and the scout and sub-orchestrator groups
+
+Purpose: each role group saves its primary and its backup. A backup can be set back to **No backup**, a backup identical to its primary is refused, and the sub-orchestrator list offers only Codex, Claude Code and GitHub Copilot.
+**Source:** `apps/desktop/src/ui/views/settings/DispatchDefaultsSection.tsx` (the **Implementation tasks**, **Scout tasks** and **Sub-orchestrators** groups; `duplicatesPrimary`); `docs/settings.md` "Agent dispatch defaults".
+**Real agent:** none. Cost: low.
+**Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The saved default is **Default provider** `Claude Code`, **Default model** `Sonnet (alias)`, and **Default effort** `medium`.
+
+1. Sidebar **Settings** > **Agents**. In the **Backup provider** row under **Implementation tasks**, choose `Claude Code`. Leave **Backup model** and **Backup effort** at `Provider default model` and `Provider default effort`. Click **Save changes**.
+2. Choose `Sonnet (alias)` as **Backup model** and `medium` as **Backup effort**. Click **Save changes**.
+3. Choose `No backup` as **Backup provider**. Click **Save changes**.
+4. Under **Sub-orchestrators**, open **Sub-orchestrator provider** and read every option. Open **Sub-orchestrator backup provider** and read every option.
+5. Under **Scout tasks**, choose `GitHub Copilot` as **Scout provider**. Click **Save changes**. Then choose `Same as implementation`. Click **Save changes**.
+6. Read the intro at the top of the **Agents** page.
+
+**Expected:**
+
+- Step 1: the result reads "Saved. New tasks use these defaults."
+- Step 2: the result is a refusal, "The implementation backup matches its primary. Choose a different provider, model or effort, or No backup." Nothing is saved. The form keeps the typed model and effort, and reopening the page shows the step 1 backup.
+- Step 3: the result reads "Saved. New tasks use these defaults." The **Backup model** and **Backup effort** rows are gone.
+- Step 4: **Sub-orchestrator provider** lists `Same as the Global orchestrator`, Codex, Claude Code and GitHub Copilot, and no other provider. **Sub-orchestrator backup provider** lists `No backup` and the same three providers. Record any provider that shows " (unavailable)".
+- Step 5: each save reads "Saved. New tasks use these defaults." After the second save, **Scout provider** reads `Same as implementation`.
+- Step 6: the intro says a backup is used while its primary provider reports that it is out of usage, and that the choice applies to new tasks and new conversation turns only.
+
+**Reset:** step 3 sets the implementation backup to `No backup`, and step 5 sets the scout primary to `Same as implementation`.
 
 ## TC-ST-08 Agents: per-provider overrides, the count and the reset
 
