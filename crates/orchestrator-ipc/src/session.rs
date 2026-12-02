@@ -1091,4 +1091,57 @@ mod tests {
         assert!(health.shutdown_if_idle().unwrap());
         server.join().unwrap();
     }
+
+    struct Oversized;
+
+    impl RpcHandler for Oversized {
+        fn capabilities(&self) -> Vec<Capability> {
+            vec![Capability::Health, Capability::Tasks]
+        }
+
+        fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+            match method {
+                "tasks.list" => Ok(json!("x".repeat(protocol::MAX_BODY))),
+                _ => Ok(json!({"ok": true})),
+            }
+        }
+
+        fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
+            Ok(Vec::new())
+        }
+
+        fn keep_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn an_oversized_result_fails_only_its_request_and_the_connection_stays_usable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                Server::serve_with_handler(
+                    ServerConfig::new(dir, "oversized-test")
+                        .with_idle_timeout(Duration::from_secs(30))
+                        .with_stream_timeout(Duration::from_secs(5)),
+                    Arc::new(Oversized),
+                )
+                .unwrap();
+            })
+        };
+        let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
+
+        assert!(matches!(
+            client.call("tasks.list", Value::Null),
+            Err(IpcError::ResultTooLarge)
+        ));
+        assert_eq!(
+            client.call("tasks.get", Value::Null).unwrap(),
+            json!({"ok": true})
+        );
+
+        client.shutdown().unwrap();
+        server.join().unwrap();
+    }
 }
