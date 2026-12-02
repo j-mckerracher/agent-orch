@@ -1273,7 +1273,7 @@ mod tests {
 
     impl RpcHandler for Oversized {
         fn capabilities(&self) -> Vec<Capability> {
-            vec![Capability::Health, Capability::Tasks]
+            vec![Capability::Health, Capability::Tasks, Capability::Events]
         }
 
         fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -1288,6 +1288,14 @@ mod tests {
 
         fn events_after(&self, _: i64, _: usize) -> Result<Vec<IpcEvent>, RpcError> {
             Ok(Vec::new())
+        }
+
+        fn latest_event_sequence(&self) -> Result<i64, RpcError> {
+            Ok(0)
+        }
+
+        fn journal_epoch(&self) -> Result<Option<String>, RpcError> {
+            Ok(Some("e".repeat(64)))
         }
 
         fn keep_alive(&self) -> bool {
@@ -1422,8 +1430,10 @@ mod tests {
 
         let mut stream = crate::transport::connect(dir.path()).unwrap();
         stream.set_timeouts(Duration::from_secs(5)).unwrap();
-        // Request a 208-byte negotiated cap: small enough that an ack with a 120-char id overflows
-        // while the welcome (written under LEGACY_MAX_BODY) still succeeds.
+        // Request a 208-byte negotiated cap. The handler's 64-byte epoch makes an ack with a
+        // 60-char id overflow (225 bytes), while that id still leaves room for the committed-size
+        // error the server checks first (172 bytes) and an ack with a short id fits (about 170).
+        // The welcome is written under LEGACY_MAX_BODY, so it still succeeds.
         let handshake = crate::protocol::RpcRequest {
             jsonrpc: "2.0".into(),
             id: crate::protocol::RpcId::Number(1u64.into()),
@@ -1442,7 +1452,7 @@ mod tests {
         assert!(welcome.error.is_none());
         assert_eq!(welcome.result.unwrap()["max_body"], json!(208));
 
-        let long_id = "r".repeat(120);
+        let long_id = "r".repeat(60);
         let sub_overflow = crate::protocol::RpcRequest {
             jsonrpc: "2.0".into(),
             id: crate::protocol::RpcId::String(long_id),

@@ -10,12 +10,38 @@ use std::io::{self, BufRead, Write};
 
 const SESSION_ID: &str = "01950000-0000-7000-8000-0000000000aa";
 
-fn extract_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\"{key}\":\"");
-    let start = line.find(&needle)? + needle.len();
-    let rest = &line[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+/// The string value of a top-level `key` in a one-line JSON object. Nested objects and arrays are
+/// skipped, so an `images` entry's own `type` cannot shadow the frame's `type`.
+fn top_level_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                i = end + 1;
+                let is_top_level_key = depth == 1
+                    && line.get(start..end) == Some(key)
+                    && bytes.get(i) == Some(&b':')
+                    && bytes.get(i + 1) == Some(&b'"');
+                if is_top_level_key {
+                    let value = &line[i + 2..];
+                    return Some(&value[..value.find('"')?]);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 fn main() {
@@ -48,8 +74,8 @@ fn main() {
         writeln!(log, "{line}").unwrap();
         log.flush().unwrap();
 
-        let msg_type = extract_str(&line, "type").unwrap_or("");
-        let req_id = extract_str(&line, "id").unwrap_or("");
+        let msg_type = top_level_str(&line, "type").unwrap_or("");
+        let req_id = top_level_str(&line, "id").unwrap_or("");
 
         match msg_type {
             "negotiate_protocol" => {

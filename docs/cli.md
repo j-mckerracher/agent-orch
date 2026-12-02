@@ -43,8 +43,11 @@ When Codex finishes, the CLI records the candidate commit and prints `candidate:
 ```sh
 agent-orch tasks                 # list task IDs and states
 agent-orch inspect <task-id>     # attempts, sessions, worktree, result
+agent-orch timeline <task-id>    # metadata-only event timeline; --json for JSON
 agent-orch diff <task-id>        # changes since the base commit
 ```
+
+`timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
 
 ## Cancel a task
 
