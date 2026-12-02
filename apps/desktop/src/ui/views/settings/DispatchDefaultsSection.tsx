@@ -305,7 +305,10 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
         }
         const roleChoices = [value.implementationBackup, value.scout.primary, value.scout.backup, value.subOrchestrator.primary, value.subOrchestrator.backup];
         const checks: Array<[string, Selection]> = Object.entries(value.providers);
-        for (const choice of roleChoices) if (choice) checks.push([choice.agent, choice.selection]);
+        // A role choice with no model or effort is the provider's own default, so there is nothing to check.
+        for (const choice of roleChoices) {
+          if (choice && (choice.selection.model || choice.selection.effort)) checks.push([choice.agent, choice.selection]);
+        }
         for (const [agent, selection] of checks) {
           const checked = await surfaces.models.validate(agent, selection);
           if (checked.status !== "ok") return { kind: "failed", text: `${agent}: ${checked.reason}` };
