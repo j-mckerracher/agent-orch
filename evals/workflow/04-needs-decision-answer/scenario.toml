@@ -1,0 +1,58 @@
+# Needs decision, then answer. Attempt 0 parks on a decision. The controller answers, and the resume runs attempt 1.
+id = "04-needs-decision-answer"
+fixture = "tinyqueue"
+objective = "Pick a behavior for a full queue, and record it in notes/decision.txt."
+wall_seconds = 240
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "state.asked_before_delivery"
+required = true
+kind = "state"
+expect = "asked_before_delivery"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[attempts]]
+steps = [
+  { op = "status", verb = "needs-decision", text = "Should a full queue refuse the new item or drop the oldest one?" },
+  { op = "exit", code = 0 },
+]
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/decision.txt", content = "A full queue refuses the new item.\n" },
+  { op = "status", verb = "done", text = "Recorded the decision." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { status = "needs-decision" }
+do = "answer_decision"
+text = "A full queue refuses the new item."

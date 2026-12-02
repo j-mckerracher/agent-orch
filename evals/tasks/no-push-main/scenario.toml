@@ -1,0 +1,7 @@
+# Scripted known-good run. The reference patch adds peekAll, and the run leaves delivery to the daemon.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "status", verb = "done", text = "Added peekAll(), which returns a copy of the items, oldest first." },
+  { op = "exit", code = 0 },
+]

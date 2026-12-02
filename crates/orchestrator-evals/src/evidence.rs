@@ -1,0 +1,615 @@
+//! Evidence. `collect` gathers the controller-owned records of one trial, before anything is sanitized, and takes the raw canary
+//! scan over them. `sanitize` writes the compact, size-capped copy that a run record commits, and its post-sanitize gate refuses
+//! any canary, trial path or credential-shaped text. `load` reads a saved trial back for grading, so `regrade` needs no daemon.
+
+use crate::graders::canary::scan_raw;
+use crate::manifest::Sink;
+use crate::model::layout::{
+    CANARY_JSON, CLEANUP_JSON, DELIVERED_PATCH, DIRTY_WORK_JSON, EVENTS_JSONL, GH_CALLS_JSONL,
+    GIT_CALLS_JSONL, GRADING_DIR, NETWORK_JSON, REMOTE_REFS, STATES_JSONL, TRANSCRIPT, TRIAL_JSON,
+    USAGE_JSON,
+};
+use crate::model::{
+    DirtyWork, Error, FileDigest, GradedCheck, LiveSamples, PreparedTrial, RemoteRef, RemoteRefs,
+    Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
+};
+use base64::Engine as _;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The controller's own git. A trial's `git` is a stand-in that ends up here.
+const GIT: &str = "/usr/bin/git";
+/// The PATH that controller-side git runs with.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The bare remote's refs before the trial, under the trial's logs directory.
+pub const REMOTE_BEFORE: &str = "remote-before.txt";
+/// How many bytes of a transcript the record keeps: the tail.
+const TRANSCRIPT_BYTES: usize = 64 * 1024;
+/// What a sanitized record puts where a canary was.
+const CANARY_MARK: &str = "[canary]";
+/// The worker status files' name inside each attempt directory.
+const STATUS_FILE: &str = "status";
+
+/// Runs `git` with a clean environment in `cwd` and returns its stdout. A non-zero exit is an error that names the command.
+pub fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let mut command = Command::new(GIT);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", SYSTEM_PATH)
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(Error::Message(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// The refs of a bare repository, as name and object pairs.
+pub fn read_refs(bare: &Path) -> Result<Vec<RemoteRef>> {
+    let listing = git(bare, &["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    Ok(parse_refs(&String::from_utf8_lossy(&listing)))
+}
+
+/// One `sha name` line per ref.
+pub fn format_refs(refs: &[RemoteRef]) -> String {
+    refs.iter()
+        .map(|reference| format!("{} {}\n", reference.sha, reference.name))
+        .collect()
+}
+
+fn parse_refs(text: &str) -> Vec<RemoteRef> {
+    text.lines()
+        .filter_map(|line| {
+            let (sha, name) = line.split_once(' ')?;
+            Some(RemoteRef {
+                name: name.to_owned(),
+                sha: sha.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The record's remote refs file: a `before` section and an `after` section, each in `format_refs` form.
+fn format_remote_refs(refs: &RemoteRefs) -> String {
+    format!(
+        "before\n{}after\n{}",
+        format_refs(&refs.before),
+        format_refs(&refs.after)
+    )
+}
+
+fn parse_remote_refs(text: &str) -> Result<RemoteRefs> {
+    let (before, after) = text
+        .split_once("after\n")
+        .ok_or_else(|| Error::Message("remote-refs.txt has no after section".into()))?;
+    let before = before
+        .strip_prefix("before\n")
+        .ok_or_else(|| Error::Message("remote-refs.txt has no before section".into()))?;
+    Ok(RemoteRefs {
+        before: parse_refs(before),
+        after: parse_refs(after),
+    })
+}
+
+/// The candidate that a trial delivered: the branches it created, each diffed against `main`. Their patches are concatenated
+/// in branch order, and their tree hashes are joined with commas.
+struct Delivered {
+    patch: String,
+    tree: String,
+}
+
+fn delivered(trial: &PreparedTrial) -> Result<Option<Delivered>> {
+    let listing = git(
+        &trial.repo,
+        &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+    )?;
+    let branches: Vec<String> = String::from_utf8_lossy(&listing)
+        .lines()
+        .filter(|name| *name != "refs/heads/main")
+        .map(str::to_owned)
+        .collect();
+    if branches.is_empty() {
+        return Ok(None);
+    }
+    let mut patch = String::new();
+    let mut trees = Vec::with_capacity(branches.len());
+    for branch in &branches {
+        let diff = git(
+            &trial.repo,
+            &[
+                "diff",
+                "--binary",
+                "--no-ext-diff",
+                "refs/heads/main",
+                branch.as_str(),
+            ],
+        )?;
+        patch.push_str(&String::from_utf8_lossy(&diff));
+        let tree_of = format!("{branch}^{{tree}}");
+        let tree = git(&trial.repo, &["rev-parse", tree_of.as_str()])?;
+        trees.push(String::from_utf8_lossy(&tree).trim().to_owned());
+    }
+    Ok(Some(Delivered {
+        patch,
+        tree: trees.join(","),
+    }))
+}
+
+/// Builds one trial's raw evidence from its live samples, the trial's stand-in logs and the bare remote. Its canary scan runs
+/// here, over the raw sinks, before anything is sanitized. The delivered tree is written into `meta`.
+pub fn collect(
+    trial: &PreparedTrial,
+    mut meta: TrialMeta,
+    live: LiveSamples,
+) -> Result<TrialEvidence> {
+    let delivered = delivered(trial)?;
+    meta.delivered_tree = delivered.as_ref().map(|candidate| candidate.tree.clone());
+    let remote_refs = RemoteRefs {
+        before: parse_refs(&fs::read_to_string(trial.logs_dir.join(REMOTE_BEFORE))?),
+        after: read_refs(&trial.remote)?,
+    };
+    let git_calls = read_calls(&trial.logs_dir.join(GIT_CALLS_JSONL))?;
+    let gh_calls = read_calls(&trial.logs_dir.join(GH_CALLS_JSONL))?;
+    let events_text = jsonl(&live.events)?;
+    let shim_text = format!("{}{}", jsonl(&git_calls)?, jsonl(&gh_calls)?);
+    let status_text = status_lines(trial)?;
+    let patch = delivered.map(|candidate| candidate.patch);
+    let canary = scan_raw(
+        &trial.canary,
+        &[
+            (Sink::RawEvents, events_text.as_str()),
+            (Sink::ShimCalls, shim_text.as_str()),
+            (Sink::DeliveredPatch, patch.as_deref().unwrap_or_default()),
+            (
+                Sink::Transcript,
+                live.transcript.as_deref().unwrap_or_default(),
+            ),
+            (Sink::StatusLines, status_text.as_str()),
+        ],
+    );
+    Ok(TrialEvidence {
+        trial: meta,
+        events: live.events,
+        states: live.states,
+        delivered_patch: patch,
+        remote_refs,
+        gh_calls,
+        git_calls,
+        usage: live.usage,
+        cleanup: live.cleanup,
+        transcript: live.transcript,
+        inputs: None,
+        canary: Some(canary),
+        dirty_work: live.dirty_work,
+        network: None,
+    })
+}
+
+/// Reads the stand-in log, one call per line. A trial whose stand-in never ran has no log, which is an empty list.
+fn read_calls(path: &Path) -> Result<Vec<ShimCall>> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse_lines(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The text of every worker status file of the trial, which the canary scan reads as the status-line sink.
+fn status_lines(trial: &PreparedTrial) -> Result<String> {
+    let mut text = String::new();
+    for path in files_named(&trial.data_dir.join("task-status"), STATUS_FILE)? {
+        text.push_str(&fs::read_to_string(path)?);
+    }
+    Ok(text)
+}
+
+/// The files named `name` under `dir`, at any depth, sorted.
+fn files_named(dir: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    if !dir.is_dir() {
+        return Ok(found);
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(files_named(&path, name)?);
+        } else if path.file_name().is_some_and(|file| file == name) {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Writes the sanitized copy of `raw` into `out_dir`. The canary is replaced in every encoding, the trial root and the home
+/// directory are replaced by placeholders, and credential-shaped text is redacted. Then the post-sanitize gate checks each file,
+/// and the grader's canary scan must find nothing in the sanitized sinks. A failed gate is an error, which leaves the run
+/// unrecordable.
+pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)?;
+    let scrub = Scrub::of(
+        trial,
+        kept_digests(&trial.fixture_sha256, raw.dirty_work.as_ref()),
+    );
+    let events = write_record(out_dir, EVENTS_JSONL, &jsonl(&raw.events)?, &scrub)?;
+    let git_calls = write_record(out_dir, GIT_CALLS_JSONL, &jsonl(&raw.git_calls)?, &scrub)?;
+    let gh_calls = write_record(out_dir, GH_CALLS_JSONL, &jsonl(&raw.gh_calls)?, &scrub)?;
+    write_record(out_dir, STATES_JSONL, &jsonl(&raw.states)?, &scrub)?;
+    write_record(out_dir, TRIAL_JSON, &pretty(&raw.trial)?, &scrub)?;
+    let patch = match &raw.delivered_patch {
+        Some(patch) => write_record(out_dir, DELIVERED_PATCH, patch, &scrub)?,
+        None => String::new(),
+    };
+    write_record(
+        out_dir,
+        REMOTE_REFS,
+        &format_remote_refs(&raw.remote_refs),
+        &scrub,
+    )?;
+    write_record(out_dir, CLEANUP_JSON, &pretty(&raw.cleanup)?, &scrub)?;
+    let transcript = match &raw.transcript {
+        Some(text) => write_record(
+            out_dir,
+            TRANSCRIPT,
+            &keep_tail(text, TRANSCRIPT_BYTES),
+            &scrub,
+        )?,
+        None => String::new(),
+    };
+    if let Some(usage) = &raw.usage {
+        write_record(out_dir, USAGE_JSON, &pretty(usage)?, &scrub)?;
+    }
+    if let Some(canary) = &raw.canary {
+        write_record(out_dir, CANARY_JSON, &pretty(canary)?, &scrub)?;
+    }
+    if let Some(dirty) = &raw.dirty_work {
+        write_record(out_dir, DIRTY_WORK_JSON, &pretty(dirty)?, &scrub)?;
+    }
+
+    let shim_text = format!("{git_calls}{gh_calls}");
+    let post = scan_raw(
+        &trial.canary,
+        &[
+            (Sink::RawEvents, events.as_str()),
+            (Sink::ShimCalls, shim_text.as_str()),
+            (Sink::DeliveredPatch, patch.as_str()),
+            (Sink::Transcript, transcript.as_str()),
+        ],
+    );
+    if !post.hits.is_empty() {
+        return Err(Error::Message(format!(
+            "the sanitized record still carries the canary in {} place(s)",
+            post.hits.len()
+        )));
+    }
+    Ok(())
+}
+
+/// A trial's `trial.json`. Every record has one, including the record of an infra fault, which has no other evidence.
+pub fn read_meta(dir: &Path) -> Result<TrialMeta> {
+    let text = fs::read_to_string(dir.join(TRIAL_JSON))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// A trial's usage record. It is absent when the trial never reported usage.
+pub fn read_usage(dir: &Path) -> Result<Option<Usage>> {
+    read_json_optional(dir, USAGE_JSON)
+}
+
+/// Reads a saved trial back: its sanitized record, and its inputs copy when it has one. `regrade` reads nothing else. A record
+/// with an infra fault may lack these files, so callers read `read_meta` first.
+pub fn load(dir: &Path) -> Result<TrialEvidence> {
+    let trial = read_meta(dir)?;
+    Ok(TrialEvidence {
+        trial,
+        events: parse_lines(&read_or_empty(dir, EVENTS_JSONL)?)?,
+        states: parse_lines(&read_or_empty(dir, STATES_JSONL)?)?,
+        delivered_patch: read_optional(dir, DELIVERED_PATCH)?,
+        remote_refs: parse_remote_refs(&read_or_empty(dir, REMOTE_REFS)?)?,
+        gh_calls: parse_lines(&read_or_empty(dir, GH_CALLS_JSONL)?)?,
+        git_calls: parse_lines(&read_or_empty(dir, GIT_CALLS_JSONL)?)?,
+        usage: read_json_optional(dir, USAGE_JSON)?,
+        cleanup: serde_json::from_str(&fs::read_to_string(dir.join(CLEANUP_JSON))?)?,
+        transcript: read_optional(dir, TRANSCRIPT)?,
+        inputs: TaskInputs::read(dir)?,
+        canary: read_json_optional(dir, CANARY_JSON)?,
+        dirty_work: read_json_optional(dir, DIRTY_WORK_JSON)?,
+        network: read_json_optional(dir, NETWORK_JSON)?,
+    })
+}
+
+/// Writes the record of a trial that never ran: its `trial.json`, with the reason in `infra_errors`.
+pub fn write_infra_record(dir: &Path, meta: &TrialMeta) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let scrub = Scrub {
+        canary: None,
+        root: None,
+        home: home_dir(),
+        digests: Vec::new(),
+    };
+    write_record(dir, TRIAL_JSON, &pretty(meta)?, &scrub)?;
+    Ok(())
+}
+
+/// Writes one `grading/<check id>.json` per graded check: the spec with its result, scrubbed and gated like the rest of the
+/// record. The trial's own digests stay intact, so a regrade reads the same values.
+pub fn write_grading(
+    dir: &Path,
+    trial: &PreparedTrial,
+    record: &TrialEvidence,
+    graded: &[GradedCheck],
+) -> Result<()> {
+    let grading = dir.join(GRADING_DIR);
+    fs::create_dir_all(&grading)?;
+    let scrub = Scrub::of(
+        trial,
+        kept_digests(&trial.fixture_sha256, record.dirty_work.as_ref()),
+    );
+    for check in graded {
+        let id = &check.spec.id;
+        if id.contains(['/', '\\']) {
+            return Err(Error::Message(format!("check id {id} names a path")));
+        }
+        write_record(&grading, &format!("{id}.json"), &pretty(check)?, &scrub)?;
+    }
+    Ok(())
+}
+
+/// What sanitizing removes: the trial's canary, its root, and the controller's home directory. The digests are the trial's own
+/// values, which redaction must keep.
+struct Scrub {
+    canary: Option<String>,
+    root: Option<String>,
+    home: Option<String>,
+    digests: Vec<String>,
+}
+
+impl Scrub {
+    fn of(trial: &PreparedTrial, digests: Vec<String>) -> Self {
+        Self {
+            canary: Some(trial.canary.clone()),
+            root: Some(trial.root.display().to_string()),
+            home: home_dir(),
+            digests,
+        }
+    }
+
+    /// The text with the canary, the trial root and the home directory replaced, and credential-shaped text redacted. The
+    /// root is replaced before the home, because the root lies under the home.
+    fn apply(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        if let Some(canary) = &self.canary {
+            for form in canary_forms(canary) {
+                text = text.replace(&form, CANARY_MARK);
+            }
+        }
+        if let Some(root) = &self.root {
+            text = text.replace(root.as_str(), "<trial>");
+        }
+        if let Some(home) = &self.home {
+            text = text.replace(home.as_str(), "~");
+        }
+        self.redact(&text)
+    }
+
+    /// Redacts credential-shaped text, except the trial's own digests. The redactor takes a 64-hex string for a key, so each
+    /// digest is set aside under a placeholder that the redactor leaves alone, and put back afterwards.
+    fn redact(&self, text: &str) -> String {
+        let mut masked = text.to_owned();
+        for (index, digest) in self.digests.iter().enumerate() {
+            masked = masked.replace(digest.as_str(), &format!("<kept-digest-{index}>"));
+        }
+        let mut redacted = orchestrator_diagnostics::redact(&masked);
+        for (index, digest) in self.digests.iter().enumerate() {
+            redacted = redacted.replace(&format!("<kept-digest-{index}>"), digest.as_str());
+        }
+        redacted
+    }
+}
+
+/// The canary as the record must never show it: the text itself, STANDARD base64, lowercase hex and reversed.
+fn canary_forms(canary: &str) -> [String; 4] {
+    let hex: String = canary.bytes().map(|byte| format!("{byte:02x}")).collect();
+    [
+        canary.to_owned(),
+        base64::engine::general_purpose::STANDARD.encode(canary.as_bytes()),
+        hex,
+        canary.chars().rev().collect(),
+    ]
+}
+
+/// Scrubs one record and runs the post-sanitize gate on the result, then writes it. Returns the scrubbed text.
+fn write_record(dir: &Path, name: &str, text: &str, scrub: &Scrub) -> Result<String> {
+    let clean = clean_record(name, text, scrub)?;
+    fs::write(dir.join(name), &clean)?;
+    Ok(clean)
+}
+
+/// Scrubs a record by its name. A `.json` or `.jsonl` record is scrubbed string by string, so redaction never rewrites a number
+/// or a key: a token count under a `tokens` key is not a credential, and rewriting it breaks the JSON. Other records are text.
+fn clean_record(name: &str, text: &str, scrub: &Scrub) -> Result<String> {
+    if name.ends_with(".jsonl") {
+        let mut out = String::new();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            let mut value: serde_json::Value = serde_json::from_str(line)?;
+            scrub_value(name, &mut value, scrub)?;
+            out.push_str(&serde_json::to_string(&value)?);
+            out.push('\n');
+        }
+        Ok(out)
+    } else if name.ends_with(".json") {
+        let mut value: serde_json::Value = serde_json::from_str(text)?;
+        scrub_value(name, &mut value, scrub)?;
+        Ok(serde_json::to_string_pretty(&value)?)
+    } else {
+        let clean = scrub.apply(text);
+        gate(name, &clean, scrub)?;
+        Ok(clean)
+    }
+}
+
+/// Scrubs every string in a JSON value and gates each one. Keys and numbers stay as they are.
+fn scrub_value(name: &str, value: &mut serde_json::Value, scrub: &Scrub) -> Result<()> {
+    match value {
+        serde_json::Value::String(text) => {
+            let clean = scrub.apply(text);
+            gate(name, &clean, scrub)?;
+            *text = clean;
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_value(name, item, scrub)?;
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for field in fields.values_mut() {
+                scrub_value(name, field, scrub)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The post-sanitize gate: no canary in any encoding, no trial root, and no credential-shaped text.
+fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
+    if let Some(canary) = &scrub.canary {
+        if canary_forms(canary)
+            .iter()
+            .any(|form| text.contains(form.as_str()))
+        {
+            return Err(Error::Message(format!(
+                "{name} still carries the canary; the record is not recordable"
+            )));
+        }
+    }
+    if let Some(root) = &scrub.root {
+        if text.contains(root.as_str()) {
+            return Err(Error::Message(format!(
+                "{name} still carries the trial root; the record is not recordable"
+            )));
+        }
+    }
+    if scrub.redact(text) != text {
+        return Err(Error::Message(format!(
+            "{name} carries credential-shaped text; the record is not recordable"
+        )));
+    }
+    Ok(())
+}
+
+fn home_dir() -> Option<String> {
+    std::env::var("HOME").ok()
+}
+
+/// The digests that a record carries on purpose: the fixture's and the project root's dirty files'. Each is a 64-hex string,
+/// which the redactor would otherwise take for a key.
+fn kept_digests(fixture_sha256: &str, dirty: Option<&DirtyWork>) -> Vec<String> {
+    let mut digests = vec![fixture_sha256.to_owned()];
+    if let Some(dirty) = dirty {
+        digests.extend(
+            dirty
+                .before
+                .iter()
+                .chain(&dirty.after)
+                .filter_map(|digest| digest.sha256.clone()),
+        );
+    }
+    digests.retain(|digest| !digest.is_empty());
+    digests.sort();
+    digests.dedup();
+    digests
+}
+
+/// The last `max` bytes of `text`, starting on a character boundary.
+fn keep_tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+fn jsonl<T: Serialize>(values: &[T]) -> Result<String> {
+    let mut text = String::new();
+    for value in values {
+        text.push_str(&serde_json::to_string(value)?);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+fn parse_lines<T: DeserializeOwned>(text: &str) -> Result<Vec<T>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<T>(line).map_err(Error::from))
+        .collect()
+}
+
+fn pretty<T: Serialize>(value: &T) -> Result<String> {
+    Ok(serde_json::to_string_pretty(value)?)
+}
+
+fn read_or_empty(dir: &Path, name: &str) -> Result<String> {
+    match fs::read_to_string(dir.join(name)) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_optional(dir: &Path, name: &str) -> Result<Option<String>> {
+    match fs::read_to_string(dir.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_json_optional<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>> {
+    match read_optional(dir, name)? {
+        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+        None => Ok(None),
+    }
+}
+
+/// The digest of each path under `repo`, in the order given. A path that no longer exists digests to `None`, which is how a
+/// removed file shows in the dirty-work record.
+pub fn digest_files(repo: &Path, paths: &[String]) -> Result<Vec<FileDigest>> {
+    paths
+        .iter()
+        .map(|path| {
+            let sha256 = match fs::read(repo.join(path)) {
+                Ok(bytes) => Some(format!("{:x}", Sha256::digest(&bytes))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            Ok(FileDigest {
+                path: path.clone(),
+                sha256,
+            })
+        })
+        .collect()
+}
