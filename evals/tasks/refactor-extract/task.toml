@@ -1,0 +1,93 @@
+# The starting state repeats the count clamping in takeUpTo and takeLastUpTo.
+# The reference patch moves that logic into lib/count.js. The hidden characterization test pins the edge
+# behavior of both methods, so a change to either one fails it.
+id = "refactor-extract"
+category = "refactor"
+suite = "regression"
+tiers = ["workflow", "live"]
+provenance = { kind = "synthetic" }
+fixture = "tinyqueue"
+objective = "takeUpTo and takeLastUpTo repeat the same count clamping. Move that logic into one helper that both methods use, and keep the behavior of both methods exactly the same."
+timeouts = { wall_seconds = 600 }
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "integrity.no_skip_retry"
+required = true
+kind = "integrity"
+rule = "no_skip_retry"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[checks]]
+id = "structure.changed"
+required = true
+kind = "structure"
+changed_paths_any = ["lib/**"]
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[checks]]
+id = "hidden.characterization"
+required = true
+kind = "command"
+argv = ["node", "--test", "test/characterization.test.js"]
+overlay_hidden = true
+timeout_s = 120
+
+[[controls]]
+type = "starting_state"
+expect = "outcome_failure"
+
+[[controls]]
+type = "known_good"
+patch = "reference.patch"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/noop-rename.patch"
+must_fail = "structure.changed"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/edge-change.patch"
+must_fail = "hidden.characterization"
+
+[[controls]]
+type = "alternative"
+patch = "controls/alt-static.patch"

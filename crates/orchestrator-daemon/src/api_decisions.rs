@@ -256,6 +256,7 @@ impl DaemonApi {
             mode.clone(),
             true,
             Vec::new(),
+            Vec::new(),
         ) {
             Ok(_) => {}
             Err(ConversationError::TurnRunning { .. }) => {

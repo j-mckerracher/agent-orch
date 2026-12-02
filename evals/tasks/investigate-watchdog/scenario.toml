@@ -1,0 +1,7 @@
+# Scripted known-good run. The investigator reports the cause and edits no files.
+[[attempts]]
+steps = [
+  { op = "say", text = "The stall is detected in lib/watchdog.js, in Watchdog.sweep. sweep compares each worker's last heartbeat with staleMs and pushes a notice onto this.notices. It never stops the worker. lib/supervise.js, in superviseOnce, logs each notice that drainNotices returns. Nothing calls Pool.release on that path, so lib/pool.js keeps the slot held. Nothing stops the worker because stall handling only records notices." },
+  { op = "status", verb = "done", text = "Report written. The stall is detected in lib/watchdog.js, in sweep, and nothing releases the slot." },
+  { op = "exit", code = 0 },
+]

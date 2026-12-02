@@ -587,6 +587,8 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
                 rules: None,
                 skill: None,
                 images: Vec::new(),
+                files: Vec::new(),
+                files_dir: None,
                 working_dir: None,
                 wake_routed: false,
             };

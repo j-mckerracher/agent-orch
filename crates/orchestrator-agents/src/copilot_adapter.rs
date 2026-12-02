@@ -116,6 +116,9 @@ pub(crate) async fn probe_version(
     }
 }
 
+/// The name prefix of a run's directory, so a sweep can find the runs a daemon left behind.
+pub const RUN_DIR_PREFIX: &str = "run-";
+
 /// One run's private directory: an empty working directory for runs that must
 /// not see a repository, and the usage file the CLI writes at session end. The
 /// whole directory is removed when the run's handle drops.
@@ -127,7 +130,7 @@ pub struct CopilotRun {
 impl CopilotRun {
     /// Creates a fresh run directory under `parent`.
     pub fn create(parent: &Path) -> std::io::Result<Self> {
-        let root = parent.join(format!("run-{}", Uuid::new_v4().simple()));
+        let root = parent.join(format!("{RUN_DIR_PREFIX}{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("cwd"))?;
         Ok(Self { root })
     }

@@ -1,0 +1,10 @@
+# Baselines for report --compare. Each entry is a [[baselines]] table with name, run and content_sha256.
+# run names a directory under evals/runs/. content_sha256 covers six tracked record files: MANIFEST.sha256, evidence.tar.gz,
+# report.md, results.jsonl, run.json and summary.json. Each is entered as its name, a NUL byte, its SHA-256 and a newline, in that
+# order. The viewer is generated and untracked, so the pin leaves it out. A baseline whose run.json records a dirty harness or
+# daemon tree is refused.
+
+[[baselines]]
+name = "workflow-clean"
+run = "20261202T211757Z-workflow-654d4ac"
+content_sha256 = "3f6f15009f5a0d400ed9e82b7c4e165b01a327a6b1a7c700dd5c62205704fa5f"

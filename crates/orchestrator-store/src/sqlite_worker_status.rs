@@ -72,6 +72,9 @@ pub struct ResumeTarget {
     pub sessions: u32,
     /// The agent CLI's own id of the attempt's newest session that recorded one.
     pub agent_session_id: Option<String>,
+    /// The agent that session ran as: the admitted agent, or a role's backup after a provider
+    /// failover (DPES-1106).
+    pub agent: Option<String>,
 }
 
 /// Who wrote a reply.
@@ -236,9 +239,12 @@ impl SqliteStore {
         })
     }
 
-    /// The agent session a finished task would continue: the newest attempt's, or the one it
-    /// continued. `None` when no run of the task ever reported one.
-    pub fn continuable_session(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+    /// The agent session a finished task would continue, with the agent it ran as: the newest
+    /// attempt's, or the one it continued. `None` when no run of the task ever reported one.
+    pub fn continuable_session(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<(String, String)>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let newest: Option<String> = sqlx::query_scalar(
@@ -421,7 +427,11 @@ impl SqliteStore {
             .bind(&attempt_id)
             .fetch_one(&pool)
             .await?;
-            let agent_session_id = last_agent_session(&pool, &task_id, &attempt_id).await?;
+            let (agent_session_id, agent) =
+                match last_agent_session(&pool, &task_id, &attempt_id).await? {
+                    Some((session, agent)) => (Some(session), Some(agent)),
+                    None => (None, None),
+                };
             let (status_number, follow_up) = status_root(&pool, &task_id, &attempt_id).await?;
             let fresh_workspace = sqlx::query_scalar::<_, i64>(
                 "SELECT fresh_workspace FROM attempts WHERE task_id = ? AND id = ?",
@@ -441,6 +451,7 @@ impl SqliteStore {
                 fresh_workspace,
                 sessions: u32::try_from(sessions).unwrap_or(u32::MAX),
                 agent_session_id,
+                agent,
             }))
         })
     }
@@ -981,17 +992,17 @@ async fn status_root(
     }
 }
 
-/// The agent session an attempt last ran. A follow-up attempt has run nothing yet, so it takes
-/// the session of the attempt it continues, and so on back along the chain.
+/// The agent session an attempt last ran, with the agent it ran as. A follow-up attempt has run
+/// nothing yet, so it takes the session of the attempt it continues, and so on back along the chain.
 async fn last_agent_session(
     pool: &sqlx::SqlitePool,
     task_id: &str,
     attempt_id: &str,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<(String, String)>, StoreError> {
     let mut attempt = attempt_id.to_owned();
     loop {
-        let session: Option<String> = sqlx::query_scalar(
-            "SELECT agent_session_id FROM sessions WHERE task_id = ? AND attempt_id = ? \
+        let session: Option<(String, String)> = sqlx::query_as(
+            "SELECT agent_session_id, adapter FROM sessions WHERE task_id = ? AND attempt_id = ? \
              AND agent_session_id IS NOT NULL ORDER BY sequence DESC LIMIT 1",
         )
         .bind(task_id)

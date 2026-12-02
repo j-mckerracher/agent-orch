@@ -31,7 +31,9 @@ export const JOBS = [
   {
     id: "engine-build",
     group: "engine",
-    gates: ["daemon-build", "windows-transport-tests", "cli-build", "p12-windows-checks", "clippy-scoped"],
+    gates: [
+      "daemon-build", "windows-transport-tests", "cli-build", "p12-windows-checks", "clippy-scoped", "evals-build",
+    ],
   },
   {
     id: "engine-daemon-tests",

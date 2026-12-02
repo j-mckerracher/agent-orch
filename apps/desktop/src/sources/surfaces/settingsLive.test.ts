@@ -27,6 +27,8 @@ async function settingsOf(fake: FakeDaemon, start = true) {
   return connected.surfaces.settings;
 }
 
+const NO_ROLES = { primary: null, backup: null };
+
 describe("live D17 settings adapter", () => {
   it("maps dispatch defaults and sends a group replacement without changing unrelated settings", async () => {
     const fake = new FakeDaemon();
@@ -34,11 +36,68 @@ describe("live D17 settings adapter", () => {
     fake.stub("settings.get", wire);
     fake.stub("settings.set", wire);
     const source = await settingsOf(fake);
-    const defaults = { defaultAgent: "codex", providers: { codex: { model: "m1", effort: "high" } } };
+    const defaults = { defaultAgent: "codex", providers: { codex: { model: "m1", effort: "high" } }, implementationBackup: null, scout: NO_ROLES, subOrchestrator: NO_ROLES };
     expect(await source.get()).toMatchObject({ status: "ok", data: { dispatchDefaults: defaults } });
-    await source.setGroups({ dispatchDefaults: defaults });
+    await source.setGroups({ dispatchDefaults: { value: defaults, lastRead: defaults } });
     expect(fake.callsTo("settings.set")[0]?.params).toEqual({
       idempotency_key: expect.any(String), dispatch_defaults: wire.dispatch_defaults,
+    });
+  });
+
+  it("omits all three role keys from settings.set when no role is set", async () => {
+    const fake = new FakeDaemon();
+    const wire = { ...WIRE, dispatch_defaults: { default_agent: "codex", providers: {} } };
+    fake.stub("settings.get", wire);
+    fake.stub("settings.set", wire);
+    const source = await settingsOf(fake);
+    const defaults = { defaultAgent: "codex", providers: {}, implementationBackup: null, scout: NO_ROLES, subOrchestrator: NO_ROLES };
+    await source.setGroups({ dispatchDefaults: { value: defaults, lastRead: defaults } });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({
+      idempotency_key: expect.any(String), dispatch_defaults: { default_agent: "codex", providers: {} },
+    });
+  });
+
+  it("sends the implementation backup when one is set", async () => {
+    const fake = new FakeDaemon();
+    const wire = { ...WIRE, dispatch_defaults: { default_agent: "codex", providers: {} } };
+    fake.stub("settings.get", wire);
+    fake.stub("settings.set", wire);
+    const source = await settingsOf(fake);
+    const lastRead = { defaultAgent: "codex", providers: {}, implementationBackup: null, scout: NO_ROLES, subOrchestrator: NO_ROLES };
+    const value = { ...lastRead, implementationBackup: { agent: "claude-code", selection: { model: "m2" } } };
+    await source.setGroups({ dispatchDefaults: { value, lastRead } });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({
+      idempotency_key: expect.any(String),
+      dispatch_defaults: {
+        default_agent: "codex",
+        providers: {},
+        implementation_backup: { agent: "claude-code", selection: { model: "m2" } },
+      },
+    });
+  });
+
+  it("sends a cleared backup as null when the last-read backup was set", async () => {
+    const fake = new FakeDaemon();
+    const wire = { ...WIRE, dispatch_defaults: { default_agent: "codex", providers: {} } };
+    fake.stub("settings.get", wire);
+    fake.stub("settings.set", wire);
+    const source = await settingsOf(fake);
+    const lastRead = { defaultAgent: "codex", providers: {}, implementationBackup: { agent: "claude-code", selection: {} }, scout: NO_ROLES, subOrchestrator: NO_ROLES };
+    const value = { ...lastRead, implementationBackup: null };
+    await source.setGroups({ dispatchDefaults: { value, lastRead } });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({
+      idempotency_key: expect.any(String),
+      dispatch_defaults: { default_agent: "codex", providers: {}, implementation_backup: null },
+    });
+  });
+
+  it("reads an older daemon's dispatch defaults without role keys as no backup and no roles", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("settings.get", { ...WIRE, dispatch_defaults: { default_agent: "codex", providers: {} } });
+    const source = await settingsOf(fake);
+    expect(await source.get()).toMatchObject({
+      status: "ok",
+      data: { dispatchDefaults: { implementationBackup: null, scout: NO_ROLES, subOrchestrator: NO_ROLES } },
     });
   });
 

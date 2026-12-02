@@ -2,11 +2,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use orchestrator_agents::ImageInput;
+use orchestrator_agents::{AgentExit, CopilotSignIn, ImageInput};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::DAY_MS;
-use orchestrator_store::{ConversationTarget, Store, TurnOutcome, TurnTrigger};
+use orchestrator_store::{ConversationTarget, DispatchDefaults, Store, TurnOutcome, TurnTrigger};
 
+use super::super::conversation_agent::{fail_agent_turn, GITHUB_COPILOT};
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, NoWorkstreams, ReplySink, RuntimeFailure,
     RuntimeIdentity, TurnControl, TurnRequest, WorkstreamDirectory,
@@ -24,6 +25,9 @@ enum Mode {
     Fail(RuntimeFailure),
 }
 
+/// A file a turn was started with: its name and its decoded bytes.
+type NamedBytes = (String, Vec<u8>);
+
 struct TestRuntime {
     identity: RuntimeIdentity,
     mode: Mode,
@@ -37,6 +41,12 @@ struct TestRuntime {
     refuse_images: Option<&'static str>,
     /// The images each turn was started with, in turn order.
     received: Mutex<Vec<Vec<ImageInput>>>,
+    /// Whether the agent cannot read the files a turn writes, so it refuses them (Claude at Restricted).
+    refuse_files: bool,
+    /// The files each turn was started with, by name and bytes, in turn order.
+    received_files: Mutex<Vec<Vec<NamedBytes>>>,
+    /// The choice each turn was started with, in turn order.
+    choices: Mutex<Vec<Option<Choice>>>,
 }
 
 impl TestRuntime {
@@ -45,15 +55,25 @@ impl TestRuntime {
     }
 
     fn versioned(version: &str, mode: Mode) -> Arc<Self> {
-        Self::with_refusal(version, mode, None)
+        Self::with_refusal(version, mode, None, false)
     }
 
     /// A runtime whose agent cannot take images, for `reason`. Its turns reply with text.
     fn refusing_images(reason: &'static str) -> Arc<Self> {
-        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason))
+        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason), false)
     }
 
-    fn with_refusal(version: &str, mode: Mode, refuse_images: Option<&'static str>) -> Arc<Self> {
+    /// A runtime whose agent cannot read the files a turn writes. Its turns reply with text.
+    fn refusing_files() -> Arc<Self> {
+        Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), None, true)
+    }
+
+    fn with_refusal(
+        version: &str,
+        mode: Mode,
+        refuse_images: Option<&'static str>,
+        refuse_files: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             identity: RuntimeIdentity {
                 name: "test-runtime".into(),
@@ -67,6 +87,9 @@ impl TestRuntime {
             requests: Mutex::new(Vec::new()),
             refuse_images,
             received: Mutex::new(Vec::new()),
+            refuse_files,
+            received_files: Mutex::new(Vec::new()),
+            choices: Mutex::new(Vec::new()),
         })
     }
 
@@ -93,8 +116,13 @@ impl ConversationRuntime for TestRuntime {
         _choice: Option<&Choice>,
         _tier: PermissionLevel,
         _offers_tools: bool,
+        _files: bool,
     ) -> Option<&'static str> {
         self.refuse_images
+    }
+
+    fn files_readable(&self, _choice: Option<&Choice>, _tier: PermissionLevel) -> bool {
+        !self.refuse_files
     }
 
     /// Only the version the tests pin (`1.0.0`) is verified; any other is not.
@@ -110,6 +138,14 @@ impl ConversationRuntime for TestRuntime {
         self.started.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(request.text.clone());
         self.received.lock().unwrap().push(request.images.clone());
+        self.received_files.lock().unwrap().push(
+            request
+                .files
+                .iter()
+                .map(|file| (file.name.clone(), file.data.clone()))
+                .collect(),
+        );
+        self.choices.lock().unwrap().push(request.choice.clone());
         self.requests.lock().unwrap().push((
             request
                 .history
@@ -156,6 +192,7 @@ fn api_with(
         workstreams,
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     (directory, api)
 }
@@ -577,6 +614,7 @@ fn a_send_without_a_choice_serializes_as_it_did_before_selection_existed() {
         mode: None,
         delivery: None,
         images: None,
+        files: None,
     };
     // The idempotency fingerprint hashes this encoding, so an absent choice or level must add no key.
     assert_eq!(
@@ -596,6 +634,7 @@ fn a_chosen_permission_is_part_of_the_encoding_the_idempotency_fingerprint_hashe
         mode: None,
         delivery: None,
         images: None,
+        files: None,
     };
     // The same key with another level is a different request, so it conflicts.
     assert_eq!(
@@ -1668,6 +1707,119 @@ fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
     assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
 }
 
+/// A file the desktop sends with a message: its declared name and its bytes as standard base64.
+fn file_param(name: &str, bytes: &[u8]) -> Value {
+    json!({"name": name, "data": STANDARD.encode(bytes)})
+}
+
+#[test]
+fn a_file_the_agent_cannot_read_is_refused_and_writes_nothing() {
+    let runtime = TestRuntime::refusing_files();
+    let (_directory, api) = pinned(runtime.clone());
+    let refused = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "read this", "idempotency_key": "file-refuse-1", "files": [file_param("board.json", b"{}")]}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RpcError::InvalidParamsDetail(
+            "files_unsupported: test-runtime cannot read attached files at the Restricted permission level. Remove the files or raise the permission level.".to_owned()
+        )
+    );
+    // Nothing was written, and the agent never started.
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+    let page = api
+        .store
+        .conversation_page(&ConversationTarget::Global, 0, 10)
+        .unwrap();
+    assert!(page.entries.is_empty());
+    assert!(page.latest_turn.is_none());
+}
+
+#[test]
+fn files_sent_with_queue_or_steer_are_refused_before_anything_is_written() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = pinned(runtime);
+    // The first turn is held running, so queue and steer would apply.
+    send(&api, global(), "first", "run-f").unwrap();
+    for delivery in ["queue", "steer"] {
+        let refused = api
+            .dispatch(
+                "conversations.send",
+                json!({"target": global(), "text": "second", "idempotency_key": format!("{delivery}-f"), "delivery": delivery, "files": [file_param("board.json", b"{}")]}),
+            )
+            .unwrap_err();
+        let RpcError::InvalidParamsDetail(message) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            message
+                .starts_with("files_not_queueable: files can only be sent to an idle conversation"),
+            "{message}"
+        );
+    }
+    assert_eq!(kinds(&get(&api, global(), 0)), ["user_message"]);
+    assert!(api
+        .store
+        .list_queued_conversation_messages(&ConversationTarget::Global)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn a_file_reaches_its_turn_under_a_leaf_name_and_the_transcript_keeps_only_the_words() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let sent = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "read it", "idempotency_key": "file-1", "files": [file_param("../../etc/passwd", b"hello")]}),
+        )
+        .unwrap();
+    assert_eq!(sent["turn"]["state"], "completed");
+    // The turn's content is untrusted, so it takes the web read's mark and may not act on its own.
+    let turn_id = sent["turn"]["id"].as_str().unwrap();
+    assert!(api.store.turn_read_web(turn_id).unwrap());
+    // The agent gets the leaf of the declared name, with the decoded bytes.
+    let received = runtime.received_files.lock().unwrap().clone();
+    assert_eq!(
+        received,
+        vec![vec![("passwd".to_owned(), b"hello".to_vec())]]
+    );
+    // The transcript keeps the typed words, and no attachment for the file.
+    assert_eq!(sent["entry"]["body"], "read it");
+    assert!(sent["entry"].get("attachments").is_none());
+}
+
+#[test]
+fn invalid_files_are_refused_as_invalid_params_and_nothing_runs() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let empty_file = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-f1", "files": [file_param("empty.txt", b"")]}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        empty_file,
+        RpcError::InvalidParamsDetail("file 1 is empty".to_owned())
+    );
+    let empty_list = api
+        .dispatch(
+            "conversations.send",
+            json!({"target": global(), "text": "x", "idempotency_key": "bad-f2", "files": []}),
+        )
+        .unwrap_err();
+    let RpcError::InvalidParamsDetail(message) = &empty_list else {
+        panic!("{empty_list:?}");
+    };
+    assert!(message.starts_with("files: send 1 to 3 files"), "{message}");
+    assert_eq!(runtime.started.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn an_unknown_attachment_is_not_found() {
     let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
@@ -1679,4 +1831,222 @@ fn an_unknown_attachment_is_not_found() {
         )
         .unwrap_err();
     assert_eq!(error, RpcError::NotFound);
+}
+
+#[test]
+fn a_workstream_turn_without_a_choice_runs_its_sub_orchestrator_and_hands_over_to_the_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    let defaults: DispatchDefaults = serde_json::from_value(json!({
+        "default_agent": "codex",
+        "providers": {},
+        "sub_orchestrator": {
+            "primary": {"agent": "claude-code", "selection": {"model": "sonnet"}},
+            "backup": {"agent": "codex", "selection": {}}
+        }
+    }))
+    .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    let chosen = |agent: &str, model: Option<&str>| Choice {
+        agent: agent.to_owned(),
+        model: model.map(str::to_owned),
+        effort: None,
+    };
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("claude-code", Some("sonnet")))
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&ConversationTarget::Global, None)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        api.conversations
+            .turn_choice(&workstream, Some(chosen("codex", Some("gpt-5"))))
+            .unwrap(),
+        Some(chosen("codex", Some("gpt-5")))
+    );
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    assert_eq!(
+        api.conversations.turn_choice(&workstream, None).unwrap(),
+        Some(chosen("codex", None))
+    );
+}
+
+/// A sub-orchestrator whose primary is `claude-code` (sonnet) and whose backup is `codex`.
+fn sub_orchestrator_defaults(api: &DaemonApi) {
+    let defaults: DispatchDefaults = serde_json::from_value(json!({
+        "default_agent": "codex",
+        "providers": {},
+        "sub_orchestrator": {
+            "primary": {"agent": "claude-code", "selection": {"model": "sonnet"}},
+            "backup": {"agent": "codex", "selection": {}}
+        }
+    }))
+    .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+/// The choice a turn runs with: its agent, and the model it names, if any.
+fn picked(agent: &str, model: Option<&str>) -> Option<Choice> {
+    Some(Choice {
+        agent: agent.to_owned(),
+        model: model.map(str::to_owned),
+        effort: None,
+    })
+}
+
+fn workstream_json() -> Value {
+    json!({"kind": "workstream", "workstream_id": "ws-1"})
+}
+
+/// Starts a turn on the Global orchestrator that stays running, and returns its id.
+fn held_turn(api: &DaemonApi, key: &str) -> String {
+    let sent = send(api, global(), "hold", key).unwrap();
+    sent["turn"]["id"].as_str().unwrap().to_owned()
+}
+
+/// The error code a turn closed with, or `None` while it runs.
+fn stored_code(api: &DaemonApi, turn_id: &str) -> Option<String> {
+    api.store
+        .conversation_turn(turn_id)
+        .unwrap()
+        .unwrap()
+        .error_code
+}
+
+#[test]
+fn a_relay_of_a_workstream_report_runs_its_sub_orchestrator_and_fails_over_to_the_backup() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    sub_orchestrator_defaults(&api);
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    api.conversations
+        .start_relay(&workstream, "relay-1", "Relay the report", "REPORT", false)
+        .unwrap();
+    api.conversations.interrupt(&workstream, "relay-1").unwrap();
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    api.conversations
+        .start_relay(&workstream, "relay-2", "Relay the report", "REPORT", false)
+        .unwrap();
+    assert_eq!(
+        *runtime.choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet")), picked("codex", None)]
+    );
+}
+
+#[test]
+fn a_queued_message_without_a_selection_fails_over_when_its_turn_starts() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    sub_orchestrator_defaults(&api);
+    let first = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": workstream_json(),
+                "text": "first",
+                "idempotency_key": "queue-inherit-1"
+            }),
+        )
+        .unwrap();
+    let running = first["turn"]["id"].as_str().unwrap().to_owned();
+    let queued = api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": workstream_json(),
+                "text": "second",
+                "idempotency_key": "queue-inherit-2",
+                "delivery": "queue"
+            }),
+        )
+        .unwrap();
+    assert_eq!(queued["queued"], true);
+    api.config
+        .provider_limits
+        .report("claude-code", Instant::now());
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+    api.conversations.interrupt(&workstream, &running).unwrap();
+    api.conversations.drain_next_queued(&workstream);
+    assert_eq!(
+        *runtime.choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet")), picked("codex", None)]
+    );
+}
+
+#[test]
+fn a_provider_limit_closes_a_failed_turn_as_a_limit_and_marks_its_agent() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+    let turn = held_turn(&api, "limit-claude");
+    fail_agent_turn(
+        "claude-code",
+        &runtime.sink(),
+        &CopilotSignIn::default(),
+        Some("Claude AI usage limit reached|1700000000"),
+    );
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("runtime_provider_limit")
+    );
+    assert!(api
+        .config
+        .provider_limits
+        .is_limited("claude-code", Instant::now()));
+}
+
+#[test]
+fn a_copilot_failure_keeps_its_sign_in_code_unless_its_text_names_a_limit() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+    let signed_out = "Not logged in. Run copilot login.";
+    let sign_in = CopilotSignIn::default();
+    sign_in.record_run(&AgentExit::Failed {
+        code: None,
+        reason: Some(signed_out.to_owned()),
+    });
+    let turn = held_turn(&api, "copilot-signed-out");
+    fail_agent_turn(GITHUB_COPILOT, &runtime.sink(), &sign_in, Some(signed_out));
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("selection_authentication_failed")
+    );
+    assert!(!api
+        .config
+        .provider_limits
+        .is_limited(GITHUB_COPILOT, Instant::now()));
+
+    let turn = held_turn(&api, "copilot-limit");
+    fail_agent_turn(
+        GITHUB_COPILOT,
+        &runtime.sink(),
+        &sign_in,
+        Some("You have exceeded your premium request quota."),
+    );
+    assert_eq!(
+        stored_code(&api, &turn).as_deref(),
+        Some("runtime_provider_limit")
+    );
+    assert!(api
+        .config
+        .provider_limits
+        .is_limited(GITHUB_COPILOT, Instant::now()));
 }

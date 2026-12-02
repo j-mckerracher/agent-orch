@@ -53,6 +53,7 @@ import type {
   PullRequestLink,
   QueuedConversationMessage,
   RoutedIn,
+  SendFile,
   SendImage,
   SendReceipt,
   WakeRecord,
@@ -94,13 +95,18 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
 export const PROJECT_CONVERSATIONS_REQUIRED =
   "Update the daemon to enable project coordinator replies. Your message has not been sent.";
 
-/** The prefixes of the daemon's picture refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
-const IMAGE_REFUSAL_PREFIXES = ["images_unsupported: ", "images_not_queueable: "];
+/** The prefixes of the daemon's attachment refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
+const ATTACHMENT_REFUSAL_PREFIXES = [
+  "images_unsupported: ",
+  "images_not_queueable: ",
+  "files_unsupported: ",
+  "files_not_queueable: ",
+];
 
-/** The text after the code when the daemon refused a message's pictures; null for any other error. Only the prefix is matched. */
-export function imageRefusalOf(error: DaemonError): string | null {
+/** The text after the code when the daemon refused a message's attachments; null for any other error. Only the prefix is matched. */
+export function attachmentRefusalOf(error: DaemonError): string | null {
   if (error.kind !== "invalid-params") return null;
-  const prefix = IMAGE_REFUSAL_PREFIXES.find((item) => error.message.startsWith(item));
+  const prefix = ATTACHMENT_REFUSAL_PREFIXES.find((item) => error.message.startsWith(item));
   return prefix === undefined ? null : error.message.slice(prefix.length);
 }
 
@@ -502,6 +508,7 @@ export function createLiveConversation(
     mode?: ModeSelection,
     delivery?: ConversationDelivery,
     images?: readonly SendImage[],
+    files?: readonly SendFile[],
   ) => Promise<SendReceipt>;
   attachment: (id: string) => Promise<string>;
 } {
@@ -626,12 +633,12 @@ export function createLiveConversation(
       return liveRead(provenance, now, read, describeNotFound(target));
     },
 
-    async send(target, text, selection, permission, mode, delivery, images) {
+    async send(target, text, selection, permission, mode, delivery, images, files) {
       refuseFixture(target);
       requireSupported(target);
       const scope = `send:${scopeOf(target)}`;
       // A retry with another choice is another message: it must not reuse the key of the first. A request
-      // without a permission, mode, delivery, or image keeps the key it always had. Images are named by their ids.
+      // without a permission, mode, delivery, or attachment keeps the key it always had. Attachments are named by their ids.
       const fingerprint = [
         text,
         selection ?? null,
@@ -639,6 +646,7 @@ export function createLiveConversation(
         ...(mode === undefined ? [] : [mode]),
         ...(delivery === undefined ? [] : [delivery]),
         ...(images === undefined || images.length === 0 ? [] : [images.map((image) => image.id)]),
+        ...(files === undefined || files.length === 0 ? [] : [files.map((file) => file.id)]),
       ];
       const key = keys.keyFor(scope, JSON.stringify(fingerprint));
       try {
@@ -652,6 +660,7 @@ export function createLiveConversation(
             mode,
             delivery,
             images?.map((image) => ({ mime_type: image.mimeType, data: image.data })),
+            files?.map((file) => ({ name: file.name, data: file.data })),
           ),
         );
         keys.settle(scope, null);

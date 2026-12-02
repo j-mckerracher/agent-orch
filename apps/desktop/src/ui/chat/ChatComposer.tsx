@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { SkillSummary } from "../../daemon/types";
 import { Button } from "../theme";
-import { CHAT_IMAGE_TYPES, imageFilesFrom, type PendingImage } from "./pendingImages";
+import { attachmentFilesFrom, formatBytes, type PendingAttachment } from "./pendingAttachments";
 import "./chat.css";
 
 export const COMPOSER_DEFAULT_ROWS = 3;
@@ -65,13 +65,13 @@ export interface ChatComposerProps {
   focusToken?: string | null;
   /** Skills a draft that starts with `/` is completed from: Tab takes the highlighted one, Up/Down move, Esc closes. */
   skills?: readonly SkillSummary[];
-  /** Images staged for the next message, shown as removable thumbnails. Shown only when `onAddImages` is set. */
-  images?: readonly PendingImage[];
-  /** Gets image files from the attach button or a paste. Without it there is no image UI and paste is untouched. */
-  onAddImages?: (files: File[]) => void;
-  onRemoveImage?: (id: string) => void;
-  /** Outcome of the last add, such as a refused file. Announced politely. */
-  imageNotice?: string | null;
+  /** Attachments staged for the next message: image thumbnails, and a chip with the name and size for each file. Shown only when `onAddAttachments` is set. */
+  attachments?: readonly PendingAttachment[];
+  /** Gets files of any type from the attach button or a paste. Without it there is no attachment UI and paste is untouched. */
+  onAddAttachments?: (files: File[]) => void;
+  onRemoveAttachment?: (id: string) => void;
+  /** Outcome of the last add or send, such as a refused file. Announced politely. */
+  attachmentNotice?: string | null;
 }
 
 export function ChatComposer({
@@ -95,10 +95,10 @@ export function ChatComposer({
   queued,
   focusToken,
   skills,
-  images,
-  onAddImages,
-  onRemoveImage,
-  imageNotice,
+  attachments,
+  onAddAttachments,
+  onRemoveAttachment,
+  attachmentNotice,
 }: ChatComposerProps) {
   const blockedId = useId();
   const textareaId = useId();
@@ -268,12 +268,12 @@ export function ChatComposer({
     }
   };
 
-  // Image files are staged here. Text on the same clipboard still pastes, so nothing copied is dropped.
+  // Files are staged here, of any type. Text on the same clipboard still pastes, so nothing copied is dropped.
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!onAddImages) return;
-    const files = imageFilesFrom(event.clipboardData);
+    if (!onAddAttachments) return;
+    const files = attachmentFilesFrom(event.clipboardData);
     if (files.length === 0) return;
-    onAddImages(files);
+    onAddAttachments(files);
     if (event.clipboardData.getData("text/plain") === "") event.preventDefault();
   };
 
@@ -318,26 +318,41 @@ export function ChatComposer({
           </ul>
         </div>
       )}
-      {onAddImages && images && images.length > 0 && (
-        <ul className="ws-composer-images" aria-label="Attached images">
-          {images.map((image) => (
-            <li key={image.id} className="ws-composer-image">
-              <img src={image.previewUrl} alt={image.name} />
-              <button
-                type="button"
-                className="ws-composer-image-remove"
-                aria-label={`Remove ${image.name}`}
-                onClick={() => onRemoveImage?.(image.id)}
-              >
-                ×
-              </button>
-            </li>
-          ))}
+      {onAddAttachments && attachments && attachments.length > 0 && (
+        <ul className="ws-composer-attachments" aria-label="Attached files and images">
+          {attachments.map((attachment) =>
+            attachment.previewUrl === undefined ? (
+              <li key={attachment.id} className="ws-composer-file">
+                <span className="ws-composer-file-name">{attachment.name}</span>
+                <span className="ws-small">{formatBytes(attachment.byteSize)}</span>
+                <button
+                  type="button"
+                  className="ws-composer-file-remove"
+                  aria-label={`Remove ${attachment.name}`}
+                  onClick={() => onRemoveAttachment?.(attachment.id)}
+                >
+                  ×
+                </button>
+              </li>
+            ) : (
+              <li key={attachment.id} className="ws-composer-image">
+                <img src={attachment.previewUrl} alt={attachment.name} />
+                <button
+                  type="button"
+                  className="ws-composer-image-remove"
+                  aria-label={`Remove ${attachment.name}`}
+                  onClick={() => onRemoveAttachment?.(attachment.id)}
+                >
+                  ×
+                </button>
+              </li>
+            ),
+          )}
         </ul>
       )}
-      {onAddImages && (
+      {onAddAttachments && (
         <p className="ws-small" aria-live="polite">
-          {imageNotice}
+          {attachmentNotice}
         </p>
       )}
       {picked && (
@@ -383,13 +398,13 @@ export function ChatComposer({
       <div className="ws-composer-row">
         {controls}
         <div className="ws-composer-actions">
-          {onAddImages && (
+          {onAddAttachments && (
             <Button
               type="button"
               variant="quiet"
               className="ws-attach"
-              aria-label="Attach images"
-              title="Attach images (PNG, JPEG, GIF, WebP)"
+              aria-label="Attach files"
+              title="Attach files or images"
               disabled={disabled}
               onClick={() => attachInput.current?.click()}
             >
@@ -437,19 +452,18 @@ export function ChatComposer({
           </Button>
         </div>
       </div>
-      {onAddImages && (
+      {onAddAttachments && (
         <input
           ref={attachInput}
           type="file"
           hidden
-          accept={CHAT_IMAGE_TYPES.join(",")}
           multiple
           disabled={disabled}
           onChange={(event) => {
             const picked = event.target.files ? Array.from(event.target.files) : [];
             // Clearing the value lets the same file be picked again.
             event.target.value = "";
-            if (picked.length > 0) onAddImages?.(picked);
+            if (picked.length > 0) onAddAttachments?.(picked);
           }}
         />
       )}

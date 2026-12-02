@@ -1885,7 +1885,7 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk
 
 /** Stages one picture the way the composer does: its attach button, then the file the chooser returns. */
 async function attachPicture(user: UserEvent, name = "dot.png") {
-  await user.click(await screen.findByRole("button", { name: "Attach images" }));
+  await user.click(await screen.findByRole("button", { name: "Attach files" }));
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
   const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
   fireEvent.change(input, { target: { files: [new File([bytes], name, { type: "image/png" })] } });
