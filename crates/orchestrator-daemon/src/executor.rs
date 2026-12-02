@@ -137,6 +137,9 @@ pub(crate) struct ExecutorConfig {
     pub(crate) worktrees_root: PathBuf,
     /// Data directory holding `config/branch-prefix`, read at every launch.
     pub(crate) data_dir: PathBuf,
+    /// The `user.id` the audit export carries for the home's user, read once at daemon start. `None` when
+    /// export is off. A delivery names this identity, so the body matches what the running exporter emits.
+    pub(crate) export_user_id: Option<String>,
     pub(crate) codex_program: Option<PathBuf>,
     pub(crate) claude_program: Option<PathBuf>,
     #[allow(dead_code)]
@@ -630,6 +633,7 @@ impl ExecutorConfig {
         Self {
             worktrees_root: data_dir.join("worktrees"),
             data_dir: data_dir.to_path_buf(),
+            export_user_id: None,
             codex_program: std::env::var_os("AGENT_ORCH_CODEX_PROGRAM").map(PathBuf::from),
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
