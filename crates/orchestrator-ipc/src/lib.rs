@@ -1,10 +1,13 @@
 //! Authenticated local JSON-RPC control plane between daemon and clients.
 //!
-//! Updated: 2026-12-01T22:30:00-07:00. Each frame is `u16` protocol version
+//! Updated: 2026-12-02T16:50:00-07:00. Each frame is `u16` protocol version
 //! (big-endian), `u32` JSON byte length (big-endian), then exactly that many
-//! UTF-8 JSON bytes. Version 1 is current. Bodies over 16 MiB are rejected
-//! before allocation, and a result over it is answered `result_too_large`
-//! without closing the connection. Typed frame errors distinguish oversized, truncated,
+//! UTF-8 JSON bytes. Version 1 is current. Peers negotiate `max_body` during
+//! handshake up to 16 MiB, defaulting to 1 MiB when a peer does not advertise
+//! one. Bodies over the negotiated limit are rejected before allocation, and a
+//! result over it is answered `result_too_large` without closing the
+//! connection, or `committed_result_too_large` when a keyed mutation has
+//! already applied. Typed frame errors distinguish oversized, truncated,
 //! wrong-version, malformed-JSON, and I/O failures. Malformed-JSON errors carry
 //! no parser detail or input text. JSON-RPC 2.0 `handshake` is the first
 //! request on each stream. Request IDs accept strings and numbers. Its params
@@ -190,6 +193,14 @@ pub enum RpcError {
     IdempotencyInProgress,
     SlowConsumer,
     ResultTooLarge,
+    /// A keyed mutation applied, but its result is too large to return. Sent only for params with a
+    /// string `idempotency_key`, whose handler stores its reply under that key before answering.
+    /// The caller can rely on three things: the mutation succeeded; the same key with the same params
+    /// replays the stored reply, so it answers this again and never applies the change twice; and
+    /// the same key with other params is `IdempotencyConflict`. It cannot learn the result, or the
+    /// record's current state: `tasks.get` and `tasks.list` return whole records, so a record this
+    /// large can answer `ResultTooLarge` there too.
+    CommittedResultTooLarge,
     ReplayGap,
     EpochMismatch,
     /// A history clear was refused because a reply to this conversation is running.
@@ -231,6 +242,7 @@ impl RpcError {
             Self::IdempotencyInProgress => -32014,
             Self::SlowConsumer => -32015,
             Self::ResultTooLarge => -32016,
+            Self::CommittedResultTooLarge => -32030,
             Self::ReplayGap => -32017,
             Self::EpochMismatch => -32018,
             Self::ConversationBusy => -32019,
@@ -271,6 +283,7 @@ impl RpcError {
             Self::IdempotencyInProgress => "idempotent operation is still in progress",
             Self::SlowConsumer => "event subscriber fell behind",
             Self::ResultTooLarge => "result exceeds size limit",
+            Self::CommittedResultTooLarge => "operation committed; result exceeds size limit",
             Self::ReplayGap => "event cursor is ahead of the durable journal",
             Self::EpochMismatch => "event cursor belongs to a different durable journal",
             Self::ConversationBusy => "conversation has a reply in progress",
@@ -423,6 +436,8 @@ pub enum IpcError {
     SlowConsumer,
     #[error("RPC result exceeds size limit")]
     ResultTooLarge,
+    #[error("RPC operation committed; result exceeds size limit")]
+    CommittedResultTooLarge,
     #[error("event cursor is ahead of the durable journal")]
     ReplayGap,
     #[error("event cursor belongs to a different durable journal")]

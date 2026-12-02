@@ -217,16 +217,21 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
     if stream.set_timeouts(state.stream_timeout).is_err() {
         return;
     }
-    let request = match protocol::read::<RpcRequest>(&mut stream) {
-        Ok(request) if request.jsonrpc == "2.0" && request.method == "handshake" => request,
-        _ => return,
-    };
+    let request =
+        match protocol::read_with_limit::<RpcRequest>(&mut stream, protocol::LEGACY_MAX_BODY) {
+            Ok(request) if request.jsonrpc == "2.0" && request.method == "handshake" => request,
+            _ => return,
+        };
     let handshake = match serde_json::from_value::<Handshake>(request.params) {
         Ok(handshake) => handshake,
         Err(_) => {
             let _ = write_error(&mut stream, request.id, -32600, "invalid handshake");
             return;
         }
+    };
+    let Some(max_body) = protocol::negotiate_max_body(handshake.max_body) else {
+        let _ = write_error(&mut stream, request.id, -32600, "invalid handshake");
+        return;
     };
     let (version, capabilities) = match authenticate(&state.secret, &handshake, &state.capabilities)
     {
@@ -261,12 +266,16 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
         (Some(secret), Some(supplied)) => secret.matches(supplied),
         _ => false,
     };
-    let mut welcome =
-        json!({"version": version, "capabilities": &capabilities, "approver": approver});
+    let mut welcome = json!({
+        "version": version,
+        "capabilities": &capabilities,
+        "approver": approver,
+        "max_body": max_body,
+    });
     if let Some(epoch) = journal_epoch {
         welcome["journal_epoch"] = json!(epoch);
     }
-    if write_result(&mut stream, request.id, welcome).is_err() {
+    if write_result(&mut stream, request.id, welcome, max_body).is_err() {
         return;
     }
     state.touch();
@@ -279,8 +288,15 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
 
     let mut subscription = None;
     let mut live = None;
+    let session = SessionContext {
+        capabilities: &capabilities,
+        approver,
+        connection,
+        max_body,
+    };
     while !state.stopping.load(Ordering::Acquire) {
-        let request = match protocol::read_optional::<RpcRequest>(&mut stream) {
+        let request = match protocol::read_optional_with_limit::<RpcRequest>(&mut stream, max_body)
+        {
             Ok(Some(request)) if request.jsonrpc == "2.0" => Some(request),
             Ok(Some(_)) => break,
             Err(error) => {
@@ -295,20 +311,12 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
         }
         if let Some(request) = request {
             state.touch();
-            if !handle_request(
-                &mut stream,
-                &state,
-                &capabilities,
-                approver,
-                connection,
-                request,
-                &mut subscription,
-            ) {
+            if !handle_request(&mut stream, &state, &session, request, &mut subscription) {
                 break;
             }
         }
         if let Some(subscription) = &mut subscription {
-            if !send_pending_events(&mut stream, &state, subscription) {
+            if !send_pending_events(&mut stream, &state, subscription, max_body) {
                 break;
             }
         }
@@ -355,15 +363,24 @@ struct SubscribeParams {
     epoch: Option<String>,
 }
 
+struct SessionContext<'a> {
+    capabilities: &'a [Capability],
+    approver: bool,
+    connection: u64,
+    max_body: usize,
+}
+
 fn handle_request(
     stream: &mut Box<dyn IpcStream>,
     state: &State,
-    capabilities: &[Capability],
-    approver: bool,
-    connection: u64,
+    session: &SessionContext<'_>,
     request: RpcRequest,
     subscription: &mut Option<Subscription>,
 ) -> bool {
+    let capabilities = session.capabilities;
+    let approver = session.approver;
+    let connection = session.connection;
+    let max_body = session.max_body;
     let method = request.method.as_str();
     if matches!(
         method,
@@ -377,7 +394,7 @@ fn handle_request(
             .iter()
             .map(|capability| capability.as_str())
             .collect();
-        return write_result(stream, request.id, json!({"capabilities": names})).is_ok();
+        return write_result(stream, request.id, json!({"capabilities": names}), max_body).is_ok();
     }
     if method == "health" {
         if !capabilities.contains(&Capability::Health) {
@@ -388,11 +405,11 @@ fn handle_request(
             "uptime_seconds": state.started.elapsed().as_secs(),
             "data_directory": &state.health.data_directory
         });
-        return write_result(stream, request.id, health).is_ok();
+        return write_result(stream, request.id, health, max_body).is_ok();
     }
     if method == "shutdown" {
         state.stopping.store(true, Ordering::Release);
-        let _ = write_result(stream, request.id, json!({"stopping": true}));
+        let _ = write_result(stream, request.id, json!({"stopping": true}), max_body);
         return false;
     }
     if method == "shutdown_if_idle" {
@@ -403,10 +420,10 @@ fn handle_request(
             return write_error(stream, request.id, -32601, "method unavailable").is_ok();
         }
         if state.try_begin_idle_stop(false) {
-            let _ = write_result(stream, request.id, json!({"stopping": true}));
+            let _ = write_result(stream, request.id, json!({"stopping": true}), max_body);
             return false;
         }
-        return write_result(stream, request.id, json!({"stopping": false})).is_ok();
+        return write_result(stream, request.id, json!({"stopping": false}), max_body).is_ok();
     }
     if method == "events.subscribe" {
         if !capabilities.contains(&Capability::Events) {
@@ -446,7 +463,7 @@ fn handle_request(
         if let Some(epoch) = epoch {
             result["epoch"] = json!(epoch);
         }
-        if write_result(stream, request.id, result).is_err() {
+        if write_result(stream, request.id, result, max_body).is_err() {
             return false;
         }
         *subscription = Some(Subscription {
@@ -480,6 +497,8 @@ fn handle_request(
         trace(format_args!("request start id={id} method={method}"));
     }
     let context = CallContext::new(capabilities).with_connection(connection);
+    // Read before the params move into the handler.
+    let keyed = carries_idempotency_key(&request.params);
     let outcome = handler.dispatch_in(method, request.params, &context);
     if let Some((id, started)) = &traced {
         let status = match &outcome {
@@ -492,9 +511,16 @@ fn handle_request(
         ));
     }
     match outcome {
-        Ok(result) => write_result(stream, request.id, result).is_ok(),
+        Ok(result) if keyed => write_committed_result(stream, request.id, result, max_body).is_ok(),
+        Ok(result) => write_result(stream, request.id, result, max_body).is_ok(),
         Err(error) => write_rpc_error(stream, request.id, error),
     }
+}
+
+/// A keyed request names its `idempotency_key` in its params. The daemon records a keyed mutation
+/// under that key before it replies, so its reply is committed even when it cannot be framed.
+fn carries_idempotency_key(params: &Value) -> bool {
+    params.get("idempotency_key").is_some_and(Value::is_string)
 }
 
 fn empty_control_params(params: &Value) -> bool {
@@ -642,6 +668,7 @@ fn send_pending_events(
     stream: &mut Box<dyn IpcStream>,
     state: &State,
     subscription: &mut Subscription,
+    max_body: usize,
 ) -> bool {
     if subscription.ended {
         return true;
@@ -658,7 +685,7 @@ fn send_pending_events(
             Ok(_) => return write_event_error(stream, subscription, RpcError::Internal),
             Err(error) => return write_event_error(stream, subscription, error),
         };
-        if !send_events(stream, state, subscription, events) {
+        if !send_events(stream, state, subscription, events, max_body) {
             return false;
         }
         if subscription.ended {
@@ -672,7 +699,7 @@ fn send_pending_events(
     if events.len() > MAX_BUFFERED_EVENTS {
         return write_event_error(stream, subscription, RpcError::SlowConsumer);
     }
-    send_events(stream, state, subscription, events)
+    send_events(stream, state, subscription, events, max_body)
 }
 
 /// Writes contiguous events and advances the cursor. A hole ends the
@@ -682,19 +709,21 @@ fn send_events(
     state: &State,
     subscription: &mut Subscription,
     events: Vec<IpcEvent>,
+    max_body: usize,
 ) -> bool {
     for event in events {
         if subscription.cursor.checked_add(1) != Some(event.sequence) {
             return write_event_error(stream, subscription, RpcError::Internal);
         }
         let params = json!({"subscription_id": subscription.id, "event": event});
-        if protocol::write(
+        if protocol::write_with_limit(
             stream,
             &protocol::RpcNotification {
                 jsonrpc: "2.0".into(),
                 method: "events.event".into(),
                 params,
             },
+            max_body,
         )
         .is_err()
         {
@@ -740,24 +769,59 @@ fn write_rpc_error(stream: &mut Box<dyn IpcStream>, id: RpcId, error: RpcError) 
     .is_ok()
 }
 
-fn write_result(stream: &mut Box<dyn IpcStream>, id: RpcId, result: Value) -> Result<(), IpcError> {
+fn write_result(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    result: Value,
+    max_body: usize,
+) -> Result<(), IpcError> {
+    write_reply(stream, id, result, max_body, RpcError::ResultTooLarge)
+}
+
+/// `write_result` for a keyed mutation. Its handler has committed, so an unframeable reply is
+/// not a refusal: a client that read it as one would drop the key and apply the change again.
+fn write_committed_result(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    result: Value,
+    max_body: usize,
+) -> Result<(), IpcError> {
+    write_reply(
+        stream,
+        id,
+        result,
+        max_body,
+        RpcError::CommittedResultTooLarge,
+    )
+}
+
+/// Writes `result`. A reply too large to frame is refused as `oversized`, for this request alone.
+fn write_reply(
+    stream: &mut Box<dyn IpcStream>,
+    id: RpcId,
+    result: Value,
+    max_body: usize,
+    oversized: RpcError,
+) -> Result<(), IpcError> {
     let response = RpcResponse {
         jsonrpc: "2.0".into(),
         id,
         result: Some(result),
         error: None,
     };
-    match protocol::write(stream, &response) {
+    match protocol::write_with_limit(stream, &response, max_body) {
         Ok(()) => Ok(()),
         // Nothing reached the stream, so framing is intact: refuse this request, not the
         // connection. Closing it took every other read down and the client reconnected in a loop.
         Err(FrameError::Oversized { declared, maximum }) => {
-            eprintln!("orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered result_too_large");
-            let error = RpcError::ResultTooLarge;
+            eprintln!(
+                "orchestrator-ipc: response of {declared} bytes exceeds maximum {maximum}, answered {}",
+                oversized.code()
+            );
             let failure = RpcFailure {
-                code: error.code(),
-                message: error.message().into(),
-                data: error.data(),
+                code: oversized.code(),
+                message: oversized.message().into(),
+                data: oversized.data(),
             };
             write_failure(stream, response.id, failure).map_err(FrameError::from)?;
             Ok(())
@@ -1113,9 +1177,11 @@ mod tests {
             vec![Capability::Health, Capability::Tasks]
         }
 
-        fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+        fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {
             match method {
                 "tasks.list" => Ok(json!("x".repeat(protocol::MAX_BODY))),
+                "tasks.cancel" => Ok(json!("x".repeat(protocol::MAX_BODY))),
+                "tasks.submit" => Ok(json!({"echo_len": params.to_string().len()})),
                 // Over the old 1 MiB cap, which `tasks.list` outgrew at 184 tasks.
                 _ => Ok(json!("y".repeat(2 * 1024 * 1024))),
             }
@@ -1130,21 +1196,23 @@ mod tests {
         }
     }
 
+    fn serve_oversized(dir: &std::path::Path) -> std::thread::JoinHandle<()> {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            Server::serve_with_handler(
+                ServerConfig::new(dir, "oversized-test")
+                    .with_idle_timeout(Duration::from_secs(30))
+                    .with_stream_timeout(Duration::from_secs(5)),
+                Arc::new(Oversized),
+            )
+            .unwrap();
+        })
+    }
+
     #[test]
     fn an_oversized_result_fails_only_its_request_and_the_connection_stays_usable() {
         let dir = tempfile::TempDir::new().unwrap();
-        let server = {
-            let dir = dir.path().to_path_buf();
-            std::thread::spawn(move || {
-                Server::serve_with_handler(
-                    ServerConfig::new(dir, "oversized-test")
-                        .with_idle_timeout(Duration::from_secs(30))
-                        .with_stream_timeout(Duration::from_secs(5)),
-                    Arc::new(Oversized),
-                )
-                .unwrap();
-            })
-        };
+        let server = serve_oversized(dir.path());
         let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
 
         assert!(matches!(
@@ -1155,8 +1223,93 @@ mod tests {
             client.call("tasks.get", Value::Null).unwrap(),
             json!("y".repeat(2 * 1024 * 1024))
         );
+        // New peers negotiate 16 MiB for both directions, so a >1 MiB request succeeds.
+        let large_request = json!({"payload": "z".repeat(2 * 1024 * 1024)});
+        assert!(client.call("tasks.submit", large_request).is_ok());
 
         client.shutdown().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_keyed_mutation_whose_result_is_too_large_is_reported_as_committed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = serve_oversized(dir.path());
+        let mut client = connect(dir.path(), &[Capability::Health, Capability::Tasks]);
+
+        assert!(matches!(
+            client.call(
+                "tasks.cancel",
+                json!({"task_id": "task-1", "idempotency_key": "cancel-1"}),
+            ),
+            Err(IpcError::CommittedResultTooLarge)
+        ));
+        assert_eq!(
+            client.call("tasks.get", Value::Null).unwrap(),
+            json!("y".repeat(2 * 1024 * 1024))
+        );
+
+        client.shutdown().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_legacy_client_without_max_body_is_capped_at_one_mib_without_closing_the_connection() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = serve_oversized(dir.path());
+        let mut admin = connect(dir.path(), &[Capability::Health]);
+        let token = std::fs::read_to_string(dir.path().join("daemon.token")).unwrap();
+
+        let mut stream = crate::transport::connect(dir.path()).unwrap();
+        stream.set_timeouts(Duration::from_secs(5)).unwrap();
+        let handshake = crate::protocol::RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: crate::protocol::RpcId::Number(1u64.into()),
+            method: "handshake".into(),
+            params: json!({
+                "token": token,
+                "versions": [1],
+                "capabilities": ["health", "tasks"],
+            }),
+        };
+        crate::protocol::write_with_limit(&mut stream, &handshake, protocol::LEGACY_MAX_BODY)
+            .unwrap();
+        let welcome: crate::protocol::RpcResponse =
+            crate::protocol::read_with_limit(&mut stream, protocol::LEGACY_MAX_BODY).unwrap();
+        assert_eq!(
+            welcome.result.unwrap()["max_body"],
+            json!(protocol::LEGACY_MAX_BODY)
+        );
+
+        // `tasks.get` returns 2 MiB, which exceeds this legacy client's 1 MiB cap.
+        let get = crate::protocol::RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: crate::protocol::RpcId::Number(2u64.into()),
+            method: "tasks.get".into(),
+            params: Value::Null,
+        };
+        crate::protocol::write_with_limit(&mut stream, &get, protocol::LEGACY_MAX_BODY).unwrap();
+        let reply: crate::protocol::RpcResponse =
+            crate::protocol::read_with_limit(&mut stream, protocol::LEGACY_MAX_BODY).unwrap();
+        assert_eq!(
+            reply.error.map(|error| error.code),
+            Some(RpcError::ResultTooLarge.code())
+        );
+
+        // Connection stays usable after the per-request refusal.
+        let health = crate::protocol::RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: crate::protocol::RpcId::Number(3u64.into()),
+            method: "health".into(),
+            params: Value::Null,
+        };
+        crate::protocol::write_with_limit(&mut stream, &health, protocol::LEGACY_MAX_BODY).unwrap();
+        let reply: crate::protocol::RpcResponse =
+            crate::protocol::read_with_limit(&mut stream, protocol::LEGACY_MAX_BODY).unwrap();
+        assert!(reply.result.is_some());
+
+        drop(stream);
+        admin.shutdown().unwrap();
         server.join().unwrap();
     }
 }

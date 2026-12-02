@@ -17,11 +17,11 @@
 use crate::approver::ApproverSecret;
 use crate::client::read_token;
 use crate::protocol::{
-    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, MAX_BODY, VERSION,
+    self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, LEGACY_MAX_BODY, MAX_BODY, VERSION,
 };
 use crate::transport::{connect_fail_fast as connect_local, IpcStream, TransportError};
-use crate::Capability;
-use serde_json::Value;
+use crate::{Capability, RpcError};
+use serde_json::{json, Value};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -145,55 +145,13 @@ impl Relay {
             return Err(RelayError::Unavailable);
         }
         let token = read_token(data_dir).map_err(|_| RelayError::Authentication)?;
-        let mut stream = connect_local(data_dir).map_err(connect_error)?;
-        stream
-            .set_timeouts(HANDSHAKE_TIMEOUT)
-            .map_err(|_| RelayError::Io)?;
-        let request = RpcRequest {
-            jsonrpc: "2.0".into(),
-            id: RpcId::Number(0u64.into()),
-            method: "handshake".into(),
-            params: serde_json::to_value(Handshake {
-                token: Some(token),
-                versions: vec![VERSION],
-                capabilities: requested
-                    .iter()
-                    .map(|capability| capability.as_str().to_owned())
-                    .collect(),
-                approver: approver.map(ApproverSecret::to_wire),
-            })
-            .map_err(|_| RelayError::Protocol)?,
-        };
-        protocol::write(&mut stream, &request).map_err(|_| RelayError::Io)?;
-        let response = protocol::read::<RpcResponse>(&mut stream).map_err(|error| match error {
-            protocol::FrameError::Io(_) | protocol::FrameError::Truncated { .. } => RelayError::Io,
-            _ => RelayError::Protocol,
-        })?;
-        if response.jsonrpc != "2.0" || response.id != RpcId::Number(0u64.into()) {
-            return Err(RelayError::Protocol);
-        }
-        if let Some(failure) = response.error {
-            return Err(match failure.code {
-                -32001 => RelayError::Authentication,
-                -32002 | -32004 => RelayError::UnsupportedCapability,
-                -32003 => RelayError::UnsupportedVersion,
-                _ => RelayError::Protocol,
-            });
-        }
-        let welcome = response.result.ok_or(RelayError::Protocol)?;
-        let version_ok = welcome.get("version").and_then(Value::as_u64) == Some(u64::from(VERSION));
-        let granted: Option<Vec<Capability>> = welcome
-            .get("capabilities")
-            .and_then(|value| serde_json::from_value(value.clone()).ok());
-        match granted {
-            Some(granted) if version_ok && granted.iter().all(|c| requested.contains(c)) => {}
-            _ => return Err(RelayError::UnsupportedVersion),
-        }
+        let (stream, welcome, max_body) =
+            handshake_with_fallback(data_dir, &token, requested, approver)?;
 
         let (commands, queue) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("orchestrator-ipc-relay".into())
-            .spawn(move || run(stream, queue, WRITE_TIMEOUT, on_event))
+            .spawn(move || run(stream, queue, WRITE_TIMEOUT, max_body, on_event))
             .map_err(|_| RelayError::Io)?;
         Ok((
             Self {
@@ -234,6 +192,118 @@ fn connect_error(error: TransportError) -> RelayError {
         ) => RelayError::Unavailable,
         _ => RelayError::Io,
     }
+}
+
+enum RelayHandshakeError {
+    InvalidHandshake,
+    Other(RelayError),
+}
+
+impl RelayHandshakeError {
+    fn into_relay_error(self) -> RelayError {
+        match self {
+            Self::InvalidHandshake => RelayError::Protocol,
+            Self::Other(error) => error,
+        }
+    }
+}
+
+fn handshake_with_fallback(
+    data_dir: &Path,
+    token: &str,
+    requested: &[Capability],
+    approver: Option<&ApproverSecret>,
+) -> Result<(Box<dyn IpcStream>, Value, usize), RelayError> {
+    match handshake_once(data_dir, token, requested, approver, Some(MAX_BODY)) {
+        Ok(connected) => Ok(connected),
+        // An older daemon uses `deny_unknown_fields` on `Handshake`, so it rejects
+        // `max_body` with `-32600` and closes the stream. Retry once without it.
+        Err(RelayHandshakeError::InvalidHandshake) => {
+            handshake_once(data_dir, token, requested, approver, None)
+                .map_err(RelayHandshakeError::into_relay_error)
+        }
+        Err(error) => Err(error.into_relay_error()),
+    }
+}
+
+fn handshake_once(
+    data_dir: &Path,
+    token: &str,
+    requested: &[Capability],
+    approver: Option<&ApproverSecret>,
+    max_body: Option<usize>,
+) -> Result<(Box<dyn IpcStream>, Value, usize), RelayHandshakeError> {
+    let mut stream =
+        connect_local(data_dir).map_err(|e| RelayHandshakeError::Other(connect_error(e)))?;
+    stream
+        .set_timeouts(HANDSHAKE_TIMEOUT)
+        .map_err(|_| RelayHandshakeError::Other(RelayError::Io))?;
+    let request = RpcRequest {
+        jsonrpc: "2.0".into(),
+        id: RpcId::Number(0u64.into()),
+        method: "handshake".into(),
+        params: serde_json::to_value(Handshake {
+            token: Some(token.to_owned()),
+            versions: vec![VERSION],
+            capabilities: requested
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
+            approver: approver.map(ApproverSecret::to_wire),
+            max_body,
+        })
+        .map_err(|_| RelayHandshakeError::Other(RelayError::Protocol))?,
+    };
+    protocol::write_with_limit(&mut stream, &request, LEGACY_MAX_BODY)
+        .map_err(|_| RelayHandshakeError::Other(RelayError::Io))?;
+    let response = protocol::read_with_limit::<RpcResponse>(&mut stream, LEGACY_MAX_BODY).map_err(
+        |error| {
+            RelayHandshakeError::Other(match error {
+                protocol::FrameError::Io(_) | protocol::FrameError::Truncated { .. } => {
+                    RelayError::Io
+                }
+                _ => RelayError::Protocol,
+            })
+        },
+    )?;
+    if response.jsonrpc != "2.0" || response.id != RpcId::Number(0u64.into()) {
+        return Err(RelayHandshakeError::Other(RelayError::Protocol));
+    }
+    if let Some(failure) = response.error {
+        if failure.code == -32600 {
+            return Err(RelayHandshakeError::InvalidHandshake);
+        }
+        return Err(RelayHandshakeError::Other(match failure.code {
+            -32001 => RelayError::Authentication,
+            -32002 | -32004 => RelayError::UnsupportedCapability,
+            -32003 => RelayError::UnsupportedVersion,
+            _ => RelayError::Protocol,
+        }));
+    }
+    let welcome = response
+        .result
+        .ok_or(RelayHandshakeError::Other(RelayError::Protocol))?;
+    let version_ok = welcome.get("version").and_then(Value::as_u64) == Some(u64::from(VERSION));
+    let granted: Option<Vec<Capability>> = welcome
+        .get("capabilities")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
+    match granted {
+        Some(granted) if version_ok && granted.iter().all(|c| requested.contains(c)) => {}
+        _ => return Err(RelayHandshakeError::Other(RelayError::UnsupportedVersion)),
+    }
+    let advertised = match welcome.get("max_body") {
+        None => None,
+        Some(value) => {
+            let raw = value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(RelayHandshakeError::Other(RelayError::Protocol))?;
+            Some(raw)
+        }
+    };
+    let max_body = protocol::negotiate_max_body(advertised)
+        .ok_or(RelayHandshakeError::Other(RelayError::Protocol))?;
+    Ok((stream, welcome, max_body))
 }
 
 /// Encoded frames the socket has not taken yet. A short write keeps its place, so the next
@@ -292,9 +362,10 @@ fn run(
     mut stream: Box<dyn IpcStream>,
     queue: Receiver<Command>,
     write_timeout: Duration,
+    max_body: usize,
     mut on_event: impl FnMut(RelayEvent),
 ) {
-    let mut frames = Reassembler::default();
+    let mut frames = Reassembler::new(max_body);
     let mut outgoing = Outgoing::default();
     // Set once and never again: on macOS setsockopt fails with EINVAL after the daemon has
     // closed the stream, and that failure would read as a local I/O error, not a remote close.
@@ -310,13 +381,21 @@ fn run(
             while !closing {
                 match queue.try_recv() {
                     Ok(Command::Send(message)) => {
-                        let Ok(frame) = protocol::encode(&message) else {
-                            break 'serve CloseReason::Io;
-                        };
-                        if outgoing.is_empty() {
-                            progress = Instant::now();
+                        match protocol::encode_with_limit(&message, max_body) {
+                            Ok(frame) => {
+                                if outgoing.is_empty() {
+                                    progress = Instant::now();
+                                }
+                                outgoing.push(frame);
+                            }
+                            // Nothing was written, so only this request's caller fails and the
+                            // connection keeps serving every other call.
+                            Err(_) => {
+                                if let Some(reply) = oversized_request_reply(&message) {
+                                    on_event(RelayEvent::Message(reply));
+                                }
+                            }
                         }
-                        outgoing.push(frame);
                     }
                     Ok(Command::Close) | Err(TryRecvError::Disconnected) => closing = true,
                     Err(TryRecvError::Empty) => break,
@@ -376,6 +455,20 @@ fn run(
     on_event(RelayEvent::Closed(reason));
 }
 
+/// The error reply for a request the relay refused to send. A notification has no id, so no
+/// caller waits on it and it gets no reply.
+fn oversized_request_reply(message: &Value) -> Option<Value> {
+    let id = message.get("id")?;
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": RpcError::InvalidParams.code(),
+            "message": "request exceeds size limit",
+        },
+    }))
+}
+
 enum Poll {
     Frame(Value),
     /// No complete frame yet. `received` is true when bytes arrived before the poll timed out.
@@ -385,12 +478,19 @@ enum Poll {
     Closed(CloseReason),
 }
 
-#[derive(Default)]
 struct Reassembler {
     buffer: Vec<u8>,
+    max_body: usize,
 }
 
 impl Reassembler {
+    fn new(max_body: usize) -> Self {
+        Self {
+            buffer: Vec::new(),
+            max_body,
+        }
+    }
+
     fn poll(&mut self, stream: &mut Box<dyn IpcStream>) -> Poll {
         let mut received = false;
         loop {
@@ -431,7 +531,7 @@ impl Reassembler {
             self.buffer[4],
             self.buffer[5],
         ]) as usize;
-        if version != VERSION || length > MAX_BODY {
+        if version != VERSION || length > self.max_body {
             return Err(CloseReason::Protocol);
         }
         let end = HEADER_LEN + length;

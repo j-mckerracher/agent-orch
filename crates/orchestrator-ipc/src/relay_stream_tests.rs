@@ -107,9 +107,15 @@ fn start(script: Script, write_timeout: Duration) -> Relay {
     let (commands, queue) = mpsc::channel();
     let (sender, events) = mpsc::channel();
     thread::spawn(move || {
-        run(Box::new(script), queue, write_timeout, move |event| {
-            let _ = sender.send(event);
-        })
+        run(
+            Box::new(script),
+            queue,
+            write_timeout,
+            protocol::MAX_BODY,
+            move |event| {
+                let _ = sender.send(event);
+            },
+        )
     });
     Relay {
         commands,

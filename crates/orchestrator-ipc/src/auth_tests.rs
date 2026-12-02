@@ -12,6 +12,7 @@ fn chooses_highest_common_version_and_rejects_unknown_capability_safely() {
         versions: vec![3, 1, 2],
         capabilities: vec!["health".into()],
         approver: None,
+        max_body: None,
     };
     assert_eq!(
         authenticate(&secret, &accepted, &Capability::ALL)
@@ -24,6 +25,7 @@ fn chooses_highest_common_version_and_rejects_unknown_capability_safely() {
         versions: vec![1],
         capabilities: vec!["attacker-controlled-capability".into()],
         approver: None,
+        max_body: None,
     };
     let error = authenticate(&secret, &rejected, &Capability::ALL).unwrap_err();
     assert!(matches!(&error, AuthError::UnsupportedCapability));
@@ -41,6 +43,7 @@ fn absent_token_is_authentication_failure() {
         versions: vec![1],
         capabilities: vec![],
         approver: None,
+        max_body: None,
     };
     assert!(matches!(
         authenticate(&secret, &handshake, &Capability::ALL),
@@ -77,6 +80,7 @@ fn reports_no_common_version() {
         versions: vec![2, 3],
         capabilities: vec![],
         approver: None,
+        max_body: None,
     };
     assert!(matches!(
         authenticate(&secret, &handshake, &Capability::ALL),
