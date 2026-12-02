@@ -115,14 +115,15 @@ pub struct DispatchDefaults {
     /// The implementation primary: its provider, with the model and effort saved in `providers`.
     pub default_agent: Option<String>,
     pub providers: BTreeMap<String, ModelSelection>,
-    /// Runs implementation tasks while the primary provider is out of usage (DPES-1106).
-    #[serde(default)]
+    /// Runs implementation tasks while the primary provider is out of usage (DPES-1106). Left out while unset,
+    /// so a document without role choices is written and read as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation_backup: Option<AgentChoice>,
     /// Scout tasks. A missing primary means the implementation primary.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RoleChoices::is_empty")]
     pub scout: RoleChoices,
     /// Workstream and project conversations. A missing primary means the Global default.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "RoleChoices::is_empty")]
     pub sub_orchestrator: RoleChoices,
 }
 
@@ -143,6 +144,12 @@ pub struct AgentChoice {
 pub struct RoleChoices {
     pub primary: Option<AgentChoice>,
     pub backup: Option<AgentChoice>,
+}
+
+impl RoleChoices {
+    fn is_empty(&self) -> bool {
+        self.primary.is_none() && self.backup.is_none()
+    }
 }
 
 const INVALID_DEFAULTS: &str = "dispatch defaults contain an invalid agent or selection";
@@ -1307,6 +1314,23 @@ mod tests {
             .unwrap();
         let stored = store.orchestrator_settings().unwrap().dispatch_defaults;
         assert_eq!(stored, defaults);
-        assert_eq!(stored.normalized_for_omp().0, defaults);
+        let (normalized, _) = stored.normalized_for_omp();
+        assert_eq!(normalized.default_agent.as_deref(), Some("omp"));
+        assert_eq!(
+            normalized.providers,
+            BTreeMap::from([(
+                "omp".to_owned(),
+                ModelSelection {
+                    model: Some("openai-codex/gpt-5".to_owned()),
+                    effort: None,
+                },
+            )])
+        );
+        assert_eq!(
+            normalized.implementation_backup,
+            defaults.implementation_backup
+        );
+        assert_eq!(normalized.scout, defaults.scout);
+        assert_eq!(normalized.sub_orchestrator, defaults.sub_orchestrator);
     }
 }
