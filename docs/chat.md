@@ -48,7 +48,7 @@ After an update to Copilot, Claude Code, or Codex, an unfamiliar version can sti
 
 ## Invoke a skill
 
-Start a message with `/` and a skill name to run that skill for the message, as in Claude Code: `/ship the login fix`. While the message is only `/` and part of a name, a list shows matching skills. Tab completes the highlighted one, the Up and Down arrows move the highlight, and Esc closes the list. Skills come from `~/.claude/skills` and `~/.agents/skills`, then from the `.claude/skills` and `.agents/skills` folders of the conversation's project, and a name found earlier wins.
+Start a message with `/` and a skill name to run that skill for the message, as in Claude Code: `/ship the login fix`. A queued message or a steer that starts this way carries the skill too. While the message is only `/` and part of a name, a list shows matching skills. Tab completes the highlighted one, the Up and Down arrows move the highlight, and Esc closes the list. Skills come from `~/.claude/skills` and `~/.agents/skills`, then from the `.claude/skills` and `.agents/skills` folders of the conversation's project, and a name found earlier wins.
 
 The daemon puts the skill's `SKILL.md` text into the prompt, because a chat agent cannot always read files outside its working folder. A message whose first word is not a known skill, such as a file path, is sent as plain text. A `SKILL.md` over 128 KiB, or a project skill that links to a file outside its project, is not offered. When a skill is too large for the agent's command line, the turn fails with that reason and nothing starts; OMP has no such limit.
 

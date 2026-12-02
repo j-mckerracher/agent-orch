@@ -41,6 +41,7 @@ use orchestrator_store::{
 };
 
 use super::actions::{task_denial, with_default_task_permission};
+use super::conversation_agent::sanitize;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
@@ -1995,11 +1996,16 @@ impl ConversationService {
         if active.state != TurnState::Running {
             return Err(ConversationError::TurnNotRunning(active.state));
         }
+        // A native steer that invokes a skill carries the skill, as the restarted turn below does.
+        let steer_text = match invocation(&skill_roots(store, target), text) {
+            Some(skill) => format!("{}\n\n{text}", sanitize(&skill)),
+            None => text.to_owned(),
+        };
         let native = self
             .shared
             .controls()
             .get(active_turn_id)
-            .is_some_and(|control| control.steer(text));
+            .is_some_and(|control| control.steer(&steer_text));
         if native {
             let turn = store
                 .conversation_turn(active_turn_id)?

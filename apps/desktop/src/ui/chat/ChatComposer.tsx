@@ -349,12 +349,9 @@ export function ChatComposer({
               role="option"
               aria-selected={index === pickedIndex}
               className="ws-skill-option"
-              // Mouse down, not click, so the text box keeps focus.
-              onMouseDown={(event) => {
-                if (event.button !== 0) return;
-                event.preventDefault();
-                completeSkill(skill.name);
-              }}
+              // The press is kept from taking focus off the text box; the click completes, so assistive tools can too.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => completeSkill(skill.name)}
             >
               <span className="ws-skill-name">/{skill.name}</span>
               {skill.description && <span className="ws-skill-description">{skill.description}</span>}
