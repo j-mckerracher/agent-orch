@@ -30,8 +30,10 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use crate::claude_code_adapter::ClaudeCodeAdapter;
+use crate::claude_code_adapter::{ClaudeCodeAdapter, ClaudeTurn};
+use crate::claude_code_stream_adapter::user_message_frame;
 use crate::codex_adapter::CodexAdapter;
+use crate::contract::ImageInput;
 use crate::copilot_adapter::{
     probe_version as probe_copilot_version, CopilotAdapter, COPILOT_AGENT,
 };
@@ -1349,17 +1351,51 @@ impl ClaudeCodeAdapter {
         mcp: Option<&McpWiring>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        let mut args: Vec<String> = [
-            "-p",
+        Self::conversation_turn(
+            mode,
             prompt,
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+            &[],
+            instructions,
+            model,
+            effort,
+            mcp,
+            cli_guard,
+        )
+        .map(|turn| turn.args)
+    }
+
+    /// [`Self::args_for_conversation_mcp`] for a turn that may carry `images`. Without images the
+    /// turn is that argv with no stdin. With images the prompt leaves argv: `-p` reads stream-json
+    /// from stdin. `stdin` is the one user frame, which [`ClaudeCodeAdapter::spawn_turn`] writes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn conversation_turn(
+        mode: &ResolvedMode,
+        prompt: &str,
+        images: &[ImageInput],
+        instructions: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mcp: Option<&McpWiring>,
+        cli_guard: &CliGuardProjection,
+    ) -> Option<ClaudeTurn> {
+        let mut args: Vec<String> = if images.is_empty() {
+            vec!["-p".to_owned(), prompt.to_owned()]
+        } else {
+            ["-p", "--input-format", "stream-json"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        args.extend(
+            [
+                "--verbose",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
         args.extend(Self::conversation_level_flags(mode, cli_guard)?);
         if let Some(mcp) = mcp {
             args.push("--mcp-config".into());
@@ -1368,7 +1404,12 @@ impl ClaudeCodeAdapter {
             args.extend(McpWiring::claude_allowed_tools());
         }
         Self::push_instructions_and_selection(&mut args, instructions, model, effort);
-        Some(args)
+        let stdin = if images.is_empty() {
+            None
+        } else {
+            Some(user_message_frame(prompt, images).to_string())
+        };
+        Some(ClaudeTurn { args, stdin })
     }
 
     /// Arguments for one long-lived stream-json session at `mode`'s level, or `None` for Full and
@@ -2826,6 +2867,80 @@ mod tests {
                 ),
                 "{level:?}"
             );
+        }
+    }
+
+    #[test]
+    fn conversation_turn_without_images_keeps_the_prompt_in_argv() {
+        for level in [
+            PermissionLevel::Restricted,
+            PermissionLevel::Auto,
+            PermissionLevel::Full,
+        ] {
+            let turn = ClaudeCodeAdapter::conversation_turn(
+                &chat("claude-code", level),
+                "hi",
+                &[],
+                Some("rules"),
+                Some("m"),
+                Some("low"),
+                None,
+                &CliGuardProjection::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                &turn.args[..6],
+                [
+                    "-p",
+                    "hi",
+                    "--verbose",
+                    "--output-format",
+                    "stream-json",
+                    "--include-partial-messages",
+                ]
+            );
+            assert_eq!(turn.stdin, None, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn conversation_turn_with_images_moves_the_prompt_to_stdin() {
+        let images = [ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        }];
+        for level in [
+            PermissionLevel::Restricted,
+            PermissionLevel::Auto,
+            PermissionLevel::Full,
+        ] {
+            let build = |images: &[ImageInput]| {
+                ClaudeCodeAdapter::conversation_turn(
+                    &chat("claude-code", level),
+                    "describe",
+                    images,
+                    Some("rules"),
+                    Some("m"),
+                    Some("low"),
+                    None,
+                    &CliGuardProjection::default(),
+                )
+                .unwrap()
+            };
+            let text = build(&[]);
+            let turn = build(&images);
+            // Only the prompt leaves argv; the input format is added. The rest matches text-only.
+            let mut expected = vec![
+                "-p".to_owned(),
+                "--input-format".to_owned(),
+                "stream-json".to_owned(),
+            ];
+            expected.extend_from_slice(&text.args[2..]);
+            assert_eq!(turn.args, expected, "{level:?}");
+            assert!(!turn.args.iter().any(|arg| arg == "describe"), "{level:?}");
+            let frame: Value = serde_json::from_str(turn.stdin.as_deref().unwrap()).unwrap();
+            assert_eq!(frame["message"]["content"][0]["text"], "describe");
+            assert_eq!(frame["message"]["content"][1]["source"]["data"], "Zm9v");
         }
     }
 

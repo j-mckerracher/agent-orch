@@ -27,7 +27,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
-use orchestrator_agents::{AgentCatalog, SelectionReason, UsageReport};
+use orchestrator_agents::{AgentCatalog, ImageInput, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
     parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter,
 };
@@ -35,11 +35,13 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, QueuedConversationMessage, SqliteStore, Store, TurnBlock,
-    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, Store,
+    TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
+    MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
+use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_snapshot_from;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
@@ -164,6 +166,9 @@ pub(crate) struct TurnRequest {
     /// Set only for a wake turn the pipeline routed into its conversation's session (DPES-1220).
     /// The runtime may run it in that session; any other wake turn runs one-shot.
     pub wake_routed: bool,
+    /// The images the message carries, decoded (J2-01). Only a message the user sent carries them.
+    /// A turn with images runs on a route its agent can carry them on, or is refused.
+    pub images: Vec<ImageInput>,
 }
 
 /// Why a turn could not be answered. Maps to a stable code; runtime-supplied
@@ -192,6 +197,8 @@ pub(crate) enum RuntimeFailure {
     Refused(SelectionReason),
     /// The agent has no mapping for the message's mode.
     ModeUnsupported,
+    /// The agent cannot take the turn's images on the route it would run, so nothing launches.
+    ImagesUnsupported,
 }
 
 impl RuntimeFailure {
@@ -210,6 +217,7 @@ impl RuntimeFailure {
             Self::Busy => "runtime_busy",
             Self::Refused(reason) => refusal_code(*reason),
             Self::ModeUnsupported => PERMISSION_LEVEL_UNSUPPORTED,
+            Self::ImagesUnsupported => IMAGES_UNSUPPORTED,
         }
     }
 
@@ -348,6 +356,17 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// sessions answers no, so its wake turns run one-shot at Restricted.
     fn session_available(&self, _choice: Option<&Choice>) -> bool {
         false
+    }
+
+    /// Why a turn with images cannot run for `choice` at `tier`, or `None` when it can. It reads the
+    /// route `start_turn` takes, so a refusal never names a route that would have carried them.
+    fn images_refusal(
+        &self,
+        _choice: Option<&Choice>,
+        _tier: PermissionLevel,
+        _offers_tools: bool,
+    ) -> Option<&'static str> {
+        None
     }
 
     fn start_turn(
@@ -1291,6 +1310,7 @@ impl ConversationService {
     ///
     /// A user message that meets a running wake turn cancels that turn first, so the
     /// user's turn always wins (DPES-1105). Any other running turn still refuses it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &self,
         target: &ConversationTarget,
@@ -1299,10 +1319,48 @@ impl ConversationService {
         choice: Option<&Choice>,
         mode: ModeRequest,
         negotiated: bool,
+        images: Vec<ImageInput>,
     ) -> Result<BegunTurn, ConversationError> {
         self.start_as(
-            target, turn_id, text, choice, mode, negotiated, None, None, false,
+            target, turn_id, text, choice, mode, negotiated, None, None, false, images,
         )
+    }
+
+    /// The support pre-check of a message with images (J2-01). It reads only: a send runs it under the
+    /// gate before the idempotency key is claimed, and `start_as` runs it again before the turn is
+    /// written. A mode the agent refuses, or a selection that is not ready, is left to the turn to fail
+    /// with its own code; no agent runs in either case.
+    pub(crate) fn check_images(
+        &self,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Result<(), ConversationError> {
+        let Ok(resolved) = self.runtime.permission(choice, mode) else {
+            return Ok(());
+        };
+        // A runtime that resolves no mode runs at the default tier, as `launch` does.
+        let tier = resolved.map_or(PermissionLevel::Restricted, |resolved| resolved.tier);
+        match self
+            .runtime
+            .images_refusal(choice, tier, self.mcp_offered(false, false))
+        {
+            None => Ok(()),
+            Some(reason) => Err(ConversationError::ImagesUnsupported {
+                agent: self.runtime.identity(choice).name,
+                detail: reason.to_owned(),
+            }),
+        }
+    }
+
+    /// The copies of a message's images the store keeps: each one's declared type and its bytes.
+    fn new_attachments(images: &[ImageInput]) -> Vec<NewAttachment> {
+        images
+            .iter()
+            .map(|image| NewAttachment {
+                mime_type: image.mime_type.clone(),
+                bytes: image.data.clone(),
+            })
+            .collect()
     }
 
     /// Starts a wake turn at the conversation's composer selection (`wake_composer_selection`),
@@ -1364,6 +1422,7 @@ impl ConversationService {
             Some(brief),
             evidence,
             routed,
+            Vec::new(),
         )
     }
 
@@ -1485,6 +1544,7 @@ impl ConversationService {
             None,
             Some(&evidence),
             false,
+            Vec::new(),
         )
     }
 
@@ -1504,6 +1564,7 @@ impl ConversationService {
         wake: Option<&WakeBrief>,
         evidence: Option<&Evidence>,
         routed: bool,
+        images: Vec<ImageInput>,
     ) -> Result<BegunTurn, ConversationError> {
         // A user relay of agent text runs at Restricted with the default agent. A wake turn always
         // runs at the conversation's composer selection and mode, even when its input includes
@@ -1534,7 +1595,11 @@ impl ConversationService {
             }),
             _ => None,
         };
-        let begin = || {
+        // The support pre-check runs before anything is written, so a refused message leaves no turn.
+        if !images.is_empty() {
+            self.check_images(choice, &mode)?;
+        }
+        let begin = |attachments: Vec<NewAttachment>| {
             store.begin_conversation_turn_as(
                 target,
                 turn_id,
@@ -1542,16 +1607,17 @@ impl ConversationService {
                 &identity.name,
                 &identity.version,
                 trigger,
+                attachments,
             )
         };
-        let begun = match begin() {
+        let begun = match begin(Self::new_attachments(&images)) {
             Err(ConversationError::TurnRunning { turn_id: running })
                 if trigger == TurnTrigger::User =>
             {
                 if !self.cancel_wake_turn(target, Some(&running))? {
                     return Err(ConversationError::TurnRunning { turn_id: running });
                 }
-                begin()?
+                begin(Self::new_attachments(&images))?
             }
             other => other?,
         };
@@ -1570,7 +1636,7 @@ impl ConversationService {
             Ok(launched) => {
                 self.launch(
                     &identity, choice, launched, target, turn_id, text, actions, wake, block,
-                    routed,
+                    routed, images,
                 )
                 .or_else(|| record.and_then(|permission| self.record_launched(turn_id, permission)))
             }
@@ -1623,6 +1689,7 @@ impl ConversationService {
         wake: Option<&WakeBrief>,
         relay: Option<&str>,
         routed: bool,
+        images: Vec<ImageInput>,
     ) -> Option<RuntimeFailure> {
         if let Some(failure) = self.pin_failure(choice) {
             return Some(failure);
@@ -1680,6 +1747,7 @@ impl ConversationService {
                 .then(|| full_turn_working_dir(&self.shared.store, target))
                 .flatten(),
             wake_routed: routed,
+            images,
         };
         let sink = ReplySink {
             shared: self.shared.clone(),
@@ -1703,6 +1771,19 @@ impl ConversationService {
     /// settings; a read error means off. A turn that relays a scout report is never
     /// offered it: it already runs at the least authority.
     fn mcp_view(&self, turn_id: &str, wake: bool, relay: bool) -> Option<Arc<McpView>> {
+        self.mcp_offered(wake, relay).then(|| {
+            Arc::new(McpView::new(
+                self.shared.store.clone(),
+                self.shared.project_roots.clone(),
+                turn_id.to_owned(),
+            ))
+        })
+    }
+
+    /// Whether a turn is offered the read-only MCP server: the setting is on and `turn_mcp` allows
+    /// the turn. A relay of agent text is never offered it. One read of the settings; a read error
+    /// means off. The image pre-check and the launch both read this, so their route facts agree.
+    fn mcp_offered(&self, wake: bool, relay: bool) -> bool {
         let enabled = !relay
             && self
                 .shared
@@ -1710,13 +1791,7 @@ impl ConversationService {
                 .orchestrator_settings()
                 .map(|settings| settings.mcp.enabled)
                 .unwrap_or(false);
-        turn_mcp(enabled, wake).then(|| {
-            Arc::new(McpView::new(
-                self.shared.store.clone(),
-                self.shared.project_roots.clone(),
-                turn_id.to_owned(),
-            ))
-        })
+        turn_mcp(enabled, wake)
     }
 
     /// Refuses a selected agent only when the daemon has no pins at all. A
@@ -1920,7 +1995,15 @@ impl ConversationService {
             return Ok(SteerResult::Native(turn));
         }
         let _ = self.interrupt(target, active_turn_id)?;
-        let begun = self.start(target, next_turn_id, text, choice, mode, negotiated)?;
+        let begun = self.start(
+            target,
+            next_turn_id,
+            text,
+            choice,
+            mode,
+            negotiated,
+            Vec::new(),
+        )?;
         Ok(SteerResult::Restarted(begun))
     }
 
@@ -1947,6 +2030,7 @@ impl ConversationService {
             choice.as_ref(),
             mode,
             queued.actions,
+            Vec::new(),
         );
     }
 }

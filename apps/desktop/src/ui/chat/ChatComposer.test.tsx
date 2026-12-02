@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -212,5 +212,102 @@ describe("ChatComposer", () => {
     rerender(<Harness initial="draft text" focusToken="proposal-1" />);
 
     expect(box.selectionStart).toBe(2);
+  });
+
+  it("hands pasted image files to onAddImages and leaves text paste alone", () => {
+    const onAddImages = vi.fn();
+    render(<Harness onAddImages={onAddImages} />);
+    const box = screen.getByRole("textbox", { name: "Message" });
+    const image = new File(["abc"], "shot.png", { type: "image/png" });
+
+    // fireEvent returns false when the paste handler called preventDefault.
+    const imagePaste = { clipboardData: { files: [image], items: [{ kind: "file", getAsFile: () => image }], getData: () => "" } };
+    expect(fireEvent.paste(box, imagePaste)).toBe(false);
+    expect(onAddImages).toHaveBeenCalledWith([image]);
+
+    const textPaste = { clipboardData: { files: [], items: [{ kind: "string", getAsFile: () => null }] } };
+    expect(fireEvent.paste(box, textPaste)).toBe(true);
+    expect(onAddImages).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the text of a paste that also carries an image", () => {
+    const onAddImages = vi.fn();
+    render(<Harness onAddImages={onAddImages} />);
+    const box = screen.getByRole("textbox", { name: "Message" });
+    const image = new File(["abc"], "shot.png", { type: "image/png" });
+    const clipboardData = {
+      files: [image],
+      items: [{ kind: "file", getAsFile: () => image }],
+      getData: (type: string) => (type === "text/plain" ? "caption" : ""),
+    };
+
+    // Text on the clipboard is left to the browser, so the paste is not prevented.
+    expect(fireEvent.paste(box, { clipboardData })).toBe(true);
+    expect(onAddImages).toHaveBeenCalledWith([image]);
+  });
+
+  it("opens the file picker from the attach button and passes the chosen files on", async () => {
+    const user = userEvent.setup();
+    const onAddImages = vi.fn();
+    const { container } = render(<Harness onAddImages={onAddImages} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toHaveAttribute("accept", "image/png,image/jpeg,image/gif,image/webp");
+    expect(input).toHaveAttribute("multiple");
+    const openPicker = vi.spyOn(input, "click").mockImplementation(() => {});
+
+    await user.click(screen.getByRole("button", { name: "Attach images" }));
+    expect(openPicker).toHaveBeenCalledTimes(1);
+
+    const image = new File(["abc"], "shot.png", { type: "image/png" });
+    fireEvent.change(input, { target: { files: [image] } });
+    expect(onAddImages).toHaveBeenCalledWith([image]);
+  });
+
+  it("renders no image controls and leaves image paste alone without onAddImages", () => {
+    const { container } = render(<Harness />);
+    const box = screen.getByRole("textbox", { name: "Message" });
+    const image = new File(["abc"], "shot.png", { type: "image/png" });
+
+    expect(screen.queryByRole("button", { name: "Attach images" })).not.toBeInTheDocument();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+    const imagePaste = { clipboardData: { files: [image], items: [{ kind: "file", getAsFile: () => image }] } };
+    expect(fireEvent.paste(box, imagePaste)).toBe(true);
+  });
+
+  it("lists attached images and removes one by its id", async () => {
+    const user = userEvent.setup();
+    const onRemoveImage = vi.fn();
+    render(
+      <Harness
+        images={[
+          {
+            id: "img-1",
+            name: "shot.png",
+            mimeType: "image/png",
+            byteSize: 3,
+            previewUrl: "data:image/png;base64,YWJj",
+            base64: "YWJj",
+          },
+        ]}
+        onAddImages={vi.fn()}
+        onRemoveImage={onRemoveImage}
+      />,
+    );
+
+    const thumbnails = screen.getByRole("list", { name: "Attached images" });
+    expect(within(thumbnails).getByRole("img", { name: "shot.png" })).toHaveAttribute(
+      "src",
+      "data:image/png;base64,YWJj",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Remove shot.png" }));
+    expect(onRemoveImage).toHaveBeenCalledWith("img-1");
+  });
+
+  it("announces the image notice in a polite live region", () => {
+    const notice = '"big.png" was not added: it is over 4 MB.';
+    render(<Harness onAddImages={vi.fn()} imageNotice={notice} />);
+
+    expect(screen.getByText(notice)).toHaveAttribute("aria-live", "polite");
   });
 });

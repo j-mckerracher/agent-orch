@@ -696,6 +696,7 @@ impl RpcHandler for DaemonApi {
             "conversations.get" => {
                 self.conversations_get(params, context.negotiated(Capability::OrchestratorActions))
             }
+            "conversations.attachment" => self.conversations_attachment(params),
             "conversations.cancel" => self.conversations_cancel(params),
             "conversations.interrupt" => self.conversations_interrupt(params),
             "conversations.steer" => self
@@ -3564,6 +3565,8 @@ mod cloud;
 mod cloud_execution_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
+#[path = "conversation_images.rs"]
+pub(crate) mod conversation_images;
 #[path = "api_conversation_orphans.rs"]
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]

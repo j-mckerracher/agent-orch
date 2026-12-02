@@ -43,6 +43,7 @@ use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::omp::{build_argv as build_omp_argv, AUTO_V1_CONFIG_YAML};
+use orchestrator_agents::ImageInput;
 use orchestrator_agents::{
     is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
     AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter, CodexAdapter,
@@ -898,6 +899,32 @@ impl ConversationRuntime for AgentRuntime {
         }
     }
 
+    /// Why a turn with images cannot run for `choice` at `tier`: the route `start_turn` takes for it.
+    fn images_refusal(
+        &self,
+        choice: Option<&Choice>,
+        tier: PermissionLevel,
+        offers_tools: bool,
+    ) -> Option<&'static str> {
+        let Some(Selection::Ready(selected)) = self.current(choice) else {
+            return None;
+        };
+        let facts = super::conversation_session::RouteFacts {
+            offers_tools,
+            wake: false,
+            reads_report: false,
+            wake_routed: false,
+        };
+        let session = super::conversation_session::session_route_allowed(
+            &self.session_agents(),
+            selected.agent,
+            selected.model.as_deref(),
+            tier,
+            facts,
+        );
+        super::conversation_session::image_refusal(selected.agent, session)
+    }
+
     /// The mode the selected agent runs `mode` with. A mode with no mapping for that
     /// agent is refused before anything launches.
     fn permission(
@@ -1000,6 +1027,13 @@ impl ConversationRuntime for AgentRuntime {
             Ok(control) => return Ok(Box::new(control)),
             Err(declined) => declined,
         };
+        // A turn that carries images runs one-shot only where its agent can carry them on that route.
+        // The session declined this one, so it is refused here rather than sent without its images.
+        if !request.images.is_empty()
+            && super::conversation_session::image_refusal(selected.agent, false).is_some()
+        {
+            return Err(RuntimeFailure::ImagesUnsupported);
+        }
         std::fs::create_dir_all(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
         // Before the prompt, so its data line names the tools only when a server runs.
         let mcp = self.start_mcp(&request, &selected);
@@ -1030,7 +1064,7 @@ impl ConversationRuntime for AgentRuntime {
             .then(|| request.working_dir.clone())
             .flatten()
             .filter(|dir| dir.is_dir());
-        let (launch, run, turn_dir) = if selected.agent == GITHUB_COPILOT {
+        let (launch, run, turn_dir, stdin) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
             // working directory starts there instead.
@@ -1054,7 +1088,7 @@ impl ConversationRuntime for AgentRuntime {
                 args,
                 working_dir,
             };
-            (launch, Some(run), None)
+            (launch, Some(run), None, None)
         } else if selected.agent == OMP {
             // OMP keeps its session state and Auto config in the turn directory, which stays private
             // even at Full; a Full turn's repo is only its working directory.
@@ -1073,7 +1107,7 @@ impl ConversationRuntime for AgentRuntime {
                 args,
                 working_dir,
             };
-            (launch, None, Some(dir))
+            (launch, None, Some(dir), None)
         } else {
             // A directory per turn, so a write one turn makes cannot be read by
             // the next. A Full turn with a repo or home working directory starts there instead.
@@ -1085,10 +1119,11 @@ impl ConversationRuntime for AgentRuntime {
                     (dir.path().to_path_buf(), Some(dir))
                 }
             };
-            let args = conversation_args(
+            let (args, stdin) = conversation_args(
                 &selected,
                 &mode,
                 &prompt,
+                &request.images,
                 mcp.as_ref().map(|(_, wiring)| wiring),
                 &cli_guard,
             )
@@ -1099,7 +1134,7 @@ impl ConversationRuntime for AgentRuntime {
                 args,
                 working_dir,
             };
-            (launch, None, turn_dir)
+            (launch, None, turn_dir, stdin)
         };
         help.check(selected.agent, &launch.args)
             .map_err(|error| match error {
@@ -1129,6 +1164,8 @@ impl ConversationRuntime for AgentRuntime {
             _mcp: mcp.map(|(server, _)| server),
             sign_in: self.exec.copilot_sign_in.clone(),
             message,
+            images: request.images,
+            stdin,
             unverified: !self.verified(&request.identity),
         };
         let thread_sink = sink.clone();
@@ -1165,15 +1202,18 @@ impl AgentRuntime {
         slot: Slot,
     ) -> Result<super::conversation_session::SessionControl, (Slot, TurnRequest)> {
         let reads_report = self.store.turn_read_report(sink.turn_id()).unwrap_or(true);
-        let wake_routed = request.wake_routed;
+        let facts = super::conversation_session::RouteFacts {
+            offers_tools: request.mcp.is_some(),
+            wake: request.wake.is_some(),
+            reads_report,
+            wake_routed: request.wake_routed,
+        };
         if !super::conversation_session::session_route_allowed(
             &self.session_agents(),
             selected.agent,
             selected.model.as_deref(),
             mode.tier,
-            &request,
-            reads_report,
-            wake_routed,
+            facts,
         ) {
             return Err((slot, request));
         }
@@ -1388,23 +1428,28 @@ fn conversation_args(
     selected: &Selected,
     mode: &ResolvedMode,
     prompt: &Prompt,
+    images: &[ImageInput],
     mcp: Option<&McpWiring>,
     cli_guard: &CliGuardProjection,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, Option<String>)> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
+        // `start_turn` refuses a Codex turn with images before this runs, so none reach its argv.
         let joined = with_denied_clis(prompt.joined(), mode.tier, cli_guard);
         CodexAdapter::args_for_conversation_mcp(mode, &joined, model, effort, mcp)
+            .map(|args| (args, None))
     } else {
-        ClaudeCodeAdapter::args_for_conversation_mcp(
+        ClaudeCodeAdapter::conversation_turn(
             mode,
             &prompt.content,
+            images,
             Some(prompt.instructions),
             model,
             effort,
             mcp,
             cli_guard,
         )
+        .map(|turn| (turn.args, turn.stdin))
     }
 }
 
@@ -2055,6 +2100,10 @@ struct Turn {
     sign_in: Arc<CopilotSignIn>,
     /// The message an OMP process takes over its RPC channel. Empty for the others, which take it in argv.
     message: String,
+    /// The images the message carries, sent with it over the one-shot route.
+    images: Vec<ImageInput>,
+    /// The stdin a Claude one-shot turn writes: one stream-json user message, when it has images.
+    stdin: Option<String>,
     /// An unverified version whose output ends with no text fails the turn: a
     /// clean exit with no reply is not something the runtime can tell apart from
     /// an output shape it does not read (DPES-1106).
@@ -2543,7 +2592,10 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         // Starting the process and sending it the prompt run within the turn's deadline, and stop when the
         // turn is cancelled. The spawn's handle is dropped on either, which kills the process.
         let started = tokio::select! {
-            started = tokio::time::timeout(turn.timeout, spawn_omp_turn(turn.launch, &turn.message)) => started,
+            started = tokio::time::timeout(
+                turn.timeout,
+                spawn_omp_turn(turn.launch, &turn.message, &turn.images),
+            ) => started,
             () = wait_for_cancel(&turn.cancelled) => return,
         };
         match started {
@@ -2555,7 +2607,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         }
     } else {
         ClaudeCodeAdapter::new()
-            .spawn(turn.launch)
+            .spawn_turn(turn.launch, turn.stdin.as_deref())
             .await
             .map(OneShot::Agent)
     };
@@ -2716,11 +2768,12 @@ pub(super) fn stage_omp_dir(mode: &ResolvedMode, dir: &Path) -> std::io::Result<
 async fn spawn_omp_turn(
     launch: AgentLaunchRequest,
     message: &str,
+    images: &[ImageInput],
 ) -> Result<OmpHandle, AgentError> {
     let mut handle = OmpAdapter::with_program(launch.program.clone())
         .spawn_interactive(launch)
         .await?;
-    handle.send_turn(message).await?;
+    handle.send_turn(message, images).await?;
     Ok(handle)
 }
 
@@ -2844,6 +2897,7 @@ mod tests {
             rules: None,
             working_dir: None,
             wake_routed: false,
+            images: Vec::new(),
         }
     }
 
@@ -3251,10 +3305,11 @@ mod tests {
         let mode = |agent| {
             modes::resolve(agent, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap()
         };
-        let plain = conversation_args(
+        let (plain, _) = conversation_args(
             &selected,
             &mode(CLAUDE),
             &prompt,
+            &[],
             None,
             &CliGuardProjection::default(),
         )
@@ -3265,10 +3320,11 @@ mod tests {
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "x".into())],
         };
-        let with = conversation_args(
+        let (with, _) = conversation_args(
             &selected,
             &mode(CLAUDE),
             &prompt,
+            &[],
             Some(&wiring),
             &CliGuardProjection::default(),
         )
@@ -3276,18 +3332,20 @@ mod tests {
         assert!(with.iter().any(|arg| arg == "--mcp-config"));
         // Codex takes the same server as three `mcp_servers.mcao` overrides, and only when given.
         let codex = claude_selected(dir.path(), CODEX, None);
-        let plain_codex = conversation_args(
+        let (plain_codex, _) = conversation_args(
             &codex,
             &mode(CODEX),
             &prompt,
+            &[],
             None,
             &CliGuardProjection::default(),
         )
         .unwrap();
-        let with_codex = conversation_args(
+        let (with_codex, _) = conversation_args(
             &codex,
             &mode(CODEX),
             &prompt,
+            &[],
             Some(&wiring),
             &CliGuardProjection::default(),
         )
@@ -3300,6 +3358,33 @@ mod tests {
             .filter(|arg| arg.starts_with("mcp_servers.mcao."))
             .collect();
         assert_eq!(overrides.len(), 3, "{with_codex:?}");
+    }
+
+    #[test]
+    fn claude_turn_with_images_sends_its_message_on_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = claude_selected(dir.path(), CLAUDE, None);
+        let prompt = build_prompt(&request("look", Vec::new()));
+        let mode =
+            modes::resolve(CLAUDE, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap();
+        let image = ImageInput {
+            mime_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        };
+        let (args, stdin) = conversation_args(
+            &selected,
+            &mode,
+            &prompt,
+            std::slice::from_ref(&image),
+            None,
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
+        // The prompt leaves the argv for stream-json input, and stdin carries the message and image.
+        assert!(args.iter().any(|arg| arg == "--input-format"), "{args:?}");
+        let line = stdin.expect("an image turn writes its message on stdin");
+        assert!(line.contains("image/png"), "{line}");
+        assert!(line.contains("look"), "{line}");
     }
 
     #[test]

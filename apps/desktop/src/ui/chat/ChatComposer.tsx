@@ -1,6 +1,16 @@
 /** The composer shared by the workspace and the task window: pinned input, round send button, Enter to send. */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { Button } from "../theme";
+import { CHAT_IMAGE_TYPES, imageFilesFrom, type PendingImage } from "./pendingImages";
 import "./chat.css";
 
 export const COMPOSER_DEFAULT_ROWS = 3;
@@ -43,6 +53,13 @@ export interface ChatComposerProps {
   queued?: ReadonlyArray<{ id: string; text: string }>;
   /** A new non-null value moves focus into the box with the caret at the end. Ordinary renders never move focus. */
   focusToken?: string | null;
+  /** Images staged for the next message, shown as removable thumbnails. Shown only when `onAddImages` is set. */
+  images?: readonly PendingImage[];
+  /** Gets image files from the attach button or a paste. Without it there is no image UI and paste is untouched. */
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (id: string) => void;
+  /** Outcome of the last add, such as a refused file. Announced politely. */
+  imageNotice?: string | null;
 }
 
 export function ChatComposer({
@@ -65,10 +82,15 @@ export function ChatComposer({
   interrupting = false,
   queued,
   focusToken,
+  images,
+  onAddImages,
+  onRemoveImage,
+  imageNotice,
 }: ChatComposerProps) {
   const blockedId = useId();
   const textareaId = useId();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachInput = useRef<HTMLInputElement | null>(null);
   const [height, setHeight] = useState<ComposerHeight>(null);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
   const cursorIndex = useRef<number | null>(null);
@@ -198,6 +220,15 @@ export function ChatComposer({
     }
   };
 
+  // Image files are staged here. Text on the same clipboard still pastes, so nothing copied is dropped.
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onAddImages) return;
+    const files = imageFilesFrom(event.clipboardData);
+    if (files.length === 0) return;
+    onAddImages(files);
+    if (event.clipboardData.getData("text/plain") === "") event.preventDefault();
+  };
+
   return (
     <form
       className="ws-composer"
@@ -239,6 +270,28 @@ export function ChatComposer({
           </ul>
         </div>
       )}
+      {onAddImages && images && images.length > 0 && (
+        <ul className="ws-composer-images" aria-label="Attached images">
+          {images.map((image) => (
+            <li key={image.id} className="ws-composer-image">
+              <img src={image.previewUrl} alt={image.name} />
+              <button
+                type="button"
+                className="ws-composer-image-remove"
+                aria-label={`Remove ${image.name}`}
+                onClick={() => onRemoveImage?.(image.id)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {onAddImages && (
+        <p className="ws-small" aria-live="polite">
+          {imageNotice}
+        </p>
+      )}
       <textarea
         id={textareaId}
         ref={textareaRef}
@@ -254,10 +307,24 @@ export function ChatComposer({
           onChange(event.target.value);
         }}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
       />
       <div className="ws-composer-row">
         {controls}
         <div className="ws-composer-actions">
+          {onAddImages && (
+            <Button
+              type="button"
+              variant="quiet"
+              className="ws-attach"
+              aria-label="Attach images"
+              title="Attach images (PNG, JPEG, GIF, WebP)"
+              disabled={disabled}
+              onClick={() => attachInput.current?.click()}
+            >
+              Attach
+            </Button>
+          )}
           {running && onInterrupt && (
             <Button
               type="button"
@@ -299,6 +366,22 @@ export function ChatComposer({
           </Button>
         </div>
       </div>
+      {onAddImages && (
+        <input
+          ref={attachInput}
+          type="file"
+          hidden
+          accept={CHAT_IMAGE_TYPES.join(",")}
+          multiple
+          disabled={disabled}
+          onChange={(event) => {
+            const picked = event.target.files ? Array.from(event.target.files) : [];
+            // Clearing the value lets the same file be picked again.
+            event.target.value = "";
+            if (picked.length > 0) onAddImages?.(picked);
+          }}
+        />
+      )}
       {notes}
       {blocked && (
         <p id={blockedId} className="ws-small ws-blocked">

@@ -248,10 +248,15 @@ impl DaemonApi {
         let key = format!("question-answer:{}", question.id);
         let turn_id = idempotency::stable_id("conversation-turn", &key);
         let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
-        match self
-            .conversations
-            .start(&target, &turn_id, &text, None, mode.clone(), true)
-        {
+        match self.conversations.start(
+            &target,
+            &turn_id,
+            &text,
+            None,
+            mode.clone(),
+            true,
+            Vec::new(),
+        ) {
             Ok(_) => {}
             Err(ConversationError::TurnRunning { .. }) => {
                 let queued_id = idempotency::stable_id("conversation-queued", &key);

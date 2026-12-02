@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 
 use orchestrator_agents::omp::LoginProgress;
 use orchestrator_agents::{
-    AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
+    AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision, ImageInput,
     InteractiveAgentHandle, OmpAdapter, OmpMode, TurnOutcome,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tempfile::TempDir;
 
 static FAKE_OMP: LazyLock<(TempDir, PathBuf)> = LazyLock::new(|| {
@@ -65,7 +65,7 @@ async fn non_terminal_agent_end_does_not_finish_turn_and_prompt_result_false_doe
         Some(AgentEvent::SessionStarted { .. })
     ));
 
-    handle.send_turn("first").await.expect("turn 1");
+    handle.send_turn("first", &[]).await.expect("turn 1");
     assert_eq!(
         handle.next_event().await.unwrap(),
         Some(AgentEvent::MessageDelta {
@@ -87,7 +87,7 @@ async fn non_terminal_agent_end_does_not_finish_turn_and_prompt_result_false_doe
     );
 
     // Turn 2 ends via prompt_result{agentInvoked:false}.
-    handle.send_turn("/help").await.expect("turn 2");
+    handle.send_turn("/help", &[]).await.expect("turn 2");
     assert_eq!(
         handle.next_event().await.unwrap(),
         Some(AgentEvent::TurnFinished {
@@ -121,7 +121,7 @@ async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
         .expect("spawn");
 
     let _ = handle.next_event().await.unwrap();
-    handle.send_turn("go").await.unwrap();
+    handle.send_turn("go", &[]).await.unwrap();
 
     let ev = handle.next_event().await.unwrap().expect("approval");
     let AgentEvent::ApprovalRequested {
@@ -235,4 +235,51 @@ async fn live_omp_handshake_and_login_providers() {
 
     handle.cancel().await.expect("cancel");
     let _ = handle.wait().await;
+}
+
+#[tokio::test]
+async fn a_turn_with_images_puts_them_on_the_prompt_frame() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("script.jsonl"),
+        json!({"type": "prompt_result", "agentInvoked": false, "isError": false}).to_string(),
+    )
+    .expect("script");
+    let mut handle = OmpAdapter::with_program(FAKE_OMP.1.clone())
+        .spawn_interactive(AgentLaunchRequest {
+            program: FAKE_OMP.1.clone(),
+            args: Vec::new(),
+            working_dir: dir.path().to_path_buf(),
+            git_guard: orchestrator_runtime::GitGuard::None,
+        })
+        .await
+        .expect("spawn");
+    assert!(matches!(
+        handle.next_event().await.unwrap(),
+        Some(AgentEvent::SessionStarted { .. })
+    ));
+
+    let image = ImageInput {
+        mime_type: "image/png".to_owned(),
+        data: b"foo".to_vec(),
+    };
+    handle.send_turn("look", &[image]).await.expect("turn");
+    assert_eq!(
+        handle.next_event().await.unwrap(),
+        Some(AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success
+        })
+    );
+
+    let log = std::fs::read_to_string(dir.path().join("stdin.log")).expect("stdin log");
+    let prompt: Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("frame is JSON"))
+        .find(|frame| frame["type"] == "prompt")
+        .expect("prompt frame");
+    assert_eq!(prompt["message"], "look");
+    assert_eq!(
+        prompt["images"],
+        json!([{"type": "image", "data": "Zm9v", "mimeType": "image/png"}])
+    );
 }

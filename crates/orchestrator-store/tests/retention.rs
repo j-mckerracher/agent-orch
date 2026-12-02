@@ -11,8 +11,8 @@ use orchestrator_core::memory::{MemoryKind, MemoryScope};
 use orchestrator_core::retention::{RetentionSettings, DAY_MS};
 use orchestrator_core::Project;
 use orchestrator_store::{
-    ConversationTarget, DecisionRecord, MemoryWriter, MessageAuthor, SessionHandoff, SettingsPatch,
-    SqliteStore, StoreError, TurnOutcome, WaitError,
+    ConversationTarget, DecisionRecord, MemoryWriter, MessageAuthor, NewAttachment, SessionHandoff,
+    SettingsPatch, SqliteStore, StoreError, TurnOutcome, TurnTrigger, WaitError,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
@@ -288,6 +288,87 @@ fn transcripts_older_than_the_cutoff_go_but_the_newest_user_exchanges_stay_and_a
             .unwrap()
             .pruned_count,
         15
+    );
+}
+
+#[test]
+fn a_pruned_message_takes_its_images_and_the_preview_and_usage_count_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    let global = ConversationTarget::Global;
+    // The oldest exchange and the newest each carry a 1000-byte image.
+    for n in 0..25 {
+        let turn = format!("u{n:02}");
+        let images = if n == 0 || n == 24 {
+            vec![NewAttachment {
+                mime_type: "image/png".to_owned(),
+                bytes: vec![7; 1000],
+            }]
+        } else {
+            Vec::new()
+        };
+        store
+            .begin_conversation_turn_as(
+                &global,
+                &turn,
+                "Question.",
+                "runtime",
+                "1.0.0",
+                TurnTrigger::User,
+                images,
+            )
+            .unwrap();
+        store.append_reply_chunk(&turn, "Answer.").unwrap();
+        store
+            .finish_conversation_turn(&turn, &TurnOutcome::Completed)
+            .unwrap();
+    }
+    assert_eq!(
+        scalar(&path, "SELECT COUNT(*) FROM conversation_attachments"),
+        2
+    );
+    let now = db_now_ms(&path) + 100 * DAY_MS;
+    let text_bytes = scalar(
+        &path,
+        "SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM conversation_entries",
+    );
+    let pruned_text_bytes = scalar(
+        &path,
+        "SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM conversation_entries \
+         WHERE turn_id IN ('u00', 'u01', 'u02', 'u03', 'u04')",
+    );
+
+    // The preview counts the five pruned exchanges and the image of the oldest.
+    let preview = store
+        .preview_retention(&RetentionSettings::default(), now, &[])
+        .unwrap();
+    let estimated = preview
+        .items
+        .iter()
+        .find(|item| item.kind == "conversation_entries")
+        .unwrap()
+        .estimated_bytes;
+    assert_eq!(estimated, u64::try_from(pruned_text_bytes + 1000).unwrap());
+
+    // The usage report counts both images with the conversation they belong to.
+    let usage = store.storage_usage(now, &[]).unwrap();
+    let global_usage = usage
+        .by_orchestrator
+        .iter()
+        .find(|o| o.target_kind == "global")
+        .unwrap();
+    assert_eq!(
+        global_usage.bytes,
+        u64::try_from(text_bytes + 2000).unwrap()
+    );
+
+    // The cleanup removes the five oldest exchanges with the oldest image. The newest image is
+    // protected with its exchange.
+    let report = store.storage_cleanup(now, &[]).unwrap();
+    assert_eq!(report.transcript_rows_removed, 15);
+    assert_eq!(
+        strings(&path, "SELECT turn_id FROM conversation_attachments"),
+        vec!["u24"]
     );
 }
 

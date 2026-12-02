@@ -226,6 +226,8 @@ export interface ConversationEntry {
   sequence?: number;
   /** The recorded pull requests of the tasks this turn acted on or reported (DPES-1108), on its reply or status. */
   pullRequests?: PullRequestLink[];
+  /** The images a user message carried, in the order sent. Each is read with `ConversationSource.attachment`. */
+  attachments?: { id: string; mimeType: string; byteSize: number }[];
 }
 
 /** One tool call of an agent. `result` is the daemon's redacted, bounded preview; empty until the call finishes. */
@@ -463,6 +465,14 @@ export interface SendReceipt {
   /** True when the message steered the active turn (DPES-1133). */
   steered?: boolean;
 }
+
+/** A picture a message carries (J2-01). `data` is standard base64 without a `data:` prefix; `id` names it for the retry key. */
+export interface SendImage {
+  id: string;
+  mimeType: string;
+  data: string;
+}
+
 export interface ConversationSource {
   readonly provenance: Provenance;
   /** Reads the target log. Project logs keep the oldest 50 pages and mark truncation. */
@@ -472,6 +482,7 @@ export interface ConversationSource {
    * Rejects for `fixture:` ids. Fixture: simulated. `selection` is the model choice for this message (DPES-1105).
    * `permission` is the level the message runs at. It is sent only when the daemon advertises `permission_levels`.
    * `mode` is the chat mode it runs in, sent only when the daemon advertises `chat_modes`. Never sent with `permission`.
+   * `images` are sent with the message. Pictures go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
    */
   send(
     target: ConversationTarget,
@@ -480,7 +491,13 @@ export interface ConversationSource {
     permission?: PermissionLevel,
     mode?: ModeSelection,
     delivery?: ConversationDelivery,
+    images?: readonly SendImage[],
   ): Promise<SendReceipt>;
+  /**
+   * Reads the bytes of one picture a message carries, as standard base64 (`conversations.attachment`). Rejects for
+   * `fixture:` ids. Fixture: a placeholder picture, since fixture messages carry none.
+   */
+  attachment(id: string): Promise<string>;
   /** `conversations.cancel` for a running turn. */
   cancel?(target: ConversationTarget, turnId: string): Promise<{ applied: boolean }>;
   /** `conversations.interrupt` for a running turn (DPES-1133). */

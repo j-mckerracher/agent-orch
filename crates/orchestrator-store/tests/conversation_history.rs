@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use orchestrator_core::orchestrator_action::{parse_block, proposal_id, BlockScope};
 use orchestrator_core::records::Project;
 use orchestrator_store::{
-    ConversationError, ConversationTarget, IdempotencyStart, ProposalState, SqliteStore, TurnBlock,
-    TurnOutcome,
+    ConversationError, ConversationTarget, IdempotencyStart, NewAttachment, ProposalState,
+    SqliteStore, TurnBlock, TurnOutcome, TurnTrigger,
 };
 use serde_json::json;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -1010,4 +1010,48 @@ fn a_database_from_0036_is_migrated_with_its_turns_and_no_action_block() {
             .cleared
     );
     assert!(store.conversation_turn("t2").unwrap().is_none());
+}
+
+#[test]
+fn a_clear_removes_the_images_of_its_messages_and_their_bytes() {
+    const IMAGE: &str = "MARKER-IMAGE-BYTES-3e9a";
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let begun = store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            "t1",
+            "Look at this.",
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::User,
+            vec![NewAttachment {
+                mime_type: "image/png".to_owned(),
+                bytes: IMAGE.as_bytes().to_vec(),
+            }],
+        )
+        .unwrap();
+    store
+        .finish_conversation_turn("t1", &TurnOutcome::Completed)
+        .unwrap();
+    let image = store
+        .conversation_attachments_for_entries(&[begun.user_entry.id])
+        .unwrap()[0]
+        .id
+        .clone();
+
+    // Control: the image is on disk before the clear, so the search below means something.
+    assert!(!files_containing(directory.path(), IMAGE).is_empty());
+    assert!(
+        store
+            .clear_conversation_history(&ConversationTarget::Global)
+            .unwrap()
+            .cleared
+    );
+    assert!(store.conversation_attachment(&image).unwrap().is_none());
+    assert_eq!(
+        files_containing(directory.path(), IMAGE),
+        Vec::<PathBuf>::new(),
+        "image survived the clear"
+    );
 }

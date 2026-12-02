@@ -11,7 +11,7 @@
 
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
-    CodexAppServerAdapter, CodexAppServerHandle, InteractiveAgentHandle, SteerOutcome,
+    CodexAppServerAdapter, CodexAppServerHandle, ImageInput, InteractiveAgentHandle, SteerOutcome,
     TurnControlSupport, TurnOutcome,
 };
 use serde_json::{json, Value};
@@ -147,7 +147,10 @@ async fn next(handle: &mut CodexAppServerHandle) -> AgentEvent {
 async fn started_turn(run: &Run) -> CodexAppServerHandle {
     let mut handle = run.spawn(None).await;
     assert_eq!(next(&mut handle).await, session_started());
-    handle.send_turn("do the task").await.expect("send turn");
+    handle
+        .send_turn("do the task", &[])
+        .await
+        .expect("send turn");
     handle
 }
 
@@ -392,8 +395,8 @@ async fn ac7_send_turn_while_a_turn_runs_is_refused_without_writing() {
     assert_eq!(next(&mut handle).await, session_started());
     // Q13 default: a non-plan turn sends collaborationMode mode "default".
     handle.set_plan_mode(false);
-    handle.send_turn("first").await.expect("first turn");
-    let second = handle.send_turn("second").await;
+    handle.send_turn("first", &[]).await.expect("first turn");
+    let second = handle.send_turn("second", &[]).await;
     assert!(matches!(second, Err(AgentError::Protocol(ref m)) if m == "turn still running"));
     handle.wait().await.expect("wait");
 
@@ -405,6 +408,25 @@ async fn ac7_send_turn_while_a_turn_runs_is_refused_without_writing() {
         .collect();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["params"]["collaborationMode"]["mode"], "default");
+}
+
+#[tokio::test]
+async fn send_turn_with_images_is_refused_before_any_write() {
+    let run = Run::new();
+    run.script(&[]);
+    let mut handle = run.spawn(None).await;
+    assert_eq!(next(&mut handle).await, session_started());
+    let image = ImageInput {
+        mime_type: "image/png".to_owned(),
+        data: b"foo".to_vec(),
+    };
+    let refused = handle.send_turn("look", &[image]).await;
+    assert!(matches!(&refused, Err(AgentError::Protocol(m)) if m.contains("image")));
+    handle.wait().await.expect("wait");
+    assert!(run
+        .stdin_lines()
+        .iter()
+        .all(|line| !line.contains("turn/start")));
 }
 
 #[tokio::test]
@@ -431,7 +453,7 @@ async fn ac9_plan_mode_turn_carries_plan_collaboration_mode_and_the_model() {
     let mut handle = run.spawn(None).await;
     assert_eq!(next(&mut handle).await, session_started());
     handle.set_plan_mode(true);
-    handle.send_turn("plan it").await.expect("send turn");
+    handle.send_turn("plan it", &[]).await.expect("send turn");
     handle.wait().await.expect("wait");
     assert_eq!(
         request_frame(&run.stdin_lines(), "turn/start")["params"]["collaborationMode"],
@@ -475,7 +497,7 @@ async fn interrupt_and_steer_send_wire_frames_and_refuse_when_idle() {
     ));
 
     assert_eq!(next(&mut handle).await, session_started());
-    handle.send_turn("first").await.expect("send_turn");
+    handle.send_turn("first", &[]).await.expect("send_turn");
     assert_eq!(
         handle.steer_turn("focus on tests").await.expect("steer"),
         SteerOutcome::Native

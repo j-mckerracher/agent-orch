@@ -159,11 +159,59 @@
 }
 
 .ws-composer .ws-stop,
-.ws-composer .ws-steer {
+.ws-composer .ws-steer,
+.ws-composer .ws-attach {
   flex: none;
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
+}
+
+/* Images staged for the next message: removable thumbnails above the text box. */
+.ws-composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ws-composer-image {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  overflow: hidden;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+}
+
+.ws-composer-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ws-composer-image-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ws-composer-image-remove:focus-visible {
+  outline: var(--focus-width, 2px) solid var(--focus);
+  outline-offset: 1px;
 }
 
 .ws-queued-list {
@@ -266,4 +314,40 @@
 .ws-wake-body > .ws-time,
 .ws-turn-status-body > .ws-time {
   display: block;
+}
+
+/* Images sit under a sent message's text. The loading and unavailable placeholder is a fixed square. */
+.ws-chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ws-chat-image {
+  margin: 0;
+  max-width: 100%;
+}
+
+.ws-chat-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+}
+
+.ws-chat-image-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 120px;
+  height: 120px;
+  padding: 6px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
 }

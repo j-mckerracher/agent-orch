@@ -377,41 +377,41 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Minimal standard base64 encoder with padding, the inverse of `decode_base64`.
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn encode_b64(input: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for chunk in input.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(if chunk.len() > 1 {
-                TABLE[((n >> 6) & 63) as usize] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                TABLE[(n & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-        out
-    }
 
     #[test]
     fn reassembles_out_of_order_chunks() {
         let payload = r#"{"type":"response","id":"req-1","command":"get_available_models","success":true,"data":{"models":[]}}"#;
         let mid = payload.len() / 2;
-        let p0 = encode_b64(&payload.as_bytes()[..mid]);
-        let p1 = encode_b64(&payload.as_bytes()[mid..]);
+        let p0 = encode_base64(&payload.as_bytes()[..mid]);
+        let p1 = encode_base64(&payload.as_bytes()[mid..]);
 
         let mut reassembler = ChunkReassembler::new();
         let c1 = json!({
@@ -448,7 +448,7 @@ mod tests {
             "index": 0,
             "count": 1,
             "byteLength": MAX_REASSEMBLED_BYTES + 1,
-            "data": encode_b64(b"{}"),
+            "data": encode_base64(b"{}"),
         });
         assert!(reassembler.push(oversized.as_object().unwrap()).is_err());
 
@@ -457,7 +457,7 @@ mod tests {
             "chunkId": "dup",
             "index": 0,
             "count": 2,
-            "data": encode_b64(b"ab"),
+            "data": encode_base64(b"ab"),
         });
         assert_eq!(reassembler.push(c0.as_object().unwrap()).unwrap(), None);
         assert!(reassembler.push(c0.as_object().unwrap()).is_err());
@@ -472,7 +472,7 @@ mod tests {
             "index": 0,
             "count": 1,
             "byteLength": 99,
-            "data": encode_b64(b"{}"),
+            "data": encode_base64(b"{}"),
         });
         assert!(reassembler.push(c0.as_object().unwrap()).is_err());
     }
@@ -507,5 +507,23 @@ mod tests {
         .unwrap();
         assert!(select.is_dialog());
         assert!(!select.is_plan_confirm());
+    }
+
+    #[test]
+    fn encodes_the_rfc4648_vectors_and_round_trips() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(encode_base64(plain.as_bytes()), encoded);
+            assert_eq!(decode_base64(encoded).unwrap(), plain.as_bytes());
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode_base64(&encode_base64(&all)).unwrap(), all);
     }
 }

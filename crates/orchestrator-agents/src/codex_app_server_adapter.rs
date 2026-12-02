@@ -11,7 +11,7 @@
 
 use crate::contract::{
     AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest,
-    ApprovalDecision, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
+    ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
     TurnOutcome,
 };
 use async_trait::async_trait;
@@ -537,7 +537,13 @@ impl AgentHandle for CodexAppServerHandle {
 
 #[async_trait]
 impl InteractiveAgentHandle for CodexAppServerHandle {
-    async fn send_turn(&mut self, prompt: &str) -> Result<()> {
+    async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()> {
+        // Refused before any write: images are never dropped.
+        if !images.is_empty() {
+            return Err(AgentError::Protocol(
+                "codex app-server takes no image input".to_owned(),
+            ));
+        }
         if self.exited {
             return Err(AgentError::Protocol("app-server has exited".to_owned()));
         }

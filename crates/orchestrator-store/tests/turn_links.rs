@@ -285,6 +285,7 @@ fn a_wake_turn_links_the_pull_requests_of_the_tasks_it_reports_and_keeps_at_most
             "rt",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     store
@@ -339,7 +340,15 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
     // The coordinator answers on its own; its turn links the task serving the request.
     let project = ConversationTarget::Project("p1".to_owned());
     store
-        .begin_conversation_turn_as(&project, "c1", "update", "rt", "1.0.0", TurnTrigger::Wake)
+        .begin_conversation_turn_as(
+            &project,
+            "c1",
+            "update",
+            "rt",
+            "1.0.0",
+            TurnTrigger::Wake,
+            Vec::new(),
+        )
         .unwrap();
     let held = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \
                 \"coordinator.report\", \"verb\": \"answer\", \"note\": \"Done.\", \"request\": \
@@ -397,6 +406,7 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
             "rt",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     store

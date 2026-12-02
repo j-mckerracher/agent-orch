@@ -111,6 +111,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "agents.harness_check_status": "agents",
   "conversations.send": "coordinator",
   "conversations.get": "coordinator",
+  "conversations.attachment": "coordinator",
   "conversations.cancel": "coordinator",
   "conversations.set_composer": "coordinator",
   "actions.resolve": "orchestrator_actions",

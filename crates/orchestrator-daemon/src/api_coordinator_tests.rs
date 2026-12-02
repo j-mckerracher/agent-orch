@@ -295,6 +295,7 @@ fn coordinator_wake(api: &DaemonApi, code: &str, turn: &str, actions: &str) -> V
             "test-runtime",
             "1.0.0",
             orchestrator_store::TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -409,6 +410,7 @@ fn global_wake_turn_routes_autonomously_to_active_coordinator() {
             "test-runtime",
             "1.0.0",
             orchestrator_store::TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -494,6 +496,7 @@ fn cutover_01_workstream_and_project_coordinators_under_global() {
             "test-runtime",
             "1.0.0",
             orchestrator_store::TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -690,6 +693,7 @@ fn global_user_turn_at(
             "test-runtime",
             "1.0.0",
             orchestrator_store::TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     api.store

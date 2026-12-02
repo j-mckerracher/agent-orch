@@ -1323,6 +1323,7 @@ dependencies = [
 name = "orchestrator-daemon"
 version = "0.1.84"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "orchestrator-agents",
  "orchestrator-cloud",

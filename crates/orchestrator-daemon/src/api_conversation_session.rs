@@ -515,6 +515,20 @@ pub(super) fn session_agent_ready(enabled: &[&str], agent: &str, model: Option<&
     enabled.contains(&agent) && (model.is_some() || !needs_model)
 }
 
+/// The facts of a turn its route reads, all known before it launches. The send pre-check and the
+/// route read the same facts through the same predicate, so the two cannot drift.
+#[derive(Clone, Copy)]
+pub(super) struct RouteFacts {
+    /// The turn is offered the read-only tools (`TurnRequest::mcp`).
+    pub(super) offers_tools: bool,
+    /// The turn is a wake turn (`TurnRequest::wake`).
+    pub(super) wake: bool,
+    /// The turn reads an agent report (`turn_read_report`).
+    pub(super) reads_report: bool,
+    /// The wake pipeline routed this wake turn into its session (`TurnRequest::wake_routed`).
+    pub(super) wake_routed: bool,
+}
+
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
 /// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
 /// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
@@ -524,16 +538,29 @@ pub(super) fn session_route_allowed(
     agent: &str,
     model: Option<&str>,
     tier: PermissionLevel,
-    request: &TurnRequest,
-    reads_report: bool,
-    wake_routed: bool,
+    facts: RouteFacts,
 ) -> bool {
-    let read_only_tools = tier == PermissionLevel::Restricted && request.mcp.is_some();
+    let read_only_tools = tier == PermissionLevel::Restricted && facts.offers_tools;
     session_agent_ready(enabled, agent, model)
         && matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto)
         && !read_only_tools
-        && !reads_report
-        && (request.wake.is_none() || wake_routed)
+        && !facts.reads_report
+        && (!facts.wake || facts.wake_routed)
+}
+
+/// Why a turn with images cannot run on `agent` on the route it takes, or `None` when that route
+/// carries them. OMP and Claude Code carry them on either route, GitHub Copilot on its session only,
+/// and Codex on neither. `start_turn` and the send pre-check both read this.
+pub(super) fn image_refusal(agent: &str, session: bool) -> Option<&'static str> {
+    match agent {
+        OMP | CLAUDE => None,
+        GITHUB_COPILOT if session => None,
+        GITHUB_COPILOT => Some(
+            "GitHub Copilot takes images only in a chat session, and this message is not in one.",
+        ),
+        CODEX => Some("Codex takes no images on any route."),
+        _ => Some("This agent takes no images."),
+    }
 }
 
 /// Cancels or interrupts one session turn. The same contract a one-shot turn's control has: the
@@ -667,7 +694,7 @@ impl Session {
         let sent = match self.child.as_mut() {
             Some(child) => child
                 .interactive()
-                .send_turn(&prompt)
+                .send_turn(&prompt, &request.images)
                 .await
                 .map_err(|error| error.to_string()),
             None => Err("no session process".to_owned()),
@@ -783,7 +810,11 @@ impl Session {
     /// the text is kept, and the turn's usage is not recorded.
     async fn handoff(&mut self, timeout: Duration) -> Option<String> {
         let child = self.child.as_mut()?;
-        child.interactive().send_turn(HANDOFF_PROMPT).await.ok()?;
+        child
+            .interactive()
+            .send_turn(HANDOFF_PROMPT, &[])
+            .await
+            .ok()?;
         let deadline = Instant::now() + timeout;
         let mut text = String::new();
         loop {
