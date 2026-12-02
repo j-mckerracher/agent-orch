@@ -436,27 +436,40 @@ fn the_pull_request_body_names_the_requester_as_its_accounts_pseudonym() {
     assert!(!body.contains('@'), "{body}");
 }
 
+const STARTED_IDENTITY: &str =
+    "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
 #[test]
-fn the_pull_request_body_names_the_configured_export_identity_for_the_home_user() {
-    let pr = ready();
-    write_sink_config(&pr, true, false);
+fn the_pull_request_body_names_the_identity_the_export_started_with() {
+    let mut pr = ready();
+    pr.api.config.export_user_id = Some(STARTED_IDENTITY.to_owned());
     let approval = pr.request_and_grant();
     pr.api.create_pull_request(TASK, &approval).unwrap();
 
-    // The identity the audit export carries for the home's user. The derived pseudonym for the account
-    // differs from it, so a body that named the derived one would fail this test.
-    let configured = siem_export::load_config(pr._data.path())
-        .unwrap()
-        .unwrap()
-        .home
-        .user_id;
+    // The account's own pseudonym differs from the export's identity, so a body naming the account would fail.
     let derived = resolve_local_identity(pr._data.path(), pr.actor.id())
         .unwrap()
         .user_id;
-    assert_ne!(configured, derived);
+    assert_ne!(derived, STARTED_IDENTITY);
     let body = &pr.created()[0].body;
     assert!(
-        body.contains(&format!("Requester: `{configured}`")),
+        body.contains(&format!("Requester: `{STARTED_IDENTITY}`")),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_body_keeps_the_identity_the_export_started_with_after_the_export_is_disabled() {
+    let mut pr = ready();
+    pr.api.config.export_user_id = Some(STARTED_IDENTITY.to_owned());
+    // The export is switched off in the file while the daemon runs. Deliveries read no config, so the body
+    // still names the identity the running exporter emits.
+    write_sink_config(&pr, false, false);
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+    let body = &pr.created()[0].body;
+    assert!(
+        body.contains(&format!("Requester: `{STARTED_IDENTITY}`")),
         "{body}"
     );
 }

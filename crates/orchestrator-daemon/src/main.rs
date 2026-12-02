@@ -131,11 +131,14 @@ fn run(stopping: Arc<AtomicBool>) -> Result<(), String> {
         SqliteStore::new(&data_dir.join("store.sqlite"))
             .map_err(|error| format!("cannot open SIEM export store: {error}"))?,
     );
-    orchestrator_store::siem_export::start(export_store, &data_dir, Diagnostics::stderr())
-        .map_err(|error| error.to_string())?;
+    let exported =
+        orchestrator_store::siem_export::start(export_store, &data_dir, Diagnostics::stderr())
+            .map_err(|error| error.to_string())?;
     let mut config = ExecutorConfig::for_data_dir(&data_dir);
     config.admission = admission;
     config.cloud_caps = cloud_caps;
+    // The identity the exporter validated at start. Every delivery names it, so the body matches the exporter.
+    config.export_user_id = exported.user_id;
     let handler = Arc::new(DaemonApi::with_executor(&data_dir, config)?);
     handler.start_grant_matcher();
     handler.start_landing();

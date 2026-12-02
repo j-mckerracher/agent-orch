@@ -826,15 +826,15 @@ impl DaemonApi {
         }
 
         let jira = jira_key(task).map_err(&fail)?;
-        let evidence = evidence(
+        let requester_label = requester(
             &self.store,
             &self.config.data_dir,
-            task,
-            candidate,
-            remote,
-            jira,
+            self.config.export_user_id.as_deref(),
+            &candidate.approval_id,
         )
         .map_err(&fail)?;
+        let evidence =
+            evidence(&self.store, requester_label, task, candidate, remote, jira).map_err(&fail)?;
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
@@ -1236,7 +1236,7 @@ fn grant_refusal(error: &orchestrator_core::approval::ApprovalError) -> Refusal 
 /// The change type is `Feat` for every cloud candidate; the author corrects it in the body if needed.
 fn evidence(
     store: &SqliteStore,
-    private_dir: &Path,
+    requester: String,
     task: &TaskRecord,
     candidate: &Candidate,
     repo: &RepoRef,
@@ -1246,7 +1246,7 @@ fn evidence(
         jira: JiraKey::parse(jira).map_err(|_| "no_jira_key")?,
         task_id: task.contract.id.clone(),
         approval_id: candidate.approval_id.clone(),
-        requester: requester(store, private_dir, &candidate.approval_id)?,
+        requester,
         run: RunId::parse(&candidate.run_id).map_err(|_| "bad_run_id")?,
         attempt: NonZeroU32::new(candidate.attempt_number).ok_or("bad_attempt")?,
         base: CommitSha::parse(&candidate.base).map_err(|_| "bad_base")?,
@@ -1260,14 +1260,15 @@ fn evidence(
     })
 }
 
-/// The requester the approval names, as the pull request body shows it. The approval's `requested_by`
-/// actor has no GitHub login. The home's user is the identity the audit export carries for itself, so
-/// with an enabled export that user's requests name its `home.user_id`. Any other requester, or a home
-/// without an enabled export, gets the local pseudonym for its own account. The account name stays
-/// inside `audit_identity`.
+/// The requester the approval names, as the pull request body shows it. The home's user takes the identity
+/// that the running audit export carries, which `siem_export::start` read and validated once at daemon start.
+/// The body therefore names the id the exporter emits, even after the config file changes. Any other
+/// requester, or a home with no running export, takes the local pseudonym for its own account. The account
+/// name stays inside `audit_identity`.
 fn requester(
     store: &SqliteStore,
     private_dir: &Path,
+    export_user_id: Option<&str>,
     approval_id: &str,
 ) -> Result<String, Refusal> {
     let by = store
@@ -1279,12 +1280,8 @@ fn requester(
             _ => None,
         })
         .ok_or("internal")?;
-    let export = match by {
-        Actor::User(_) => siem_export::load_config(private_dir).map_err(|_| "internal")?,
-        Actor::Agent(_) | Actor::Approved(_) => None,
-    };
-    if let Some(export) = export {
-        return Ok(export.home.user_id);
+    if let (Actor::User(_), Some(user_id)) = (&by, export_user_id) {
+        return Ok(user_id.to_owned());
     }
     let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
     Ok(identity.user_id)

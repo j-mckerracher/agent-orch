@@ -273,8 +273,8 @@ fn disabled_export_reads_no_key_and_starts_no_worker() {
         .expect("config readable")
         .is_none());
     let store = Arc::new(SqliteStore::new(&dir.path().join("store.sqlite")).expect("open store"));
-    let worker = siem_export::start(store, dir.path(), Diagnostics::stderr()).expect("start");
-    assert!(worker.is_none());
+    let started = siem_export::start(store, dir.path(), Diagnostics::stderr()).expect("start");
+    assert!(started.worker.is_none());
 }
 
 #[test]
@@ -286,8 +286,8 @@ fn export_disabled_by_a_file_holding_only_the_switch_starts_no_worker() {
         .expect("config readable")
         .is_none());
     let store = Arc::new(SqliteStore::new(&dir.path().join("store.sqlite")).expect("open store"));
-    let worker = siem_export::start(store, dir.path(), Diagnostics::stderr()).expect("start");
-    assert!(worker.is_none());
+    let started = siem_export::start(store, dir.path(), Diagnostics::stderr()).expect("start");
+    assert!(started.worker.is_none());
 }
 
 #[test]
@@ -919,4 +919,17 @@ fn batch_validator() -> Validator {
         .with_registry(&registry)
         .build(&vendored_schema("schemas/batch/v2/batch.schema.json"))
         .expect("signed-batch v2 schema compiles")
+}
+
+#[test]
+fn an_enabled_export_hands_back_the_identity_its_worker_carries() {
+    let dir = tempfile::tempdir().expect("temporary data directory");
+    let key_path = dir.path().join(KEY_FILE);
+    create_private_file(&key_path).expect("create signing key");
+    std::fs::write(&key_path, STANDARD.encode(SEED)).expect("write signing key");
+    write_config(dir.path(), 9, &key_path, true);
+    let store = Arc::new(SqliteStore::new(&dir.path().join("store.sqlite")).expect("open store"));
+    let started = siem_export::start(store, dir.path(), Diagnostics::stderr()).expect("start");
+    assert!(started.worker.is_some());
+    assert_eq!(started.user_id.as_deref(), Some(USER_ID));
 }

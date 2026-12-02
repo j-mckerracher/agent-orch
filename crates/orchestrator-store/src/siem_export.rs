@@ -339,20 +339,36 @@ impl Exporter {
     }
 }
 
-/// Starts the export loop on its own thread when the data directory enables it. Returns `None`
-/// when export is disabled.
+/// What [`start`] armed: the export worker, when export is on, and the identity that worker carries for the
+/// home's user. `Exporter::new` has validated that identity as a pseudonym before `start` returns it.
+pub struct Started {
+    /// The export loop's thread, or `None` when export is disabled.
+    pub worker: Option<JoinHandle<()>>,
+    /// The `user.id` the export emits for the home's user, or `None` when export is disabled.
+    pub user_id: Option<String>,
+}
+
+/// Starts the export loop on its own thread when the data directory enables it. The config is read once
+/// here, so the identity returned is the one the running exporter carries.
 pub fn start(
     store: Arc<SqliteStore>,
     data_dir: &Path,
     diagnostics: Diagnostics,
-) -> Result<Option<JoinHandle<()>>, ExportError> {
+) -> Result<Started, ExportError> {
     let Some(config) = load_config(data_dir)? else {
-        return Ok(None);
+        return Ok(Started {
+            worker: None,
+            user_id: None,
+        });
     };
+    let user_id = config.home.user_id.clone();
     let exporter = Exporter::new(store, config)?;
-    Ok(Some(std::thread::spawn(move || {
-        exporter.run_forever(&diagnostics)
-    })))
+    Ok(Started {
+        worker: Some(std::thread::spawn(move || {
+            exporter.run_forever(&diagnostics)
+        })),
+        user_id: Some(user_id),
+    })
 }
 
 enum Sent {

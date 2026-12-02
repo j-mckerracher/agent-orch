@@ -109,6 +109,7 @@ impl Fixture {
     fn config(&self, data: &Path, program: &Path) -> ExecutorConfig {
         ExecutorConfig {
             worktrees_root: data.join("worktrees"),
+            export_user_id: None,
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
             cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
