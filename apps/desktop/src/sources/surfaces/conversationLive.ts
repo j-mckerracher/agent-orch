@@ -394,7 +394,7 @@ export function mapEntries(wire: readonly ConversationWireEntry[], withProposals
  * is never stored.
  */
 export function unverifiedWarning(turn: ConversationTurnInfo, warned: Set<string>): string | undefined {
-  if (turn.verified) return undefined;
+  if (turn.verified || turn.runtime.name === "unavailable") return undefined;
   const key = `${turn.runtime.name}@${turn.runtime.version}`;
   if (warned.has(key)) return undefined;
   warned.add(key);

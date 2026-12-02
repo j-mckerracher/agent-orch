@@ -708,6 +708,12 @@ describe("unverified-version warning (DPES-1106)", () => {
     expect(warned.size).toBe(0);
   });
 
+  it("is never shown when no runtime was selected (unavailable)", () => {
+    const warned = new Set<string>();
+    expect(unverifiedWarning(turn(false, "unavailable", "none"), warned)).toBeUndefined();
+    expect(warned.size).toBe(0);
+  });
+
   it("is sent with the notice of a send, without blocking it, and only the first send of a version carries it", async () => {
     const fake = populate(new FakeDaemon());
     let seq = 0;
