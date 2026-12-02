@@ -603,18 +603,38 @@ impl SqliteStore {
         })
     }
 
-    /// Ids of the tasks linked to a suspended workstream. The scheduler holds them back.
+    /// Ids of the queued and waiting tasks linked to a suspended workstream: the ones a scheduler
+    /// pass could otherwise start or resume, so the set grows with open work, not with history.
     pub fn tasks_in_suspended_workstreams(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, StoreError> {
         self.call(|pool| async move {
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT l.task_id FROM workstream_tasks l \
-                 JOIN workstreams w ON w.id = l.workstream_id WHERE w.state = 'suspended'",
+                 JOIN workstreams w ON w.id = l.workstream_id \
+                 JOIN tasks t ON t.id = l.task_id \
+                 WHERE w.state = 'suspended' AND t.state IN ('\"Queued\"', '\"Waiting\"')",
             )
             .fetch_all(&pool)
             .await?;
             Ok(ids.into_iter().collect())
+        })
+    }
+
+    /// Whether `task_id` is linked to a suspended workstream. The launch paths read it again
+    /// under the work-pause gate, which workstream state and link writes also hold.
+    pub fn task_in_suspended_workstream(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, i64>(
+                "SELECT EXISTS (SELECT 1 FROM workstream_tasks l \
+                 JOIN workstreams w ON w.id = l.workstream_id \
+                 WHERE l.task_id = ? AND w.state = 'suspended')",
+            )
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await?
+                != 0)
         })
     }
 

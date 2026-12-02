@@ -1278,7 +1278,7 @@ mod tests {
 
     impl RpcHandler for Oversized {
         fn capabilities(&self) -> Vec<Capability> {
-            vec![Capability::Health, Capability::Tasks]
+            vec![Capability::Health, Capability::Tasks, Capability::Events]
         }
 
         fn dispatch(&self, method: &str, params: Value) -> Result<Value, RpcError> {

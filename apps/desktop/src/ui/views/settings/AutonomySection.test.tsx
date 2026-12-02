@@ -67,7 +67,7 @@ describe("Autonomy switches", () => {
     expect(await toggle(AUTONOMOUS_LABEL)).toBeChecked();
     expect(screen.getByRole("switch", { name: CHAT_PR_LABEL })).not.toBeChecked();
     expect(screen.getByRole("switch", { name: MCP_LABEL })).not.toBeChecked();
-    expect(screen.getByText("Starts and retries tasks without asking.")).toBeInTheDocument();
+    expect(screen.getByText("Starts, retries and cancels tasks without asking.")).toBeInTheDocument();
     expect(screen.getByText("You still approve each one.")).toBeInTheDocument();
     for (const details of document.querySelectorAll("details")) expect(details).not.toHaveAttribute("open");
     expect(screen.getByText(/are never done on its own\. When this is off, every action waits for your approval/)).toBeInTheDocument();

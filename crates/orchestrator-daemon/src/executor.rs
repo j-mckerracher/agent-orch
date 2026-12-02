@@ -1686,6 +1686,21 @@ impl Inner {
                     break;
                 }
             }
+            // The plan was read before earlier launches in this pass; a workstream suspended
+            // since then holds its task back. Suspension writes take the same gate.
+            match self.store.task_in_suspended_workstream(task_id) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(error) => {
+                    diag.error(
+                        LOG,
+                        "scheduler_state_unreadable",
+                        &[("error", &error.to_string())],
+                    );
+                    paused_mid_pass = true;
+                    break;
+                }
+            }
             if !forced.contains(task_id) {
                 let decision = self.admission.check(running);
                 if !decision.admitted {

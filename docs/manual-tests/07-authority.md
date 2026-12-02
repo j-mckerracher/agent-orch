@@ -33,7 +33,7 @@ Purpose: the user's switch exists, starts on, and keeps its value.
 
 **Expected:**
 
-- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts and retries tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries them, sends messages to waiting tasks" and contains "Cancelling or revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own."
+- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts, retries and cancels tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks" and contains "Revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own."
 - Step 3: the result reads "Saved.".
 - Step 4: the switch is off.
 

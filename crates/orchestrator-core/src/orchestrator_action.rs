@@ -323,8 +323,8 @@ impl ActionKind {
         !NEVER_GRANTABLE.contains(&self.as_str())
     }
 
-    /// Whether the kind only acts on work that already exists: a retry, a message to a waiting
-    /// worker, a question for the user, a coordinator's report up the parent channel, or Global
+    /// Whether the kind only acts on work that already exists: a retry or a cancel, a message to a
+    /// waiting worker, a question for the user, a coordinator's report up the parent channel, or Global
     /// routing follow-up work to an active coordinator. Only these may run on their own from a
     /// turn with no user words to cite (a wake, or a turn that read an agent's report). A
     /// coordinator's `task.propose` that serves an open routed request is the one exception: the
@@ -333,6 +333,7 @@ impl ActionKind {
         matches!(
             self,
             Self::TaskRetry
+                | Self::TaskCancel
                 | Self::TaskMessage
                 | Self::DecisionAsk
                 | Self::DecisionAnswer
@@ -2326,6 +2327,7 @@ mod tests {
     fn a_turn_without_a_user_origin_may_only_retry_message_or_ask() {
         let existing = [
             RETRY,
+            CANCEL,
             r#"{"kind":"task.message","task_id":"task-1","text":"Use the main branch."}"#,
             r#"{"kind":"decision.ask","task_id":"task-1","question":"Ship it?"}"#,
         ];
@@ -2385,7 +2387,6 @@ mod tests {
     #[test]
     fn user_word_kinds_stay_cards_whatever_the_turn() {
         for text in [
-            CANCEL,
             r#"{"kind":"task.revise","task_id":"task-1","added_intent":"More."}"#,
             r#"{"kind":"project.remove","project":"p-3fa9c1d2"}"#,
             r#"{"kind":"decision.hold","task_id":"task-1","until":"2030-01-01"}"#,

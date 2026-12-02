@@ -2213,6 +2213,46 @@ mod tests {
             .unwrap();
     }
 
+    /// A queued task of a suspended workstream is marked held in both task lists; a running one
+    /// keeps its worker, so it is not.
+    #[test]
+    fn only_queued_or_waiting_tasks_of_a_suspended_workstream_are_marked_held() {
+        let (_directory, store) = store();
+        make_project(&store, "alpha", "/work/alpha", json!({}));
+        make_workstream(&store, "ws-1", "Paused", "");
+        for id in ["t-queued", "t-running"] {
+            make_task(&store, id, "Held work.");
+            store.transition(id, TaskEvent::Admit).unwrap();
+            store.link_task("ws-1", id, None).unwrap();
+        }
+        run_attempt(&store, "t-running");
+        store
+            .update_workstream(
+                "ws-1",
+                INITIAL_REVISION,
+                None,
+                None,
+                Some(WorkstreamState::Suspended),
+                "test",
+            )
+            .unwrap();
+        let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+        for snapshot in [
+            snapshot_for_global(&store),
+            build_snapshot(&store, &workstream, false, &open_load()),
+        ] {
+            let line = |id: &str| {
+                snapshot
+                    .lines()
+                    .find(|line| line.starts_with(&format!("- {id} ")))
+                    .unwrap_or_else(|| panic!("{snapshot}"))
+                    .to_owned()
+            };
+            assert!(line("t-queued").ends_with(SUSPENDED_NOTE), "{snapshot}");
+            assert!(!line("t-running").contains(SUSPENDED_NOTE), "{snapshot}");
+        }
+    }
+
     #[test]
     fn empty_store_has_frame_and_fits() {
         let (_directory, store) = store();

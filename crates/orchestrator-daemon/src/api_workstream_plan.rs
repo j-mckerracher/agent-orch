@@ -188,7 +188,11 @@ impl DaemonApi {
             },
             || {
                 let checked = self.checked_contract(&submit, &seed, catalog.as_ref())?;
-                self.admit_contract(&checked)?;
+                // Linked while still Created, then admitted, as ProposeExec does: a pass between
+                // admission and the link would not see a suspended workstream's hold.
+                self.store
+                    .create(&checked.contract, &checked.assignment)
+                    .map_err(map_store_error)?;
                 self.link_task_inner(&LinkTaskParams {
                     workstream_id: request.workstream_id.clone(),
                     task_id: checked.contract.id.clone(),
@@ -196,6 +200,9 @@ impl DaemonApi {
                     idempotency_key: key.clone(),
                 })
                 .map_err(map_workstream_error)?;
+                self.admit_written(&checked.contract.id, checked.contract.execution_target)
+                    .map_err(map_store_error)?;
+                self.wake_executor();
                 Ok(json!({"created": [checked.contract.id], "replaced": []}))
             },
         )

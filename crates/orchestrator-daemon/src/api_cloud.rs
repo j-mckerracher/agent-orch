@@ -710,6 +710,10 @@ impl DaemonApi {
                 .orchestrator_settings()
                 .map_err(map_store_error)?
                 .work_paused
+                || self
+                    .store
+                    .task_in_suspended_workstream(task_id)
+                    .map_err(map_store_error)?
             {
                 return Err(RpcError::Conflict);
             }
@@ -1010,6 +1014,13 @@ pub(super) fn start_cloud_upload(
         match store.orchestrator_settings() {
             Ok(settings) if settings.work_paused => return Ok(None),
             Ok(_) => {}
+            Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
+        }
+        // Read again under the gate: the workstream may have been suspended since the pass read
+        // its holds. Like a pause, this ends the tick; the next pass skips the task.
+        match store.task_in_suspended_workstream(task_id) {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
             Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
         }
         UploadClaim::take_upload(
