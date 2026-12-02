@@ -323,8 +323,8 @@ impl ActionKind {
         !NEVER_GRANTABLE.contains(&self.as_str())
     }
 
-    /// Whether the kind only acts on work that already exists: a retry, a message to a waiting
-    /// worker, a question for the user, a coordinator's report up the parent channel, or Global
+    /// Whether the kind only acts on work that already exists: a retry or a cancel, a message to a
+    /// waiting worker, a question for the user, a coordinator's report up the parent channel, or Global
     /// routing follow-up work to an active coordinator. Only these may run on their own from a
     /// turn with no user words to cite (a wake, or a turn that read an agent's report). A
     /// coordinator's `task.propose` that serves an open routed request is the one exception: the
@@ -333,6 +333,7 @@ impl ActionKind {
         matches!(
             self,
             Self::TaskRetry
+                | Self::TaskCancel
                 | Self::TaskMessage
                 | Self::DecisionAsk
                 | Self::DecisionAnswer
@@ -345,9 +346,11 @@ impl ActionKind {
     /// Who may make an action of this kind happen. One match with no wildcard, so a new kind
     /// does not compile until it is classified. [`Action::authority`] narrows one case further.
     ///
-    /// User word: cancelling, revising and merging work and removing a project (plan 5.5), and
+    /// User word: revising and merging work and removing a project (plan 5.5), and
     /// `decision.hold`, which hides the user's pending cards until a date: an orchestrator that
-    /// read hostile text must not be able to bury a card the user has to see.
+    /// read hostile text must not be able to bury a card the user has to see. A cancel is the
+    /// orchestrator's own: it only stops work, which a retry restarts, and an orchestrator
+    /// cancels a stalled or drifting worker without asking.
     ///
     /// `memory.set` is autonomous only for a learning; [`Action::authority`] makes a preference
     /// the user's word. `coordinator.report` only informs Global. `coordinator.route` creates
@@ -361,6 +364,7 @@ impl ActionKind {
             | Self::ObjectiveAdd
             | Self::ObjectiveRevise
             | Self::TaskPropose
+            | Self::TaskCancel
             | Self::TaskRetry
             | Self::WorkstreamLinkTask
             | Self::TaskArchive
@@ -373,8 +377,7 @@ impl ActionKind {
             | Self::MemorySet
             | Self::CoordinatorRoute
             | Self::CoordinatorReport => ActionAuthority::Autonomous,
-            Self::TaskCancel
-            | Self::TaskRevise
+            Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
             | Self::ProjectRegister
@@ -2259,6 +2262,7 @@ mod tests {
                 | "objective.add"
                 | "objective.revise"
                 | "task.propose"
+                | "task.cancel"
                 | "task.retry"
                 | "workstream.link_task"
                 | "decision.ask"
@@ -2272,7 +2276,7 @@ mod tests {
                 | "coordinator.report"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
-                "task.cancel" | "task.revise" | "delivery.merge" | "project.remove"
+                "task.revise" | "delivery.merge" | "project.remove"
                 | "decision.hold" | "project.register" | "task.discard" | "memory.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
@@ -2280,11 +2284,16 @@ mod tests {
         }
     }
 
-    /// Nothing a grant may never cover, and no merge, can run on its own.
+    /// Nothing a grant may never cover, and no merge, can run on its own, except a cancel: it
+    /// runs on its own while the user's autonomy switch is on, and no grant covers it when the
+    /// switch is off.
     #[test]
     fn never_grantable_kinds_and_merge_need_the_users_word() {
         for kind in ActionKind::ALL {
-            if NEVER_GRANTABLE.contains(&kind.as_str()) || kind == ActionKind::DeliveryMerge {
+            if kind == ActionKind::TaskCancel {
+                assert_eq!(kind.authority(), ActionAuthority::Autonomous);
+            } else if NEVER_GRANTABLE.contains(&kind.as_str()) || kind == ActionKind::DeliveryMerge
+            {
                 assert_eq!(kind.authority(), ActionAuthority::UserWord, "{kind:?}");
             }
         }
@@ -2318,6 +2327,7 @@ mod tests {
     fn a_turn_without_a_user_origin_may_only_retry_message_or_ask() {
         let existing = [
             RETRY,
+            CANCEL,
             r#"{"kind":"task.message","task_id":"task-1","text":"Use the main branch."}"#,
             r#"{"kind":"decision.ask","task_id":"task-1","question":"Ship it?"}"#,
         ];
@@ -2377,7 +2387,6 @@ mod tests {
     #[test]
     fn user_word_kinds_stay_cards_whatever_the_turn() {
         for text in [
-            CANCEL,
             r#"{"kind":"task.revise","task_id":"task-1","added_intent":"More."}"#,
             r#"{"kind":"project.remove","project":"p-3fa9c1d2"}"#,
             r#"{"kind":"decision.hold","task_id":"task-1","until":"2030-01-01"}"#,

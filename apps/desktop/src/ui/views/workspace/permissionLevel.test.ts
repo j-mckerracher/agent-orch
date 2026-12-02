@@ -81,7 +81,7 @@ describe("the wording", () => {
 
   it("says Full runs the orchestrator's own actions unasked, except those that need the user's word", () => {
     expect(FULL_AUTONOMY_TEXT).toContain("runs its proposed actions without asking");
-    expect(FULL_AUTONOMY_TEXT).toContain("cancel, discard, merge, remove");
+    expect(FULL_AUTONOMY_TEXT).toContain("(discard, merge, remove)");
   });
 
   it("names each agent's own Full consequences", () => {

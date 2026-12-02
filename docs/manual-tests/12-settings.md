@@ -531,9 +531,9 @@ Purpose: each switch saves when you click it, shows its own result line, and kee
 
 **Expected:**
 
-- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts and retries tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is on, with the hint "Lets chat look up a task's state and report. Read only."
+- Step 1: **Let the orchestrator act on its own** is on, with the hint "Starts, retries and cancels tasks without asking." **Propose tasks that end in a pull request** is off, with the hint "You still approve each one." **Read-only task tools in chat** is on, with the hint "Lets chat look up a task's state and report. Read only."
 - Step 2: the result line reads "Saved." The switch is off. There is no Save button.
-- Step 3: the text starts "When this is on, the orchestrator starts tasks, retries them," and ends "When this is off, every action waits for your approval, unless a standing approval covers it."
+- Step 3: the text starts "When this is on, the orchestrator starts tasks, retries and cancels them," and ends "When this is off, every action waits for your approval, unless a standing approval covers it."
 - Step 4: the result line reads "Saved. New proposals follow this setting; proposals already waiting are checked again when you approve them."
 - Step 5: the result line reads "Saved. The next message in the orchestrator chat follows this setting."
 - Step 6: after the restart, **Let the orchestrator act on its own** is off. **Propose tasks that end in a pull request** is on. **Read-only task tools in chat** is off. The page reads these values from the daemon's settings.

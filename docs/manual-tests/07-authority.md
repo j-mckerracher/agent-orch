@@ -33,7 +33,7 @@ Purpose: the user's switch exists, starts on, and keeps its value.
 
 **Expected:**
 
-- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts and retries tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries them, sends messages to waiting tasks" and contains "Cancelling or revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own."
+- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts, retries and cancels tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks" and contains "Revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own."
 - Step 3: the result reads "Saved.".
 - Step 4: the switch is off.
 
@@ -97,15 +97,15 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 1. Send this message to Global orchestrator. Replace `<tomorrow>` with tomorrow's date as `YYYY-MM-DD`.
 
    ```text
-   Propose exactly six actions and nothing else, in this order: task.cancel for the task whose objective starts with "HOLD-2:"; task.revise for that task with added_intent "Also add a heading"; decision.hold for that task until <tomorrow>; workstream.update for the workstream "Auto stream" with state archived and its current expected_revision; memory.set with document shared, key "pr-size" and text "Keep pull requests small"; project.remove for project manual-test-project.
+   Propose exactly five actions and nothing else, in this order: task.revise for the task whose objective starts with "HOLD-2:" with added_intent "Also add a heading"; decision.hold for that task until <tomorrow>; workstream.update for the workstream "Auto stream" with state archived and its current expected_revision; memory.set with document shared, key "pr-size" and text "Keep pull requests small"; project.remove for project manual-test-project.
    ```
 
 2. Wait 30 seconds. Read every card.
 
 **Expected:**
 
-- All six cards wait for you. None reads "Done on its own".
-- The headings are "Proposed: Cancel task", "Proposed: Revise task", "Proposed: Hold decision", "Proposed: Update workstream", "Proposed: Save a shared preference" and "Proposed: Remove project".
+- All five cards wait for you. None reads "Done on its own".
+- The headings are "Proposed: Revise task", "Proposed: Hold decision", "Proposed: Update workstream", "Proposed: Save a shared preference" and "Proposed: Remove project".
 - The running task is still `Running`. `Auto stream` is not archived. **Settings > Orchestrator > Shared preferences** has no `pr-size`.
 
 **Reset:** click **Reject** on each card. Release `HOLD-2`, then click **Cancel** on its task page (on the Agents page, open **Actions** and choose **Cancel attempt**).

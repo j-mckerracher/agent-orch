@@ -52,7 +52,7 @@ A new approval lasts 8 hours and 20 uses unless you change it. It can last from 
 
 ### Actions that always need approval
 
-Canceling, revising, or discarding a task, and removing a project, always need your approval. No standing approval can cover them.
+Revising or discarding a task, and removing a project, always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.
 
 ### Unattended merges
 
