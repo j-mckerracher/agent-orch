@@ -746,6 +746,7 @@ impl Session {
                 // at once sees this session idle and caught up.
                 self.last_seen = Some(HistoryTurn {
                     user: request.text.clone(),
+                    images: request.images.len(),
                     reply: state.reply.clone(),
                 });
                 self.gauges.busy.store(false, Ordering::Release);
@@ -1363,6 +1364,7 @@ mod tests {
     fn turn(id: &str) -> HistoryTurn {
         HistoryTurn {
             user: format!("user {id}"),
+            images: 0,
             reply: format!("reply {id}"),
         }
     }
