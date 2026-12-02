@@ -105,7 +105,11 @@ export class DaemonError extends Error {
     );
   }
 
-  /** True when the daemon applied the mutation but could not return its result. The outcome is known. */
+  /**
+   * True when the daemon applied the mutation but could not return its result. The outcome is known:
+   * the change is saved, and the same key and params replay this answer rather than apply it again.
+   * The result and the record's current state are not known from this reply.
+   */
   get committed(): boolean {
     return this.kind === "committed-result-too-large";
   }

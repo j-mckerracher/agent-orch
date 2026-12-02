@@ -192,8 +192,13 @@ pub enum RpcError {
     IdempotencyInProgress,
     SlowConsumer,
     ResultTooLarge,
-    /// A keyed mutation applied, but its result is too large to return. A retry with the same key
-    /// replays the stored outcome rather than applying the change again.
+    /// A keyed mutation applied, but its result is too large to return. Sent only for params with a
+    /// string `idempotency_key`, whose handler stores its reply under that key before answering.
+    /// The caller can rely on three things: the mutation succeeded; the same key with the same params
+    /// replays the stored reply, so it answers this again and never applies the change twice; and
+    /// the same key with other params is `IdempotencyConflict`. It cannot learn the result, or the
+    /// record's current state: `tasks.get` and `tasks.list` return whole records, so a record this
+    /// large can answer `ResultTooLarge` there too.
     CommittedResultTooLarge,
     ReplayGap,
     EpochMismatch,
