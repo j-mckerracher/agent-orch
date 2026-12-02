@@ -135,19 +135,23 @@ struct ToggleOrder {
 struct SetRequest {
     /// `None` keeps the saved state, so an interval save cannot switch notifications on or off.
     enabled: Option<bool>,
-    reminder_interval_minutes: Option<u16>,
+    /// Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. `null` is off.
+    #[serde(default)]
+    reminder_interval_minutes: Option<Option<u16>>,
     request_permission: bool,
     /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
     order: Option<ToggleOrder>,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
-    if input.get("enabled").is_none() || input.get("reminder_interval_minutes").is_none() {
+    if input.get("enabled").is_none() {
         return Err("Invalid notification settings.");
     }
     let request = serde_json::from_value::<SetRequest>(input)
         .map_err(|_| "Invalid notification settings.")?;
-    if !valid_interval(request.reminder_interval_minutes) {
-        return Err("Reminder interval must be 5–1440 minutes or off.");
+    if let Some(interval) = request.reminder_interval_minutes {
+        if !valid_interval(interval) {
+            return Err("Reminder interval must be 5–1440 minutes or off.");
+        }
     }
     Ok(request)
 }
@@ -159,7 +163,9 @@ fn apply_settings(
 ) -> Result<bool, &'static str> {
     let updated = Settings {
         enabled: request.enabled.unwrap_or(state.settings.enabled),
-        reminder_interval_minutes: request.reminder_interval_minutes,
+        reminder_interval_minutes: request
+            .reminder_interval_minutes
+            .unwrap_or(state.settings.reminder_interval_minutes),
     };
     if state.settings == updated {
         return Ok(false);
@@ -420,6 +426,10 @@ impl Service {
             .prompt_waiter
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if request.enabled.is_some() && request.order.is_none() {
+            // A turn-on or turn-off must carry its place in the order, or a delayed one could undo a later one.
+            return Err("Invalid notification settings.".to_owned());
+        }
         if let Some(order) = request.order {
             let mut last = self
                 .0
