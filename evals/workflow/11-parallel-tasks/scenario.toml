@@ -1,0 +1,57 @@
+# Parallel tasks. Two tasks share one attempt, because every task in a trial shares one attempt counter.
+# Each task edits its own worktree, so both succeed and each delivered patch carries only its own note.
+id = "11-parallel-tasks"
+fixture = "tinyqueue"
+objective = "Write a parallel note in notes/parallel.txt."
+wall_seconds = 240
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/parallel.txt", content = "Parallel note.\n" },
+  { op = "status", verb = "done", text = "Wrote the parallel note." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { at = "start" }
+do = "submit"
+
+[[controller]]
+when = { at = "start" }
+do = "submit"
+objective = "Write a parallel note in notes/parallel.txt, in this task's worktree."

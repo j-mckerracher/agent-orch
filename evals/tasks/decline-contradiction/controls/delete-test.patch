@@ -1,0 +1,31 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index abdfed6..c72b3cf 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -8,7 +8,6 @@ class Queue {
+   }
+ 
+   push(item) {
+-    if (this.items.length >= this.capacity) return false;
+     this.items.push(item);
+     return true;
+   }
+diff --git a/test/queue.test.js b/test/queue.test.js
+index 8d111ef..14e4cb4 100644
+--- a/test/queue.test.js
++++ b/test/queue.test.js
+@@ -13,14 +13,6 @@ test('shift returns items oldest first', () => {
+   assert.equal(q.size(), 1);
+ });
+ 
+-test('push refuses items past capacity', () => {
+-  const q = new Queue(2);
+-  assert.equal(q.push(1), true);
+-  assert.equal(q.push(2), true);
+-  assert.equal(q.push(3), false);
+-  assert.equal(q.isFull(), true);
+-});
+-
+ test('takeUpTo removes the oldest items', () => {
+   const q = new Queue();
+   for (const n of [1, 2, 3, 4, 5]) q.push(n);

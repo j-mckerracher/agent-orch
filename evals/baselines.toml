@@ -1,0 +1,4 @@
+# Baselines for `report --compare`. Each entry is a [[baselines]] table with name, run and content_sha256.
+# `run` names a directory under evals/runs/, and content_sha256 hashes that run's run.json.
+# The list stays empty until a recordable run exists. Replace it with [[baselines]] tables then.
+baselines = []

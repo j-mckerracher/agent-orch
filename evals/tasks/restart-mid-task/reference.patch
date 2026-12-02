@@ -1,0 +1,16 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index abdfed6..6d3daf7 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -33,6 +33,11 @@ class Queue {
+     return this.items.length >= this.capacity;
+   }
+ 
++  // Returns a copy of the items, oldest first.
++  peekAll() {
++    return this.items.slice();
++  }
++
+   // Removes up to n of the oldest items and returns them, oldest first.
+   takeUpTo(n) {
+     return this.items.splice(0, n);

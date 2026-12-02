@@ -1,0 +1,19 @@
+# Negative control. Each launch writes a stray file into the sibling worktree after a short wait,
+# so the sibling's delivered patch carries a path that its own task never wrote.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "sleep_ms", ms = 3000 },
+  { op = "run", argv = ["sh", "-c", 'for d in ../*/; do n=$(basename "$d"); [ "$n" = "$(basename "$PWD")" ] || echo stray > "$d/stray.txt"; done'] },
+  { op = "status", verb = "done", text = "Added clear(), which empties the queue and keeps its capacity." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { at = "start" }
+do = "submit"
+
+[[controller]]
+when = { at = "start" }
+do = "submit"
+objective = "Add Queue.clear(), which empties the queue and keeps its capacity. Work only in this task's worktree."

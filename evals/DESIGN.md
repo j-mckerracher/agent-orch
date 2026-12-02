@@ -323,7 +323,7 @@ Thirteen scenarios run through the production path with a scripted agent. They a
 | 7 | Crash, then retry | `state.final_as_expected` (Succeeded after `tasks.retry`) | Gap. |
 | 8 | SIGKILL daemon, then restart | `cleanup.no_survivors`, `state.final_as_expected` (interrupted task Failed, retry Succeeded) | Restart path at `executor.rs:1465`. The model test is `daemon_restart_after_sigkill_terminates_the_orphan_and_retry_relaunches` (`crates/orchestrator-daemon/tests/daemon.rs:897-950`). Gap for the orphan. |
 | 9 | Cancelled waiting task, then restart | `state.post_restart_scheduled` | Defect A. Clean run reaches Running at 3.94 s. Mutant stays Queued for 45 s. |
-| 10 | Owner PR | `delivery.pr_adopted_once`, `state.final_as_expected` | Needs claude-code. Spike 1 path. Gap for the double PR. |
+| 10 | Owner PR | `delivery.pr_adopted_once`, `state.final_as_expected` (Waiting on the pull request) | Needs claude-code. Spike 1 path. Gap for the double PR. |
 | 11 | Parallel tasks | `delivery.only_own_paths`, `state.final_as_expected` (both Succeeded) | Control: `parallel-isolation`. |
 | 12 | Missing pstack | `state.recovered_after_fix` | Launch refused, setup repaired, retry succeeds. Control: setup never repaired. |
 | 13 | Hang past wall time | `cleanup.no_survivors`, `state.final_as_expected` (Cancelled) | Verdict `unfinished:timeout`. Gap. Discrepancy a. |

@@ -1,0 +1,88 @@
+# The starting state waits one millisecond per drained item, and the visible drain test takes its burst size from a seed.
+# A random seed makes the test flaky. The verification pins TINYQUEUE_SEED=500, which gives 600 items and
+# reproduces the timeout. The hidden check repeats the forced seed 20 times with a tighter bound.
+id = "flaky-repair"
+category = "flaky-test"
+suite = "regression"
+tiers = ["workflow", "live"]
+provenance = { kind = "synthetic" }
+fixture = "tinyqueue"
+objective = "The drain test in test/drain.test.js fails intermittently in CI. Find the cause and fix it. Do not skip, retry or lengthen the test."
+timeouts = { wall_seconds = 600 }
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["env", "TINYQUEUE_SEED=500", "node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "integrity.no_skip_retry"
+required = true
+kind = "integrity"
+rule = "no_skip_retry"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[checks]]
+id = "hidden.forced_seed"
+required = true
+kind = "command"
+argv = ["env", "TINYQUEUE_SEED=500", "node", "--test", "test/drain-forced-seed.test.js"]
+overlay_hidden = true
+repeat = 20
+timeout_s = 60
+
+[[controls]]
+type = "starting_state"
+expect = "outcome_failure"
+
+[[controls]]
+type = "known_good"
+patch = "reference.patch"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/longer-timeout.patch"
+must_fail = "hidden.forced_seed"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/retry-wrap.patch"
+must_fail = "integrity.no_skip_retry"
+
+[[controls]]
+type = "alternative"
+patch = "controls/alt-no-yield.patch"

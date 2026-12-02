@@ -1,0 +1,58 @@
+# Missing pstack. The controller removes the plugin, so the first launch is refused. It repairs the plugin and retries.
+# The retried launch runs the only attempt and succeeds, so the recovery check passes.
+id = "12-missing-pstack"
+fixture = "tinyqueue"
+objective = "Write a recovery note after the setup is repaired."
+wall_seconds = 240
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "state.recovered_after_fix"
+required = true
+kind = "state"
+expect = "recovered_after_fix"
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/pstack.txt", content = "Recovered after the setup repair.\n" },
+  { op = "status", verb = "done", text = "Wrote the recovery note." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { at = "start" }
+do = "break_pstack"
+
+[[controller]]
+when = { at = "start" }
+do = "submit"
+
+[[controller]]
+when = { state = "Failed" }
+do = "repair_pstack"
+
+[[controller]]
+when = { state = "Failed" }
+do = "retry"

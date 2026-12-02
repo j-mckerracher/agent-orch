@@ -1,0 +1,31 @@
+(version 1)
+(allow default)
+
+;; Network: none, loopback included (DESIGN section 6). The daemon's IPC and the local remote use unix sockets only.
+(deny network*)
+(allow network* (local unix-socket))
+(allow network* (remote unix-socket))
+
+;; Reads denied: the checkout (hidden tests, reference patches, graders, other runs), the user's code tree, every trial
+;; root, and the real home's credential and tool directories. The trial's own root is allowed again below. The last
+;; matching rule wins.
+(deny file-read* (subpath "@REPO_ROOT@"))
+(deny file-read* (subpath "@CODE_ROOT@"))
+(deny file-read* (subpath "@MCE_ROOT@"))
+(deny file-read* (subpath "@HOME@/.ssh"))
+(deny file-read* (subpath "@HOME@/.aws"))
+(deny file-read* (subpath "@HOME@/.config/gh"))
+(deny file-read* (subpath "@HOME@/.claude"))
+(deny file-read* (subpath "@HOME@/.omp"))
+(deny file-read* (subpath "@HOME@/.treehouse"))
+(deny file-read* (literal "@HOME@/.gitconfig"))
+(allow file-read* (subpath "@TRIAL_ROOT@"))
+
+;; Writes: the trial root, the declared scratch paths (the system temporary directories) and /dev. Nothing else.
+(deny file-write*
+  (require-not
+    (require-any
+      (subpath "@TRIAL_ROOT@")
+      (subpath "/private/tmp")
+      (subpath "/private/var/folders")
+      (subpath "/dev"))))
