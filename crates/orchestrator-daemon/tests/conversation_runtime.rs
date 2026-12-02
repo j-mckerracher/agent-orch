@@ -2909,9 +2909,8 @@ fn a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending() {
     stop(&layout, daemon, chat);
 }
 
-/// A Full user turn's cards wait for the user (DPES-1105 round 2): the daemon does not run them on
-/// its own at Full. The polls after completion show that nothing ran. The user's approval still
-/// runs a card.
+/// A Full user turn runs its autonomous cards on its own (DPES-1108 Section G), while UserWord
+/// cards (`task.cancel`) stay pending for the user.
 #[test]
 fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
     let layout = Layout::new();
@@ -2935,31 +2934,30 @@ fn a_full_user_turns_autonomous_cards_wait_for_the_user() {
     let ids = proposals_of(&page, &turn_id);
     assert_eq!(ids.len(), 3, "{page}");
 
-    // The matcher runs right after completion, so a window of polls shows whether it ran anything.
-    for _ in 0..20 {
+    // Autonomous cards (workstream.create, objective.add) run on their own; task.cancel stays pending.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
         let page = chat.get(&global(), 0);
-        for id in &ids {
-            assert_eq!(state_in(&page, id), "pending", "{page}");
+        if state_in(&page, &ids[0]) == "executed" && state_in(&page, &ids[1]) == "executed" {
+            assert_eq!(state_in(&page, &ids[2]), "pending", "{page}");
+            break;
         }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for Full autonomous execution: {page}"
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
-    let listed = chat.call("workstreams.list", json!({}));
-    assert_eq!(listed["result"].as_array().unwrap().len(), 0, "{listed}");
-
-    let approved = resolve(&mut chat, &ids[0], "approve", "k-approve");
-    assert_eq!(
-        approved["result"]["proposal"]["state"], "executed",
-        "{approved}"
-    );
     let listed = chat.call("workstreams.list", json!({}));
     assert_eq!(listed["result"].as_array().unwrap().len(), 1, "{listed}");
     stop(&layout, daemon, chat);
 
     let store = store_after_stop(&layout);
-    assert_ne!(
+    assert_eq!(
         store.proposal_approver(&ids[0]).unwrap().as_deref(),
         Some("agent")
     );
+    assert_eq!(store.proposal_approver(&ids[2]).unwrap(), None);
 }
 
 /// A Full turn may propose a merge card (DPES-1105): it is no longer denied for its permission
