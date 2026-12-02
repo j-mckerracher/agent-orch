@@ -547,6 +547,8 @@ pub mod layout {
 
     pub const RUN_JSON: &str = "run.json";
     pub const RESULTS_JSONL: &str = "results.jsonl";
+    /// The trial evidence of a run: `trials/` and `inputs/`, packed by `archive::pack` into one byte-deterministic archive.
+    pub const EVIDENCE_TAR_GZ: &str = "evidence.tar.gz";
     pub const SUMMARY_JSON: &str = "summary.json";
     pub const REPORT_MD: &str = "report.md";
     pub const VIEWER_HTML: &str = "viewer.html";

@@ -25,7 +25,6 @@ pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result
     let rows: Vec<TrialResult> = read_jsonl(&run_dir.join(layout::RESULTS_JSONL))?;
     let rules = load_suite(evals_dir)?.comparison;
     let counts = task_counts(&meta.task_ids, &rows);
-    println!("content_sha256 {}", content_hash(run_dir)?);
     let comparison = match baseline {
         Some(name) => Some(compare_with_baseline(
             name, evals_dir, &meta, &counts, &rules,
@@ -48,7 +47,9 @@ pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result
     )?;
     fs::write(run_dir.join(layout::REPORT_MD), markdown(&summary, &rows))?;
     fs::write(run_dir.join(layout::VIEWER_HTML), viewer(&summary, &rows))?;
-    write_manifest(run_dir)
+    write_manifest(run_dir)?;
+    println!("content_sha256 {}", content_hash(run_dir)?);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -296,45 +297,43 @@ fn viewer(summary: &Summary, rows: &[TrialResult]) -> String {
     )
 }
 
-/// Lists the SHA-256 of every file in the run record, except the manifest, the viewer and the regrades.
+/// The files that `MANIFEST.sha256` lists: the four summary files and the evidence archive, in byte order. The viewer is left out,
+/// because it is generated and not tracked.
+const MANIFEST_FILES: [&str; 5] = [
+    layout::EVIDENCE_TAR_GZ,
+    layout::REPORT_MD,
+    layout::RESULTS_JSONL,
+    layout::RUN_JSON,
+    layout::SUMMARY_JSON,
+];
+
+/// The files that the baseline pin covers: the manifest, then the files it lists, in byte order.
+const PINNED_FILES: [&str; 6] = [
+    layout::MANIFEST_SHA256,
+    layout::EVIDENCE_TAR_GZ,
+    layout::REPORT_MD,
+    layout::RESULTS_JSONL,
+    layout::RUN_JSON,
+    layout::SUMMARY_JSON,
+];
+
+/// Writes `MANIFEST.sha256` over `MANIFEST_FILES`, in `sha256sum` form, so `shasum -a 256 -c` checks a record in place.
 fn write_manifest(run_dir: &Path) -> Result<()> {
-    let mut files = BTreeMap::new();
-    inputs::walk_files(run_dir, &mut |relative: &str, path: &Path| {
-        let regrade = relative.starts_with(&format!("{}/", layout::REGRADES_DIR));
-        if relative != layout::MANIFEST_SHA256 && relative != layout::VIEWER_HTML && !regrade {
-            files.insert(relative.to_owned(), sha256_file(path)?);
-        }
-        Ok(())
-    })?;
-    let text: String = files
-        .iter()
-        .map(|(path, digest)| format!("{digest}  {path}\n"))
-        .collect();
+    let mut text = String::new();
+    for name in MANIFEST_FILES {
+        text.push_str(&format!("{}  {name}\n", sha256_file(&run_dir.join(name))?));
+    }
     fs::write(run_dir.join(layout::MANIFEST_SHA256), text)?;
     Ok(())
 }
 
-/// The hash that `evals/baselines.toml` pins. It covers the run and result records, the input trees and the trial evidence.
-/// It leaves out the report files, which a re-render rewrites.
+/// The hash that `evals/baselines.toml` pins: each file in `PINNED_FILES` as its name, a NUL byte, its SHA-256 and a newline.
 fn content_hash(run_dir: &Path) -> Result<String> {
-    let trials = format!("{}/", layout::TRIALS_DIR);
-    let store = format!("{}/", layout::INPUTS_DIR);
-    let mut files = BTreeMap::new();
-    inputs::walk_files(run_dir, &mut |relative: &str, path: &Path| {
-        if relative == layout::RUN_JSON
-            || relative == layout::RESULTS_JSONL
-            || relative.starts_with(&trials)
-            || relative.starts_with(&store)
-        {
-            files.insert(relative.to_owned(), sha256_file(path)?);
-        }
-        Ok(())
-    })?;
     let mut hasher = Sha256::new();
-    for (relative, digest) in &files {
-        hasher.update(relative.as_bytes());
+    for name in PINNED_FILES {
+        hasher.update(name.as_bytes());
         hasher.update([0]);
-        hasher.update(digest.as_bytes());
+        hasher.update(sha256_file(&run_dir.join(name))?.as_bytes());
         hasher.update([b'\n']);
     }
     Ok(inputs::hex(&hasher.finalize()))

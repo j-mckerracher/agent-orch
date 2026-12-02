@@ -32,13 +32,18 @@ pub enum Command {
         /// A run record directory, such as evals/runs/<run-id>.
         run_dir: PathBuf,
     },
-    /// Writes report.md and the static viewer for a run.
+    /// Writes report.md, summary.json and the static viewer for a run, and refreshes its manifest.
     Report {
         /// A run record directory.
         run_dir: PathBuf,
         /// The name of a baseline that `evals/baselines.toml` pins, such as `workflow-clean`.
         #[arg(long)]
         compare: Option<String>,
+    },
+    /// Packs a run record's `trials/` and `inputs/` into `evidence.tar.gz`, then rewrites its report and manifest.
+    Pack {
+        /// A run record directory, such as evals/runs/<run-id>.
+        run_dir: PathBuf,
     },
 }
 
@@ -94,6 +99,10 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Command::Regrade { run_dir } => crate::regrade::run(&run_dir),
         Command::Report { run_dir, compare } => {
             crate::report::write(Path::new(EVALS_DIR), &run_dir, compare.as_deref())
+        }
+        Command::Pack { run_dir } => {
+            crate::archive::pack(&run_dir)?;
+            crate::report::write(Path::new(EVALS_DIR), &run_dir, None)
         }
     }
 }

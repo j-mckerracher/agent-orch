@@ -7,6 +7,7 @@
 //! The runner (`boundary`, `cleanup`, `daemon`, `driver` and `materialize`) needs macOS. It wraps the daemon in `sandbox-exec` and
 //! scans processes through `sysctl` and libproc. The other modules build on every platform.
 
+pub mod archive;
 #[cfg(target_os = "macos")]
 pub mod boundary;
 #[cfg(target_os = "macos")]

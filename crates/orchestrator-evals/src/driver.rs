@@ -12,7 +12,7 @@ use crate::manifest::{
     TaskStateWord, Tier, When, WorkflowScenario,
 };
 use crate::materialize;
-use crate::model::layout::{MANIFEST_SHA256, RESULTS_JSONL, RUN_JSON, TRIALS_DIR};
+use crate::model::layout::{RESULTS_JSONL, RUN_JSON, TRIALS_DIR};
 use crate::model::SandboxVariant;
 use crate::model::{
     CheckResult, CleanupRecord, DaemonHandle, DirtyWork, Error, FileDigest, LiveSamples,
@@ -169,8 +169,8 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
         rows.push('\n');
     }
     fs::write(run_dir.join(RESULTS_JSONL), rows)?;
+    crate::archive::pack(&run_dir)?;
     report::write(&request.evals_dir, &run_dir, None)?;
-    write_manifest(&run_dir)?;
     println!("run record: {}", run_dir.display());
     Ok(())
 }
@@ -1197,39 +1197,6 @@ fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     found.sort();
     Ok(found)
-}
-
-/// The record's `MANIFEST.sha256`: the SHA-256 of every file in the run record, in `sha256sum` form and sorted by path.
-fn write_manifest(run_dir: &Path) -> Result<()> {
-    let mut files = Vec::new();
-    collect_files(run_dir, &mut files)?;
-    files.retain(|file| file.file_name() != Some(OsStr::new(MANIFEST_SHA256)));
-    files.sort();
-    let mut text = String::new();
-    for file in &files {
-        let relative = file
-            .strip_prefix(run_dir)
-            .map_err(|error| Error::Message(error.to_string()))?;
-        text.push_str(&format!(
-            "{}  {}\n",
-            sha256_hex(&fs::read(file)?),
-            relative.display()
-        ));
-    }
-    fs::write(run_dir.join(MANIFEST_SHA256), text)?;
-    Ok(())
-}
-
-fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect_files(&path, files)?;
-        } else {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn git_text(cwd: &Path, args: &[&str]) -> Result<String> {

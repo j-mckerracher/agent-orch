@@ -14,14 +14,17 @@ use std::path::{Path, PathBuf};
 /// The label that a regraded canary check carries. Its raw scan was taken at run time, so a regrade cannot rescan.
 const CANARY_LABEL: &str = "raw scan carried from the original run";
 
-/// Regrades every trial of the run in `run_dir` into a new `regrades/<timestamp>/` directory.
+/// Regrades every trial of the run in `run_dir` into a new `regrades/<timestamp>/` directory. The trials come from the run's
+/// evidence archive, which is unpacked to a temporary directory. Each trial grades with the checks that its record saved.
 pub fn run(run_dir: &Path) -> Result<()> {
+    let unpacked = crate::archive::unpack(run_dir)?;
+    let root = unpacked.path();
     let out_dir = run_dir.join(layout::REGRADES_DIR).join(run_stamp());
     fs::create_dir_all(&out_dir)?;
     let mut rows = Vec::new();
-    for trial_dir in trial_dirs(run_dir)? {
+    for trial_dir in trial_dirs(root)? {
         let meta = evidence::read_meta(&trial_dir)?;
-        let evidence_dir = relative_dir(run_dir, &trial_dir);
+        let evidence_dir = relative_dir(root, &trial_dir);
         // A trial with an infra fault was never graded. Its verdict is the fault, with no checks, as the original run recorded.
         if !meta.infra_errors.is_empty() {
             rows.push(TrialResult {
