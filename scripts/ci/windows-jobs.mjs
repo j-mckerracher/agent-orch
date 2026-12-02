@@ -41,10 +41,7 @@ export const JOBS = [
   {
     id: "engine-tests-a",
     group: "engine",
-    gates: [
-      "ipc-tests", "daemon-lifecycle", "coordinator-review-tests",
-      "cli-cleanup-safety-tests", "runtime-command-line-tests", "cli-command-line-tests",
-    ],
+    gates: ["ipc-tests", "daemon-lifecycle", "coordinator-review-tests", "runtime-command-line-tests"],
   },
   {
     id: "engine-store-tests",
@@ -54,7 +51,10 @@ export const JOBS = [
   {
     id: "engine-tests-b",
     group: "engine",
-    gates: ["git-lib-tests", "private-fs-tests", "lock-takeover-test", "diagnostics-tests"],
+    gates: [
+      "git-lib-tests", "private-fs-tests", "lock-takeover-test", "diagnostics-tests",
+      "cli-cleanup-safety-tests", "cli-command-line-tests",
+    ],
   },
   {
     id: "tauri-build",
@@ -70,11 +70,11 @@ export const JOBS = [
 // `daemon-tests` and `store-tests` run as sharded matrix legs (`env.DAEMON_TEST_SHARD` / `env.STORE_TEST_SHARD`).
 // A job runs when any of its groups is selected, by the same rules as the Windows jobs.
 export const MACOS_JOBS = [
-  ...Array.from({ length: 10 }, (_, i) => ({
+  ...Array.from({ length: 14 }, (_, i) => ({
     id: `daemon-unit-${i + 1}`,
     groups: ["engine"],
     gates: ["daemon-tests"],
-    env: { DAEMON_TEST_SHARD: `unit:${i + 1}/10` },
+    env: { DAEMON_TEST_SHARD: `unit:${i + 1}/14` },
   })),
   { id: "daemon-conv-1", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:1/2" } },
   { id: "daemon-conv-2", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:2/2" } },

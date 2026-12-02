@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { daemonExpectedForShard, parseShardSpec, storeExpectedForShard } from "./cargo-shard.mjs";
+import { daemonExpectedForShard, parseShardSpec, storeExpectedForShard, testBelongsToShard } from "./cargo-shard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const names = (file) => JSON.parse(readFileSync(join(here, file), "utf8"));
@@ -245,12 +245,23 @@ export function gatesFor(platform) {
       crates: ["agent-orch-desktop"], needs: ["desktop-build"],
       artifacts: [{ target: `debug/MCAO${exe}`, record: "tauri-binary.txt" }],
     },
-    {
-      name: "tauri-tests", mode: "test", cwd: TAURI, exe: "cargo", isolated: true, timeout: 3600,
-      args: ["test", "--locked"], needs: ["desktop-build"],
-      expect: counts.tauri,
-    },
-    // Removes only this package's cached output so the next gate really lints it.
+    (() => {
+      const tauriShard = process.env.TAURI_TEST_SHARD;
+      if (!tauriShard) {
+        return {
+          name: "tauri-tests", mode: "test", cwd: TAURI, exe: "cargo", isolated: true, timeout: 3600,
+          args: ["test", "--locked"], needs: ["desktop-build"],
+          expect: counts.tauri,
+        };
+      }
+      const { index, total } = parseShardSpec(tauriShard);
+      return {
+        name: "tauri-tests", mode: "test", cwd: TAURI, exe: "node", isolated: true, timeout: 3600,
+        args: ["../../../scripts/ci/cargo-shard.mjs", "--pkg", "agent-orch-desktop", "--kind", "pkg", "--shard", tauriShard],
+        needs: ["desktop-build"],
+        expect: counts.tauri.filter((name) => testBelongsToShard(name, index, total)),
+      };
+    })(),
     { name: "tauri-clippy-clean", mode: "exit", cwd: TAURI, exe: "cargo", args: ["clean", "-p", "agent-orch-desktop"], timeout: 900 },
     {
       name: "tauri-clippy", mode: "lint", cwd: TAURI, exe: "cargo", timeout: 3600, needs: ["desktop-build"],

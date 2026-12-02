@@ -193,15 +193,15 @@ function cli(argv) {
     return runCargo(["test", "--locked", "-p", pkg, ...testArgs]);
   }
 
-  if (kind === "unit" || kind === "test") {
+  if (kind === "unit" || kind === "test" || kind === "pkg") {
     const { index, total } = parseShardSpec(opt(argv, "--shard"));
     const target = opt(argv, "--target");
-    if (!target) throw new Error(`--target is required for --kind ${kind}`);
+    if (kind !== "pkg" && !target) throw new Error(`--target is required for --kind ${kind}`);
     if (pkg === "orchestrator-daemon") {
       const exCode = runCargo(["build", "--locked", "-p", pkg, "--examples"]);
       if (exCode !== 0) return exCode;
     }
-    const targetFlag = kind === "unit" ? ["--bin", target] : ["--test", target];
+    const targetFlag = kind === "unit" ? ["--bin", target] : kind === "test" ? ["--test", target] : [];
 
     const list = spawnSync("cargo", ["test", "--locked", "-p", pkg, ...targetFlag, "--", "--list", "--format", "terse"], {
       encoding: "utf8",
@@ -214,8 +214,7 @@ function cli(argv) {
     const all = parseListedTests(list.stdout);
     const mine = all.filter((name) => testBelongsToShard(name, index, total));
     if (mine.length === 0) {
-      // Nothing in this shard (only possible with very small test suites); print a 0-test summary? No, fail loudly.
-      throw new Error(`shard ${index}/${total} of ${pkg} ${target} matched 0 of ${all.length} tests`);
+      throw new Error(`shard ${index}/${total} of ${pkg}${target ? ` ${target}` : ""} matched 0 of ${all.length} tests`);
     }
     for (const chunk of chunkTestArgs(mine)) {
       const code = runCargo(["test", "--locked", "-p", pkg, ...targetFlag, "--", "--exact", ...chunk]);
