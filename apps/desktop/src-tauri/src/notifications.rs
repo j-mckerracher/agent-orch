@@ -1530,19 +1530,7 @@ fn send_due_reminder(inner: &Inner) {
         return;
     }
     let count = due.len();
-    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    for id in due {
-        if let Some(marker) = durable.markers.get_mut(&id) {
-            marker.last_reminded_at = Some(now);
-        }
-    }
-    let saved = save_state(&inner.path, &durable).is_ok();
-    drop(durable);
-    if !saved {
-        set_error(inner, Some("Unable to save notification history."));
-        publish(inner, &status(inner));
-        return;
-    }
+    // Sent before it is recorded, so a reminder that could not be delivered is due again on the next tick.
     let delivered = inner
         .app
         .notification()
@@ -1551,10 +1539,20 @@ fn send_due_reminder(inner: &Inner) {
         .body(notification_body(count))
         .show()
         .is_ok();
-    set_error(
-        inner,
-        (!delivered).then_some("Unable to deliver OS notification."),
-    );
+    if !delivered {
+        set_error(inner, Some("Unable to deliver OS notification."));
+        publish(inner, &status(inner));
+        return;
+    }
+    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+    for id in &due {
+        if let Some(marker) = durable.markers.get_mut(id) {
+            marker.last_reminded_at = Some(now);
+        }
+    }
+    let saved = save_state(&inner.path, &durable).is_ok();
+    drop(durable);
+    set_error(inner, (!saved).then_some("Unable to save notification history."));
     publish(inner, &status(inner));
 }
 
@@ -1609,28 +1607,20 @@ fn mark_announced(durable: &mut DurableState, decisions: &[String], now: u64) {
 
 fn notify_new(inner: &Inner) {
     let now = unix_now();
-    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
-    let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-    let decisions = notice_decisions(
-        &durable,
-        &runtime.pending_ids,
-        runtime.pending_count.is_some(),
-        runtime.permission,
-    );
-    drop(runtime);
+    let decisions = {
+        let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        notice_decisions(
+            &durable,
+            &runtime.pending_ids,
+            runtime.pending_count.is_some(),
+            runtime.permission,
+        )
+    };
     if decisions.is_empty() {
         return;
     }
-    let mut next = durable.clone();
-    mark_announced(&mut next, &decisions, now);
-    if save_state(&inner.path, &next).is_err() {
-        drop(durable);
-        set_error(inner, Some("Unable to save notification history."));
-        publish(inner, &status(inner));
-        return;
-    }
-    *durable = next;
-    drop(durable);
+    // Sent before its decisions are marked, so a notice that could not be delivered stays owed.
     let delivered = inner
         .app
         .notification()
@@ -1639,10 +1629,16 @@ fn notify_new(inner: &Inner) {
         .body(notification_body(decisions.len()))
         .show()
         .is_ok();
-    set_error(
-        inner,
-        (!delivered).then_some("Unable to deliver OS notification."),
-    );
+    if !delivered {
+        set_error(inner, Some("Unable to deliver OS notification."));
+        publish(inner, &status(inner));
+        return;
+    }
+    let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+    mark_announced(&mut durable, &decisions, now);
+    let saved = save_state(&inner.path, &durable).is_ok();
+    drop(durable);
+    set_error(inner, (!saved).then_some("Unable to save notification history."));
     publish(inner, &status(inner));
 }
 
@@ -2337,5 +2333,22 @@ mod tests {
             due_reminders(&durable, &pending, Some(&held), overdue + FOUR_HOURS),
             ["announced".to_owned(), "unseen".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_notice_that_could_not_be_sent_stays_owed_for_the_next_snapshot() {
+        let pending = BTreeSet::from(["decision".to_owned()]);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("decision".into(), marker());
+        let owed = notice_decisions(&durable, &pending, true, Permission::Granted);
+        assert_eq!(owed, ["decision".to_owned()]);
+        // The send failed, so nothing is marked: the next snapshot still owes the same notice.
+        assert_eq!(notice_decisions(&durable, &pending, true, Permission::Granted), owed);
+        // The send succeeded on a later attempt, and only then is the notice settled.
+        mark_announced(&mut durable, &owed, 1_000);
+        assert!(!durable.enable_notice_owed);
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
     }
 }
