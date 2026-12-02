@@ -23,7 +23,7 @@ const MAX_CACHED_ATTACHMENTS = 24;
 /** How far outside the viewport an image still counts as near enough to fetch. */
 const NEAR_VIEWPORT_MARGIN = "200px";
 
-// Module-level, so a remount or re-render never fetches the same bytes twice. A failed fetch is evicted, so the next render retries it.
+// Module-level, so a remount or re-render never fetches the same bytes twice. A failed fetch is evicted, so a retry fetches it again.
 const cache = new Map<string, Promise<string>>();
 
 let fetchesInFlight = 0;
@@ -117,6 +117,11 @@ function AttachedImage({
 }) {
   const [load, setLoad] = useState<ImageLoad>({ status: "loading" });
   const [figureRef, near] = useNearViewport<HTMLElement>();
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    setLoad({ status: "loading" });
+    setAttempt((count) => count + 1);
+  };
 
   useEffect(() => {
     if (!near) return;
@@ -132,14 +137,25 @@ function AttachedImage({
     return () => {
       active = false;
     };
-  }, [attachment.id, fetchAttachment, near]);
+  }, [attachment.id, fetchAttachment, near, attempt]);
 
   return (
     <figure ref={figureRef} className="ws-chat-image">
       {load.status === "loaded" ? (
         <img src={`data:${attachment.mimeType};base64,${load.base64}`} alt={alt} />
       ) : (
-        <span className="ws-chat-image-state">{load.status === "loading" ? "Loading image…" : "Image unavailable"}</span>
+        <span className="ws-chat-image-state">
+          {load.status === "loading" ? (
+            "Loading image…"
+          ) : (
+            <>
+              <span>Image unavailable</span>
+              <button type="button" className="ws-chat-image-retry" onClick={retry}>
+                Retry
+              </button>
+            </>
+          )}
+        </span>
       )}
     </figure>
   );

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChatImages } from "./ChatImages";
 
@@ -48,6 +48,32 @@ describe("ChatImages", () => {
     render(<ChatImages attachments={[attachment("retry-1")]} fetchAttachment={fetchAttachment} />);
     expect(await screen.findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
     expect(fetchAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches a failed image again when Retry is pressed, without a remount", async () => {
+    const fetchAttachment = vi
+      .fn<(id: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("YWJj");
+    render(<ChatImages attachments={[attachment("retry-button-1")]} fetchAttachment={fetchAttachment} />);
+    await screen.findByText("Image unavailable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(fetchAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers Retry again when the retried fetch fails too", async () => {
+    const fetchAttachment = vi.fn(() => Promise.reject(new Error("still offline")));
+    render(<ChatImages attachments={[attachment("retry-button-2")]} fetchAttachment={fetchAttachment} />);
+    await screen.findByText("Image unavailable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("fetches an attachment once and reuses it across renders", async () => {
