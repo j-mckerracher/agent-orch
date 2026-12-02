@@ -1260,12 +1260,12 @@ fn evidence(
     })
 }
 
-/// The requester the approval names, as the pull request body shows it. The home's user takes the identity
-/// that the running audit export carries, which `siem_export::start` read and validated once at daemon start.
-/// The body therefore names the id the exporter emits, even after the config file changes. Any other
-/// requester, or a home with no running export, takes the local pseudonym for its own account. The account
-/// name stays inside `audit_identity`.
-fn requester(
+/// The requester the approval names, as the pull request body shows it. Only the home's own user, the
+/// `local_approval_policy` actor, takes the identity the running audit export carries. The daemon reads that
+/// identity once at start, so the body names the id the exporter emits even after the config file changes.
+/// Any other user, an agent, or a home with no running export takes the local pseudonym for its own account.
+/// The account name stays inside `audit_identity`.
+pub(super) fn requester(
     store: &SqliteStore,
     private_dir: &Path,
     export_user_id: Option<&str>,
@@ -1280,8 +1280,12 @@ fn requester(
             _ => None,
         })
         .ok_or("internal")?;
-    if let (Actor::User(_), Some(user_id)) = (&by, export_user_id) {
-        return Ok(user_id.to_owned());
+    // Only the home's own user carries the export identity. Anyone else keeps their own pseudonym.
+    let (home_user, _) = crate::api::local_approval_policy().map_err(|_| "internal")?;
+    if by == home_user {
+        if let Some(user_id) = export_user_id {
+            return Ok(user_id.to_owned());
+        }
     }
     let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
     Ok(identity.user_id)

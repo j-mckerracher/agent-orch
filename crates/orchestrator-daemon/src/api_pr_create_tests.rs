@@ -475,6 +475,45 @@ fn the_body_keeps_the_identity_the_export_started_with_after_the_export_is_disab
 }
 
 #[test]
+fn a_requester_other_than_the_home_user_keeps_its_own_pseudonym() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let action = pr
+        .api
+        .store
+        .approval_records_for_task(TASK)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == approval)
+        .expect("the granted approval")
+        .action;
+    let others = [
+        (
+            "approval-requested-by-another-user",
+            orchestrator_core::approval::Actor::User("other-user".to_owned()),
+        ),
+        (
+            "approval-requested-by-an-agent",
+            orchestrator_core::approval::Actor::Agent("agent-1".to_owned()),
+        ),
+    ];
+    for (id, requested_by) in others {
+        pr.api
+            .store
+            .request_approval(id, &action, &requested_by, &pr.allowlist)
+            .unwrap();
+        let named =
+            super::pr_create::requester(&pr.api.store, pr._data.path(), Some(STARTED_IDENTITY), id)
+                .unwrap();
+        let own = resolve_local_identity(pr._data.path(), requested_by.id())
+            .unwrap()
+            .user_id;
+        assert_eq!(named, own);
+        assert_ne!(named, STARTED_IDENTITY);
+    }
+}
+
+#[test]
 fn the_delivery_persists_a_uuid_v7_correlation_id_on_its_receipt() {
     let pr = ready();
     let approval = pr.request_and_grant();
