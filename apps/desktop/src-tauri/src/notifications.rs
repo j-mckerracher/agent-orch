@@ -1640,6 +1640,19 @@ fn notice_decisions(
         .collect()
 }
 
+/// Whether an owed enable notice has nothing left to count: no decision is unanswered, and the permission
+/// allows a notice. It is then settled without a send, so a later launch treats decisions that arrive as
+/// its baseline rather than as a fresh enable count.
+fn enable_notice_settled(
+    durable: &DurableState,
+    unanswered: Option<usize>,
+    permission: Permission,
+) -> bool {
+    durable.enable_notice_owed
+        && unanswered == Some(0)
+        && delivery_allowed(true, durable.settings.enabled, permission)
+}
+
 /// Records that a notice announced these decisions. `owed_delivered` says the notice settled the enable
 /// obligation it was made for, which is cleared only if no newer enable has been made since.
 fn record_announced(
@@ -1667,7 +1680,7 @@ fn record_announced(
 
 fn notify_new(inner: &Inner, generation: u64) {
     let now = unix_now();
-    let (decisions, epoch) = {
+    let (decisions, epoch, settled) = {
         let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the state lock, which an enable also takes, so a snapshot that predates an enable
@@ -1681,8 +1694,24 @@ fn notify_new(inner: &Inner, generation: u64) {
             runtime.pending_count.is_some(),
             runtime.permission,
         );
-        (decisions, inner.enable_epoch.load(Ordering::Acquire))
+        let settled = enable_notice_settled(&durable, runtime.pending_count, runtime.permission);
+        (decisions, inner.enable_epoch.load(Ordering::Acquire), settled)
     };
+    if settled {
+        let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
+        // Settled only for the enable it was decided for: a newer enable owes its own notice.
+        if inner.enable_epoch.load(Ordering::Acquire) == epoch {
+            durable.enable_notice_owed = false;
+            let saved = save_state(&inner.path, &durable).is_ok();
+            drop(durable);
+            set_error(
+                inner,
+                (!saved).then_some("Unable to save notification history."),
+            );
+            publish(inner, &status(inner));
+        }
+        return;
+    }
     if decisions.is_empty() {
         return;
     }
@@ -2465,5 +2494,24 @@ mod tests {
             notice_decisions(&durable, &pending, true, Permission::Granted),
             ["tracked".to_owned(), "untracked".to_owned()]
         );
+    }
+
+    #[test]
+    fn an_enable_notice_with_nothing_unanswered_settles_and_stays_settled_after_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        // An unknown pending state, or a permission that does not allow a notice, never settles it.
+        assert!(!enable_notice_settled(&durable, None, Permission::Granted));
+        assert!(!enable_notice_settled(&durable, Some(0), Permission::Prompt));
+        assert!(enable_notice_settled(&durable, Some(0), Permission::Granted));
+        // A later launch loads the settled state, so decisions that arrive then are not an enable count.
+        durable.enable_notice_owed = false;
+        save_state(&path, &durable).unwrap();
+        let (loaded, error) = load_state(&path);
+        assert!(error.is_none());
+        assert!(!loaded.enable_notice_owed);
     }
 }
