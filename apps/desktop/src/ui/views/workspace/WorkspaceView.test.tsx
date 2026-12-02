@@ -1956,6 +1956,25 @@ describe("pictures in the composer", () => {
     });
   });
 
+  it("says an older daemon needs updating when a picture is attached, and stages nothing", async () => {
+    const fake = liveDaemon();
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "conversation_images");
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.click(await screen.findByRole("button", { name: "Attach images" }));
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
+    fireEvent.change(input, { target: { files: [new File([bytes], "dot.png", { type: "image/png" })] } });
+
+    expect(await screen.findByText(/Update the daemon to send images\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull();
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+  });
+
   it("clears the picture once its message is sent, and a text-only message after it carries no images", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "completed");

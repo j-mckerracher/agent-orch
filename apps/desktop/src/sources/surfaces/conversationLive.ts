@@ -94,6 +94,9 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
 export const PROJECT_CONVERSATIONS_REQUIRED =
   "Update the daemon to enable project coordinator replies. Your message has not been sent.";
 
+/** Shown when the connected daemon predates `conversation_images`, which rejects the `images` field outright. */
+export const IMAGES_REQUIRE_NEWER_DAEMON = "Update the daemon to send images.";
+
 /** The prefixes of the daemon's picture refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
 const IMAGE_REFUSAL_PREFIXES = ["images_unsupported: ", "images_not_queueable: "];
 
@@ -628,6 +631,9 @@ export function createLiveConversation(
     async send(target, text, selection, permission, mode, delivery, images) {
       refuseFixture(target);
       requireSupported(target);
+      if (images !== undefined && images.length > 0 && !connection.getSnapshot().capabilities.includes("conversation_images")) {
+        throw new DaemonError("capability-unavailable", IMAGES_REQUIRE_NEWER_DAEMON);
+      }
       const scope = `send:${scopeOf(target)}`;
       // A retry with another choice is another message: it must not reuse the key of the first. A request
       // without a permission, mode, delivery, or image keeps the key it always had. Images are named by their ids.

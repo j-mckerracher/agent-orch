@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
-import type { ConversationWireEntry } from "../../daemon/types";
+import { ALL_CAPABILITIES, type ConversationWireEntry } from "../../daemon/types";
 import { DaemonError } from "../../daemon/errors";
-import { imageRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, imageRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
 import { connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -497,6 +497,23 @@ describe("live conversation adapter", () => {
       convo.finishRunning(null, "done");
       expect((await read(s)).activity).toBeUndefined();
     });
+  });
+
+  it("refuses to send images to a daemon without conversation_images, and sends nothing", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake);
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "conversation_images");
+    const s = await live(fake);
+    const image = { id: "img-1", mimeType: "image/png", data: "YWJj" };
+
+    await expect(s.conversation.send({ kind: "global" }, "look", undefined, undefined, undefined, undefined, [image])).rejects.toMatchObject({
+      kind: "capability-unavailable",
+      message: IMAGES_REQUIRE_NEWER_DAEMON,
+    });
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+
+    await s.conversation.send({ kind: "global" }, "text only");
+    expect(fake.callsTo("conversations.send")).toHaveLength(1);
   });
 
   it("sends the wire target and a key, and shows the runtime-unavailable outcome as recorded, not replied", async () => {

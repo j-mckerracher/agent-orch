@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
-import { PROJECT_CONVERSATIONS_REQUIRED, imageRefusalOf } from "../../../sources/surfaces/conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, PROJECT_CONVERSATIONS_REQUIRED, imageRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { ProjectRow } from "../../../daemon/types";
 import type {
@@ -440,6 +440,8 @@ function Conversation({
   // Pictures are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
   // they must not reach another conversation. A daemon refusal of them shows under the composer until the next change.
   const pendingImages = usePendingImages();
+  const gate = useGate();
+  const imagesUnsupported = live && gate.connected && !gate.can("conversation_images");
   const [imageRefusal, setImageRefusal] = useState<string | null>(null);
   // Runs on a target switch only: the hook's `clear` is a new function on every render, so it is not a dependency.
   useEffect(() => {
@@ -447,8 +449,9 @@ function Conversation({
     setImageRefusal(null);
   }, [option.key]);
   const addImages = (files: File[]) => {
-    setImageRefusal(null);
-    void pendingImages.addFiles(files);
+    // An older daemon rejects the `images` field, so nothing is staged for it and the reason shows under the composer.
+    setImageRefusal(imagesUnsupported ? IMAGES_REQUIRE_NEWER_DAEMON : null);
+    if (!imagesUnsupported) void pendingImages.addFiles(files);
   };
   const removeImage = (id: string) => {
     setImageRefusal(null);
@@ -456,7 +459,6 @@ function Conversation({
   };
   const fetchAttachment = useCallback((id: string) => surfaces.conversation.attachment(id), [surfaces]);
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
-  const gate = useGate();
   const ids = useId();
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
@@ -744,6 +746,8 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
+    // Images staged before a reconnect to an older daemon stay visible and removable, but cannot be sent.
+    else if (staged.length > 0 && imagesUnsupported) blocked = IMAGES_REQUIRE_NEWER_DAEMON;
     // A picture still being read is not in `staged` yet, so a send now would leave it behind for the next message.
     else if (pendingImages.reading) blocked = IMAGES_READING;
     // A picture goes only with a message that starts a turn: the daemon refuses it with `queue` or `steer`.

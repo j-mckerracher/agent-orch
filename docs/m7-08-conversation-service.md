@@ -57,7 +57,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   send whose routed agent cannot take images for the chosen route is refused
   before any row is written, with a message leading `images_unsupported:`; a
   send with images and `delivery` `queue` or `steer` is refused the same way,
-  leading `images_not_queueable:`.
+  leading `images_not_queueable:`. The daemon advertises capability
+  `conversation_images` for `images` and `conversations.attachment`; a client
+  sends `images` only to a daemon that advertises it, because an older daemon
+  rejects the unknown field.
 - `conversations.get {target, after_sequence?, epoch?}` — page of 100 entries,
   `more`, `next_after_sequence`, `latest_sequence`, latest `turn`, store `epoch`.
   `after_sequence` beyond the latest is `ReplayGap`; a wrong `epoch` is

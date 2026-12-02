@@ -27,6 +27,7 @@ export type Capability =
   | "project_conversations"
   | "permission_levels"
   | "chat_modes"
+  | "conversation_images"
   | "orchestrator_actions"
   | "settings"
   | "monitoring"
@@ -56,6 +57,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "project_conversations",
   "permission_levels",
   "chat_modes",
+  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -83,6 +85,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "project_conversations",
   "permission_levels",
   "chat_modes",
+  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
