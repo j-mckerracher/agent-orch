@@ -1624,12 +1624,17 @@ fn notice_decisions(
         return Vec::new();
     }
     let owed = durable.enable_notice_owed;
+    // An enable notice counts every pending decision, so it waits until each one has a marker. A decision
+    // counted without one could be alerted again once a marker slot frees up.
+    if owed && pending.iter().any(|id| !durable.markers.contains_key(id)) {
+        return Vec::new();
+    }
     pending
         .iter()
         .filter(|id| match durable.markers.get(*id) {
             Some(marker) if owed => !marker.acknowledged,
             Some(marker) => should_notify_new(marker),
-            None => owed,
+            None => false,
         })
         .cloned()
         .collect()
@@ -2444,5 +2449,21 @@ mod tests {
         record_announced(&mut durable, &sent, 1_000, false);
         assert!(durable.enable_notice_owed);
         assert_eq!(durable.markers["decision"].last_notified_at, Some(1_000));
+    }
+
+    #[test]
+    fn an_enable_notice_waits_until_every_counted_decision_has_a_marker() {
+        let mut durable = DurableState::default();
+        durable.settings.enabled = true;
+        durable.enable_notice_owed = true;
+        durable.markers.insert("tracked".into(), marker());
+        let pending = BTreeSet::from(["tracked".to_owned(), "untracked".to_owned()]);
+        // Without a marker a decision has no slot, so the notice waits rather than count it.
+        assert!(notice_decisions(&durable, &pending, true, Permission::Granted).is_empty());
+        durable.markers.insert("untracked".into(), marker());
+        assert_eq!(
+            notice_decisions(&durable, &pending, true, Permission::Granted),
+            ["tracked".to_owned(), "untracked".to_owned()]
+        );
     }
 }
