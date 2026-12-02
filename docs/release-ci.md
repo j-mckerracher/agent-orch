@@ -42,7 +42,7 @@ The Windows list is the published runbook
 
 | Gate | Command | Where |
 | --- | --- | --- |
-| `node-self-tests` | `node --test "scripts/**/*.test.mjs"` (202 tests on both; the exit code is in `node-self-tests.result.json`) | both |
+| `node-self-tests` | `node --test "scripts/**/*.test.mjs"` (207 tests on both; the exit code is in `node-self-tests.result.json`) | both |
 | `daemon-build` | `cargo build --locked -p orchestrator-daemon --bins --examples` | both |
 | `ipc-tests` | `cargo test --locked -p orchestrator-ipc` (55 tests) | both |
 | `windows-transport-tests` | `cargo test --locked -p orchestrator-ipc windows_transport` (13 tests) | Windows |
