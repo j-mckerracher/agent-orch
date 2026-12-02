@@ -1116,7 +1116,8 @@ mod tests {
         fn dispatch(&self, method: &str, _: Value) -> Result<Value, RpcError> {
             match method {
                 "tasks.list" => Ok(json!("x".repeat(protocol::MAX_BODY))),
-                _ => Ok(json!({"ok": true})),
+                // Over the old 1 MiB cap, which `tasks.list` outgrew at 184 tasks.
+                _ => Ok(json!("y".repeat(2 * 1024 * 1024))),
             }
         }
 
@@ -1152,7 +1153,7 @@ mod tests {
         ));
         assert_eq!(
             client.call("tasks.get", Value::Null).unwrap(),
-            json!({"ok": true})
+            json!("y".repeat(2 * 1024 * 1024))
         );
 
         client.shutdown().unwrap();
