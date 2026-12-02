@@ -5,6 +5,27 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.84](https://github.com/mc-innersource/motif-mcao/compare/v0.1.83...v0.1.84) (2026-12-02)
+
+
+### Bug Fixes
+
+* **ipc:** DPES-1106 - Answer oversized results with result_too_large and raise the frame cap to 16 MiB ([8e97ce0](https://github.com/mc-innersource/motif-mcao/commit/8e97ce0f78668fe19a02a539f98910e98b2fe5e8))
+* **ipc:** DPES-1106 - Keep the daemon connection when a result exceeds the frame cap ([489de0a](https://github.com/mc-innersource/motif-mcao/commit/489de0af7dcbcaddbfa1316a382670cbbd912f4c))
+
+
+### Tests
+
+* **ipc:** DPES-1106 - Derive the oversized frame header from MAX_BODY ([3a1349c](https://github.com/mc-innersource/motif-mcao/commit/3a1349c8cf6e2540a8751b3854d706b7deb6cf83))
+* **ipc:** DPES-1106 - Pin results over 1 MiB through the server and the desktop relay ([87d21ed](https://github.com/mc-innersource/motif-mcao/commit/87d21ed7a0b3aff935951fad25bb5a9635e94bcf))
+* **ipc:** DPES-1106 - Pin that an oversized result fails only its request ([17132c1](https://github.com/mc-innersource/motif-mcao/commit/17132c15077ba11075f741c099cdc02fad1c38c9))
+
+
+### CI
+
+* Disable agentic PR review workflows ([3b0c507](https://github.com/mc-innersource/motif-mcao/commit/3b0c507673ecfffcd3aa620ad3c1704591eeec8d))
+* Disable agentic PR review workflows ([5fd160f](https://github.com/mc-innersource/motif-mcao/commit/5fd160f85d73c4d467685acbd68fb8aed3a21122))
+
 ## [0.1.83](https://github.com/mc-innersource/motif-mcao/compare/v0.1.82...v0.1.83) (2026-12-02)
 
 
