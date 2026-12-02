@@ -338,3 +338,37 @@ fn pipelined_requests_all_get_replies_when_replies_outgrow_the_socket_buffers() 
     client.shutdown().unwrap();
     daemon.join().unwrap();
 }
+
+#[test]
+fn an_oversized_request_fails_only_its_caller_and_the_relay_keeps_serving() {
+    let dir = TempDir::new().unwrap();
+    let journal = Arc::new(Journal::default());
+    journal.push_range(1..=2);
+    let daemon = serve(dir.path(), &journal);
+    let (relay, _, events) = open(dir.path());
+
+    relay
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "events.subscribe",
+            "params": {"pad": "x".repeat(crate::protocol::MAX_BODY)},
+        }))
+        .unwrap();
+    match next(&events) {
+        RelayEvent::Message(message) => {
+            assert_eq!(message["id"], 7);
+            assert_eq!(message["error"]["code"], RpcError::InvalidParams.code());
+        }
+        other => panic!("expected the refusal of request 7, got {other:?}"),
+    }
+    subscribe(&relay, None, None);
+    expect_subscribed(&events);
+    expect_sequences(&events, 1..=2);
+    relay.close();
+    assert_eq!(next(&events), RelayEvent::Closed(CloseReason::Local));
+
+    let mut client = Client::connect_with_capabilities(dir.path(), &[Capability::Events]).unwrap();
+    client.shutdown().unwrap();
+    daemon.join().unwrap();
+}

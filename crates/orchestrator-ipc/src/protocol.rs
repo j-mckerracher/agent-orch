@@ -5,7 +5,22 @@ use thiserror::Error;
 
 pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_LEN: usize = 6;
-pub(crate) const MAX_BODY: usize = 1024 * 1024;
+/// Legacy version-1 frame limit assumed for peers that do not advertise `max_body`.
+pub(crate) const LEGACY_MAX_BODY: usize = 1024 * 1024;
+// shortcut: `tasks.list` sends every full task record (~6 KB each at 184 tasks), so this holds
+// about 2,500 tasks; page or slim the list before a store gets near that.
+pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// Negotiates the peer's maximum frame body length. An absent limit means a legacy v1 peer
+/// capped at `LEGACY_MAX_BODY`; a non-zero advertised limit is clamped to `[1, MAX_BODY]`.
+/// A zero value is rejected as invalid.
+pub(crate) fn negotiate_max_body(advertised: Option<usize>) -> Option<usize> {
+    match advertised {
+        None => Some(LEGACY_MAX_BODY),
+        Some(0) => None,
+        Some(limit) => Some(limit.min(MAX_BODY)),
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum FrameError {
@@ -217,6 +232,10 @@ pub(crate) struct Handshake {
     /// predates it (and refuses unknown fields) still accepts the handshake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) approver: Option<String>,
+    /// Maximum frame body bytes this client can receive. Absent from legacy v1
+    /// clients (which default to 1 MiB) and omitted on fallback to a legacy daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_body: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -229,16 +248,29 @@ pub(crate) struct Welcome {
     /// predates it omits the field, which reads as false.
     #[serde(default)]
     pub(crate) approver: bool,
+    /// Maximum frame body bytes this daemon accepts and may send (capped by the
+    /// client's advertised limit). Absent from legacy v1 daemons (default 1 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_body: Option<usize>,
 }
 
+#[cfg(test)]
 pub(crate) fn read<T: for<'de> Deserialize<'de>>(stream: &mut impl Read) -> Result<T, FrameError> {
+    read_with_limit(stream, MAX_BODY)
+}
+
+pub(crate) fn read_with_limit<T: for<'de> Deserialize<'de>>(
+    stream: &mut impl Read,
+    maximum: usize,
+) -> Result<T, FrameError> {
     let mut header = [0u8; HEADER_LEN];
     read_part(stream, &mut header, "header")?;
-    read_body(stream, &header)
+    read_body(stream, &header, maximum)
 }
 
-pub(crate) fn read_optional<T: for<'de> Deserialize<'de>>(
+pub(crate) fn read_optional_with_limit<T: for<'de> Deserialize<'de>>(
     stream: &mut impl Read,
+    maximum: usize,
 ) -> Result<Option<T>, FrameError> {
     let mut first = [0u8; 1];
     loop {
@@ -260,12 +292,13 @@ pub(crate) fn read_optional<T: for<'de> Deserialize<'de>>(
     let mut header = [0u8; HEADER_LEN];
     header[0] = first[0];
     read_part(stream, &mut header[1..], "header")?;
-    read_body(stream, &header).map(Some)
+    read_body(stream, &header, maximum).map(Some)
 }
 
 fn read_body<T: for<'de> Deserialize<'de>>(
     stream: &mut impl Read,
     header: &[u8; HEADER_LEN],
+    maximum: usize,
 ) -> Result<T, FrameError> {
     let version = u16::from_be_bytes([header[0], header[1]]);
     if version != VERSION {
@@ -275,10 +308,10 @@ fn read_body<T: for<'de> Deserialize<'de>>(
         });
     }
     let length = u32::from_be_bytes([header[2], header[3], header[4], header[5]]);
-    if length as usize > MAX_BODY {
+    if length as usize > maximum {
         return Err(FrameError::Oversized {
             declared: length,
-            maximum: MAX_BODY,
+            maximum,
         });
     }
     let mut body = vec![0; length as usize];
@@ -300,18 +333,36 @@ fn read_part(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn write<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), FrameError> {
-    stream.write_all(&encode(value)?)?;
+    write_with_limit(stream, value, MAX_BODY)
+}
+
+pub(crate) fn write_with_limit<T: Serialize>(
+    stream: &mut impl Write,
+    value: &T,
+    maximum: usize,
+) -> Result<(), FrameError> {
+    stream.write_all(&encode_with_limit(value, maximum)?)?;
     Ok(())
 }
 
+#[cfg(test)]
 /// The whole frame as bytes, for a caller that writes it in slices.
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
+    encode_with_limit(value, MAX_BODY)
+}
+
+/// The whole frame as bytes, capped at `maximum` body bytes.
+pub(crate) fn encode_with_limit<T: Serialize>(
+    value: &T,
+    maximum: usize,
+) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(|_| FrameError::MalformedJson)?;
-    if body.len() > MAX_BODY {
+    if body.len() > maximum {
         return Err(FrameError::Oversized {
             declared: body.len().min(u32::MAX as usize) as u32,
-            maximum: MAX_BODY,
+            maximum,
         });
     }
     let mut frame = Vec::with_capacity(HEADER_LEN + body.len());

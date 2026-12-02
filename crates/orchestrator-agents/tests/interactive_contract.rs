@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use orchestrator_agents::{
-    AgentError, AgentEvent, AgentExit, AgentHandle, ApprovalDecision, InteractiveAgentHandle,
-    Result, SteerOutcome,
+    AgentError, AgentEvent, AgentExit, AgentHandle, ApprovalDecision, ImageInput,
+    InteractiveAgentHandle, Result, SteerOutcome,
 };
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -59,7 +59,7 @@ impl AgentHandle for FakeInteractiveHandle {
 
 #[async_trait]
 impl InteractiveAgentHandle for FakeInteractiveHandle {
-    async fn send_turn(&mut self, prompt: &str) -> Result<()> {
+    async fn send_turn(&mut self, prompt: &str, _images: &[ImageInput]) -> Result<()> {
         if self.exited {
             return Err(AgentError::Protocol("session already exited".into()));
         }
@@ -167,19 +167,19 @@ async fn respond_approval_answers_each_id_at_most_once() {
     ));
     assert_eq!(handle.decisions, vec![(id, ApprovalDecision::Approve)]);
 
-    assert!(handle.send_turn("follow up").await.is_ok());
+    assert!(handle.send_turn("follow up", &[]).await.is_ok());
     assert_eq!(handle.prompts, vec!["follow up".to_owned()]);
 
     handle.turn_running = true;
     assert!(matches!(
-        handle.send_turn("overlap").await,
+        handle.send_turn("overlap", &[]).await,
         Err(AgentError::Protocol(_))
     ));
 
     handle.turn_running = false;
     handle.exited = true;
     assert!(matches!(
-        handle.send_turn("after exit").await,
+        handle.send_turn("after exit", &[]).await,
         Err(AgentError::Protocol(_))
     ));
 }

@@ -13,6 +13,7 @@ import type {
   AgentCatalogEntry,
   Approval,
   ConversationCancelResult,
+  ConversationAttachmentResult,
   ConversationInterruptResult,
   ConversationSteerResult,
   SendDelivery,
@@ -779,6 +780,7 @@ export class DaemonApi {
   /**
    * M7-08. Records the message and starts a turn; the turn can still fail (e.g. `runtime_unavailable`).
    * `selection` is omitted unless the caller has one, so an older daemon sees the request it always did.
+   * `images` is omitted when empty, for the same reason.
    */
   async conversationsSend(
     target: ConversationWireTarget,
@@ -788,6 +790,7 @@ export class DaemonApi {
     permission?: PermissionLevelWire,
     mode?: ModeSelectionWire,
     delivery?: SendDelivery,
+    images?: readonly { mime_type: string; data: string }[],
   ): Promise<ConversationSendResult> {
     return this.session.request("conversations.send", {
       target: realTarget(target),
@@ -799,6 +802,7 @@ export class DaemonApi {
       // Sent only when the daemon advertises `chat_modes`. The daemon refuses both `permission` and `mode` together.
       ...(mode === undefined ? {} : { mode }),
       ...(delivery === undefined ? {} : { delivery }),
+      ...(images === undefined || images.length === 0 ? {} : { images }),
     });
   }
 
@@ -813,6 +817,11 @@ export class DaemonApi {
       ...(afterSequence === undefined ? {} : { after_sequence: afterSequence }),
       ...(epoch === undefined ? {} : { epoch }),
     });
+  }
+
+  /** The bytes of one image a message carries. History reads carry metadata only, so each image is read by id. */
+  async conversationsAttachment(attachmentId: string): Promise<ConversationAttachmentResult> {
+    return this.session.request("conversations.attachment", { attachment_id: realId(attachmentId) });
   }
 
   async conversationsCancel(

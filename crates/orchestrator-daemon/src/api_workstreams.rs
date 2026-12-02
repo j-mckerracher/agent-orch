@@ -252,8 +252,8 @@ impl DaemonApi {
         )
     }
 
-    /// Moves a workstream to the top of the priority order. Advisory, like
-    /// `suspended`: the scheduler does not consult it.
+    /// Moves a workstream to the top of the priority order. Advisory: the scheduler does not
+    /// consult it.
     pub(super) fn workstreams_prioritize(&self, params: Value) -> Result<Value, RpcError> {
         let request: PrioritizeParams = parse_params(params)?;
         let key = request.idempotency_key.clone();
@@ -281,12 +281,18 @@ impl DaemonApi {
             .map_err(map_workstream_error)
     }
 
-    /// The update write, shared with action execution. Returns the typed store error.
+    /// The update write, shared with action execution. Returns the typed store error. It holds the
+    /// work-pause gate, so a launch that rechecks suspension under the gate sees the new state.
     pub(super) fn update_inner(
         &self,
         request: &UpdateParams,
         actor: &str,
     ) -> Result<Workstream, WorkstreamStoreError> {
+        let _pause = self
+            .config
+            .work_pause_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         self.store.update_workstream(
             &request.workstream_id,
             request.expected_revision,
@@ -412,11 +418,18 @@ impl DaemonApi {
         )
     }
 
-    /// The link write, shared with action execution. Returns the typed store error.
+    /// The link write, shared with action execution. Returns the typed store error. It holds the
+    /// work-pause gate, as [`Self::update_inner`] does, so linking a task to a suspended
+    /// workstream holds it back from a launch already planned.
     pub(super) fn link_task_inner(
         &self,
         request: &LinkTaskParams,
     ) -> Result<WorkstreamTask, WorkstreamStoreError> {
+        let _pause = self
+            .config
+            .work_pause_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         self.store.link_task(
             &request.workstream_id,
             &request.task_id,

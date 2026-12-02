@@ -100,8 +100,13 @@ test("the real listing finds a live process by a path unique to it, and not this
   const marker = `survivor-probe-${process.pid}-${Date.now()}`;
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", marker], { stdio: "ignore" });
   try {
-    await new Promise((r) => setTimeout(r, 300));
-    const found = findSurvivors(listProcesses(), [marker]);
+    // Windows lists processes with a lag, so poll for the child rather than trust one fixed delay.
+    const deadline = Date.now() + 15000;
+    let found = [];
+    do {
+      await new Promise((r) => setTimeout(r, 200));
+      found = findSurvivors(listProcesses(), [marker]);
+    } while (!found.some((p) => p.pid === child.pid) && Date.now() < deadline);
     assert.deepEqual(found.map((p) => p.pid), [child.pid]);
   } finally {
     child.kill("SIGKILL");

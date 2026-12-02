@@ -55,7 +55,9 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, observe_owner_process,
     observe_process,
 };
-use orchestrator_store::{CancellationOwner, CancellationStatus, SqliteStore, Store};
+use orchestrator_store::{
+    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 #[cfg(windows)]
@@ -1103,6 +1105,52 @@ pub fn list_tasks(data_dir: &Path) -> Result<(), String> {
         println!("{}\t{:?}", task.contract.id, task.state);
     }
     Ok(())
+}
+
+pub fn show_timeline(data_dir: &Path, task_id: &str, json: bool) -> Result<(), String> {
+    validate_task_id(task_id)?;
+    let store = open_store(data_dir)?;
+    // `task_timeline` is empty for an unknown id, so `get` is the existence check.
+    let entries = store
+        .get(task_id)
+        .and_then(|_| task_timeline(&store, task_id))
+        .map_err(|error| format!("cannot read timeline for task {task_id}: {error}"))?;
+    if json {
+        let text = serde_json::to_string_pretty(&entries)
+            .map_err(|error| format!("cannot encode timeline for task {task_id}: {error}"))?;
+        println!("{text}");
+    } else {
+        println!("| seq | at | kind | detail |");
+        println!("| --- | --- | --- | --- |");
+        for entry in &entries {
+            println!(
+                "| {} | {} | {} | {} |",
+                entry.sequence,
+                entry.at,
+                entry.kind,
+                timeline_detail_cell(&entry.detail)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One Markdown table cell: `key=value` pairs, with `|` and line breaks kept out of the table.
+fn timeline_detail_cell(detail: &serde_json::Map<String, serde_json::Value>) -> String {
+    detail
+        .iter()
+        .map(|(key, value)| {
+            let text = match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            format!(
+                "{key}={}",
+                text.replace('|', "\\|").replace(['\r', '\n'], " ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {

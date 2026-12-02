@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
 import type { ConversationWireEntry } from "../../daemon/types";
-import { mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
+import { DaemonError } from "../../daemon/errors";
+import { imageRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
 import { connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -809,5 +810,50 @@ describe("wake mapping", () => {
     };
     expect(mapWakeRecord({ ...wire, task_id: "task-1" }).taskId).toBe("task-1");
     expect(mapWakeRecord(wire).taskId).toBeNull();
+  });
+});
+
+describe("message images", () => {
+  it("maps the images a user message carries onto its entry, as metadata only", () => {
+    const withImages = { ...wire(1, "t1", "user_message", "look"), attachments: [{ id: "att-1", mime_type: "image/png", byte_size: 9 }] };
+    const [message, plain] = mapEntries([withImages, wire(2, "t2", "user_message", "plain")]);
+    expect(message).toMatchObject({ kind: "message", text: "look", attachments: [{ id: "att-1", mimeType: "image/png", byteSize: 9 }] });
+    expect(plain).not.toHaveProperty("attachments");
+  });
+
+  it("reads one attachment's base64 bytes through conversations.attachment", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("conversations.attachment", { id: "att-1", mime_type: "image/png", byte_size: 9, data: "AAAA" });
+    const s = await live(fake);
+    await expect(s.conversation.attachment("att-1")).resolves.toBe("AAAA");
+    expect(fake.callsTo("conversations.attachment")[0]!.params).toEqual({ attachment_id: "att-1" });
+  });
+
+  it("sends the images with the message, and keys a retry by the images it carries", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake);
+    fake.failNext("conversations.send", "hang");
+    const s = await live(fake);
+    const first = { id: "img-a", mimeType: "image/png", data: "AAAA" };
+    await expect(
+      s.conversation.send({ kind: "global" }, "same", undefined, undefined, undefined, undefined, [first]),
+    ).rejects.toMatchObject({ kind: "timeout" });
+    await s.conversation.send({ kind: "global" }, "same", undefined, undefined, undefined, undefined, [first]);
+    await s.conversation.send({ kind: "global" }, "same", undefined, undefined, undefined, undefined, [{ ...first, id: "img-b" }]);
+    const [timedOut, retried, other] = fake.callsTo("conversations.send").map((c) => c.params as Record<string, unknown>);
+    expect(timedOut!.images).toEqual([{ mime_type: "image/png", data: "AAAA" }]);
+    // The same images reuse the key of the indeterminate send; other images are another message with a new key.
+    expect(retried!.idempotency_key).toBe(timedOut!.idempotency_key);
+    expect(other!.idempotency_key).not.toBe(retried!.idempotency_key);
+  });
+
+  it("reads a daemon refusal of pictures by its code prefix, and treats any other error as no refusal", () => {
+    const refusal = (kind: "invalid-params" | "conflict", message: string) => imageRefusalOf(new DaemonError(kind, message));
+    expect(refusal("invalid-params", "images_unsupported: Codex cannot take pictures. Remove them or pick another agent.")).toBe(
+      "Codex cannot take pictures. Remove them or pick another agent.",
+    );
+    expect(refusal("invalid-params", "images_not_queueable: Pictures cannot wait for a turn.")).toBe("Pictures cannot wait for a turn.");
+    expect(refusal("invalid-params", "bad input: images_unsupported: nested")).toBeNull();
+    expect(refusal("conflict", "images_unsupported: a conflict is not a refusal")).toBeNull();
   });
 });

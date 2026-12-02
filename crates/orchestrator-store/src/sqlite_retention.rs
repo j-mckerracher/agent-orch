@@ -86,13 +86,14 @@ const DECISION_OPEN: &str = "(EXISTS (SELECT 1 FROM tasks t WHERE t.id = d.task_
     OR EXISTS (SELECT 1 FROM workstreams w WHERE w.state <> 'archived' \
         AND (w.id = d.workstream_id OR (d.scope_kind = 'workstream' AND w.id = d.scope_id))))";
 
-const TRANSCRIPT_CHUNK: &str = "DELETE FROM conversation_entries WHERE sequence IN (\
-    SELECT sequence FROM conversation_entries \
+const TRANSCRIPT_CHUNK: &str = "SELECT sequence, conversation_id FROM conversation_entries \
     WHERE (? IS NULL OR created_at < strftime('%Y-%m-%d %H:%M:%S', ?, 'unixepoch')) \
     AND turn_id NOT IN (SELECT value FROM json_each(?)) \
-    ORDER BY sequence LIMIT ?) RETURNING conversation_id";
+    ORDER BY sequence LIMIT ?";
 
-const TRANSCRIPT_PREVIEW: &str = "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) \
+const TRANSCRIPT_PREVIEW: &str = "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB)) \
+    + COALESCE((SELECT SUM(byte_size) FROM conversation_attachments \
+        WHERE entry_id = conversation_entries.id), 0)), 0) \
     FROM conversation_entries \
     WHERE created_at < strftime('%Y-%m-%d %H:%M:%S', ?, 'unixepoch') \
     AND turn_id NOT IN (SELECT value FROM json_each(?))";
@@ -209,6 +210,7 @@ fn cutoff_ms(now_ms: u64, days: u32) -> i64 {
 fn kind_of(table: &str) -> &'static str {
     match table {
         "conversation_entries" => "conversation_entries",
+        "conversation_attachments" => "conversation_entries",
         "session_activity" => "session_activity",
         "decision_log" => "decision_log",
         "session_handoffs" => "session_handoffs",
@@ -367,7 +369,7 @@ async fn record_pruned(
 }
 
 /// Deletes one chunk of transcript rows that are older than `cutoff` (any age when `None`) and
-/// whose turn is not protected. Returns the rows removed.
+/// whose turn is not protected, with their images. Returns the rows removed.
 async fn transcript_chunk(
     pool: &SqlitePool,
     cutoff: Option<i64>,
@@ -377,23 +379,39 @@ async fn transcript_chunk(
 ) -> Result<u64, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     set_gate(&mut transaction, true).await?;
-    let removed: Vec<String> = sqlx::query_scalar(TRANSCRIPT_CHUNK)
+    let chunk: Vec<(i64, String)> = sqlx::query_as(TRANSCRIPT_CHUNK)
         .bind(cutoff)
         .bind(cutoff)
         .bind(protected)
         .bind(CHUNK_ROWS)
         .fetch_all(&mut *transaction)
         .await?;
+    let sequences: Vec<i64> = chunk.iter().map(|(sequence, _)| *sequence).collect();
+    let sequences = serde_json::to_string(&sequences)?;
+    // An image references its entry, so the chunk's images go before its entries.
+    sqlx::query(
+        "DELETE FROM conversation_attachments WHERE entry_id IN \
+         (SELECT id FROM conversation_entries WHERE sequence IN (SELECT value FROM json_each(?)))",
+    )
+    .bind(&sequences)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(
+        "DELETE FROM conversation_entries WHERE sequence IN (SELECT value FROM json_each(?))",
+    )
+    .bind(&sequences)
+    .execute(&mut *transaction)
+    .await?;
     set_gate(&mut transaction, false).await?;
     let mut per_conversation: BTreeMap<&str, i64> = BTreeMap::new();
-    for conversation in &removed {
+    for (_, conversation) in &chunk {
         *per_conversation.entry(conversation).or_insert(0) += 1;
     }
     for (conversation, count) in per_conversation {
         record_pruned(&mut transaction, conversation, count, now_ms, days).await?;
     }
     transaction.commit().await?;
-    Ok(ms(i64::try_from(removed.len()).unwrap_or(i64::MAX)))
+    Ok(ms(i64::try_from(chunk.len()).unwrap_or(i64::MAX)))
 }
 
 /// Deletes one chunk of agent activity older than `cutoff` (any age when `None`) that belongs to
@@ -902,7 +920,9 @@ async fn usage(
     type ConversationUsageRow = (String, Option<String>, Option<String>, i64, i64);
     let conversations: Vec<ConversationUsageRow> = sqlx::query_as(
         "SELECT c.target_kind, c.workstream_id, c.project_id, COUNT(e.sequence), \
-         COALESCE(SUM(LENGTH(CAST(e.body AS BLOB))), 0) FROM conversations c \
+         COALESCE(SUM(LENGTH(CAST(e.body AS BLOB))), 0) \
+         + COALESCE((SELECT SUM(a.byte_size) FROM conversation_attachments a \
+         WHERE a.conversation_id = c.id), 0) FROM conversations c \
          JOIN conversation_entries e ON e.conversation_id = c.id \
          GROUP BY c.id ORDER BY c.target_kind, c.id",
     )

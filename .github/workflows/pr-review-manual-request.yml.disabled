@@ -1,0 +1,67 @@
+# # managed-by: agentic-workflow-pr-review central repo — do not hand-edit business logic here
+
+# name: AI PR Review Manual Request
+# on:
+#   workflow_dispatch:
+#     inputs:
+#       pr_number:
+#         required: true
+#         type: number
+#       reason:
+#         required: true
+#         type: string
+#       dry_run:
+#         required: false
+#         default: false
+#         type: boolean
+#       force_full_panel:
+#         required: false
+#         default: false
+#         type: boolean
+# permissions: {}
+# jobs:
+#   request:
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 5
+#     permissions:
+#       actions: write
+#       contents: read
+#     steps:
+#       - name: Write manual review request artifact
+#         env:
+#           PR_NUMBER: ${{ inputs.pr_number }}
+#           REASON: ${{ inputs.reason }}
+#           DRY_RUN: ${{ inputs.dry_run }}
+#           FORCE_FULL_PANEL: ${{ inputs.force_full_panel }}
+#           ACTOR: ${{ github.actor }}
+#           SOURCE_RUN_ID: ${{ github.run_id }}
+#           SOURCE_RUN_ATTEMPT: ${{ github.run_attempt }}
+#           REPOSITORY: ${{ github.repository }}
+#         run: |
+#           set -euo pipefail
+#           mkdir -p request
+#           python3 - <<'PY'
+#           import json
+#           import os
+#           from pathlib import Path
+
+#           payload = {
+#               "schema_version": "1.0",
+#               "pr_number": int(os.environ["PR_NUMBER"]),
+#               "reason": os.environ.get("REASON", ""),
+#               "dry_run": os.environ.get("DRY_RUN", "false").lower() == "true",
+#               "force_full_panel": os.environ.get("FORCE_FULL_PANEL", "false").lower() == "true",
+#               "requested_by": os.environ.get("ACTOR", ""),
+#               "source_run_id": os.environ.get("SOURCE_RUN_ID", ""),
+#               "source_run_attempt": os.environ.get("SOURCE_RUN_ATTEMPT", ""),
+#               "repository": os.environ.get("REPOSITORY", ""),
+#           }
+#           Path("request/manual-review-request.json").write_text(json.dumps(payload), encoding="utf-8")
+#           PY
+
+#       - name: Upload request
+#         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+#         with:
+#           name: manual-review-request-${{ github.run_id }}
+#           path: request/
+#           retention-days: 1

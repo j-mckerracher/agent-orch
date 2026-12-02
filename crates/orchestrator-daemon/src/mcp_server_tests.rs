@@ -84,6 +84,7 @@ fn seeded() -> (tempfile::TempDir, Arc<SqliteStore>) {
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     store
@@ -1346,6 +1347,7 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     store
@@ -1359,6 +1361,7 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     store.restore_coordinator(SECRET_ROOT).unwrap();
@@ -1370,6 +1373,7 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
 
@@ -1485,6 +1489,7 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     let block = orchestrator_core::orchestrator_action::parse_block(
@@ -1621,6 +1626,7 @@ fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope
             "test-runtime",
             "1.0.0",
             TurnTrigger::User,
+            Vec::new(),
         )
         .unwrap();
     let proj_raw = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"task.cancel\", \"task_id\": \"t1\"}]}\n```";
@@ -1744,6 +1750,7 @@ fn recent_proposals_filters_in_sql_redacts_memory_result_ref_and_keeps_long_task
                 "test-runtime",
                 "1.0.0",
                 TurnTrigger::User,
+                Vec::new(),
             )
             .unwrap();
         let fill_raw = format!(

@@ -74,6 +74,7 @@ fn turn(store: &SqliteStore, id: &str, trigger: TurnTrigger) {
             "runtime",
             "1.0.0",
             trigger,
+            Vec::new(),
         )
         .unwrap();
     store

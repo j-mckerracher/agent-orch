@@ -107,9 +107,15 @@ fn start(script: Script, write_timeout: Duration) -> Relay {
     let (commands, queue) = mpsc::channel();
     let (sender, events) = mpsc::channel();
     thread::spawn(move || {
-        run(Box::new(script), queue, write_timeout, move |event| {
-            let _ = sender.send(event);
-        })
+        run(
+            Box::new(script),
+            queue,
+            write_timeout,
+            protocol::MAX_BODY,
+            move |event| {
+                let _ = sender.send(event);
+            },
+        )
     });
     Relay {
         commands,
@@ -242,5 +248,58 @@ fn a_large_request_is_not_held_up_by_a_read_wait_after_every_write() {
     relay.close();
 
     assert_eq!(relay.written(), expected);
+    assert_eq!(relay.next(), RelayEvent::Closed(CloseReason::Local));
+}
+
+#[test]
+fn a_reply_over_the_old_1_mib_cap_is_delivered_and_the_next_reply_follows() {
+    let large = json!({"id": 7, "result": "x".repeat(2 * 1024 * 1024)});
+    let replies = [frame(&large), frame(&json!({"id": 8}))].concat();
+    let steps = replies
+        .chunks(4096)
+        .map(|chunk| Step::Bytes(chunk.to_vec()))
+        .collect();
+    let relay = start(Script::new(4096).reading(steps), SHORT);
+
+    assert_eq!(relay.next(), RelayEvent::Message(large));
+    assert_eq!(relay.next(), RelayEvent::Message(json!({"id": 8})));
+    relay.close();
+    assert_eq!(relay.next(), RelayEvent::Closed(CloseReason::Local));
+}
+
+#[test]
+fn a_legacy_fallback_relay_still_receives_replies_over_one_mib() {
+    // Models a 0.1.84 daemon: outgoing requests fell back to 1 MiB, while the daemon already
+    // sends replies up to 16 MiB without advertising `max_body`.
+    let large = json!({"id": 9, "result": "x".repeat(2 * 1024 * 1024)});
+    let replies = [frame(&large), frame(&json!({"id": 10}))].concat();
+    let steps = replies
+        .chunks(4096)
+        .map(|chunk| Step::Bytes(chunk.to_vec()))
+        .collect();
+    let script = Script::new(4096).reading(steps);
+    let written = script.written.clone();
+    let (commands, queue) = mpsc::channel();
+    let (sender, events) = mpsc::channel();
+    thread::spawn(move || {
+        run(
+            Box::new(script),
+            queue,
+            SHORT,
+            protocol::LEGACY_MAX_BODY,
+            move |event| {
+                let _ = sender.send(event);
+            },
+        )
+    });
+    let relay = Relay {
+        commands,
+        events,
+        written,
+    };
+
+    assert_eq!(relay.next(), RelayEvent::Message(large));
+    assert_eq!(relay.next(), RelayEvent::Message(json!({"id": 10})));
+    relay.close();
     assert_eq!(relay.next(), RelayEvent::Closed(CloseReason::Local));
 }

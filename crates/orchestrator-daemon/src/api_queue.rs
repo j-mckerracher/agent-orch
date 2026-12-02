@@ -124,6 +124,8 @@ pub(super) struct Reading {
     projects: Vec<Project>,
     /// Tasks with a question open for the user; the scheduler holds them back.
     pub(super) open_questions: BTreeSet<String>,
+    /// Tasks of a suspended workstream; the scheduler holds them back.
+    pub(super) suspended: BTreeSet<String>,
     /// Waiting tasks with a reply to deliver: a pass resumes them under the same caps.
     pub(super) resumable: BTreeSet<String>,
     /// Cloud-target tasks by state, for the snapshot's `cloud` counts (DPES-882).
@@ -181,6 +183,10 @@ impl DaemonApi {
                         .store
                         .tasks_with_open_questions()
                         .map_err(map_store_error)?,
+                    suspended: self
+                        .store
+                        .tasks_in_suspended_workstreams()
+                        .map_err(map_store_error)?,
                     resumable: self
                         .store
                         .tasks_ready_to_resume()
@@ -227,6 +233,7 @@ impl DaemonApi {
         )
         .map_err(|_| RpcError::Internal)?
         .with_open_questions(&reading.open_questions)
+        .with_suspended(&reading.suspended)
         .with_resumable(&reading.resumable)
         .with_forced(&forced)
         .schedule(Some(&authorization));
@@ -293,6 +300,7 @@ pub(super) fn build_snapshot(
             scheduler
                 .with_start_gate(gate)
                 .with_open_questions(&reading.open_questions)
+                .with_suspended(&reading.suspended)
                 .with_resumable(&reading.resumable)
                 .schedule(Some(&authorization))
         })
@@ -401,6 +409,9 @@ fn explain(reason: &RejectionReason) -> Explained {
         }
         RejectionReason::Unauthorized => (category, None, Some("project_not_registered"), None),
         RejectionReason::AwaitingDecision => (category, None, Some("open_question"), None),
+        RejectionReason::WorkstreamSuspended => {
+            (category, None, Some("workstream_suspended"), None)
+        }
         RejectionReason::WorktreeOwned { owner_task_id, .. } => (
             category,
             Some(owner_task_id.clone()),

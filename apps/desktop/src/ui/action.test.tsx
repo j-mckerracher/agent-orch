@@ -80,4 +80,16 @@ describe("useAction", () => {
     screen.getByRole("button", { name: "Pending" }).click();
     expect(onClick).toHaveBeenCalledTimes(1);
   });
+
+  it("renders a committed outcome as a lasting warning without Retry", async () => {
+    await act(async () => {
+      void action.run("Canceling…", async () => ({ kind: "committed", text: "Finished; do not repeat." }));
+      await vi.advanceTimersByTimeAsync(MIN_PENDING_MS);
+    });
+    expect(screen.getByText("Finished; do not repeat.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(CLEAR_MS * 2); });
+    expect(screen.getByText("Finished; do not repeat.")).toBeInTheDocument();
+  });
 });

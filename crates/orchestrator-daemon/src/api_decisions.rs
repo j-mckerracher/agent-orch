@@ -248,10 +248,15 @@ impl DaemonApi {
         let key = format!("question-answer:{}", question.id);
         let turn_id = idempotency::stable_id("conversation-turn", &key);
         let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
-        match self
-            .conversations
-            .start(&target, &turn_id, &text, None, mode.clone(), true)
-        {
+        match self.conversations.start(
+            &target,
+            &turn_id,
+            &text,
+            None,
+            mode.clone(),
+            true,
+            Vec::new(),
+        ) {
             Ok(_) => {}
             Err(ConversationError::TurnRunning { .. }) => {
                 let queued_id = idempotency::stable_id("conversation-queued", &key);
@@ -629,10 +634,9 @@ fn cut_chars(text: &str, limit: usize) -> String {
 }
 
 /// Stems of the words that name a decision only the user makes: an action that needs the user's
-/// word (cancel, discard, merge, remove), a sign-in or credential, or spend or publishing. A word
-/// that starts with a stem matches.
+/// word (discard, merge, remove), a sign-in or credential, or spend or publishing. A word that
+/// starts with a stem matches. A cancel is the orchestrator's own call.
 const USER_WORD_STEMS: &[&str] = &[
-    "cancel",
     "discard",
     "merge",
     "remov",

@@ -517,6 +517,7 @@ async fn write_origin(
             Err(AuthorityError::AlreadyRecorded.into())
         };
     }
+    // A message of images alone has no words to keep (DPES-1250).
     sqlx::query(
         "INSERT INTO task_origins (task_id, origin_kind, origin_ref, proposal_id, request_text) \
          VALUES (?, ?, ?, ?, ?)",
@@ -525,7 +526,7 @@ async fn write_origin(
     .bind(kind.as_str())
     .bind(origin_ref)
     .bind(proposal_id)
-    .bind(request_text)
+    .bind(request_text.filter(|text| !text.is_empty()))
     .execute(&mut *connection)
     .await?;
     read_origin(connection, task_id)

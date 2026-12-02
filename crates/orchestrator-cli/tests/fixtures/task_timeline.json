@@ -1,0 +1,84 @@
+[
+  {
+    "sequence": 1,
+    "at": "2026-01-03T04:05:01Z",
+    "kind": "task.created",
+    "session_id": null,
+    "detail": {
+      "state": "Created"
+    }
+  },
+  {
+    "sequence": 2,
+    "at": "2026-01-03T04:05:02Z",
+    "kind": "task.transition",
+    "session_id": null,
+    "detail": {
+      "state": "Queued"
+    }
+  },
+  {
+    "sequence": 3,
+    "at": "2026-01-03T04:05:03Z",
+    "kind": "attempt.created",
+    "session_id": null,
+    "detail": {
+      "state": "Pending"
+    }
+  },
+  {
+    "sequence": 4,
+    "at": "2026-01-03T04:05:04Z",
+    "kind": "task.transition",
+    "session_id": null,
+    "detail": {
+      "state": "Running"
+    }
+  },
+  {
+    "sequence": 5,
+    "at": "2026-01-03T04:05:05Z",
+    "kind": "attempt.state_changed",
+    "session_id": null,
+    "detail": {
+      "state": "Running"
+    }
+  },
+  {
+    "sequence": 6,
+    "at": "2026-01-03T04:05:06Z",
+    "kind": "session.created",
+    "session_id": "session-1",
+    "detail": {
+      "state": "Spawning"
+    }
+  },
+  {
+    "sequence": 7,
+    "at": "2026-01-03T04:05:07Z",
+    "kind": "session.state_changed",
+    "session_id": "session-1",
+    "detail": {
+      "state": "Running"
+    }
+  },
+  {
+    "sequence": 8,
+    "at": "2026-01-03T04:05:08Z",
+    "kind": "tool.call_started",
+    "session_id": "session-1",
+    "detail": {
+      "tool_name": "shell"
+    }
+  },
+  {
+    "sequence": 9,
+    "at": "2026-01-03T04:05:09Z",
+    "kind": "tool.call_finished",
+    "session_id": "session-1",
+    "detail": {
+      "duration_ms": 420,
+      "success": true
+    }
+  }
+]

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
@@ -370,6 +370,42 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe("");
     // The transcript was re-read after the send.
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("records a chat message while an agent probe still blocks its connection", async () => {
+    const fake = liveDaemon();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services);
+    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    await user.type(box, "send while probing");
+    const button = screen.getByRole("button", { name: "Send message to alpha coordinator" });
+    await waitFor(() => expect(button).toBeEnabled());
+    const before = fake.callsTo("agents.capabilities").length;
+    const handle = fake.handle.bind(fake);
+    const held: Array<() => void> = [];
+    let probing: Parameters<FakeDaemon["handle"]>[0] | undefined;
+    const spy = vi.spyOn(fake, "handle").mockImplementation((channel, request) => {
+      if (channel === probing || (probing === undefined && request.method === "agents.capabilities")) {
+        probing = channel;
+        held.push(() => handle(channel, request));
+        return;
+      }
+      handle(channel, request);
+    });
+    const catalog = services.surfaces.models.catalog();
+    const agents = services.sources.agents.listAgents();
+    try {
+      await waitFor(() => expect(probing).toBeDefined());
+      await user.click(button);
+      expect(await screen.findByText("Hello from the runtime.")).toBeVisible();
+      expect(box).toHaveValue("");
+    } finally {
+      spy.mockRestore();
+      for (const call of held) call();
+    }
+    expect(await catalog).toMatchObject({ status: "ok" });
+    expect(await agents).toMatchObject({ state: "ready" });
+    expect(fake.callsTo("agents.capabilities")).toHaveLength(before + 1);
   });
 
   it("keeps the draft after a failed send and reuses the idempotency key when an indeterminate send is retried", async () => {
@@ -1841,5 +1877,148 @@ describe("workspace header and composer, redesigned", () => {
     }
     expect(within(panel).queryByRole("combobox", { name: "Permission level" })).toBeNull();
     expect(screen.getByRole("button", { name: /Chat mode:/ })).toBeInTheDocument();
+  });
+});
+
+/** The bytes of a 1x1 PNG, as base64: the picture tests attach it and the stub stores it. */
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+/** Stages one picture the way the composer does: its attach button, then the file the chooser returns. */
+async function attachPicture(user: UserEvent, name = "dot.png") {
+  await user.click(await screen.findByRole("button", { name: "Attach images" }));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
+  fireEvent.change(input, { target: { files: [new File([bytes], name, { type: "image/png" })] } });
+  await screen.findByRole("button", { name: `Remove ${name}` });
+}
+
+describe("pictures in the composer", () => {
+  it("sends an attached picture with the message, as base64 in the wire shape", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "what is this?");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      text: "what is this?",
+      images: [{ mime_type: "image/png", data: PNG_BASE64 }],
+    });
+  });
+
+  it("sends a picture alone, with empty text", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      text: "",
+      images: [{ mime_type: "image/png", data: PNG_BASE64 }],
+    });
+  });
+
+  it("clears the picture once its message is sent, and a text-only message after it carries no images", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    const composer = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
+    await user.type(composer, "look");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull());
+    await user.type(composer, "text only");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
+    expect(fake.callsTo("conversations.send")[1]!.params).toMatchObject({ text: "text only" });
+    expect(fake.callsTo("conversations.send")[1]!.params).not.toHaveProperty("images");
+  });
+
+  it("holds a picture while a reply runs: queueing and steering are off, and the reason says why", async () => {
+    const fake = liveDaemon();
+    const convo = stubConversation(fake, "running");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "first");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await screen.findByText(/Waiting for the orchestrator.s reply…/);
+
+    await attachPicture(user);
+    expect(await screen.findByText(/Images send when this conversation is idle\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue message to Global orchestrator" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    expect(fake.callsTo("conversations.send")).toHaveLength(1);
+
+    // The picture waits for the reply to end, then goes with the next message.
+    act(() => convo.finishRunning(null, "Done."));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeEnabled(), { timeout: 3000 });
+    expect(screen.getByRole("button", { name: "Remove dot.png" })).toBeInTheDocument();
+  });
+
+  it("drops a staged picture when another conversation is picked, so it cannot reach that one", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    await pickTarget(user, /alpha coordinator/);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull());
+  });
+
+  it("shows a sent picture under its message, read from the daemon by id", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "see");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    const image = await screen.findByRole("img", { name: "Attached image 1" }, { timeout: 3000 });
+    expect(image).toHaveAttribute("src", `data:image/png;base64,${PNG_BASE64}`);
+  });
+
+  it("shows the daemon's refusal of a picture under the composer, and keeps the picture staged", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    fake.failNext("conversations.send", {
+      code: -32602,
+      message: "images_unsupported: Codex cannot take pictures. Remove them or pick another agent.",
+    });
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await attachPicture(user);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "look");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    expect(await screen.findByText(/Codex cannot take pictures\. Remove them or pick another agent\./)).toBeInTheDocument();
+    expect(screen.queryByText(/images_unsupported/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove dot.png" })).toBeInTheDocument();
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ images: [{ mime_type: "image/png", data: PNG_BASE64 }] });
   });
 });

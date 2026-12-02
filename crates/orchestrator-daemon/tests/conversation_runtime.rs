@@ -2814,13 +2814,13 @@ fn an_approved_card_creates_the_workstream_once_and_the_next_snapshot_says_so() 
 /// given permission level, or the default when none is given: the matcher thread runs them right
 /// after the turn completes, approved by the orchestrator, while a user-word card from the same
 /// block waits for the user.
-fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(
+fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_revise_for_the_user_at(
     permission: Option<&str>,
 ) {
     let layout = Layout::new();
     let block = block_titled("Autonomous work").replace(
         "]}\n```",
-        ",{\"kind\":\"task.cancel\",\"task_id\":\"task-1\"}]}\n```",
+        ",{\"kind\":\"task.revise\",\"task_id\":\"task-1\",\"added_intent\":\"More.\"}]}\n```",
     );
     let reply_file = script(&layout, &format!("On it.\n{block}"));
     let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);
@@ -2863,15 +2863,15 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(
         proposal_rows(&store),
         [
             "objective.add executed",
-            "task.cancel pending",
+            "task.revise pending",
             "workstream.create executed"
         ]
     );
 }
 
 #[test]
-fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user() {
-    a_user_turn_runs_its_autonomous_cards_and_leaves_a_cancel_for_the_user_at(None);
+fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_revise_for_the_user() {
+    a_user_turn_runs_its_autonomous_cards_and_leaves_a_revise_for_the_user_at(None);
 }
 
 /// A user turn that fetched the web keeps its cards pending on a real daemon: none runs on its own,
@@ -2910,14 +2910,14 @@ fn a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending() {
 }
 
 /// A Full user turn runs its autonomous cards on its own, as a turn at any level does (DPES-1108
-/// Section G). Cancelling work needs the user's word, so that card stays pending however long the
+/// Section G). Revising work needs the user's word, so that card stays pending however long the
 /// polls run.
 #[test]
 fn a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_user_word_card_pending() {
     let layout = Layout::new();
     let block = block_titled("Full work").replace(
         "]}\n```",
-        ",{\"kind\":\"task.cancel\",\"task_id\":\"task-1\"}]}\n```",
+        ",{\"kind\":\"task.revise\",\"task_id\":\"task-1\",\"added_intent\":\"More.\"}]}\n```",
     );
     let reply_file = script(&layout, &format!("On it.\n{block}"));
     let daemon = start(&layout, &[("FAKE_AGENT_REPLY", reply_file.as_str())]);

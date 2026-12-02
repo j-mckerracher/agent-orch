@@ -20,19 +20,6 @@ describe("DaemonSession", () => {
     expect(tasks).toEqual([]);
   });
 
-  it("deduplicates concurrent agents.capabilities requests on one session", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("agents.capabilities", [{ agent: "omp", installed: true, launchable: true, capabilities: null }]);
-    fake.delayNext("agents.capabilities", 40);
-    const session = await open(fake);
-    const [first, second] = await Promise.all([
-      session.request("agents.capabilities"),
-      session.request("agents.capabilities"),
-    ]);
-    expect(first).toEqual(second);
-    expect(fake.callsTo("agents.capabilities")).toHaveLength(1);
-  });
-
   it("maps an RPC error code to a typed error", async () => {
     const session = await open(new FakeDaemon());
     await expect(session.request("tasks.get", { task_id: "nope" })).rejects.toMatchObject({
@@ -225,6 +212,23 @@ describe("DaemonApi placeholder-id guard", () => {
   });
 });
 
+describe("DaemonApi conversation images", () => {
+  it("sends images with a message only when there are some, and reads one attachment by id", async () => {
+    const fake = new FakeDaemon();
+    const api = new DaemonApi(await open(fake));
+    fake.stub("conversations.send", {});
+    fake.stub("conversations.attachment", { id: "att-1", mime_type: "image/png", byte_size: 3, data: "AAAA" });
+    const image = { mime_type: "image/png", data: "AAAA" };
+    await api.conversationsSend({ kind: "global" }, "look", "k1", undefined, undefined, undefined, undefined, [image]);
+    await api.conversationsSend({ kind: "global" }, "plain", "k2", undefined, undefined, undefined, undefined, []);
+    const [withImage, withoutImages] = fake.callsTo("conversations.send").map((c) => c.params as Record<string, unknown>);
+    expect(withImage).toMatchObject({ text: "look", idempotency_key: "k1", images: [image] });
+    expect(withoutImages).not.toHaveProperty("images");
+    await expect(api.conversationsAttachment("att-1")).resolves.toMatchObject({ id: "att-1", mime_type: "image/png", data: "AAAA" });
+    expect(fake.callsTo("conversations.attachment")[0]!.params).toEqual({ attachment_id: "att-1" });
+  });
+});
+
 describe("DaemonApi actionsPending", () => {
   const listed = {
     proposals: [
@@ -340,6 +344,13 @@ describe("IdempotencyTracker", () => {
     expect(tracker.keyFor("submit", "a")).toBe("key-3");
     tracker.settle("submit", timeout);
     expect(tracker.keyFor("submit", "b")).toBe("key-4");
+  });
+
+  it("keeps the key after a committed result, so a repeat replays it instead of applying again", () => {
+    const tracker = make();
+    tracker.keyFor("submit", "a");
+    tracker.settle("submit", new DaemonError("committed-result-too-large", "c", -32030));
+    expect(tracker.keyFor("submit", "a")).toBe("key-1");
   });
 
   it("keeps scopes independent", () => {

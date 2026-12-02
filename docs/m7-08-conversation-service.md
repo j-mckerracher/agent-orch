@@ -38,7 +38,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 Names are proposals so concurrent daemon work does not collide; no new
 `Capability` variant was added.
 
-- `conversations.send {target, text, idempotency_key, selection?, permission?}`
+- `conversations.send {target, text, idempotency_key, selection?, permission?, images?}`
   — records the message and starts a turn. The call succeeds even when the
   runtime then fails; the failure is a `turn_failed` entry plus
   `turn.error_code`. A second send while a turn is `running` is `Conflict`.
@@ -47,11 +47,24 @@ Names are proposals so concurrent daemon work does not collide; no new
   is in effect, or when the choice is unavailable or not confirmed yet, and a
   send without it is the request older clients have always sent. `permission` is the
   level the message runs at (see "Permission levels" under M7-25); a send
-  without it runs at `restricted`.
+  without it runs at `restricted`. `images` (J2-01) is an optional list of
+  `{mime_type, data}`, at most 3 per message, `data` standard base64 of PNG,
+  JPEG, GIF or WebP bytes starting with that type's signature, at most 4 MiB
+  decoded per image and 8 MiB decoded per message
+  (`crates/orchestrator-daemon/src/conversation_images.rs`); omitted when there
+  are none, so the request serializes as it did before and its idempotency
+  fingerprint is unchanged. A violation is `InvalidParams` naming the rule. A
+  send whose routed agent cannot take images for the chosen route is refused
+  before any row is written, with a message leading `images_unsupported:`; a
+  send with images and `delivery` `queue` or `steer` is refused the same way,
+  leading `images_not_queueable:`.
 - `conversations.get {target, after_sequence?, epoch?}` — page of 100 entries,
   `more`, `next_after_sequence`, `latest_sequence`, latest `turn`, store `epoch`.
   `after_sequence` beyond the latest is `ReplayGap`; a wrong `epoch` is
-  `EpochMismatch`; an unused conversation reads as empty. Every page also
+  `EpochMismatch`; an unused conversation reads as empty. A `user_message` entry
+  that carries images adds `attachments`: a list of `{id, mime_type, byte_size}`
+  in send order, metadata only — a client fetches each image's bytes with
+  `conversations.attachment` (J2-01). Every page also
   carries `proposals` (DPES-1105): every `pending` proposal of the conversation,
   plus the newest settled ones (`executed`, `failed`, `rejected`, `superseded`),
   newest first, at most 100 settled and at most 256 KiB of settled JSON.
@@ -66,7 +79,7 @@ Names are proposals so concurrent daemon work does not collide; no new
   after later messages arrive. Every proposal also carries `denial` (the reason the
   envelope refused a task, otherwise `null`) and `target` (display data read at
   response time). `target` is `{"project_name": …}` for a task proposal,
-  `{"task_title": …, "task_state": …}` for a cancel, retry or link, and `null` for
+  `{"task_title": …, "task_state": …}` for a cancel, retry, link, archive or discard, and `null` for
   the other kinds or a task that no longer exists. Neither holds a path. See "Task
   proposals" below.
 - `actions.resolve {proposal_id, decision, digest, idempotency_key}` — `decision`
@@ -107,6 +120,11 @@ Names are proposals so concurrent daemon work does not collide; no new
   conversation runs at it (see "Wake turns" under M7-32 /
   `docs/design/orchestrator-session-continuity.md`), it is not run by this call.
   Returns `{"ok": true, "scope": …}`.
+- `conversations.attachment {attachment_id}` (J2-01) — returns one image's
+  bytes: `{id, mime_type, byte_size, data}`, `data` standard base64. A Coordinator
+  method, not user-only: any Coordinator session that knows an attachment id
+  can read it, the same reach as `conversations.get`. An unknown id is
+  `NotFound`.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.

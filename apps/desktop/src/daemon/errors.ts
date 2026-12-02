@@ -2,7 +2,7 @@
  * Daemon and transport failures as one typed error.
  *
  * Codes come from `crates/orchestrator-ipc` (handshake -32001..-32004,
- * -32601, -32600) and `RpcError` (-32602, -32010..-32029, -32603). Messages
+ * -32601, -32600) and `RpcError` (-32602, -32010..-32030, -32603). Messages
  * from the daemon are sanitized and path-free; the UI still never renders a
  * token, which the webview does not hold.
  */
@@ -23,6 +23,7 @@ export type DaemonErrorKind =
   | "idempotency-in-progress"
   | "slow-consumer"
   | "result-too-large"
+  | "committed-result-too-large"
   | "replay-gap"
   | "epoch-mismatch"
   | "conversation-busy"
@@ -71,6 +72,7 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32027]: "steer-unconfirmed",
   [-32028]: "steer-not-writer",
   [-32029]: "capacity-exhausted",
+  [-32030]: "committed-result-too-large",
   [-32603]: "internal",
 };
 
@@ -101,6 +103,16 @@ export class DaemonError extends Error {
       this.kind === "internal" ||
       this.kind === "protocol"
     );
+  }
+
+  /**
+   * True when the daemon finished handling a keyed request and stored its reply under the key,
+   * but the serialized reply exceeded the negotiated frame limit. Repeating the same key and
+   * params replays this answer without re-running the handler; other params return conflict.
+   * The reply body (including any domain-level failure inside it) and current state are not known.
+   */
+  get committed(): boolean {
+    return this.kind === "committed-result-too-large";
   }
 
   /** Connection-level failures that make cached data stale. */
@@ -216,6 +228,10 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   "result-too-large": {
     reason: "The result is too large to return.",
     nextStep: "Narrow the request.",
+  },
+  "committed-result-too-large": {
+    reason: "The daemon finished this request, but its result is too large to return.",
+    nextStep: "Do not repeat it; refresh to check the current state.",
   },
   "replay-gap": {
     reason: "The saved event position is no longer valid.",

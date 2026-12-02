@@ -26,6 +26,7 @@ fn three_hundred_wake_turns_do_not_hide_an_older_user_turn_from_the_history() {
                 "runtime",
                 "1.0.0",
                 TurnTrigger::Wake,
+                Vec::new(),
             )
             .unwrap();
         for piece in ["Checking ", "the queue ", "again."] {

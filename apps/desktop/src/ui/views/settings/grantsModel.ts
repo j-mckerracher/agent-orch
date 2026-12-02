@@ -11,7 +11,7 @@ import type { Tone } from "../../theme";
 export const SECTION_TITLE = "Standing approvals";
 export const INTRO_TEXT =
   "A standing approval lets the orchestrator run certain kinds of actions without asking each time, only inside the project or workstream, time, count and token limits you set. You can revoke it at any time. Nothing is on until you create one.";
-export const NEVER_GRANTED_TEXT = "These always need your approval: cancel a task, revise a task, remove a project.";
+export const NEVER_GRANTED_TEXT = "A standing approval never covers these: cancel a task, revise a task, remove a project.";
 export const TOKEN_NOTE =
   "The most tokens the tasks started under this approval may use. It counts the tokens reported so far, and tasks whose agent reports none count as zero. It blocks only new uses. It does not stop a task that is already running.";
 export const UPDATE_NOTE = "Updating a workstream covers its title and summary only.";

@@ -576,6 +576,64 @@ fn a_queued_cloud_task_with_an_open_question_waits() {
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
+/// Links `task_id` to a new workstream and suspends it.
+fn suspend_workstream_of(api: &DaemonApi, task_id: &str) {
+    let created = api
+        .dispatch(
+            "workstreams.create",
+            json!({"title": "Paused", "summary": "", "idempotency_key": "ws-create"}),
+        )
+        .unwrap();
+    let workstream = created["id"].as_str().unwrap().to_owned();
+    api.dispatch(
+        "workstreams.link_task",
+        json!({"workstream_id": workstream, "task_id": task_id, "idempotency_key": "ws-link"}),
+    )
+    .unwrap();
+    let revision = api
+        .dispatch("workstreams.get", json!({"workstream_id": workstream}))
+        .unwrap()["workstream"]["revision"]
+        .clone();
+    api.dispatch(
+        "workstreams.update",
+        json!({"workstream_id": workstream, "expected_revision": revision, "state": "suspended", "idempotency_key": "ws-suspend"}),
+    )
+    .unwrap();
+}
+
+/// A queued cloud task of a suspended workstream waits: the dispatcher neither spawns a worker for it nor uploads.
+#[test]
+fn a_queued_cloud_task_of_a_suspended_workstream_waits() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    suspend_workstream_of(&api, &id);
+    let spawns = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+        spawns.set(spawns.get() + 1);
+        Err(std::io::Error::other("no worker may start"))
+    });
+    assert_eq!(spawns.get(), 0);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+/// An explicit `cloud.submit` of a task whose workstream is suspended is refused and uploads nothing.
+#[test]
+fn a_cloud_submit_of_a_suspended_workstream_task_is_refused_and_uploads_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    suspend_workstream_of(&api, &id);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &uploader),
+        Err(RpcError::Conflict)
+    );
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(uploader.sent.borrow().is_empty());
+}
+
 /// The upload requests a test upload has received, in call order.
 type Sent = Rc<RefCell<Vec<submit::SubmitRequest>>>;
 

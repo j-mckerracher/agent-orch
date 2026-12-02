@@ -69,8 +69,9 @@ limits.
     For example, disk at 89% can still block new launches after triggering
     the 90% limit: its rolling average must reach 80% or lower.
   - `other`: `waiting_detail` is `worktree_owned` (`waiting_on` is the owning
-    task), `dispatch_pending` (scheduler-eligible, not proof of launch), `dispatch_blocked`
-    (the restart gate blocks all launches) or `not_queued`.
+    task), `workstream_suspended` (the task serves a suspended workstream; it starts once the
+    workstream is active again), `dispatch_pending` (scheduler-eligible, not proof of launch),
+    `dispatch_blocked` (the restart gate blocks all launches) or `not_queued`.
   - Capacity reasons carry no `waiting_on`/`waiting_detail`.
 - `position`: 1-based "up next" order. Tasks the next pass starts come first,
   then capacity-blocked tasks in the fair round-robin order (across projects,

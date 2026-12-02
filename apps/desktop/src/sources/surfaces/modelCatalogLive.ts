@@ -112,7 +112,7 @@ export function createLiveModels(
         const api = connection.api();
         const obs = observation(now());
         const [capabilities, catalog] = await Promise.all([
-          api.agentsCapabilities(),
+          connection.agentsCapabilities(),
           api.agentsCatalog().then(
             (rows) => ({ rows }),
             (error: unknown) => ({ failed: asDaemonError(error) }),
@@ -185,7 +185,7 @@ export function createLiveModels(
     // Zero-cost: the sign-in record rides on `agents.capabilities`. A daemon without the row says so.
     copilotSignInStatus: () =>
       liveRead(provenance, now, async () => {
-        const row = (await connection.api().agentsCapabilities()).find((entry) => entry.agent === "github-copilot");
+        const row = (await connection.agentsCapabilities()).find((entry) => entry.agent === "github-copilot");
         return (
           row?.sign_in ?? {
             state: "not_checked" as const,

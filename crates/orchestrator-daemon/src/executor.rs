@@ -137,6 +137,9 @@ pub(crate) struct ExecutorConfig {
     pub(crate) worktrees_root: PathBuf,
     /// Data directory holding `config/branch-prefix`, read at every launch.
     pub(crate) data_dir: PathBuf,
+    /// The `user.id` the audit export carries for the home's user, read once at daemon start. `None` when
+    /// export is off. A delivery names this identity, so the body matches what the running exporter emits.
+    pub(crate) export_user_id: Option<String>,
     pub(crate) codex_program: Option<PathBuf>,
     pub(crate) claude_program: Option<PathBuf>,
     #[allow(dead_code)]
@@ -630,6 +633,7 @@ impl ExecutorConfig {
         Self {
             worktrees_root: data_dir.join("worktrees"),
             data_dir: data_dir.to_path_buf(),
+            export_user_id: None,
             codex_program: std::env::var_os("AGENT_ORCH_CODEX_PROGRAM").map(PathBuf::from),
             claude_program: std::env::var_os("AGENT_ORCH_CLAUDE_PROGRAM").map(PathBuf::from),
             pi_program: std::env::var_os("AGENT_ORCH_PI_PROGRAM").map(PathBuf::from),
@@ -1587,14 +1591,17 @@ impl Inner {
                 return;
             }
         };
-        // A task with a question open for the user does not start (DPES-1108 phase 3), and a
-        // waiting task resumes only with a reply to deliver (phase 4).
-        let open_questions = match self
-            .store
-            .tasks_with_open_questions()
-            .and_then(|open| Ok((open, self.store.tasks_ready_to_resume()?)))
-        {
-            Ok(open_questions) => open_questions,
+        // A task with a question open for the user does not start (DPES-1108 phase 3), a
+        // waiting task resumes only with a reply to deliver (phase 4), and a task of a
+        // suspended workstream neither starts nor resumes.
+        let holds = match self.store.tasks_with_open_questions().and_then(|open| {
+            Ok((
+                open,
+                self.store.tasks_ready_to_resume()?,
+                self.store.tasks_in_suspended_workstreams()?,
+            ))
+        }) {
+            Ok(holds) => holds,
             Err(error) => {
                 diag.error(
                     LOG,
@@ -1640,11 +1647,12 @@ impl Inner {
         // submission; a task may start only while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
         // A closed load gate leaves every task Queued; running tasks are not touched.
-        let (open_questions, resumable) = open_questions;
+        let (open_questions, resumable, suspended) = holds;
         let forced = std::mem::take(&mut *lock(&self.forced));
         let scheduler = scheduler
             .with_start_gate(self.config.load.start_gate(Instant::now()))
             .with_open_questions(&open_questions)
+            .with_suspended(&suspended)
             .with_resumable(&resumable)
             .with_forced(&forced);
         let plan = scheduler.schedule(Some(&authorization));
@@ -1672,6 +1680,21 @@ impl Inner {
                     break;
                 }
                 Ok(false) => {}
+                Err(error) => {
+                    diag.error(
+                        LOG,
+                        "scheduler_state_unreadable",
+                        &[("error", &error.to_string())],
+                    );
+                    paused_mid_pass = true;
+                    break;
+                }
+            }
+            // The plan was read before earlier launches in this pass; a workstream suspended
+            // since then holds its task back. Suspension writes take the same gate.
+            match self.store.task_in_suspended_workstream(task_id) {
+                Ok(false) => {}
+                Ok(true) => continue,
                 Err(error) => {
                     diag.error(
                         LOG,

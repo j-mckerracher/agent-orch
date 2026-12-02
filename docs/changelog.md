@@ -5,6 +5,119 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.86](https://github.com/mc-innersource/motif-mcao/compare/v0.1.85...v0.1.86) (2026-12-02)
+
+
+### Features
+
+* **cli:** DPES-749 - Add a metadata-only task timeline command ([f45a1e8](https://github.com/mc-innersource/motif-mcao/commit/f45a1e82bce25b84aa234c961bf16d9ead188593))
+* **cli:** DPES-749 - Add a metadata-only task timeline command ([14716a4](https://github.com/mc-innersource/motif-mcao/commit/14716a4235fb6498acfab5c776f0afe6cfb52a27))
+* **pr:** DPES-741 - Name the requester and persist a correlation id ([a513c64](https://github.com/mc-innersource/motif-mcao/commit/a513c6453b87063d4878f651b6b51548185c7dfd))
+* **pr:** DPES-741 - Name the requester and persist a correlation id ([b63b4c7](https://github.com/mc-innersource/motif-mcao/commit/b63b4c7a5ad481886b97249dad36fe4cd36d8a89))
+
+
+### Bug Fixes
+
+* **agents:** DPES-749 - Read top-level frame keys in the fake omp child ([c61196a](https://github.com/mc-innersource/motif-mcao/commit/c61196aeea719bac3a1b730db658b6fe13928b46))
+* **daemon:** DPES-1108 - Keep whole task ids and stop cutting OMP app state ([6dd117e](https://github.com/mc-innersource/motif-mcao/commit/6dd117e16d54980cc790da412861efd5ed8a1e85))
+* **daemon:** DPES-1108 - Stop cutting the app state of OMP turns ([6e4ce7f](https://github.com/mc-innersource/motif-mcao/commit/6e4ce7ff4a4df90d38f3e8f1291f3178a27be516))
+* **daemon:** DPES-1220 - Close suspension races and let wakes cancel ([0e25678](https://github.com/mc-innersource/motif-mcao/commit/0e25678ea2157798d18710d3f5b74b42dbd1f60d))
+* **daemon:** DPES-1220 - Hold suspended work and let orchestrators cancel ([8c9ac10](https://github.com/mc-innersource/motif-mcao/commit/8c9ac10c9066ca5dc13cefe0956672670d65dfa9))
+* **daemon:** DPES-1220 - Hold suspended work and let orchestrators cancel ([9b31347](https://github.com/mc-innersource/motif-mcao/commit/9b31347707d4dfc05483d5c2b3053d41db493a89))
+* **desktop:** DPES-1108 - Name the task on archive and discard cards ([cd8104d](https://github.com/mc-innersource/motif-mcao/commit/cd8104db2295deb162d8e74f3c893c34e4689f27))
+* **ipc:** DPES-1220 - Size the id budget by the request's own refusal ([bf1c7a1](https://github.com/mc-innersource/motif-mcao/commit/bf1c7a1f46fd68dba24ea9b85d925649cf088752))
+* **pr:** DPES-741 - Accept underscores in requester logins ([a81ee2f](https://github.com/mc-innersource/motif-mcao/commit/a81ee2f95fc6d5ed0a7c191b372556379d3f1d37))
+* **pr:** DPES-741 - Bind the requester to the export identity ([241f9f8](https://github.com/mc-innersource/motif-mcao/commit/241f9f826297eb3c7d120fa6925bcb0a46dce333))
+* **pr:** DPES-741 - Enable the export in the configured identity test ([a16eae2](https://github.com/mc-innersource/motif-mcao/commit/a16eae28811e1d848d804c39e8631b51a408fdc8))
+* **pr:** DPES-741 - Name only the home user with the export identity ([d4353c0](https://github.com/mc-innersource/motif-mcao/commit/d4353c03f88f3ecd45f076eb28bd4256082c7e3c))
+* **pr:** DPES-741 - Name the identity the running export carries ([306dbbf](https://github.com/mc-innersource/motif-mcao/commit/306dbbf4d4b336cb98d7e7e66ac4d77ffdf34f94))
+* **pr:** DPES-741 - Refuse credential-shaped requester logins ([f5d03b8](https://github.com/mc-innersource/motif-mcao/commit/f5d03b8eb1a70f379136a1f26cad6560f4e3cba2))
+* **store:** DPES-741 - Require a canonical UUIDv7 correlation id ([3047c20](https://github.com/mc-innersource/motif-mcao/commit/3047c20a2e3738f095c133ab4bf84806c7b55390))
+* **wake:** DPES-1108 - Keep whole task ids in wake notices ([c19184f](https://github.com/mc-innersource/motif-mcao/commit/c19184fa90f7450b4328a869841792dce18d681f))
+
+
+### Documentation
+
+* Document image attachment RPC surface in conversation service ([542b0ea](https://github.com/mc-innersource/motif-mcao/commit/542b0ea7663ad2f7c4c06339cba6057fc2cfa696))
+
+
+### Tests
+
+* **agents:** DPES-1108 - Match the fake OMP frame type by name ([35a288f](https://github.com/mc-innersource/motif-mcao/commit/35a288f1ad456008aa7f75136f35409672c92d01))
+* **ci:** DPES-749 - Poll until the process listing shows the child ([e258f16](https://github.com/mc-innersource/motif-mcao/commit/e258f169c47fa07cedbf61a52a1335d83632924f))
+* **ipc:** DPES-1108 - Fit the oversized subscribe ack test to the id budget ([eb72dc5](https://github.com/mc-innersource/motif-mcao/commit/eb72dc597e47874caece7c943939b145d776ab95))
+* **ipc:** DPES-749 - Fit the subscribe overflow test inside the id error budget ([9b7cfc7](https://github.com/mc-innersource/motif-mcao/commit/9b7cfc73a94d3bf2e663a8cecd4f91ca448bfc18))
+* **ipc:** DPES-749 - Let the oversized-ack test handler serve events ([67c09cf](https://github.com/mc-innersource/motif-mcao/commit/67c09cf89e9778cae990bbe5c7e231fc207b14f4))
+* **pr:** DPES-741 - Refuse a requester the key cannot name before push ([6d7943c](https://github.com/mc-innersource/motif-mcao/commit/6d7943c9e3bdf616102be799753fe1da6989884e))
+* **store:** DPES-741 - Pin that an invalid export identity stops start ([b0a512c](https://github.com/mc-innersource/motif-mcao/commit/b0a512cab1c3992e6003d7bc8d0339ab11f06d67))
+
+## [0.1.85](https://github.com/mc-innersource/motif-mcao/compare/v0.1.84...v0.1.85) (2026-12-02)
+
+
+### Features
+
+* **chat:** DPES-1250 - Paste and show images in chat messages ([f001658](https://github.com/mc-innersource/motif-mcao/commit/f001658522eb22e75b372a391aab866c5c5dcfa2))
+* **chat:** DPES-1250 - Store and deliver chat message images ([e4f25db](https://github.com/mc-innersource/motif-mcao/commit/e4f25db9ee0508a773c93b815ee758076fcfc8f1))
+* **desktop:** DPES-1250 - Paste and show images in the chat composer ([e785331](https://github.com/mc-innersource/motif-mcao/commit/e78533173eec1a231e61d3c77b6c96b34f4ed04a))
+* **desktop:** DPES-856 - Read OS permission and announce on enable ([ee7075a](https://github.com/mc-innersource/motif-mcao/commit/ee7075addb156f97fd0948c7a95de3c0a521149c))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1106 - Keep agent probes from blocking chat sends ([a81d3c7](https://github.com/mc-innersource/motif-mcao/commit/a81d3c73cf6a8d142c2e54608891e544203518b2))
+* **desktop:** DPES-1106 - Present committed oversized results as applied ([b8a0494](https://github.com/mc-innersource/motif-mcao/commit/b8a049489af9ac31dffa3b6ab0f14ec71821b369))
+* **desktop:** DPES-856 - Order fallback reads apart from commands ([29454e8](https://github.com/mc-innersource/motif-mcao/commit/29454e86815b52137b06cddad99493163b43d568))
+* **ipc:** DPES-1106 - Address Copilot review on frame limits and committed outcomes ([b4d5f7f](https://github.com/mc-innersource/motif-mcao/commit/b4d5f7f485a0f8631da524a53a8227002e66d3cd))
+* **ipc:** DPES-1106 - Cap requests at 1 MiB and mark committed results ([1760ce7](https://github.com/mc-innersource/motif-mcao/commit/1760ce7ddd3ddcf5b4a28672eeedd7c2fd2b3b70))
+* **ipc:** DPES-1106 - Cap requests at 1 MiB and mark committed results ([753d9f3](https://github.com/mc-innersource/motif-mcao/commit/753d9f348b04bdde66679eef45d5f8d701a44fba))
+* **ipc:** DPES-1106 - Fail only the oversized relay request ([598b8c9](https://github.com/mc-innersource/motif-mcao/commit/598b8c9810c03ccad2e6c0a840753ca192dcbe0c))
+* **ipc:** DPES-1106 - Negotiate 16 MiB frame cap and mark committed results ([546d1c4](https://github.com/mc-innersource/motif-mcao/commit/546d1c4c62186f06ae9ff40cb57b3964557c2cf5))
+* **ipc:** DPES-1106 - Negotiate 16 MiB frame cap and mark committed results ([61244bc](https://github.com/mc-innersource/motif-mcao/commit/61244bc020f0cbce4e69464e667910471a868539))
+
+
+### Documentation
+
+* **ipc:** DPES-1106 - State what a committed oversized result proves ([4907392](https://github.com/mc-innersource/motif-mcao/commit/490739294daa67af2b1c94f2a988d41d450cbfa7))
+* Sync IPC frame cap and CommittedResultTooLarge docs ([ed40ccc](https://github.com/mc-innersource/motif-mcao/commit/ed40ccc3f7e38a90433d14572a12228deeb9d05f))
+* Sync IPC frame cap and CommittedResultTooLarge docs ([a4098ac](https://github.com/mc-innersource/motif-mcao/commit/a4098ace8299748d0384cb01a3d4f7f2bd2f8387))
+
+
+### Tests
+
+* **desktop:** DPES-856 - Keep a pending save when a read lands first ([e4d3644](https://github.com/mc-innersource/motif-mcao/commit/e4d3644d1602c827c858617dfc8c96f941fd569c))
+
+
+### CI
+
+* **gates:** DPES-1106 - Update IPC test-name pins ([0115b4d](https://github.com/mc-innersource/motif-mcao/commit/0115b4d31fe7c2987350ae9e79a9b04bc64fe018))
+
+
+### Reverts
+
+* **ipc:** DPES-1106 - Revert PR [#1865](https://github.com/mc-innersource/motif-mcao/issues/1865) ([ae9b946](https://github.com/mc-innersource/motif-mcao/commit/ae9b9463689e0857f8fe4499888ce76562fb39c1))
+* **ipc:** DPES-1106 - Revert PR [#1865](https://github.com/mc-innersource/motif-mcao/issues/1865) ([ea84522](https://github.com/mc-innersource/motif-mcao/commit/ea84522d680bf136137f3a72e4807421f8617d48))
+
+## [0.1.84](https://github.com/mc-innersource/motif-mcao/compare/v0.1.83...v0.1.84) (2026-12-02)
+
+
+### Bug Fixes
+
+* **ipc:** DPES-1106 - Answer oversized results with result_too_large and raise the frame cap to 16 MiB ([8e97ce0](https://github.com/mc-innersource/motif-mcao/commit/8e97ce0f78668fe19a02a539f98910e98b2fe5e8))
+* **ipc:** DPES-1106 - Keep the daemon connection when a result exceeds the frame cap ([489de0a](https://github.com/mc-innersource/motif-mcao/commit/489de0af7dcbcaddbfa1316a382670cbbd912f4c))
+
+
+### Tests
+
+* **ipc:** DPES-1106 - Derive the oversized frame header from MAX_BODY ([3a1349c](https://github.com/mc-innersource/motif-mcao/commit/3a1349c8cf6e2540a8751b3854d706b7deb6cf83))
+* **ipc:** DPES-1106 - Pin results over 1 MiB through the server and the desktop relay ([87d21ed](https://github.com/mc-innersource/motif-mcao/commit/87d21ed7a0b3aff935951fad25bb5a9635e94bcf))
+* **ipc:** DPES-1106 - Pin that an oversized result fails only its request ([17132c1](https://github.com/mc-innersource/motif-mcao/commit/17132c15077ba11075f741c099cdc02fad1c38c9))
+
+
+### CI
+
+* Disable agentic PR review workflows ([3b0c507](https://github.com/mc-innersource/motif-mcao/commit/3b0c507673ecfffcd3aa620ad3c1704591eeec8d))
+* Disable agentic PR review workflows ([5fd160f](https://github.com/mc-innersource/motif-mcao/commit/5fd160f85d73c4d467685acbd68fb8aed3a21122))
+
 ## [0.1.83](https://github.com/mc-innersource/motif-mcao/compare/v0.1.82...v0.1.83) (2026-12-02)
 
 

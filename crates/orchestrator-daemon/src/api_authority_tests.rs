@@ -56,6 +56,7 @@ fn begin_turn_at(api: &DaemonApi, id: &str, opened: Opened, level: PermissionLev
             "test-runtime",
             "1.0.0",
             trigger,
+            Vec::new(),
         )
         .unwrap();
     if matches!(opened, Opened::Relay) {
@@ -348,9 +349,8 @@ fn only_restricted_and_auto_may_act_unattended() {
     }
 }
 
-/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn.
-/// Cancel, revise, merge, remove and hold need the user's word, whatever the turn. At Full they
-/// still wait for the user, as they do at Restricted.
+/// Revise, merge, remove and hold need the user's word, whatever the turn. At Full they still
+/// wait for the user, as they do at Restricted.
 fn user_word_cards_stay_pending_at(level: PermissionLevel) {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
@@ -362,7 +362,7 @@ fn user_word_cards_stay_pending_at(level: PermissionLevel) {
         Opened::User,
         level,
         &format!(
-            r#"{{"kind": "task.cancel", "task_id": "{task}"}}, {{"kind": "task.revise", "task_id": "{task}", "added_intent": "More."}}, {{"kind": "decision.hold", "task_id": "{task}", "until": "2099-01-01"}}, {{"kind": "project.remove", "project": "{code}"}}"#
+            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "More."}}, {{"kind": "decision.hold", "task_id": "{task}", "until": "2099-01-01"}}, {{"kind": "project.remove", "project": "{code}"}}"#
         ),
     );
     assert_eq!(run(&api, "user-1", &ids), 0, "{level:?}");
@@ -850,6 +850,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
                 "test-runtime",
                 "1.0.0",
                 TurnTrigger::Wake,
+                Vec::new(),
             )
             .unwrap();
         api.store
@@ -894,6 +895,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -931,6 +933,7 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
             "test-runtime",
             "1.0.0",
             TurnTrigger::Wake,
+            Vec::new(),
         )
         .unwrap();
     api.store
@@ -1180,7 +1183,8 @@ fn always_decide_passes_only_a_question_that_names_the_users_word() {
         "Merge the finished branch?",
         &[]
     ));
-    assert!(super::decisions::ask_needs_user_word(
+    // A cancel is the orchestrator's own call, so a question about one is refused.
+    assert!(!super::decisions::ask_needs_user_word(
         "Which is right?",
         &[QuestionOption::simple("Cancel the run")]
     ));
@@ -1194,10 +1198,10 @@ fn always_decide_passes_only_a_question_that_names_the_users_word() {
     ));
 }
 
-/// A user-word card stays a card for a wake and at Full: cancelling work needs the user's word
-/// whatever the turn (DPES-1108 Sections C and G).
+/// The orchestrator cancels a task on its own, from a wake and at Full alike: a cancel only stops
+/// work, which a retry restarts.
 #[test]
-fn a_user_word_card_stays_a_card_for_a_wake_and_at_full() {
+fn a_cancel_runs_on_its_own_for_a_wake_and_at_full() {
     for (opened, turn_id, level) in [
         (Opened::Wake, "wake-1", PermissionLevel::Auto),
         (Opened::User, "full-1", PermissionLevel::Full),
@@ -1212,8 +1216,13 @@ fn a_user_word_card_stays_a_card_for_a_wake_and_at_full() {
             level,
             &format!(r#"{{"kind": "task.cancel", "task_id": "{task}"}}"#),
         );
-        assert_eq!(run(&api, turn_id, &ids), 0, "{turn_id}");
-        assert_eq!(state(&api, &ids[0]), ProposalState::Pending, "{turn_id}");
+        assert_eq!(run(&api, turn_id, &ids), 1, "{turn_id}");
+        assert_eq!(state(&api, &ids[0]), ProposalState::Executed, "{turn_id}");
+        assert_eq!(
+            api.store.get(&task).unwrap().state,
+            TaskState::Cancelled,
+            "{turn_id}"
+        );
     }
 }
 

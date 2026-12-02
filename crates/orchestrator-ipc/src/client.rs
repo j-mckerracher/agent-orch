@@ -38,6 +38,10 @@ pub struct Client {
     approver: Option<Arc<ApproverSecret>>,
     /// What the welcome said: true only when the daemon accepted the proof.
     approver_granted: bool,
+    /// Negotiated outgoing request body limit on this session.
+    /// Incoming reads stay at `MAX_BODY` so a 0.1.84 daemon (which sends up to 16 MiB without
+    /// advertising `max_body`) is never disconnected after fallback.
+    max_body: usize,
 }
 
 impl Client {
@@ -76,35 +80,9 @@ impl Client {
     ) -> Result<Self, IpcError> {
         let data_dir = data_dir.as_ref();
         let token = read_token(data_dir)?;
-        let mut stream = connect_local(data_dir).map_err(|_| IpcError::Operation)?;
-        stream
-            .set_timeouts(io_timeout)
-            .map_err(|_| IpcError::Operation)?;
-        let handshake = RpcRequest {
-            jsonrpc: "2.0".into(),
-            id: RpcId::Number(1u64.into()),
-            method: "handshake".into(),
-            params: serde_json::to_value(Handshake {
-                token: Some(token),
-                versions: vec![1],
-                capabilities: requested
-                    .iter()
-                    .map(|capability| capability.as_str().to_owned())
-                    .collect(),
-                approver: approver.as_deref().map(ApproverSecret::to_wire),
-            })
-            .map_err(|_| IpcError::Operation)?,
-        };
-        protocol::write(&mut stream, &handshake)?;
-        let response = protocol::read::<RpcResponse>(&mut stream)?;
-        if response.jsonrpc != "2.0" || response.id != RpcId::Number(1u64.into()) {
-            return Err(IpcError::Operation);
-        }
-        if let Some(error) = response.error {
-            return Err(map_remote(error.code));
-        }
-        let welcome: Welcome = serde_json::from_value(response.result.ok_or(IpcError::Operation)?)
-            .map_err(|_| IpcError::Operation)?;
+        let (stream, welcome) =
+            handshake_with_fallback(data_dir, &token, requested, io_timeout, approver.as_deref())?;
+        let max_body = protocol::negotiate_max_body(welcome.max_body).ok_or(IpcError::Operation)?;
         if welcome.version != 1
             || welcome
                 .capabilities
@@ -127,6 +105,7 @@ impl Client {
             io_timeout,
             approver,
             approver_granted: welcome.approver,
+            max_body,
         })
     }
 
@@ -891,7 +870,7 @@ impl Client {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or(IpcError::Operation)?;
         let rpc_id = RpcId::Number(id.into());
-        protocol::write(
+        protocol::write_with_limit(
             &mut self.stream,
             &RpcRequest {
                 jsonrpc: "2.0".into(),
@@ -899,9 +878,13 @@ impl Client {
                 method: method.into(),
                 params,
             },
+            self.max_body,
         )?;
         loop {
-            match protocol::read::<IncomingMessage>(&mut self.stream)? {
+            match protocol::read_with_limit::<IncomingMessage>(
+                &mut self.stream,
+                protocol::MAX_BODY,
+            )? {
                 IncomingMessage::Notification(notification) => {
                     self.queue_notification(notification)?;
                 }
@@ -923,7 +906,10 @@ impl Client {
             if let Some(event) = self.events.pop_front() {
                 return event;
             }
-            match protocol::read::<IncomingMessage>(&mut self.stream)? {
+            match protocol::read_with_limit::<IncomingMessage>(
+                &mut self.stream,
+                protocol::MAX_BODY,
+            )? {
                 IncomingMessage::Notification(notification) => {
                     self.queue_notification(notification)?;
                 }
@@ -1072,6 +1058,98 @@ pub(crate) fn map_remote(code: i32) -> IpcError {
         -32023 => IpcError::ProposalInvalid,
         -32024 => IpcError::GrantNotFound,
         -32025 => IpcError::GrantInvalid,
+        -32030 => IpcError::CommittedResultTooLarge,
         _ => IpcError::Operation,
     }
+}
+
+fn handshake_with_fallback(
+    data_dir: &Path,
+    token: &str,
+    requested: &[Capability],
+    io_timeout: Duration,
+    approver: Option<&ApproverSecret>,
+) -> Result<(Box<dyn IpcStream>, Welcome), IpcError> {
+    match handshake_once(
+        data_dir,
+        token,
+        requested,
+        io_timeout,
+        approver,
+        Some(protocol::MAX_BODY),
+    ) {
+        Ok(connected) => Ok(connected),
+        // An older daemon uses `deny_unknown_fields` on `Handshake`, so it rejects
+        // `max_body` with `-32600` and closes the stream. Retry once without it.
+        Err(HandshakeAttemptError::InvalidHandshake) => {
+            handshake_once(data_dir, token, requested, io_timeout, approver, None)
+                .map_err(HandshakeAttemptError::into_ipc_error)
+        }
+        Err(error) => Err(error.into_ipc_error()),
+    }
+}
+
+enum HandshakeAttemptError {
+    InvalidHandshake,
+    Other(IpcError),
+}
+
+impl HandshakeAttemptError {
+    fn into_ipc_error(self) -> IpcError {
+        match self {
+            Self::InvalidHandshake => IpcError::Operation,
+            Self::Other(error) => error,
+        }
+    }
+}
+
+fn handshake_once(
+    data_dir: &Path,
+    token: &str,
+    requested: &[Capability],
+    io_timeout: Duration,
+    approver: Option<&ApproverSecret>,
+    max_body: Option<usize>,
+) -> Result<(Box<dyn IpcStream>, Welcome), HandshakeAttemptError> {
+    let mut stream =
+        connect_local(data_dir).map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?;
+    stream
+        .set_timeouts(io_timeout)
+        .map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?;
+    let handshake = RpcRequest {
+        jsonrpc: "2.0".into(),
+        id: RpcId::Number(1u64.into()),
+        method: "handshake".into(),
+        params: serde_json::to_value(Handshake {
+            token: Some(token.to_owned()),
+            versions: vec![1],
+            capabilities: requested
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
+            approver: approver.map(ApproverSecret::to_wire),
+            max_body,
+        })
+        .map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?,
+    };
+    protocol::write_with_limit(&mut stream, &handshake, protocol::LEGACY_MAX_BODY)
+        .map_err(|e| HandshakeAttemptError::Other(e.into()))?;
+    let response = protocol::read_with_limit::<RpcResponse>(&mut stream, protocol::LEGACY_MAX_BODY)
+        .map_err(|e| HandshakeAttemptError::Other(e.into()))?;
+    if response.jsonrpc != "2.0" || response.id != RpcId::Number(1u64.into()) {
+        return Err(HandshakeAttemptError::Other(IpcError::Operation));
+    }
+    if let Some(error) = response.error {
+        if error.code == -32600 {
+            return Err(HandshakeAttemptError::InvalidHandshake);
+        }
+        return Err(HandshakeAttemptError::Other(map_remote(error.code)));
+    }
+    let welcome: Welcome = serde_json::from_value(
+        response
+            .result
+            .ok_or(HandshakeAttemptError::Other(IpcError::Operation))?,
+    )
+    .map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?;
+    Ok((stream, welcome))
 }

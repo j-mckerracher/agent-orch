@@ -193,11 +193,11 @@ In a local-only project, `ReportOnly` is below the project's default delivery, s
 
 **Reset:** on the **Limits** page, set **CPU limit (percent)** back to `80` and click **Save changes**.
 
-## TC-D-12 Cancel, revise, and remove always need approval
+## TC-D-12 Revise and remove always need approval; cancel needs it only with the switch off
 
 **Source:** `docs/settings.md` "Actions that always need approval".
 **Real agent:** Sonnet (alias), medium, for the held task run. Cost: medium; the held task starts a run.
-**Preconditions:** Start a held task first (setup section 8c). Run `sh docs/manual-tests/manual-test.sh hold HOLD-1`, send the message below to **Global orchestrator**, click **Approve**, then open the task from the card's **Open task** link and wait until its page reads `Running`. Only then create a standing approval for **Propose task** in `manual-test-project` (TC-D-13 steps 1 to 3). That grant covers `task.propose` only. The three kinds in this test are never grantable, so no standing approval can cover them.
+**Preconditions:** Start a held task first (setup section 8c). Run `sh docs/manual-tests/manual-test.sh hold HOLD-1`, send the message below to **Global orchestrator**, click **Approve**, then open the task from the card's **Open task** link and wait until its page reads `Running`. Only then create a standing approval for **Propose task** in `manual-test-project` (TC-D-13 steps 1 to 3). That grant covers `task.propose` only. The three kinds in this test are never grantable, so no standing approval can cover them. This file's tests run with **Let the orchestrator act on its own** off (see the top of this file), so `task.cancel` also waits for you here; `07-authority.md` TC-A-01 describes the switch's hint text "Starts, retries and cancels tasks without asking," which covers a cancel running on its own with the switch on.
 
 ```text
 Propose exactly one action and nothing else: task.propose for project manual-test-project, task_kind Investigate, delivery ReportOnly, objective "HOLD-1: Read README.md and report its first line. Change no file."

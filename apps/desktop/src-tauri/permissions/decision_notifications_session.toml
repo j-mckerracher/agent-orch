@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-decision-notifications-session"
+description = "Enables the decision_notifications_session command."
+commands.allow = ["decision_notifications_session"]
+
+[[permission]]
+identifier = "deny-decision-notifications-session"
+description = "Denies the decision_notifications_session command."
+commands.deny = ["decision_notifications_session"]

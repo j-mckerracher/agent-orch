@@ -22,7 +22,7 @@ import { DaemonApi } from "./api";
 import { DaemonError, asDaemonError, type DaemonErrorKind } from "./errors";
 import { DaemonSession, type DaemonConnector, type OpenedChannel } from "./session";
 import { Store } from "./store";
-import { M5_03_CAPABILITIES, OPTIONAL_CAPABILITIES, type Capability, type DaemonEvent } from "./types";
+import { M5_03_CAPABILITIES, OPTIONAL_CAPABILITIES, type AgentCapabilityEntry, type Capability, type DaemonEvent } from "./types";
 
 export type ConnectionStatus =
   | "idle"
@@ -82,6 +82,7 @@ export class ConnectionManager extends Store<ConnectionSnapshot> {
   private readonly backoff: readonly number[];
   private readonly maxAutoAttempts: number;
   private session: DaemonSession | null = null;
+  private agentProbe: { generation: number; result: Promise<AgentCapabilityEntry[]> } | null = null;
   private epoch = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
@@ -132,6 +133,16 @@ export class ConnectionManager extends Store<ConnectionSnapshot> {
       throw new DaemonError("disconnected", "not connected to the daemon");
     }
     return new DaemonApi(this.session);
+  }
+
+  agentsCapabilities(): Promise<AgentCapabilityEntry[]> {
+    const { generation, status } = this.state_();
+    if (status === "connected" && this.agentProbe?.generation === generation) return this.agentProbe.result;
+    const result = this.onSeparateConnection((api) => api.agentsCapabilities()).finally(() => {
+      if (this.agentProbe?.result === result) this.agentProbe = null;
+    });
+    this.agentProbe = { generation, result };
+    return result;
   }
 
   /**

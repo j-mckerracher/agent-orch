@@ -48,7 +48,7 @@ const INVALID: &str = "invalid";
 /// log" (DPES-1108 Section G).
 const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
 /// What that refusal tells the orchestrator and the user.
-const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (cancel, discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
+const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
 const OVER_BUDGET: &str = "over_budget";
 /// Failure codes of a proposal a grant approved but that did not start: the grant was revoked,
@@ -2789,6 +2789,8 @@ impl DaemonApi {
             },
             Action::TaskMessage(message) => &message.task_id,
             Action::WorkstreamLinkTask(link) => &link.task_id,
+            Action::TaskArchive(archive) => &archive.task_id,
+            Action::TaskDiscard(discard) => &discard.task_id,
             _ => return Value::Null,
         };
         match self.store.get(task_id) {

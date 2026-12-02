@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
-import { PROJECT_CONVERSATIONS_REQUIRED } from "../../../sources/surfaces/conversationLive";
+import { PROJECT_CONVERSATIONS_REQUIRED, imageRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { ProjectRow } from "../../../daemon/types";
 import type {
@@ -23,6 +23,8 @@ import { useGate, useServices, useStore, useSurface, type SurfaceState } from ".
 import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
+import { ChatImages } from "../../chat/ChatImages";
+import { usePendingImages } from "../../chat/pendingImages";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -434,6 +436,24 @@ function Conversation({
   proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history } = useServices();
+  // Pictures are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
+  // they must not reach another conversation. A daemon refusal of them shows under the composer until the next change.
+  const pendingImages = usePendingImages();
+  const [imageRefusal, setImageRefusal] = useState<string | null>(null);
+  // Runs on a target switch only: the hook's `clear` is a new function on every render, so it is not a dependency.
+  useEffect(() => {
+    pendingImages.clear();
+    setImageRefusal(null);
+  }, [option.key]);
+  const addImages = (files: File[]) => {
+    setImageRefusal(null);
+    void pendingImages.addFiles(files);
+  };
+  const removeImage = (id: string) => {
+    setImageRefusal(null);
+    pendingImages.remove(id);
+  };
+  const fetchAttachment = useCallback((id: string) => surfaces.conversation.attachment(id), [surfaces]);
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
   const gate = useGate();
   const ids = useId();
@@ -710,6 +730,7 @@ function Conversation({
       : null;
 
   const draftBytes = utf8.encode(draft).length;
+  const staged = pendingImages.images;
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -722,8 +743,10 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
+    // A picture goes only with a message that starts a turn: the daemon refuses it with `queue` or `steer`.
+    else if (staged.length > 0 && userRunning) blocked = "Images send when this conversation is idle.";
   }
-  const empty = draft.trim() === "";
+  const empty = draft.trim() === "" && staged.length === 0;
   const canSend = blocked === null && !empty && !busy;
 
   const send = async () => {
@@ -731,10 +754,12 @@ function Conversation({
     const key = option.key;
     const sent = draft;
     const delivery = userRunning ? "queue" : undefined;
+    const sending = staged.length === 0 ? undefined : staged.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
     setBusy(true);
     setFeedback(null);
+    setImageRefusal(null);
     try {
-      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire, delivery);
+      const receipt = await surfaces.conversation.send(target, sent, choiceOnWire, permissionOnWire, modeOnWire, delivery, sending);
       history.push(key, sent);
       if (receipt.simulated) {
         onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
@@ -746,8 +771,14 @@ function Conversation({
       }
       // Keep anything typed while the send was in flight.
       if (drafts.workspaceDraft(key) === sent) onDraft("");
+      // The pictures went with this message. Any staged since the send began stay.
+      for (const image of staged) pendingImages.remove(image.id);
     } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown) });
+      const failure = asDaemonError(thrown);
+      // A refused picture stays staged. Its reason shows under the composer, where the picture is.
+      const refusal = imageRefusalOf(failure);
+      if (refusal === null) setFeedback({ key, notice: null, error: failure });
+      else setImageRefusal(refusal);
     } finally {
       setBusy(false);
     }
@@ -915,7 +946,8 @@ function Conversation({
     setBusy(true);
     setFeedback(null);
     try {
-      const receipt = await surfaces.conversation.send(target, text, choiceOnWire, permissionOnWire, modeOnWire, delivery);
+      // A retry is text only: the pictures staged in the composer stay there for the next message.
+      const receipt = await surfaces.conversation.send(target, text, choiceOnWire, permissionOnWire, modeOnWire, delivery, undefined);
       if (receipt.simulated) {
         onSimulated({ id: receipt.entryId, text, at: receipt.at });
         setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
@@ -1083,6 +1115,7 @@ function Conversation({
           afterTurn={afterTurn}
           leading={leading}
           taskRoute={taskRoute}
+          fetchAttachment={fetchAttachment}
         />
       </ChatLog>
 
@@ -1143,6 +1176,10 @@ function Conversation({
         interrupting={interrupting}
         queued={queuedMessages}
         focusToken={focusToken}
+        images={staged}
+        onAddImages={live ? addImages : undefined}
+        onRemoveImage={removeImage}
+        imageNotice={imageRefusal ?? pendingImages.notice}
         controls={
           <>
             <ModeDropdown agent={choice?.agent} groups={offer.groups} selection={selection} disabled={offer.disabled} onChange={chooseMode} />
@@ -1204,6 +1241,7 @@ function TranscriptBody({
   afterTurn,
   leading,
   taskRoute,
+  fetchAttachment,
 }: {
   transcript: SurfaceState<ConversationTranscript>;
   label: string;
@@ -1215,6 +1253,8 @@ function TranscriptBody({
   leading?: ReactNode;
   /** Links a task event's notice to its task page (DPES-1106). */
   taskRoute: (taskId: string) => Route | null;
+  /** Reads the bytes of one picture a user message carries (one request per picture). */
+  fetchAttachment: (id: string) => Promise<string>;
 }) {
   if (transcript.status === "loading") return <p role="status">Loading conversation…</p>;
   const sim = simulated.map((entry) => (
@@ -1302,6 +1342,7 @@ function TranscriptBody({
             wakeTurn={entry.turnId !== undefined && wakeTurns.has(entry.turnId)}
             runtime={latestTurn && entry.turnId === latestTurn.id ? latestTurn.runtime : undefined}
             turnRunning={latestTurn?.state === "running" && entry.turnId === latestTurn.id}
+            fetchAttachment={fetchAttachment}
           />
           {afterTurn && entry.turnId !== undefined && entries[index + 1]?.turnId !== entry.turnId && afterTurn(entry.turnId)}
           <WakeRecords records={placement.after.get(entry.id) ?? []} taskRoute={taskRoute} />
@@ -1319,6 +1360,7 @@ const EntryBubble = memo(function EntryBubble({
   wakeTurn,
   runtime,
   turnRunning,
+  fetchAttachment,
 }: {
   entry: ConversationEntry;
   label: string;
@@ -1327,6 +1369,8 @@ const EntryBubble = memo(function EntryBubble({
   runtime: WakeRuntime | undefined;
   /** The entry's turn is the latest and still running; a tool call of it with no finish yet is in progress. */
   turnRunning: boolean;
+  /** Reads the bytes of one picture a user message carries. */
+  fetchAttachment: (id: string) => Promise<string>;
 }) {
   // The opening entry of an automatic turn is event lines inside an update, not something the user wrote.
   if (entry.origin === "wake") return <WakeLines text={entry.text} at={entry.at} runtime={runtime} />;
@@ -1373,6 +1417,9 @@ const EntryBubble = memo(function EntryBubble({
       actions={<CopyButton text={entry.text} />}
     >
       <Markdown text={entry.text} />
+      {human && entry.attachments && entry.attachments.length > 0 && (
+        <ChatImages attachments={entry.attachments} fetchAttachment={fetchAttachment} />
+      )}
       <PullRequestLinks links={entry.pullRequests} />
     </Bubble>
   );
@@ -1392,5 +1439,6 @@ const EntryBubble = memo(function EntryBubble({
   a.label === b.label &&
   a.wakeTurn === b.wakeTurn &&
   a.turnRunning === b.turnRunning &&
+  a.fetchAttachment === b.fetchAttachment &&
   a.runtime?.name === b.runtime?.name &&
   a.runtime?.version === b.runtime?.version);

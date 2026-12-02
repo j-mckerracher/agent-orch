@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ConnectionManager } from "../daemon/connection";
-import { FakeDaemon, mkTask, until } from "../test/fakeDaemon";
+import { FakeDaemon, StubRpcError, mkTask, until } from "../test/fakeDaemon";
 import { createDaemonSources, toAgentCapability } from "./daemon";
 
 const disposables: Array<() => void> = [];
@@ -124,6 +124,26 @@ describe("daemon-backed D1-D6 adapters", () => {
     expect(await sources.retry.retry?.(ref)).toEqual({ state: "Queued", attempts: 0 });
     await sources.retry.retry?.(ref);
     const keys = fake.callsTo("tasks.retry").map((c) => (c.params as { idempotency_key: string }).idempotency_key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("mints a new key for the next retry after a committed retry", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t-failed", "/repo", { state: "Failed" })];
+    fake.stub("tasks.retry", () => {
+      throw new StubRpcError(-32030, "operation committed; result exceeds size limit");
+    });
+    const { sources } = await setup(fake);
+    const ref = { origin: "real", taskId: "t-failed", state: "Failed" } as const;
+    await expect(sources.retry.retry?.(ref)).rejects.toMatchObject({ kind: "committed-result-too-large" });
+    await expect(sources.retry.retry?.(ref)).rejects.toMatchObject({ kind: "committed-result-too-large" });
+    const keys = fake.callsTo("tasks.retry").map((c) => {
+      if (c.params && typeof c.params === "object" && "idempotency_key" in c.params) {
+        return String(c.params.idempotency_key);
+      }
+      return "";
+    });
     expect(keys).toHaveLength(2);
     expect(keys[0]).not.toBe(keys[1]);
   });

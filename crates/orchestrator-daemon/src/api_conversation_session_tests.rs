@@ -7,18 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::workstream::{Workstream, WorkstreamState};
 use orchestrator_ipc::{CallContext, Capability, RpcError};
 use orchestrator_store::{ConversationTarget, McpPatch, SessionHandoff, SettingsPatch, WakeKind};
 use serde_json::{json, Value};
 
-#[cfg(unix)]
-use super::super::conversation_agent::OMP;
 use super::super::conversation_agent::{
-    AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, GITHUB_COPILOT,
+    AgentRuntime, ConversationConfig, StoreWorkstreams, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
 use super::super::conversation_runtime::{ConversationService, RuntimeIdentity, WakeBrief};
+use super::super::conversation_session::{image_refusal, session_route_allowed, RouteFacts};
 use super::super::wake::WakeRoute;
 use super::*;
 use crate::executor::ExecutorConfig;
@@ -1403,4 +1403,48 @@ fn an_auto_session_turn_omits_the_read_only_tools_line_even_with_mcp_enabled() {
         !reply.contains("Read-only tools may be available:"),
         "auto session prompt should not advertise unwired MCP tools: {reply}"
     );
+}
+
+/// An image turn runs on a route its agent can carry images on. The send pre-check and the route read
+/// the same facts, so this table is what both decide.
+#[test]
+fn images_ride_only_the_routes_their_agent_can_carry() {
+    let plain = RouteFacts {
+        offers_tools: false,
+        wake: false,
+        reads_report: false,
+        wake_routed: false,
+    };
+    let with_tools = RouteFacts {
+        offers_tools: true,
+        ..plain
+    };
+    // OMP and Claude Code carry images on either route. Codex carries them on neither.
+    assert_eq!(image_refusal(OMP, false), None);
+    assert_eq!(image_refusal(OMP, true), None);
+    assert_eq!(image_refusal(CLAUDE, false), None);
+    assert_eq!(image_refusal(CLAUDE, true), None);
+    assert!(image_refusal(CODEX, true).is_some());
+    assert!(image_refusal(CODEX, false).is_some());
+    // GitHub Copilot carries images in its session only.
+    assert_eq!(image_refusal(GITHUB_COPILOT, true), None);
+    assert!(image_refusal(GITHUB_COPILOT, false).is_some());
+    // A Restricted turn offered the read-only tools runs one-shot, so Copilot refuses its images.
+    let session = |tier: PermissionLevel, facts: RouteFacts| {
+        session_route_allowed(
+            &[GITHUB_COPILOT],
+            GITHUB_COPILOT,
+            Some("model"),
+            tier,
+            facts,
+        )
+    };
+    assert!(session(PermissionLevel::Restricted, plain));
+    assert!(!session(PermissionLevel::Restricted, with_tools));
+    assert!(session(PermissionLevel::Auto, with_tools));
+    assert!(image_refusal(
+        GITHUB_COPILOT,
+        session(PermissionLevel::Restricted, with_tools)
+    )
+    .is_some());
 }
