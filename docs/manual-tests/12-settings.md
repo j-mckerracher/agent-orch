@@ -314,23 +314,23 @@ Purpose: the default provider, model and effort save together and read back. Cho
 
 ## TC-ST-07A Agents: backups, and the scout and sub-orchestrator groups
 
-Purpose: each role group saves its primary and its backup. A backup can be set back to **No backup**, a backup identical to its primary is refused, and the sub-orchestrator list offers only Codex, Claude Code and GitHub Copilot.
+Purpose: each role group saves its primary and its backup. A backup can be set back to **No backup**, a backup on its primary's provider is greyed out and refused, and the sub-orchestrator list offers only Codex, Claude Code and GitHub Copilot.
 **Source:** `apps/desktop/src/ui/views/settings/DispatchDefaultsSection.tsx` (the **Implementation tasks**, **Scout tasks** and **Sub-orchestrators** groups; `duplicatesPrimary`); `docs/settings.md` "Agent dispatch defaults".
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup in `00-setup.md` sections 4 to 6 is done. The saved default is **Default provider** `Claude Code`, **Default model** `Sonnet (alias)`, and **Default effort** `medium`.
 
-1. Sidebar **Settings** > **Agents**. In the **Backup provider** row under **Implementation tasks**, choose `Claude Code`. Leave **Backup model** and **Backup effort** at `Provider default model` and `Provider default effort`. Click **Save changes**.
-2. Choose `Sonnet (alias)` as **Backup model** and `medium` as **Backup effort**. Click **Save changes**.
-3. Choose `No backup` as **Backup provider**. Click **Save changes**.
+1. Sidebar **Settings** > **Agents**. Under **Implementation tasks**, open **Backup provider** and read the `Claude Code` entry. Choose `Codex` as **Backup provider**, choose any model as **Backup model**, and leave **Backup effort** at `Provider default effort`. Click **Save changes**.
+2. Choose `Codex` as **Default provider**. Click **Save changes**.
+3. Choose `Claude Code` as **Default provider**. Click **Save changes**. Then choose `No backup` as **Backup provider**. Click **Save changes**.
 4. Under **Sub-orchestrators**, open **Sub-orchestrator provider** and read every option. Open **Sub-orchestrator backup provider** and read every option.
 5. Under **Scout tasks**, choose `GitHub Copilot` as **Scout provider**. Click **Save changes**. Then choose `Same as implementation`. Click **Save changes**.
 6. Read the intro at the top of the **Agents** page.
 
 **Expected:**
 
-- Step 1: the result reads "Saved. New tasks use these defaults."
-- Step 2: the result is a refusal, "The implementation backup matches its primary. Choose a different provider, model or effort, or No backup." Nothing is saved. The form keeps the typed model and effort, and reopening the page shows the step 1 backup.
-- Step 3: the result reads "Saved. New tasks use these defaults." The **Backup model** and **Backup effort** rows are gone.
+- Step 1: `Claude Code (same as primary)` is greyed out and cannot be chosen. The result reads "Saved. New tasks use these defaults."
+- Step 2: the result is a refusal, "The implementation backup uses the same provider as its primary. Choose a different provider, or No backup." Nothing is saved. `Codex (same as primary)` is greyed out in **Backup provider** and still shows as chosen, with the model from step 1.
+- Step 3: each save reads "Saved. New tasks use these defaults." After the last save, the **Backup model** and **Backup effort** rows are gone.
 - Step 4: **Sub-orchestrator provider** lists `Same as the Global orchestrator`, Codex, Claude Code and GitHub Copilot, and no other provider. **Sub-orchestrator backup provider** lists `No backup` and the same three providers. Record any provider that shows " (unavailable)".
 - Step 5: each save reads "Saved. New tasks use these defaults." After the second save, **Scout provider** reads `Same as implementation`.
 - Step 6: the intro says a backup is used while its primary provider reports that it is out of usage, and that the choice applies to new tasks and new conversation turns only.

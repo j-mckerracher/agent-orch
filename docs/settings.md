@@ -14,7 +14,7 @@ Existing queued/running tasks, retries, and chat model choices are unchanged. Re
 
 The page has three groups. **Implementation tasks** holds the default provider with its model and effort, the per-provider overrides, and a **Backup provider**. **Scout tasks** and **Sub-orchestrators** each hold a primary provider and a backup. Scout tasks start from **Same as implementation**, and sub-orchestrators start from **Same as the Global orchestrator**. Sub-orchestrators run only with Codex, Claude Code, or GitHub Copilot. Each backup is either **No backup** or a provider, and a backup is never inherited, so **No backup** means none. **Clear defaults** clears the default provider, its overrides and the implementation backup, and leaves the scout and sub-orchestrator rows as they are.
 
-A backup is used while its primary provider reports that it is out of usage. The choice applies to new tasks and new conversation turns only. The page refuses a backup with the same provider, model and effort as its primary.
+A backup is used while its primary provider reports that it is out of usage, so a backup must use a different provider from its primary. In a backup's provider list, the primary's provider is greyed out and marked **(same as primary)**, and the page refuses a backup on that provider whatever its model or effort. A scout backup is compared with the scout's primary, or with the default provider when the scout uses **Same as implementation**. A sub-orchestrator backup is compared only with a sub-orchestrator primary that is set, because the page cannot see the Global orchestrator's provider. The choice applies to new tasks and new conversation turns only.
 
 ## Work classes
 
