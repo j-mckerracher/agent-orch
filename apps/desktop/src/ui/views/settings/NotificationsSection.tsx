@@ -82,11 +82,6 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   /** The toggle the person pressed, until its request completes and focus has settled. */
   const pressedToggle = useRef<"enable" | "disable" | null>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
-  /** The status as of the last render. A toggle reads it when it runs, so a Retry sends what the section shows now. */
-  const latest = useRef<DecisionNotificationSnapshot | null>(null);
-  useEffect(() => {
-    latest.current = snapshot;
-  }, [snapshot]);
 
   useEffect(() => {
     let active = true;
@@ -186,14 +181,12 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   /** One turn-on or turn-off. Retry runs it again, so a retried Enable or Disable is a fresh request with fresh intent. */
   async function runToggle(enable: boolean): Promise<Outcome> {
-    const current = latest.current;
-    if (!current) throw new Error("Notification status is not loaded yet.");
     pressedToggle.current = enable ? "enable" : "disable";
     // Only the chosen toggle's confirmation stands: the other one's, and any Retry it offered, go away now.
     (enable ? disabling : permission).clear();
     if (enable) setSwitching("enable");
     const next = await send(() =>
-      client.set({ enabled: enable, reminder_interval_minutes: current.reminder_interval_minutes, request_permission: enable }),
+      client.set({ enabled: enable, request_permission: enable }),
     );
     if (!enable) setSwitching("disable");
     return enable ? enableOutcome(next) : disableOutcome(next);

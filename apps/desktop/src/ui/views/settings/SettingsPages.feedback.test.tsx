@@ -33,7 +33,10 @@ function stub(fail: boolean): DecisionNotificationsClient {
   // (no enable value) keeps the state it had.
   const saved = async (settings: DecisionNotificationSettings) => {
     if (fail) throw new Error("Unable to save notification settings.");
-    return snapshot({ enabled: settings.enabled ?? true, reminder_interval_minutes: settings.reminder_interval_minutes });
+    return snapshot({
+      enabled: settings.enabled ?? true,
+      ...(settings.reminder_interval_minutes !== undefined ? { reminder_interval_minutes: settings.reminder_interval_minutes } : {}),
+    });
   };
   return { get: vi.fn(async () => snapshot()), set: vi.fn(saved), notice: vi.fn(answer), listen: vi.fn(async () => () => undefined) };
 }

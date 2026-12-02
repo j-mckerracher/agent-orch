@@ -39,7 +39,7 @@ function clientFor(initial: DecisionNotificationSnapshot) {
         ...current,
         // An interval save sends no enable value (null) and keeps the saved state, as the host does.
         enabled: settings.enabled ?? current.enabled,
-        reminder_interval_minutes: settings.reminder_interval_minutes,
+        reminder_interval_minutes: settings.reminder_interval_minutes !== undefined ? settings.reminder_interval_minutes : current.reminder_interval_minutes,
         permission: settings.request_permission && current.permission === "prompt" ? "granted" : current.permission,
         error: current.permission === "denied" ? current.error : null,
       });
@@ -64,7 +64,7 @@ describe("notifications settings section", () => {
     expect(fake.client.set).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Enable notifications" }));
 
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: true, reminder_interval_minutes: 240, request_permission: true }]));
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: true, request_permission: true }]));
     expect(await screen.findByText(/Notifications: enabled · Permission: granted/)).toBeInTheDocument();
   });
 
@@ -76,7 +76,7 @@ describe("notifications settings section", () => {
     expect(await screen.findByRole("button", { name: "Retry permission" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Disable notifications" }));
 
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, request_permission: false }]));
     expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
   });
@@ -88,7 +88,7 @@ describe("notifications settings section", () => {
 
     await user.click(await screen.findByRole("button", { name: "Disable notifications" }));
 
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, request_permission: false }]));
   });
 
   it("marks only the toggle that is running as busy", async () => {
@@ -435,7 +435,7 @@ describe("notifications settings section", () => {
     expect(await screen.findByText(/Permission: denied/)).toHaveTextContent("Decisions needing attention: unknown");
     expect(screen.getByRole("alert")).toHaveTextContent("Permission denied.");
     await user.click(screen.getByRole("button", { name: "Retry permission" }));
-    await waitFor(() => expect(fake.sets[0]).toEqual({ enabled: true, reminder_interval_minutes: 240, request_permission: true }));
+    await waitFor(() => expect(fake.sets[0]).toEqual({ enabled: true, request_permission: true }));
   });
 
   it("marks browser-preview notifications unavailable without offering fake enablement", async () => {
