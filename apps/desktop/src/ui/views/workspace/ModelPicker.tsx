@@ -25,8 +25,9 @@ const LIVE_NOTE =
 const FIXTURE_NOTE = "Placeholder options. A choice stays in this window and is never sent anywhere.";
 const DEFAULT_MODEL = "Default model";
 const DEFAULT_EFFORT = "Default effort";
-const RETRY_MS = 2000;
-const MAX_AUTO_RETRIES = 15;
+export const RETRY_MS = 2000;
+/** Retries cover the daemon's 120 s bound on one catalog read (`LAUNCH_CATALOG_TIMEOUT`), so a slow read still lands. */
+export const MAX_AUTO_RETRIES = 60;
 const COLD_REASONS = new Set(["agent_state_unknown", "models_unknown", "effort_unknown"]);
 const COPILOT = "github-copilot";
 /** The harnesses the live Harness select lists, in order. A harness outside this list is listed only while it is chosen or the default. */

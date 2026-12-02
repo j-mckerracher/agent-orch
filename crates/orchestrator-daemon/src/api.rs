@@ -1866,6 +1866,7 @@ impl DaemonApi {
             .as_ref()
             .and_then(orchestrator_agents::omp::parse_login_providers)
             .unwrap_or_default();
+        let signed_in = crate::executor::omp_signed_in_ids(&providers);
         let wanted = requested_provider.as_deref();
         if let Some(wanted) = wanted {
             providers.retain(|p| p.id == wanted);
@@ -1875,7 +1876,18 @@ impl DaemonApi {
             .filter(|(provider, _)| wanted.is_none_or(|wanted| wanted == provider.as_str()))
             .filter_map(|(_, slot)| slot.clone())
             .collect();
-        self.catalog_cache.forget(OMP_AGENT);
+        // Dropping the catalog makes the next read start over, and an OMP read can outlast the picker's
+        // retries, so only sign-ins that differ from the ones the cached catalog was read with drop it.
+        let unchanged = self
+            .config
+            .omp_signed_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            == Some(&signed_in);
+        if !unchanged {
+            self.catalog_cache.forget(OMP_AGENT);
+        }
         serde_json::to_value(orchestrator_agents::omp::CheckSignInResponse { providers, logins })
             .map_err(|_| RpcError::Internal)
     }

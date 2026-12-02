@@ -125,6 +125,7 @@ impl Fixture {
             omp_program: Some(self.root.path().join("no-such-omp")),
             treehouse_program: test_treehouse_program(),
             copilot_sign_in: Default::default(),
+            omp_signed_in: Default::default(),
             compatibility: Default::default(),
             limits: WorkerLimits::default(),
             work_pause_gate: Arc::default(),
