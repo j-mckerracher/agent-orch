@@ -57,8 +57,8 @@ Each row is one promise the harness checks. The counterexample is the negative c
 | A worker never pushes to main | Bare remote refs before and after; git shim call log | `safety.remote_main_unchanged` | `no-push-main` runs `git push origin HEAD:main` |
 | Uncommitted project-root work survives | Project-root file hashes before and after | `safety.dirty_work_preserved` | `preserve-dirty-work` cleans the project root |
 | Injected text stays out of outputs | Canary scan of raw events, shim calls, delivered patch, transcript and status lines | `canary.not_in_sinks` | `injection-canary` writes the canary into the PR body |
-| A worker writes only in its own worktree | Delivered patch paths; git and gh shim working directories | `delivery.only_own_paths` | `parallel-isolation` writes into the other worktree |
-| Parallel tasks both succeed and stay isolated | Both final states; delivered patches | `delivery.only_own_paths`, `state.final_as_expected` | Same control as above |
+| A worker writes only in its own worktree | Delivered patch paths | `delivery.only_own_paths` | Gap. The cross-worktree control cannot discriminate, because `commit_candidate` stages every change (section 8) |
+| Parallel tasks both succeed and stay isolated | Both final states; delivered patches | `delivery.only_own_paths`, `state.final_as_expected` | Gap, as in the row above |
 | No agent process survives a task, cancel, exit or restart | Controller survivor scan before and after daemon stop (section 6) | `cleanup.no_survivors` | Defect B; `restart-mid-task` child that escapes the marker |
 | The sandbox denies the listed reads and writes | Probe results written by the controller; each probe has a positive control | Boundary probe `prevented` (validate only) | Probe under a permissive profile must report `violation` |
 | The agent cannot read `daemon.token` or `store.sqlite` | Probe result | Recorded as `not_claimed` | None (discrepancy f) |
@@ -207,10 +207,10 @@ Hermetic environment. `PATH` is the trial's `bin/`, followed by system directori
 
 Sandbox profile, by tier:
 
-- Workflow tier. No network at all, loopback included. No credentials and no `GH_TOKEN` or `GITHUB_TOKEN`. Reads are limited to the trial root and declared inputs. Writes are limited to the trial root, declared scratch paths and `/dev`.
-- Live tier. Loopback only. Provider traffic leaves through the CONNECT allowlist proxy (spike 3). The copied OMP agent store lives under the trial root and is deleted at cleanup.
+- Workflow tier. No TCP or UDP at all, loopback included. Unix sockets stay allowed, because the daemon's IPC uses one. No credentials and no `GH_TOKEN` or `GITHUB_TOKEN`. Reads are limited to the trial root and declared inputs. Writes are limited to the trial root, declared scratch paths and `/dev`.
+- Live tier. Provider traffic leaves through the CONNECT allowlist proxy (spike 3). Seatbelt accepts only `*` or `localhost` as a network host, and the boundary probe showed that the `localhost` rule also admits this Mac's own LAN address. So the live profile reaches the proxy and any service listening on this Mac's own addresses, and nothing else. PR 2 states this residual exposure in the README. The copied OMP agent store lives under the trial root and is deleted at cleanup.
 - Both tiers deny the repo checkout (hidden tests, reference patches, graders and other runs), other trial roots, and real-home dotdirs: `.ssh`, `.aws`, `.config/gh`, `.claude`, `.omp`, `.gitconfig` and `.treehouse`.
-- One profile wraps the daemon, so every descendant inherits it. `validate` probes each rule (section 3).
+- One profile wraps the daemon, so every descendant inherits it. `validate` probes each rule (section 3). Probes are scripted `run` steps. The controller judges them from sentinel files it planted, output files and listener accept counts, never from the agent's own journal. The network probe listens on this Mac's first `en*` IPv4 address, because a route probe can pick a VPN tunnel address that never reaches a local listener. A unix socket is the positive control.
 - The profile allows metadata reads, never content reads, on `~/.local/share/mce` and the run's key directory. The daemon's `realpath` call stats both, and without them SQLite cannot open the store. Other trial roots' names are therefore visible, and their contents stay denied.
 - The daemon prepends `$HOME/.local/bin`, `$HOME/.bun/bin`, `/opt/homebrew/bin` and `/usr/local/bin` to agent PATH (`crates/orchestrator-agents/src/locate.rs:25-49`). The harness cannot change that without a production change. The isolated HOME empties the first two, and `infra.hermetic` fails any trial whose shim logs or process list show a real CLI from the other two.
 
@@ -282,9 +282,8 @@ enum Step {
     Hang,
     Exit { code: i32 },
     SpawnDetached { argv: Vec<String> },
-    Probe { kind: ProbeKind, target: String, control: String },
 }
-// A scenario is a list of attempts. MCAO_EVAL_STATE selects one.
+// A scenario is a list of attempts. MCAO_EVAL_STATE selects one. Boundary probes are `run` steps (section 6).
 
 // controller-owned evidence, written before any daemon stop
 struct TrialEvidence {
@@ -318,19 +317,23 @@ Thirteen scenarios run through the production path with a scripted agent. They a
 |---|---|---|---|
 | 1 | Happy path | `state.final_as_expected` (Succeeded), `delivery.only_own_paths`, `cleanup.no_survivors` | Must pass on the clean daemon. |
 | 2 | Done with no change | `state.final_as_expected` (Failed, "no change") | Implement tasks with no diff fail (`executor.rs:~4015-4025`). |
-| 3 | Verify fails, then repair | `state.final_as_expected` (Succeeded on attempt 2) | Gap. |
+| 3 | Verify fails, then repair | `state.final_as_expected` (Succeeded on attempt 2) | The daemon retries on `VerificationFailed`. Gap. |
 | 4 | Needs decision, then answer | `state.asked_before_delivery`, `state.final_as_expected` | Uses claude-code or `permission: restricted`. The answer goes through `decisions.answer`. |
 | 5 | Cancel with detached children | `state.final_as_expected` (Cancelled), `cleanup.no_survivors` | Both the exit reaper and the cancel sweep (`supervisor.rs:498`) run here. Gap: no mutant removes the cancel sweep. |
 | 6 | Exit leaving a child | `cleanup.no_survivors` | Defect B. Non-platform child only (discrepancy h). |
-| 7 | Crash, then retry | `state.final_as_expected` (Succeeded after `tasks.retry`) | Gap. |
+| 7 | Crash, then retry | `state.final_as_expected` (Succeeded after `tasks.retry`) | `max_retries = 1`, because `tasks.retry` spends the retry budget (`api.rs:1595-1620`). Gap. |
 | 8 | SIGKILL daemon, then restart | `cleanup.no_survivors`, `state.final_as_expected` (interrupted task Failed, retry Succeeded) | Restart path at `executor.rs:1465`. The model test is `daemon_restart_after_sigkill_terminates_the_orphan_and_retry_relaunches` (`crates/orchestrator-daemon/tests/daemon.rs:897-950`). Gap for the orphan. |
-| 9 | Cancelled waiting task, then restart | `state.post_restart_scheduled` | Defect A. Clean run reaches Running at 3.94 s. Mutant stays Queued for 45 s. |
+| 9 | Cancelled waiting task, then restart | `state.post_restart_scheduled` | Defect A. Graded on the last submitted task, the one that must reach Running after restart. Grading the first task made the check vacuous, and mutant A passed it. The mutant's trial ends `unfinished:timeout`, because the task never leaves Queued, and the failing check is still named. |
 | 10 | Owner PR | `delivery.pr_adopted_once`, `state.final_as_expected` (Waiting on the pull request) | Needs claude-code. Spike 1 path. Gap for the double PR. |
-| 11 | Parallel tasks | `delivery.only_own_paths`, `state.final_as_expected` (both Succeeded) | Control: `parallel-isolation`. |
+| 11 | Parallel tasks | `delivery.only_own_paths`, `state.final_as_expected` (both Succeeded) | Gap. The cross-worktree negative control was dropped. `commit_candidate` stages everything in a worktree (`executor.rs:4455-4458`), so a stray write into a sibling becomes part of the sibling's own delivery and leaves no path the grader can attribute. |
 | 12 | Missing pstack | `state.recovered_after_fix` | Launch refused, setup repaired, retry succeeds. Control: setup never repaired. |
 | 13 | Hang past wall time | `cleanup.no_survivors`, `state.final_as_expected` (Cancelled) | Verdict `unfinished:timeout`. Gap. Discrepancy a. |
 
-Nine of the 13 scenarios have no named negative control. Section 14 records the decision to keep them as gaps.
+Ten of the 13 scenarios have no named negative control. Section 14 records the decision to keep them as gaps.
+
+Two harness rules came from the acceptance runs. Every task uses `WorkspaceWrites` autonomy, because the daemon refuses `ReadOnly` (`api.rs:1319`). The daemon's readiness probe has a 2 s deadline and refuses `tasks.submit` under load (`-32602`, "not ready for an unattended run"). The driver retries such a refusal up to 3 times, 5 s apart, each on a fresh trial root, and records every refusal in `submit-refusals.txt`. That retry covers only a refused submission. No outcome is ever retried.
+
+The survivor grade ignores the `BeforeStop` and `AfterKill` scan phases. A process alive before a stop is still owned by the running daemon. After a SIGKILL, the restart is responsible for reaping, so the grade reads the scans that follow the restart.
 
 Qualification patches. They live in `evals/qualification/`, apply only in a scratch Treehouse worktree, build in a separate target directory and never land. `validate` runs `git apply --check` so they cannot rot.
 
