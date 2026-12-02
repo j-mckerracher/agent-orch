@@ -153,7 +153,7 @@ impl RoleChoices {
 }
 
 const INVALID_DEFAULTS: &str = "dispatch defaults contain an invalid agent or selection";
-const BACKUP_IS_PRIMARY: &str = "a backup must differ from its primary in agent, model or effort";
+const BACKUP_SAME_PROVIDER: &str = "a backup must use a different provider from its primary";
 
 fn valid_agent_id(agent: &str) -> bool {
     !agent.is_empty()
@@ -206,21 +206,21 @@ impl DispatchDefaults {
         }
         let implementation = self.implementation_primary();
         let scout = self.scout.primary.as_ref().or(implementation.as_ref());
-        let sub_orchestrator = self
-            .sub_orchestrator
-            .primary
-            .as_ref()
-            .or(implementation.as_ref());
+        // A sub-orchestrator with no primary runs the Global default, which the store cannot see. The
+        // settings path checks that backup against the Global default instead.
         let pairs = [
             (self.implementation_backup.as_ref(), implementation.as_ref()),
             (self.scout.backup.as_ref(), scout),
-            (self.sub_orchestrator.backup.as_ref(), sub_orchestrator),
+            (
+                self.sub_orchestrator.backup.as_ref(),
+                self.sub_orchestrator.primary.as_ref(),
+            ),
         ];
-        if pairs
-            .into_iter()
-            .any(|(backup, primary)| backup.is_some() && backup == primary)
-        {
-            return Err(invalid_input(BACKUP_IS_PRIMARY));
+        // Limits are kept per provider, so a backup on its primary's provider could never run.
+        if pairs.into_iter().any(|(backup, primary)| {
+            matches!((backup, primary), (Some(backup), Some(primary)) if backup.agent == primary.agent)
+        }) {
+            return Err(invalid_input(BACKUP_SAME_PROVIDER));
         }
         Ok(())
     }
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_must_differ_from_its_primary_in_provider_model_or_effort() {
+    fn a_backup_must_use_a_different_provider_from_its_primary() {
         let base = implementation_default();
         let with_backup = |backup: AgentChoice| DispatchDefaults {
             implementation_backup: Some(backup),
@@ -1242,7 +1242,7 @@ mod tests {
         assert!(with_backup(choice("claude-code", None)).validate().is_ok());
         assert!(with_backup(choice("codex", Some("gpt-4")))
             .validate()
-            .is_ok());
+            .is_err());
         assert!(with_backup(choice("codex", Some("gpt-5")))
             .validate()
             .is_err());
@@ -1259,9 +1259,18 @@ mod tests {
                 primary: Some(choice("claude-code", Some("haiku"))),
                 backup: Some(choice("claude-code", Some("haiku"))),
             },
-            ..base
+            ..base.clone()
         };
         assert!(sub_orchestrator_same.validate().is_err());
+        // The Global default is not in the document, so the settings path checks this backup instead.
+        let sub_orchestrator_inherited = DispatchDefaults {
+            sub_orchestrator: RoleChoices {
+                primary: None,
+                backup: Some(choice("codex", None)),
+            },
+            ..base
+        };
+        assert!(sub_orchestrator_inherited.validate().is_ok());
     }
 
     #[test]
