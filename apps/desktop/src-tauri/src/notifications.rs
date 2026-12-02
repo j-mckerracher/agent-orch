@@ -589,13 +589,11 @@ fn bundled_app() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-/// Asks macOS for notification permission and waits for the answer, so Enable settles with what the person
-/// chose. Only the Enable or Retry button calls this, so the system prompt never appears on its own. An answer
-/// that arrives after the wait is still applied by the same completion handler.
+/// Asks macOS for notification permission and waits until the person answers, so Enable settles with what they
+/// chose. Only the Enable or Retry button calls this, so the system prompt never appears on its own.
 #[cfg(target_os = "macos")]
 async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
     const REQUEST_FAILED: &str = "Unable to request OS notification permission.";
-    const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
     if !bundled_app() {
         return Ok(());
     }
@@ -630,9 +628,9 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
                 &handler,
             );
     }
-    match tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(PROMPT_TIMEOUT)).await {
+    match tauri::async_runtime::spawn_blocking(move || answer.recv()).await {
         Ok(Ok(outcome)) => outcome,
-        // No answer within the wait: the completion handler still applies it when it arrives.
+        // The request was released without an answer, so there is no answer to apply.
         _ => Ok(()),
     }
 }
