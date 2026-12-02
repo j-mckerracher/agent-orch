@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use orchestrator_core::assignment_profile::AgentSource;
 use orchestrator_core::contract::{ModelSelection, TaskKind};
 use orchestrator_store::{AgentChoice, DispatchDefaults};
 
@@ -22,15 +23,19 @@ pub(crate) fn task_choice(
     role_choice(defaults, own, backup, limits, now)
 }
 
-/// The backup a fresh launch of `agent` runs on instead. Only the role's own primary is covered: a
-/// task that explicitly names another agent keeps it.
+/// The backup a fresh launch of `agent` runs on instead. Only the role's own primary is covered, and
+/// only for an agent a role chose: a task that named its agent runs it to the end (DPES-1106).
 pub(crate) fn launch_backup(
     defaults: &DispatchDefaults,
     kind: TaskKind,
     agent: &str,
+    source: AgentSource,
     limits: &ProviderLimits,
     now: Instant,
 ) -> Option<AgentChoice> {
+    if source != AgentSource::Role {
+        return None;
+    }
     let (own, backup) = task_slots(defaults, kind);
     if primary_agent(defaults, own) != Some(agent) {
         return None;
@@ -38,20 +43,29 @@ pub(crate) fn launch_backup(
     backup_in_use(Some(agent), backup, limits, now).cloned()
 }
 
-/// The choice a workstream or project conversation runs with when its turn names none. `None`
-/// leaves the turn to the Global orchestrator's default.
+/// The choice a workstream or project conversation runs with when its turn names none. A primary of
+/// its own runs until its provider is out of usage. Without one, the Global default runs: `global` is
+/// the agent it would run, and the backup stands in only while that provider is out of usage. `None`
+/// leaves the turn to the Global default.
 pub(crate) fn sub_orchestrator_choice(
     defaults: &DispatchDefaults,
+    global: Option<&AgentChoice>,
     limits: &ProviderLimits,
     now: Instant,
 ) -> Option<AgentChoice> {
-    role_choice(
-        defaults,
-        defaults.sub_orchestrator.primary.as_ref(),
-        defaults.sub_orchestrator.backup.as_ref(),
-        limits,
-        now,
-    )
+    let backup = defaults.sub_orchestrator.backup.as_ref();
+    match defaults.sub_orchestrator.primary.as_ref() {
+        Some(primary) => backup_in_use(Some(&primary.agent), backup, limits, now)
+            .or(Some(primary))
+            .cloned(),
+        None => backup_in_use(
+            global.map(|global| global.agent.as_str()),
+            backup,
+            limits,
+            now,
+        )
+        .cloned(),
+    }
 }
 
 /// The selection a role's choice runs with. `None` when it names none, so the provider's own
@@ -270,17 +284,44 @@ mod tests {
                 &defaults,
                 TaskKind::Investigate,
                 "claude-code",
+                orchestrator_core::assignment_profile::AgentSource::Role,
                 &limits,
                 now
             ),
             Some(choice("codex", "gpt"))
         );
         assert_eq!(
-            launch_backup(&defaults, TaskKind::Investigate, "codex", &limits, now),
+            launch_backup(
+                &defaults,
+                TaskKind::Investigate,
+                "codex",
+                orchestrator_core::assignment_profile::AgentSource::Role,
+                &limits,
+                now
+            ),
             None
         );
         assert_eq!(
-            launch_backup(&defaults, TaskKind::Implement, "claude-code", &limits, now),
+            launch_backup(
+                &defaults,
+                TaskKind::Implement,
+                "claude-code",
+                orchestrator_core::assignment_profile::AgentSource::Role,
+                &limits,
+                now
+            ),
+            None
+        );
+        // A named agent runs to the end, even on the role's own primary with a usable backup.
+        assert_eq!(
+            launch_backup(
+                &defaults,
+                TaskKind::Investigate,
+                "claude-code",
+                orchestrator_core::assignment_profile::AgentSource::Named,
+                &limits,
+                now
+            ),
             None
         );
     }
@@ -291,10 +332,14 @@ mod tests {
         let limits = ProviderLimits::default();
         let mut defaults = implementation_default();
         defaults.sub_orchestrator.backup = Some(choice("claude-code", "haiku"));
-        assert_eq!(sub_orchestrator_choice(&defaults, &limits, now), None);
+        let global = choice("codex", "gpt");
+        assert_eq!(
+            sub_orchestrator_choice(&defaults, Some(&global), &limits, now),
+            None
+        );
         limits.report("codex", now);
         assert_eq!(
-            sub_orchestrator_choice(&defaults, &limits, now),
+            sub_orchestrator_choice(&defaults, Some(&global), &limits, now),
             Some(choice("claude-code", "haiku"))
         );
     }
@@ -307,12 +352,12 @@ mod tests {
         defaults.sub_orchestrator.primary = Some(choice("claude-code", "sonnet"));
         defaults.sub_orchestrator.backup = Some(choice("codex", "gpt"));
         assert_eq!(
-            sub_orchestrator_choice(&defaults, &limits, now),
+            sub_orchestrator_choice(&defaults, None, &limits, now),
             Some(choice("claude-code", "sonnet"))
         );
         limits.report("claude-code", now);
         assert_eq!(
-            sub_orchestrator_choice(&defaults, &limits, now),
+            sub_orchestrator_choice(&defaults, None, &limits, now),
             Some(choice("codex", "gpt"))
         );
     }

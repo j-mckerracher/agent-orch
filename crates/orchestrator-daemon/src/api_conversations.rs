@@ -232,14 +232,16 @@ impl DaemonApi {
         {
             return Err(RpcError::InvalidParams);
         }
-        let choice = request
+        // A queued message keeps only the selection the user sent. The inherited choice resolves
+        // here for this send, and again when a queued message starts (`drain_next_queued`).
+        let selection = request
             .selection
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
         let choice = self
             .conversations
-            .turn_choice(&request.target.to_store(), choice)
+            .turn_choice(&request.target.to_store(), selection.clone())
             .map_err(map_conversation_error)?;
         let mode = match (request.permission, request.mode.as_ref()) {
             (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
@@ -309,7 +311,7 @@ impl DaemonApi {
                                 &queued_id,
                                 &request.idempotency_key,
                                 &request.text,
-                                choice.as_ref(),
+                                selection.as_ref(),
                                 &mode,
                                 actions,
                             )

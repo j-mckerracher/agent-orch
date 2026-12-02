@@ -1083,7 +1083,7 @@ fn a_provider_limit_requeues_the_task_once_on_its_role_backup_and_says_so() {
             ..DispatchDefaults::default()
         },
     );
-    let task_id = fixture.submit(&api, "limit-1", 1);
+    let task_id = fixture.submit_full(&api, "limit-1", "", 1, &[]);
 
     wait_until("the backup to run", || ran.exists());
     wait_until("the backup attempt to end", || {
@@ -1103,7 +1103,76 @@ fn a_provider_limit_requeues_the_task_once_on_its_role_backup_and_says_so() {
         "{lines}"
     );
     assert!(lines.contains("\"event\":\"provider_failover\""), "{lines}");
+    let sessions = api
+        .dispatch("sessions.list", json!({"task_id": task_id}))
+        .unwrap();
+    assert_eq!(sessions[0]["effective_configuration"]["agent"], "codex");
+    assert_eq!(
+        sessions[1]["effective_configuration"]["agent"],
+        "claude-code"
+    );
     api.shutdown();
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    assert!(store.open_cancellation_owners().unwrap().is_empty());
+}
+
+#[test]
+fn an_explicitly_named_primary_agent_is_not_switched_on_a_provider_limit() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    // The submission names codex, so codex runs to the end even though a backup is set.
+    let task_id = fixture.submit(&api, "named-primary-1", 1);
+    wait_state(&api, &task_id, "Failed");
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover"), "{lines}");
+}
+
+#[test]
+fn a_backup_that_cannot_run_the_admitted_level_is_never_launched() {
+    assert!(!launches_at("codex", PermissionLevel::Extended));
+    assert!(launches_at("codex", PermissionLevel::Auto));
+    assert!(launches_at("claude-code", PermissionLevel::Extended));
+}
+
+#[test]
+fn pull_request_ownership_follows_the_agent_that_runs() {
+    let owns = |agent: &str| {
+        worker_environment::owns_pull_request(
+            TaskKind::Implement,
+            DeliveryPolicy::PullRequest,
+            false,
+            true,
+            true,
+            true,
+            agent,
+            PermissionLevel::Auto,
+        )
+    };
+    assert!(owns("claude-code"));
+    assert!(!owns("codex"));
 }
 
 #[test]
@@ -1159,7 +1228,7 @@ fn a_provider_limit_with_no_retries_left_fails_the_task_without_a_requeue() {
             ..DispatchDefaults::default()
         },
     );
-    let task_id = fixture.submit(&api, "no-retries-1", 0);
+    let task_id = fixture.submit_full(&api, "no-retries-1", "", 0, &[]);
     wait_state(&api, &task_id, "Failed");
     api.shutdown();
 

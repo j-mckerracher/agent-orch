@@ -538,6 +538,23 @@ impl DaemonApi {
                     return Err(RpcError::InvalidParams);
                 }
             }
+            // A sub-orchestrator with no primary of its own runs the Global default, so its backup must use
+            // a different provider from that default (DPES-1106).
+            if let (None, Some(backup)) = (
+                &defaults.sub_orchestrator.primary,
+                &defaults.sub_orchestrator.backup,
+            ) {
+                if self
+                    .conversations
+                    .global_default()
+                    .is_some_and(|global| global.agent == backup.agent)
+                {
+                    return Err(RpcError::InvalidParamsDetail(
+                        "the sub-orchestrator backup uses the Global default's provider; choose a different provider, or set a sub-orchestrator primary"
+                            .to_owned(),
+                    ));
+                }
+            }
             for choice in roles.into_iter().flatten() {
                 self.check_selection(None, &self.catalog(&choice.agent), &choice.selection)?;
             }

@@ -59,6 +59,7 @@ use orchestrator_cloud::limits::{
     CLOUD_SOURCE_MAX_BYTES,
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
+use orchestrator_core::assignment_profile::AgentSource;
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
 use orchestrator_core::contract::{
     DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
@@ -1764,7 +1765,9 @@ impl Inner {
     fn launch(self: &Arc<Self>, task: &orchestrator_store::TaskRecord) {
         let task_id = task.contract.id.clone();
         let number = task.attempts.len() as u32 + 1;
-        let (agent, model_selection) = self.launch_choice(&task.contract);
+        let (agent, model_selection) = self.launch_choice(task);
+        let owns_pull_request =
+            worker_environment::owns_pull_request_for(&self.store, &task.contract, &agent);
         let job = Job {
             task_id: task_id.clone(),
             project_id: task.contract.project_id.clone(),
@@ -1778,10 +1781,7 @@ impl Inner {
             base_commit: String::new(),
             slot: None,
             in_place: false,
-            owns_pull_request: worker_environment::owns_pull_request_for(
-                &self.store,
-                &task.contract,
-            ),
+            owns_pull_request,
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -1796,10 +1796,15 @@ impl Inner {
         }
     }
 
-    /// The agent and selection a fresh attempt launches with: the task's own, or its role's backup
-    /// while the task's agent is the role's primary and that primary's provider is out of usage.
-    /// The admitted contract keeps its agent, so its recorded assignment stays pinned (DPES-1106).
-    fn launch_choice(&self, contract: &TaskContract) -> (String, Option<ModelSelection>) {
+    /// The agent and selection a fresh attempt launches with. A role's agent is replaced by the role's
+    /// backup while its provider is out of usage, and only when the backup can run the task's permission
+    /// level (DPES-1106). A named agent runs to the end. The admitted contract keeps its agent, so its
+    /// recorded assignment stays pinned.
+    fn launch_choice(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+    ) -> (String, Option<ModelSelection>) {
+        let contract = &task.contract;
         let defaults = match self.store.orchestrator_settings() {
             Ok(settings) => settings.dispatch_defaults,
             Err(error) => {
@@ -1815,11 +1820,12 @@ impl Inner {
             &defaults,
             contract.kind,
             &contract.agent,
+            agent_source(task),
             &self.config.provider_limits,
             Instant::now(),
         );
         match backup {
-            Some(backup) => {
+            Some(backup) if launches_at(&backup.agent, contract.permission) => {
                 self.config.diagnostics.warn(
                     LOG,
                     "provider_failover",
@@ -1832,6 +1838,20 @@ impl Inner {
                     ],
                 );
                 (backup.agent.clone(), role_choices::selection_of(&backup))
+            }
+            Some(backup) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "provider_failover_skipped",
+                    &[
+                        ("task_id", &contract.id),
+                        ("role", role_choices::role_name(contract.kind)),
+                        ("from_agent", &contract.agent),
+                        ("to_agent", &backup.agent),
+                        ("reason", "permission_unsupported"),
+                    ],
+                );
+                (contract.agent.clone(), contract.model_selection.clone())
             }
             None => (contract.agent.clone(), contract.model_selection.clone()),
         }
@@ -2064,6 +2084,13 @@ impl Inner {
             )
             .map_err(|error| format!("cannot record session: {error}"))?;
         store
+            .record_session_launch(
+                &task_id,
+                &job.session_id,
+                &job.model_selection.clone().unwrap_or_default(),
+            )
+            .map_err(|error| format!("cannot record the session's selection: {error}"))?;
+        store
             .mark_launch_replies_delivered(&task_id, &job.session_id, &early_ids)
             .map_err(|error| format!("cannot mark the user's messages delivered: {error}"))?;
         self.start_supervisor(job)
@@ -2213,7 +2240,7 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
         let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let owns_pull_request = worker_environment::owns_pull_request_for(store, contract);
+        let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
             .flatten();
@@ -4130,10 +4157,11 @@ fn finish(
                 &exit_reason(outcome, &code, &reason),
                 final_message,
             );
+            close(resolution)?;
             if outcome == "failed" && provider_limit(&reason) {
                 hand_over_provider_limit(inner, store, job);
             }
-            close(resolution)
+            Ok(())
         }
     }
 }
@@ -4363,9 +4391,24 @@ fn fail_after_agent_exit(store: &SqliteStore, job: &Job, reason: &str, last_mess
     fail_records(store, job, SessionState::Exited, Some(reason.as_str()));
 }
 
+/// Where the agent a task was admitted with came from. An assignment written before provenance was
+/// recorded reads as named, so it never fails over.
+fn agent_source(task: &orchestrator_store::TaskRecord) -> AgentSource {
+    task.assignment
+        .as_ref()
+        .map_or(AgentSource::Named, |assignment| assignment.agent_source)
+}
+
+/// Whether `agent` can run a new task at `level`. Codex maps no Extended task level, so a Codex
+/// backup is never launched for an Extended task.
+fn launches_at(agent: &str, level: PermissionLevel) -> bool {
+    agent != CODEX_AGENT || CodexAdapter::args_for_task(level, "", None, None, None).is_some()
+}
+
 /// Records that the attempt's agent reported a provider limit. When the attempt ran its role's
 /// primary and the task has retries left, the task is queued again, and its next launch takes the
 /// role's backup (DPES-1106). The admitted contract keeps its agent, so its assignment stays pinned.
+/// The caller has closed the attempt's cancellation owner, so the retry never races that owner.
 fn hand_over_provider_limit(inner: &Inner, store: &SqliteStore, job: &Job) {
     let now = Instant::now();
     inner.config.provider_limits.report(&job.agent, now);
@@ -4386,11 +4429,26 @@ fn hand_over_provider_limit(inner: &Inner, store: &SqliteStore, job: &Job) {
         &settings.dispatch_defaults,
         task.contract.kind,
         &job.agent,
+        agent_source(&task),
         &inner.config.provider_limits,
         now,
     ) else {
         return;
     };
+    let role = role_choices::role_name(task.contract.kind);
+    if !launches_at(&backup.agent, task.contract.permission) {
+        job.diag.warn(
+            LOG,
+            "provider_failover_skipped",
+            &job.event_fields(&[
+                ("role", role),
+                ("from_agent", &job.agent),
+                ("to_agent", &backup.agent),
+                ("reason", "permission_unsupported"),
+            ]),
+        );
+        return;
+    }
     let Ok(follow_ups) = store.follow_up_attempts(&job.task_id) else {
         return;
     };
@@ -4408,7 +4466,7 @@ fn hand_over_provider_limit(inner: &Inner, store: &SqliteStore, job: &Job) {
         LOG,
         "provider_failover_queued",
         &job.event_fields(&[
-            ("role", role_choices::role_name(task.contract.kind)),
+            ("role", role),
             ("from_agent", &job.agent),
             ("to_agent", &backup.agent),
             ("reason", "provider_limit"),

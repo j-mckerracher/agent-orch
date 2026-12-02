@@ -1428,6 +1428,7 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
         &contract,
         Some(orchestrator_core::assignment_profile::AssignmentProfile::Standard),
         false,
+        orchestrator_core::assignment_profile::AgentSource::Named,
     );
     assert!(matches!(
         refused,

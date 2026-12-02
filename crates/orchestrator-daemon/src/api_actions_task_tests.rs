@@ -235,6 +235,7 @@ pub(super) fn chat_submit(key: &str, objective: &str) -> TaskSubmitParams {
     TaskSubmitParams {
         idempotency_key: key.to_owned(),
         contract: TaskSubmission {
+            agent_source: Default::default(),
             execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             project_id: ALPHA.to_owned(),
             parent_id: None,

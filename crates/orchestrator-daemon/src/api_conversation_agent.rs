@@ -836,6 +836,18 @@ impl AgentRuntime {
 }
 
 impl ConversationRuntime for AgentRuntime {
+    fn global_default(&self) -> Option<orchestrator_store::AgentChoice> {
+        let configured = self.configured_default().ok()?;
+        let agent = configured.agents.first()?;
+        Some(orchestrator_store::AgentChoice {
+            agent: (*agent).to_owned(),
+            selection: orchestrator_core::contract::ModelSelection {
+                model: configured.model.clone(),
+                effort: configured.effort.clone(),
+            },
+        })
+    }
+
     fn last_known_catalogs(&self) -> Vec<AgentCatalog> {
         TASK_AGENTS
             .iter()
@@ -2683,9 +2695,10 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         }
         Ok(AgentExit::Completed { .. }) => sink.complete(),
         Ok(AgentExit::Cancelled { .. }) => {}
-        _ if turn.agent == GITHUB_COPILOT => sink.fail(copilot_failure(&turn.sign_in)),
-        Ok(AgentExit::Failed { reason, .. }) => fail_turn(turn.agent, sink, reason.as_deref()),
-        Err(error) => fail_turn(turn.agent, sink, Some(&error.to_string())),
+        Ok(AgentExit::Failed { reason, .. }) => {
+            fail_agent_turn(turn.agent, sink, &turn.sign_in, reason.as_deref());
+        }
+        Err(error) => fail_agent_turn(turn.agent, sink, &turn.sign_in, Some(&error.to_string())),
     }
 }
 
@@ -2833,15 +2846,16 @@ pub(super) fn with_denied_clis(
     joined
 }
 
-/// Closes a session turn that the agent did not complete, with the code a one-shot turn gives:
-/// Copilot's own sign-in reason, or the agent's failure text.
+/// Closes a turn the agent did not complete with the code a one-shot turn gives. A provider limit
+/// the agent names wins for every agent; otherwise a Copilot failure is its sign-in reason.
 pub(super) fn fail_agent_turn(
     agent: &str,
     sink: &ReplySink,
     sign_in: &CopilotSignIn,
     reason: Option<&str>,
 ) {
-    if agent == GITHUB_COPILOT {
+    let limit = reason.is_some_and(provider_limit);
+    if agent == GITHUB_COPILOT && !limit {
         sink.fail(copilot_failure(sign_in));
     } else {
         fail_turn(agent, sink, reason);
