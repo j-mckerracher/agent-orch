@@ -147,7 +147,7 @@ something happen instead of only making a card the user can refuse.
 **What runs on its own** (`ActionKind::authority`, one exhaustive `match` in
 `orchestrator-core/src/orchestrator_action.rs`): `workstream.create`, `workstream.update`
 (except archiving, which is terminal), `objective.add`, `objective.revise`, `task.propose`,
-`task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`,
+`task.cancel` (DPES-1220), `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`,
 `task.message`, `memory.set` of a
 learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered project
 whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
@@ -251,7 +251,8 @@ turn that reads it may only retry, message or ask, never start work. A learning 
 its own only from a user turn, and a learning is framed as data in every later prompt. A token-only process (an agent at Auto or Full
 that read `daemon.token`) can send a conversation message and so open a user turn; that
 process could already call `tasks.submit` directly, so this widens nothing it had. A wrong
-autonomous action is undone by the user with the user-word actions (cancel, revise) or by
+autonomous action is undone by the user with the user-word action `task.revise`, the user's own
+`tasks.cancel` or `tasks.discard`, or by
 turning the switch off.
 
 ## 7. Test obligations
