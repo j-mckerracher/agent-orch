@@ -55,9 +55,9 @@ Wake routes come from `wake_route(kind)` in `wake.rs`. Its match has no wildcard
 | Route | Wake kinds |
 | --- | --- |
 | Session | `TaskFailed`, `TaskStalled`, `ProposalWaiting`, `SignInNeeded`, `WorkerNeedsDecision`, `WorkerBlocked`, `RoutedRequest`, `CoordinatorReport`. `AgentFailing` also routes here, but it is a notice and never starts a turn. |
-| One-shot, Restricted | `DeliveryWaiting`, `ScoutReportReady`, `CandidateReady`, `WorkCheck`, `DaemonStart` |
+| One-shot | `DeliveryWaiting`, `ScoutReportReady`, `CandidateReady`, `WorkCheck`, `DaemonStart` |
 
-A routed wake runs at Auto when the orchestrator's chat is at Auto and the default agent offers Auto. Otherwise it runs at Restricted. If no session agent is available, it runs one-shot at Restricted. The wake pipeline still applies its 60-second debounce, its limits, and the machine load gate before a wake turn starts.
+A wake turn (session-routed or one-shot) runs the conversation's stored composer selection and mode (`conversations.set_composer`, DPES-1108 phase 8): the agent, model, effort and permission level or mode the composer last chose for that scope. When no selection is stored it falls back to the newest user turn's level, then Restricted. A turn that reads agent text (a worker note or a candidate's evidence) still runs one-shot at Restricted with the default agent, regardless of the stored selection, because that text is read at Restricted only. When the selected agent is unavailable or signed out, the wake service skips the batch and records a visible notice (`agent_unavailable`) instead of falling back to another agent or level. The wake pipeline still applies its 60-second debounce, its limits, and the machine load gate before a wake turn starts.
 
 Routine work checks never start a session. A heartbeat would fill the session with "nothing changed", and every turn in a long session reads the whole context again.
 
@@ -168,7 +168,7 @@ These are the seven changes the code forces on the plan, as the approved plan li
 | 4 | One working directory per session. It lasts for the process, so writes carry over between that session's turns, as its working memory does. It goes when the process stops, rotates or is rebuilt, and a daemon start sweeps leftovers. One-shot turns keep their own per-turn directory. This replaces "writes must not carry over between turns" for sessions. | Built. The folder is `session-<uuid>` under the conversation scratch folder. |
 | 5 | Dependency folders are removed only when git ignores them and they hold no tracked file. A tracked `target/` survives. | Built (`is_removable`, commit `acb5adc4`). |
 | 6 | Brief and commitment writes run on their own only from a turn with the user's words. From an automatic update they become approval cards, as learnings do. | Built (`autonomy_check`, with a test). |
-| 7 | An automatic update routed into a session runs at Auto when the chat is at Auto, and otherwise at Restricted. Redaction, the wake trigger and the bounds on autonomous actions stay. Restricted one-shot stays for scout reports and for candidate, delivery and work-check wakes. `docs/security.md` section 6 records the change. | Built (`wake_session_level`, commit `acb5adc4`). |
+| 7 | A wake turn, session-routed or one-shot, runs the conversation's stored composer selection and mode (`conversations.set_composer`), falling back to the newest user turn's level, then Restricted, when none is stored. Redaction, the wake trigger and the bounds on autonomous actions stay. Restricted one-shot with the default agent stays only for a turn that reads agent text, such as a scout report relay. `docs/security.md` section 6 records the change. | Built (`wake_composer_selection`, DPES-1108 phase 8). |
 
 ## 5. Decisions
 
@@ -180,7 +180,7 @@ These are the seven changes the code forces on the plan, as the approved plan li
 | Which orchestrators | All of them, including ones added later | Decided by the user, 2026-11-25. Built. |
 | Dependency folders after unlanded work | Removed after 7 idle days even when the slot holds unlanded work, if the slot is unleased, the folder is git-ignored, and it holds no tracked file. Destruction after 30 idle days is skipped when the slot is dirty or holds unlanded work. | Decided by the user. Built in `acb5adc4`. |
 | Permission level changes | A change hands the session off, as a rotation | Built (`SessionKey` includes the level). |
-| Routed wake level | Auto when the chat is at Auto, otherwise Restricted | Built in `acb5adc4`. |
+| Wake turn level | The conversation's stored composer selection, falling back to the newest user turn's level, then Restricted | Built (DPES-1108 phase 8). |
 | Default values | The defaults in section 3.2 | Set in the build. Not separately confirmed by the user. |
 | Copilot usage counts | Recorded as a known limit, not fixed | Agreed in review (section 8, item 2). |
 

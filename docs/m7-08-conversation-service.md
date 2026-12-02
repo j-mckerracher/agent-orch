@@ -97,6 +97,16 @@ Names are proposals so concurrent daemon work does not collide; no new
   target's conversation (otherwise `NotFound`). Finishes the turn `cancelled`,
   then asks the runtime to stop (best effort). `cancel_applied=false` when the
   turn had already ended.
+- `conversations.set_composer {target, selection?, permission?, mode?}` (DPES-1108
+  phase 8) — stores the composer's current agent, model and effort choice
+  (`selection`) and its mode or permission level for `target`'s conversation, one
+  row per scope, replaced in place (`conversation_composer_selections`,
+  migration `0115`). Sending both `permission` and `mode` is `InvalidParams`;
+  sending neither stores `restricted`, the level `conversations.send` defaults
+  to. The stored selection carries no authority on its own: a wake turn of the
+  conversation runs at it (see "Wake turns" under M7-32 /
+  `docs/design/orchestrator-session-continuity.md`), it is not run by this call.
+  Returns `{"ok": true, "scope": …}`.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.
@@ -209,13 +219,19 @@ no flag.
   catalog that has not been read yet are retryable `Conflict`s, but only for
   15 s (`conversations.send` calls `prepare()` before the idempotency gate);
   after that the turn fails `runtime_unavailable` too. The selection and
-  version are cached for 30 s, per choice. Wake turns and report relays run
-  the default agent, not the user's last choice, so they settle the default
-  first: `reports.relay` calls `prepare()` before its idempotency gate, and the
-  wake loop leaves its windows due and retries on the next tick until the
-  default is settled. Saving the settings calls `settings_changed`, which drops
-  the cached default and its retry window, so the next selection reads the new
-  default agent at once instead of after the 30 s window.
+  version are cached for 30 s, per choice. A report relay runs the default
+  agent, not the user's last choice, so it settles the default first:
+  `reports.relay` calls `prepare()` before its idempotency gate. A wake turn
+  (DPES-1108 phase 8) runs the conversation's stored composer selection
+  (`conversations.set_composer`), falling back to the newest user turn's level,
+  then Restricted, when no selection is stored; the wake loop settles that
+  selection before claiming a batch, and leaves its windows due and retries on
+  the next tick until it is settled. When the selected agent is unavailable or
+  signed out, the wake service skips the batch with a visible notice
+  (`agent_unavailable`) instead of falling back to another agent or level.
+  Saving the settings calls `settings_changed`, which drops the cached default
+  and its retry window, so the next selection reads the new default agent at
+  once instead of after the 30 s window.
 - **Verified versions.** Compiled in (`codex` 0.167.0 and 0.167.2,
   `claude-code` 2.1.311, `github-copilot` at its pinned version). 0.167.2 was
   checked against its `codex exec --json` event order and command lifecycle.
