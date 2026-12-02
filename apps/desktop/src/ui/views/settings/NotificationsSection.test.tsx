@@ -79,6 +79,16 @@ describe("notifications settings section", () => {
     expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
   });
 
+  it("keeps Disable available while the permission query is unavailable and notifications are on", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "unavailable", error: "OS notifications are unavailable." }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Disable notifications" }));
+
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, reminder_interval_minutes: 240, request_permission: false }]));
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));

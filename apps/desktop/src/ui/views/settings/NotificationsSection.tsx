@@ -191,6 +191,17 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const retryPermission = snapshot?.permission === "denied";
   const permitted = snapshot?.permission === "granted" || snapshot?.permission === "unknown";
 
+  const enableButton = (
+    <Button onClick={() => toggle(true)} pending={permission.pending} disabled={locked(permission)}>
+      {retryPermission ? "Retry permission" : "Enable notifications"}
+    </Button>
+  );
+  const disableButton = (
+    <Button onClick={() => toggle(false)} pending={permission.pending} disabled={locked(permission)}>
+      Disable notifications
+    </Button>
+  );
+
   return (
     <section className="settings-section settings-notifications" aria-label="Decision notifications">
       <h3>Decision notifications</h3>
@@ -260,18 +271,11 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               <Button onClick={saveInterval} pending={interval.pending} disabled={locked(interval)}>
                 Save reminder interval
               </Button>
-              {(!snapshot.enabled || !permitted) && (
-                <Button onClick={() => toggle(true)} pending={permission.pending} disabled={locked(permission)}>
-                  {retryPermission ? "Retry permission" : "Enable notifications"}
-                </Button>
-              )}
-              {snapshot.enabled && (
-                <Button onClick={() => toggle(false)} pending={permission.pending} disabled={locked(permission)}>
-                  Disable notifications
-                </Button>
-              )}
+              {(!snapshot.enabled || !permitted) && enableButton}
+              {snapshot.enabled && disableButton}
             </div>
           )}
+          {unavailable && snapshot.enabled && <div className="settings-notification-controls">{disableButton}</div>}
           {!unavailable && (
             <p className="settings-hint">{invalid || draft !== saved ? `Not saved yet. Saved: ${describe(saved)}.` : `Saved: ${describe(saved)}.`}</p>
           )}
