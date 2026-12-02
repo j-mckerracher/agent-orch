@@ -290,6 +290,8 @@ struct Inner {
     /// Bumped on each enable transition, under the state lock. A send clears the obligation it was made for
     /// only while no newer enable has been made.
     enable_epoch: AtomicU64,
+    /// The OS prompt request that is waiting for an answer, if any. A Disable or a newer request ends its wait.
+    prompt_waiter: Mutex<Option<mpsc::Sender<Result<(), &'static str>>>>,
 }
 
 #[derive(Clone)]
@@ -325,6 +327,7 @@ impl Service {
             worker: Mutex::new(None),
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
+            prompt_waiter: Mutex::new(None),
         })))
     }
 
@@ -377,7 +380,13 @@ impl Service {
             }
             applied
         };
+        if !request.enabled {
+            // Turning notifications off ends a prompt still waiting for an answer, so its Enable returns.
+            cancel_prompt(&self.0.prompt_waiter);
+        }
         let requested = if request.request_permission {
+            // The setting is saved, so it shows as on while the system answers.
+            publish(&self.0, &status(&self.0));
             request_os_permission(&self.0).await
         } else {
             Ok(())
@@ -638,8 +647,16 @@ fn bundled_app() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-/// Asks macOS for notification permission and waits until the person answers, so Enable settles with what they
-/// chose. Only the Enable or Retry button calls this, so the system prompt never appears on its own.
+/// Ends a waiting prompt request without an answer, so its Enable returns. Returns whether one was waiting. A callback
+/// that arrives later still updates the permission, but it enables nothing, so a setting turned off stays off.
+fn cancel_prompt(slot: &Mutex<Option<mpsc::Sender<Result<(), &'static str>>>>) -> bool {
+    let waiter = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    waiter.is_some_and(|waiter| waiter.send(Ok(())).is_ok())
+}
+
+/// Asks macOS for notification permission and waits until the person answers, or until a Disable or a newer request
+/// ends the wait without an answer. Only the Enable or Retry button calls this, so the system prompt never appears
+/// on its own.
 #[cfg(target_os = "macos")]
 async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
     const REQUEST_FAILED: &str = "Unable to request OS notification permission.";
@@ -647,6 +664,12 @@ async fn request_os_permission(inner: &Arc<Inner>) -> Result<(), &'static str> {
         return Ok(());
     }
     let (answered, answer) = mpsc::channel();
+    // A newer request supersedes a waiting one, so at most one request waits for an answer at a time.
+    cancel_prompt(&inner.prompt_waiter);
+    *inner
+        .prompt_waiter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(answered.clone());
     let callback_inner = Arc::clone(inner);
     {
         let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
@@ -2300,6 +2323,16 @@ mod tests {
             true,
             Permission::Granted
         ));
+    }
+
+    #[test]
+    fn a_cancelled_prompt_releases_its_waiter_once() {
+        let (waiter, answer) = mpsc::channel();
+        let slot = Mutex::new(Some(waiter));
+        assert!(cancel_prompt(&slot));
+        assert_eq!(answer.recv(), Ok(Ok(())));
+        // Nothing waits any more, so a second cancel finds no prompt.
+        assert!(!cancel_prompt(&slot));
     }
 
     #[test]
