@@ -208,6 +208,11 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
+    startToggle(enable);
+  }
+
+  /** A press, or the Retry of one, starts a turn-on or turn-off. */
+  function startToggle(enable: boolean) {
     const press = ++pressCount.current;
     const action = enable ? permission : disabling;
     void action.run(enable ? "Enabling…" : "Disabling…", () => runToggle(enable)).then(() => {
@@ -215,6 +220,10 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       if (press !== pressCount.current) action.clear();
     });
   }
+
+  // Retry starts its toggle the same way a press does, so a retried toggle that a later press supersedes is cleared too.
+  const enableStatus = { ...permission, retry: () => startToggle(true) };
+  const disableStatus = { ...disabling, retry: () => startToggle(false) };
 
   // A toggle that completes can unmount the button that was pressed, since the other toggle takes its place. Focus
   // then falls to the body, so it moves to the remaining toggle. Focus that moved elsewhere is left alone.
@@ -352,8 +361,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           )}
           {/* Outside the conditionals above: a live snapshot that hides a control must not take its result with it. */}
           <ActionStatus action={interval} />
-          <ActionStatus action={permission} />
-          <ActionStatus action={disabling} />
+          <ActionStatus action={enableStatus} />
+          <ActionStatus action={disableStatus} />
           {!unavailable && snapshot.pending_count !== null && snapshot.pending_count > 0 && (
             <div className="settings-notification-controls" role="group" aria-label="Local reminder actions">
               <Button onClick={() => notice({ action: "acknowledge" })} pending={reminders.pending && reminder === "acknowledge"} disabled={locked(reminders, reminder === "acknowledge")}>
