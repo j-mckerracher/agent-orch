@@ -1061,18 +1061,28 @@ fn the_database_refuses_a_correlation_id_that_is_not_a_uuid_v7_or_that_changes()
     );
 
     start_cloud_task(&store, "cloud-2", RUN);
-    let version_four = raw_exec(
-        &path,
-        &format!(
-            "INSERT INTO handoff_receipts \
-             (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \
-             VALUES ('cloud-2', '{RUN}', 1, '{BASE}', '{CANDIDATE}', '{BRANCH}', 'pending', \
-             '0195c0de-0000-4000-8000-000000000000')"
-        ),
-    )
-    .unwrap_err();
-    assert!(
-        version_four.contains("CHECK constraint failed"),
-        "{version_four}"
-    );
+    // Each value breaks one rule of the canonical form, so the CHECK refuses it and no row is written.
+    for malformed in [
+        "0195c0de-0000-4000-8000-000000000000",
+        "0195c0de-0000-7000-0000-000000000000",
+        "0195c0de-0000-7000-8000-00000000000g",
+        "0195C0DE-0000-7000-8000-000000000000",
+        "0195c0de0-000-7000-8000-000000000000",
+        "0195c0de-0000-7000-8000-00000000000",
+    ] {
+        let refused = raw_exec(
+            &path,
+            &format!(
+                "INSERT INTO handoff_receipts \
+                 (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \
+                 VALUES ('cloud-2', '{RUN}', 1, '{BASE}', '{CANDIDATE}', '{BRANCH}', 'pending', \
+                 '{malformed}')"
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("CHECK constraint failed"),
+            "{malformed}: {refused}"
+        );
+    }
 }

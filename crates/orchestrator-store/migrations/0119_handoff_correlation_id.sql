@@ -6,10 +6,14 @@
 -- written before this migration has no id (NULL). The store never backfills one: SQLite cannot mint a
 -- UUIDv7, and an invented id would not name a delivery.
 --
--- The CHECK admits only the canonical hyphenated form with version nibble 7 (position 15).
+-- The CHECK admits only the canonical form: lower-case hexadecimal in the 8-4-4-4-12 groups, version
+-- nibble 7 at the start of the third group, and variant nibble 8, 9, a or b at the start of the fourth.
 
 ALTER TABLE handoff_receipts ADD COLUMN correlation_id TEXT
-    CHECK (correlation_id IS NULL OR (length(correlation_id) = 36 AND substr(correlation_id, 15, 1) = '7'));
+    CHECK (
+        correlation_id IS NULL
+        OR correlation_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+    );
 
 CREATE TRIGGER handoff_receipts_correlation_fixed
 BEFORE UPDATE OF correlation_id ON handoff_receipts
