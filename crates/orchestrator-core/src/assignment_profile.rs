@@ -286,6 +286,23 @@ impl ProfileDecision {
     }
 }
 
+/// Where the agent a task was admitted with came from (DPES-1106). Only a role's agent may fail over
+/// to the role's backup on a provider limit. An agent the submission, its work class, its project or
+/// the machine default named runs to the end, even when a role uses the same provider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSource {
+    #[default]
+    Named,
+    Role,
+}
+
+impl AgentSource {
+    pub fn is_named(&self) -> bool {
+        *self == Self::Named
+    }
+}
+
 /// The decision a task was admitted under, with the pins that tie it to one contract, one policy
 /// and one base commit. Stored with the task at admission; a retry or relaunch reads it back and
 /// never recomputes it. Serialized flat: the desktop reads the decision as one object.
@@ -300,6 +317,10 @@ pub struct TaskAssignment {
     /// The commit the task's base resolved to at admission. Every launch branches from it. `None`
     /// only for an in-place task: its project root is not a git repository, so there is no base to pin.
     pub base_commit: Option<String>,
+    /// Where the admitted agent came from. Only a role's agent fails over to the role's backup on a
+    /// provider limit; an older assignment and a named agent serialize without the key.
+    #[serde(default, skip_serializing_if = "AgentSource::is_named")]
+    pub agent_source: AgentSource,
 }
 
 /// A citation of the admitted decision a run was verified under: its task, policy version,
@@ -372,6 +393,7 @@ impl TaskAssignment {
             policy_digest: POLICY_DIGEST.to_owned(),
             contract_digest: contract_digest(contract),
             base_commit,
+            agent_source: AgentSource::Named,
         })
     }
 
