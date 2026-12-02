@@ -530,6 +530,16 @@ impl CatalogCache {
         self.read_with_stale(config, agents, false)
     }
 
+    /// Like [`Self::read`], but returns a previously persisted or expired definitive catalog
+    /// immediately while a background refresh updates it.
+    pub(crate) fn read_or_stale(
+        &self,
+        config: &ExecutorConfig,
+        agents: &[&str],
+    ) -> Vec<AgentCatalog> {
+        self.read_with_stale(config, agents, true)
+    }
+
     fn read_with_stale(
         &self,
         config: &ExecutorConfig,

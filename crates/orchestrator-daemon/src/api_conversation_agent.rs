@@ -582,12 +582,32 @@ impl AgentRuntime {
             }
             Probe::TimedOut => return Outcome::Pending,
         };
-        let Some(catalog) = self.cache.read(&self.exec, &[agent]).into_iter().next() else {
+        let Some(catalog) = self
+            .cache
+            .read_or_stale(&self.exec, &[agent])
+            .into_iter()
+            .next()
+        else {
             return Outcome::Pending;
         };
         if !catalog.is_definitive() {
             return Outcome::Pending;
         }
+        // Stale cached data can accept a selection immediately while refreshing,
+        // but a refusal must be confirmed against a fresh read so an external
+        // sign-in or newly added model is never rejected from stale cache.
+        let catalog = match catalog.validate(choice.model.as_deref(), choice.effort.as_deref()) {
+            Ok(()) => catalog,
+            Err(_) => {
+                let Some(fresh) = self.cache.read(&self.exec, &[agent]).into_iter().next() else {
+                    return Outcome::Pending;
+                };
+                if !fresh.is_definitive() {
+                    return Outcome::Pending;
+                }
+                fresh
+            }
+        };
         match catalog.validate(choice.model.as_deref(), choice.effort.as_deref()) {
             Ok(()) => Outcome::Decided(Selection::Ready(Selected {
                 agent,
@@ -651,12 +671,27 @@ impl AgentRuntime {
             })
             .collect();
         let names: Vec<&str> = launchable.iter().map(|(agent, ..)| *agent).collect();
+        let wants_selection = model.is_some() || effort.is_some();
         let catalogs = if names.is_empty() {
             Vec::new()
         } else {
-            self.cache.read(&self.exec, &names)
+            let initial = self.cache.read_or_stale(&self.exec, &names);
+            // Confirm any rejection or fallback against a fresh read (sharing one catalog_wait
+            // budget) so stale cached data never rejects an agent or triggers a wrong fallback.
+            let first_accepted = initial.iter().position(|catalog| {
+                catalog.state == CatalogState::Available
+                    && (!wants_selection
+                        || (catalog.is_definitive()
+                            && catalog
+                                .validate(model.as_deref(), effort.as_deref())
+                                .is_ok()))
+            });
+            if first_accepted == Some(0) {
+                initial
+            } else {
+                self.cache.read(&self.exec, &names)
+            }
         };
-        let wants_selection = model.is_some() || effort.is_some();
         let mut pending = slow;
         let mut missing = RuntimeFailure::Unavailable;
         for ((agent, program, version, executable), catalog) in
@@ -840,7 +875,7 @@ impl ConversationRuntime for AgentRuntime {
 
     /// Only a selected agent produces output and so needs a pin.
     fn verified(&self, identity: &RuntimeIdentity) -> bool {
-        AgentRuntime::verified(self, identity)
+        identity.name == UNAVAILABLE_RUNTIME_NAME || AgentRuntime::verified(self, identity)
     }
 
     fn settings_changed(&self) {
@@ -3868,6 +3903,133 @@ mod tests {
                 ),
                 "still a conflict after the window"
             );
+        }
+
+        #[test]
+        fn a_persisted_stale_catalog_resolves_a_chosen_agent_while_refresh_runs() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = startable(
+                dir.path(),
+                "slow-refresh-codex",
+                "case \"$1\" in --version) echo codex-cli 1.2.3 ;; *) exec sleep 5 ;; esac",
+            );
+            let mut stored = std::collections::HashMap::new();
+            stored.insert(
+                CODEX.to_owned(),
+                orchestrator_agents::AgentCatalog {
+                    agent: CODEX.to_owned(),
+                    provider: Some("openai".to_owned()),
+                    state: CatalogState::Available,
+                    detail: "cached".to_owned(),
+                    models: orchestrator_agents::Facet {
+                        state: CatalogState::Available,
+                        detail: "cached".to_owned(),
+                        items: vec![orchestrator_agents::ModelOption {
+                            id: "gpt-6-luna".to_owned(),
+                            display_name: "GPT-6 Luna".to_owned(),
+                            efforts: vec!["high".to_owned()],
+                            default_effort: Some("high".to_owned()),
+                        }],
+                    },
+                    efforts: orchestrator_agents::Facet {
+                        state: CatalogState::Unsupported,
+                        detail: "per model".to_owned(),
+                        items: Vec::new(),
+                    },
+                    modes: orchestrator_agents::modes::groups(CODEX),
+                },
+            );
+            fs::write(
+                dir.path().join("agent-catalog-cache.json"),
+                serde_json::to_vec(&stored).unwrap(),
+            )
+            .unwrap();
+            let mut exec = ExecutorConfig::for_data_dir(dir.path());
+            exec.codex_program = Some(path);
+            exec.claude_program = Some(dir.path().join("no-such-claude"));
+            exec.catalog_timeout = Duration::from_secs(5);
+            exec.catalog_wait = Duration::from_millis(200);
+            let cache = Arc::new(CatalogCache::for_data_dir(dir.path(), exec.catalog_ttl));
+            let config = ConversationConfig::for_data_dir(dir.path());
+            let runtime = AgentRuntime::new(exec, cache, config, store_in(dir.path()));
+            let choice = Choice {
+                agent: CODEX.to_owned(),
+                model: Some("gpt-6-luna".to_owned()),
+                effort: Some("high".to_owned()),
+            };
+            let selected = runtime
+                .resolve(Some(&choice))
+                .expect("stale persisted catalog should resolve immediately while refreshing");
+            assert!(matches!(selected, Selection::Ready(_)));
+        }
+
+        #[test]
+        fn a_persisted_stale_rejection_stays_pending_until_refresh_confirms() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = startable(
+                dir.path(),
+                "slow-refresh-auth-codex",
+                "case \"$1\" in --version) echo codex-cli 1.2.3 ;; *) exec sleep 5 ;; esac",
+            );
+            let mut stored = std::collections::HashMap::new();
+            stored.insert(
+                CODEX.to_owned(),
+                orchestrator_agents::AgentCatalog {
+                    agent: CODEX.to_owned(),
+                    provider: Some("openai".to_owned()),
+                    state: CatalogState::AuthenticationFailed,
+                    detail: "signed out".to_owned(),
+                    models: orchestrator_agents::Facet {
+                        state: CatalogState::AuthenticationFailed,
+                        detail: "signed out".to_owned(),
+                        items: Vec::new(),
+                    },
+                    efforts: orchestrator_agents::Facet {
+                        state: CatalogState::AuthenticationFailed,
+                        detail: "signed out".to_owned(),
+                        items: Vec::new(),
+                    },
+                    modes: orchestrator_agents::modes::groups(CODEX),
+                },
+            );
+            fs::write(
+                dir.path().join("agent-catalog-cache.json"),
+                serde_json::to_vec(&stored).unwrap(),
+            )
+            .unwrap();
+            let mut exec = ExecutorConfig::for_data_dir(dir.path());
+            exec.codex_program = Some(path);
+            exec.claude_program = Some(dir.path().join("no-such-claude"));
+            exec.catalog_timeout = Duration::from_secs(5);
+            exec.catalog_wait = Duration::from_millis(200);
+            let cache = Arc::new(CatalogCache::for_data_dir(dir.path(), exec.catalog_ttl));
+            let config = ConversationConfig::for_data_dir(dir.path());
+            let runtime = AgentRuntime::new(exec, cache, config, store_in(dir.path()));
+            let choice = Choice {
+                agent: CODEX.to_owned(),
+                model: Some("gpt-6-luna".to_owned()),
+                effort: Some("high".to_owned()),
+            };
+            assert!(matches!(
+                runtime.resolve(Some(&choice)),
+                Err(RpcError::Conflict)
+            ));
+            assert!(matches!(runtime.resolve(None), Err(RpcError::Conflict)));
+        }
+
+        #[test]
+        fn unavailable_runtime_identity_does_not_trigger_unverified_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let runtime = runtime(
+                dir.path(),
+                &dir.path().join("no-such"),
+                Duration::from_secs(1),
+            );
+            let identity = RuntimeIdentity {
+                name: UNAVAILABLE_RUNTIME_NAME.to_owned(),
+                version: "none".to_owned(),
+            };
+            assert!(ConversationRuntime::verified(&runtime, &identity));
         }
 
         #[test]

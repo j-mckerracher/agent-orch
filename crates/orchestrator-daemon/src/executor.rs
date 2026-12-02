@@ -579,8 +579,15 @@ pub(crate) async fn omp_login_providers(
     let response = handle
         .send_command(serde_json::json!({ "type": "get_login_providers" }))
         .await?;
-    let _ = handle.cancel().await;
-    let _ = handle.wait().await;
+    // Close stdin and wait briefly for OMP to exit cleanly before falling back to
+    // SIGTERM/SIGKILL so the probe does not pay CANCEL_GRACE + EXIT_SWEEP_GRACE on every read.
+    if !matches!(
+        tokio::time::timeout(Duration::from_millis(500), handle.wait()).await,
+        Ok(Ok(_))
+    ) {
+        let _ = handle.cancel().await;
+        let _ = handle.wait().await;
+    }
     Ok(response.data)
 }
 
