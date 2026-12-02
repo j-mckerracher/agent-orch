@@ -14,7 +14,8 @@ export interface DecisionNotificationSnapshot {
 }
 
 export interface DecisionNotificationSettings {
-  enabled: boolean;
+  /** null keeps the saved state, so an interval save cannot switch notifications on or off. */
+  enabled: boolean | null;
   reminder_interval_minutes: number | null;
   request_permission: boolean;
 }
@@ -53,7 +54,7 @@ function validSettings(value: unknown): value is DecisionNotificationSettings {
     typeof value === "object" &&
     value !== null &&
     "enabled" in value &&
-    typeof value.enabled === "boolean" &&
+    (value.enabled === null || typeof value.enabled === "boolean") &&
     "reminder_interval_minutes" in value &&
     validInterval(value.reminder_interval_minutes) &&
     "request_permission" in value &&
@@ -112,6 +113,16 @@ function isNativeHost(): boolean {
   return typeof window !== "undefined" && insideTauri(window);
 }
 
+/**
+ * Orders turn-ons and turn-offs in the order the person made them. The host runs commands as they arrive, so an older
+ * one could otherwise land after a newer one and undo it.
+ */
+let lastToggleSequence = 0;
+function nextToggleSequence(): number {
+  lastToggleSequence = Math.max(lastToggleSequence + 1, Date.now());
+  return lastToggleSequence;
+}
+
 export function createDecisionNotificationsClient(): DecisionNotificationsClient {
   return {
     async get() {
@@ -126,7 +137,9 @@ export function createDecisionNotificationsClient(): DecisionNotificationsClient
       if (!validSettings(settings)) throw new Error("Notification settings are invalid.");
       if (!isNativeHost()) return PREVIEW_SNAPSHOT;
       try {
-        return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings }));
+        // A turn-on or turn-off is ordered when it is sent. An interval save keeps the saved state and needs no order.
+        const ordered = settings.enabled === null ? settings : { ...settings, sequence: nextToggleSequence() };
+        return parseSnapshot(await invoke<unknown>("decision_notifications_set", { settings: ordered }));
       } catch (error) {
         throw new Error(reasonOf(error, "Notification settings could not be saved."));
       }

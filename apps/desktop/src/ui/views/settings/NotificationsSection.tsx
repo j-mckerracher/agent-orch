@@ -51,6 +51,12 @@ function enableOutcome(next: DecisionNotificationSnapshot): Outcome {
   return { kind: "failed", text: "The system has not allowed notifications yet. Answer its prompt, then try again." };
 }
 
+/** What a finished Disable says. A later choice to turn notifications on can overtake it, and then the setting is on. */
+function disableOutcome(next: DecisionNotificationSnapshot): Outcome {
+  if (next.enabled) return { kind: "saved", text: "Notifications stay on. A later choice to turn them on took effect." };
+  return { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
+}
+
 export function NotificationsSection({ client = decisionNotificationsClient }: { client?: DecisionNotificationsClient }) {
   const [snapshot, setSnapshot] = useState<DecisionNotificationSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -76,6 +82,11 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   /** The toggle the person pressed, until its request completes and focus has settled. */
   const pressedToggle = useRef<"enable" | "disable" | null>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
+  /** The status as of the last render. A toggle reads it when it runs, so a Retry sends what the section shows now. */
+  const latest = useRef<DecisionNotificationSnapshot | null>(null);
+  useEffect(() => {
+    latest.current = snapshot;
+  }, [snapshot]);
 
   useEffect(() => {
     let active = true;
@@ -166,30 +177,32 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       customRef.current?.focus();
       return;
     }
-    // While an Enable waits for the system the setting is on, unless a Disable has since been asked for.
-    const enabled = permission.pending && switching === "enable" ? true : snapshot.enabled;
     void interval.run("Saving…", async () => {
       if (draft === saved) return { kind: "saved", text: `Already set to ${describe(draft)}.` };
-      await send(() => client.set({ enabled, reminder_interval_minutes: draft, request_permission: false }));
+      await send(() => client.set({ enabled: null, reminder_interval_minutes: draft, request_permission: false }));
       return { kind: "saved", text: draft === null ? "Saved. Reminders are off." : `Saved. Reminders repeat ${every(draft)}.` };
     });
   }
 
+  /** One turn-on or turn-off. Retry runs it again, so a retried Enable or Disable is a fresh request with fresh intent. */
+  async function runToggle(enable: boolean): Promise<Outcome> {
+    const current = latest.current;
+    if (!current) throw new Error("Notification status is not loaded yet.");
+    pressedToggle.current = enable ? "enable" : "disable";
+    // Only the chosen toggle's confirmation stands: the other one's, and any Retry it offered, go away now.
+    (enable ? disabling : permission).clear();
+    if (enable) setSwitching("enable");
+    const next = await send(() =>
+      client.set({ enabled: enable, reminder_interval_minutes: current.reminder_interval_minutes, request_permission: enable }),
+    );
+    if (!enable) setSwitching("disable");
+    return enable ? enableOutcome(next) : disableOutcome(next);
+  }
+
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
-    pressedToggle.current = enable ? "enable" : "disable";
-    setSwitching(enable ? "enable" : "disable");
-    const minutes = snapshot.reminder_interval_minutes;
-    if (enable) {
-      void permission.run("Enabling…", async () =>
-        enableOutcome(await send(() => client.set({ enabled: true, reminder_interval_minutes: minutes, request_permission: true }))),
-      );
-    } else {
-      void disabling.run("Disabling…", async () => {
-        await send(() => client.set({ enabled: false, reminder_interval_minutes: minutes, request_permission: false }));
-        return { kind: "saved", text: "Notifications disabled. Your reminder interval is kept." };
-      });
-    }
+    if (enable) void permission.run("Enabling…", () => runToggle(true));
+    else void disabling.run("Disabling…", () => runToggle(false));
   }
 
   // A toggle that completes can unmount the button that was pressed, since the other toggle takes its place. Focus

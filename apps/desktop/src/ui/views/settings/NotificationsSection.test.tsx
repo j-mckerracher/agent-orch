@@ -270,7 +270,7 @@ describe("notifications settings section", () => {
     await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
     await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
     expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
-    expect(vi.mocked(fake.client.set).mock.calls[1][0]).toEqual({ enabled: true, reminder_interval_minutes: 60, request_permission: false });
+    expect(vi.mocked(fake.client.set).mock.calls[1][0]).toEqual({ enabled: null, reminder_interval_minutes: 60, request_permission: false });
   });
 
   it("offers Disable during an Enable prompt even when no live status update arrives", async () => {
@@ -309,8 +309,58 @@ describe("notifications settings section", () => {
     await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
     await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
     expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
-    expect(vi.mocked(fake.client.set).mock.calls[2][0]).toEqual({ enabled: false, reminder_interval_minutes: 60, request_permission: false });
+    expect(vi.mocked(fake.client.set).mock.calls[2][0]).toEqual({ enabled: null, reminder_interval_minutes: 60, request_permission: false });
     await act(async () => release?.(snapshot({ enabled: false, permission: "prompt", pending_count: 1 })));
+  });
+
+  it("keeps Disable offered during an Enable wait when the Disable fails", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined))
+      .mockRejectedValueOnce(new Error("Notification settings could not be saved."));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Notification settings could not be saved.");
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
+  });
+
+  it("offers Disable again while a retried Enable waits for the system", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
+    vi.mocked(fake.client.set)
+      .mockResolvedValueOnce(snapshot({ enabled: false, permission: "granted", pending_count: 1 }))
+      .mockRejectedValueOnce(new Error("Notification settings could not be saved."))
+      .mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Disable notifications" }));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Notification settings could not be saved.");
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
+  });
+
+  it("clears the Enable confirmation when Disable runs", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set)
+      .mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 1 }))
+      .mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+    expect(screen.queryByText("Notifications enabled.")).not.toBeInTheDocument();
   });
 
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
@@ -373,7 +423,7 @@ describe("notifications settings section", () => {
     await user.clear(screen.getByLabelText("Custom reminder interval (5–1440 minutes)"));
     await user.type(screen.getByLabelText("Custom reminder interval (5–1440 minutes)"), "5");
     await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: true, reminder_interval_minutes: 5, request_permission: false }]));
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: null, reminder_interval_minutes: 5, request_permission: false }]));
   });
 
   it("shows denial and unknown count, and asks again only from Retry permission", async () => {
