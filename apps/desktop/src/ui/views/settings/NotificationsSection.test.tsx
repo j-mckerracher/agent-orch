@@ -463,6 +463,36 @@ describe("notifications settings section", () => {
     expect(screen.getByLabelText("Reminder interval")).toHaveValue("60");
   });
 
+  it("clears a retried Enable's outcome and Retry when a later Disable supersedes it", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let answerRetry: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockRejectedValueOnce(new Error("Could not turn on."))
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerRetry = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(snapshot({ enabled: false, permission: "granted", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Could not turn on.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+
+    // The retried Enable ends after the Disable; neither its outcome nor its Retry may stay beside the Disable's.
+    await act(async () => answerRetry?.(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
+    await waitFor(() => expect(screen.queryByText("Enabling…")).not.toBeInTheDocument());
+    expect(screen.queryByText("Notifications enabled.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Could not turn on.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));
