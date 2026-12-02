@@ -273,6 +273,46 @@ describe("notifications settings section", () => {
     expect(vi.mocked(fake.client.set).mock.calls[1][0]).toEqual({ enabled: true, reminder_interval_minutes: 60, request_permission: false });
   });
 
+  it("offers Disable during an Enable prompt even when no live status update arrives", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    vi.mocked(fake.client.set).mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    // The live subscription can fail, so Disable must not wait for a status update to be offered.
+    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
+  });
+
+  it("keeps an interval save off after Disable, while the cancelled Enable is still open", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ pending_count: 1 }));
+    let release: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(snapshot({ enabled: false, permission: "prompt", pending_count: 1 }))
+      .mockResolvedValueOnce(snapshot({ enabled: false, permission: "prompt", reminder_interval_minutes: 60, pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    await user.click(await screen.findByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Disable notifications" }));
+    expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
+
+    // The cancelled Enable is still open while its final refresh runs, so the save must still send the setting off.
+    await user.selectOptions(screen.getByLabelText("Reminder interval"), "60");
+    await user.click(screen.getByRole("button", { name: "Save reminder interval" }));
+    expect(await screen.findByText("Saved. Reminders repeat every hour.")).toBeInTheDocument();
+    expect(vi.mocked(fake.client.set).mock.calls[2][0]).toEqual({ enabled: false, reminder_interval_minutes: 60, request_permission: false });
+    await act(async () => release?.(snapshot({ enabled: false, permission: "prompt", pending_count: 1 })));
+  });
+
   it("keeps Enable pending until a delayed Allow answers, then reports enabled without a failure", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));

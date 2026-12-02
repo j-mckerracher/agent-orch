@@ -57,6 +57,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const [attempt, setAttempt] = useState(0);
   const [tried, setTried] = useState(false);
   const [reminder, setReminder] = useState<"acknowledge" | "defer">("acknowledge");
+  const [switching, setSwitching] = useState<"enable" | "disable">("enable");
   const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false);
   const interval = useAction();
   const permission = useAction();
@@ -165,8 +166,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       customRef.current?.focus();
       return;
     }
-    // While an Enable waits for the system the setting is on, so an interval save must not send it off.
-    const enabled = permission.pending || snapshot.enabled;
+    // While an Enable waits for the system the setting is on, unless a Disable has since been asked for.
+    const enabled = permission.pending && switching === "enable" ? true : snapshot.enabled;
     void interval.run("Saving…", async () => {
       if (draft === saved) return { kind: "saved", text: `Already set to ${describe(draft)}.` };
       await send(() => client.set({ enabled, reminder_interval_minutes: draft, request_permission: false }));
@@ -177,6 +178,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   function toggle(enable: boolean) {
     if (!snapshot || busy) return;
     pressedToggle.current = enable ? "enable" : "disable";
+    setSwitching(enable ? "enable" : "disable");
     const minutes = snapshot.reminder_interval_minutes;
     if (enable) {
       void permission.run("Enabling…", async () =>
@@ -243,7 +245,8 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
 
   // Both toggles sit in one container, so a running toggle keeps its element while permission changes mid-request.
   const enableShown = permission.pending || (!unavailable && (!snapshot?.enabled || !permitted));
-  const disableShown = disabling.pending || snapshot?.enabled === true;
+  // While an Enable waits, Disable is offered whatever the last status says, so it can end that wait.
+  const disableShown = disabling.pending || snapshot?.enabled === true || (permission.pending && switching === "enable");
 
   return (
     <section className="settings-section settings-notifications" aria-label="Decision notifications">
