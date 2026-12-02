@@ -239,6 +239,7 @@ export class DaemonApi {
       ...(params.verification === undefined ? {} : { verification: params.verification }),
       ...(params.agent === undefined ? {} : { agent: params.agent }),
       ...(params.work_class === undefined ? {} : { work_class: params.work_class }),
+      ...(params.kind === undefined ? {} : { kind: params.kind }),
     });
   }
 

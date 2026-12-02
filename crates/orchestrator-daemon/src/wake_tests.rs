@@ -231,6 +231,7 @@ fn fixture() -> Fixture {
         Arc::new(Directory),
         true,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     api.store
         .register_project(&Project {

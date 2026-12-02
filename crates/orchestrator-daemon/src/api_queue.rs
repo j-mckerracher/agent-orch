@@ -338,7 +338,10 @@ pub(super) fn build_snapshot(
         .map(|task| RunningEntry {
             task_id: task.contract.id.clone(),
             project_id: task.contract.project_id.clone(),
-            agent: task.contract.agent.clone(),
+            agent: task.sessions.last().map_or_else(
+                || task.contract.agent.clone(),
+                |session| session.adapter.clone(),
+            ),
             stalled: None,
         })
         .collect();

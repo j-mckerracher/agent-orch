@@ -144,6 +144,19 @@ describe("live project defaults source", () => {
     ]);
   });
 
+  it("project_defaults_live_effective_policy_sends_the_task_kind", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.effective_policy", {
+      delivery: { value: "PullRequest", layer: "project" },
+      verification: { value: "None", layer: "machine" },
+      agent: { value: "codex", layer: "role" },
+    });
+    await (await liveSource(fake)).effectivePolicy(PROJECT, { kind: "Investigate" });
+    expect(fake.callsTo("projects.effective_policy")).toEqual([
+      { method: "projects.effective_policy", params: { project_id: PROJECT, kind: "Investigate" } },
+    ]);
+  });
+
   it("project_defaults_live_effective_policy_on_a_daemon_without_projects_is_unsupported", async () => {
     const fake = new FakeDaemon();
     fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "projects");

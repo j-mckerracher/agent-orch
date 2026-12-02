@@ -163,10 +163,15 @@ fn local_origin_default_branch(project_id: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_owned())
 }
 
-/// [`owns_pull_request`] for a task, with its project's mode, publishing switch, permitted HTTPS
-/// origin, and validated base branch read now. Any unreadable setting, ambiguous/SSH/own-upstream
-/// origin, or unresolved base fails closed (no ownership).
-pub(crate) fn owns_pull_request_for(store: &SqliteStore, contract: &TaskContract) -> bool {
+/// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
+/// permitted HTTPS origin, and validated base branch read now. Any unreadable setting,
+/// ambiguous/SSH/own-upstream origin, or unresolved base fails closed (no ownership). A failover
+/// launch passes the backup's agent: ownership follows the agent that actually runs.
+pub(crate) fn owns_pull_request_for(
+    store: &SqliteStore,
+    contract: &TaskContract,
+    agent: &str,
+) -> bool {
     let project_local_only = landing_of(store, &contract.project_id)
         .map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
     let auto_create_pull_requests = store
@@ -181,7 +186,7 @@ pub(crate) fn owns_pull_request_for(store: &SqliteStore, contract: &TaskContract
         auto_create_pull_requests,
         permitted_https_origin,
         has_validated_base,
-        &contract.agent,
+        agent,
         contract.permission,
     )
 }

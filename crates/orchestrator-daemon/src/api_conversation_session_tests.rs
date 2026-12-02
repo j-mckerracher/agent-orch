@@ -116,6 +116,7 @@ fn session_api_for(dir: &Path, idle: Duration, agent: &'static str) -> DaemonApi
         Arc::new(StoreWorkstreams(api.store.clone())),
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     api
 }
@@ -794,6 +795,7 @@ fn omp_api(dir: &Path, sessions: bool) -> DaemonApi {
         Arc::new(StoreWorkstreams(api.store.clone())),
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     api
 }

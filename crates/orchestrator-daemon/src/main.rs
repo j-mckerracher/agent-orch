@@ -23,7 +23,9 @@ mod idempotency;
 mod mcp_relay;
 #[allow(dead_code)]
 mod mcp_server;
+mod provider_limits;
 mod retention;
+mod role_choices;
 mod steer;
 mod stop_signals;
 mod task_view;

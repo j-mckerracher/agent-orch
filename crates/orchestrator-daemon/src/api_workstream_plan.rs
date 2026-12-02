@@ -704,6 +704,7 @@ impl DaemonApi {
 fn resubmission(source: &TaskRecord) -> TaskSubmission {
     let contract = &source.contract;
     TaskSubmission {
+        agent_source: Default::default(),
         execution_target: contract.execution_target,
         project_id: contract.project_id.clone(),
         parent_id: contract.parent_id.clone(),

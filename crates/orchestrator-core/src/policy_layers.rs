@@ -57,6 +57,9 @@ impl PolicyDefaults {
 pub enum Layer {
     Task,
     Project,
+    /// A role's primary provider, or its backup while that primary's provider is out of usage.
+    /// Named by the role, so it outranks the machine default (DPES-1106).
+    Role,
     Machine,
 }
 
@@ -125,16 +128,18 @@ pub fn resolve(
     }
 }
 
-/// The agent a task runs: its own choice, else the project's saved agent, else the machine's
-/// dispatch default. A blank name is no choice at its layer.
+/// The agent a task runs: its own choice, else the project's saved agent, else the agent its role
+/// names, else the machine's dispatch default. A blank name is no choice at its layer.
 pub fn resolve_agent(
     task: Option<&str>,
     project: Option<&str>,
+    role: Option<&str>,
     machine: Option<&str>,
 ) -> Option<Resolved<String>> {
     [
         (task, Layer::Task),
         (project, Layer::Project),
+        (role, Layer::Role),
         (machine, Layer::Machine),
     ]
     .into_iter()
@@ -319,7 +324,7 @@ mod tests {
     #[test]
     fn a_task_agent_wins_over_the_project_and_machine_agents() {
         assert_eq!(
-            resolve_agent(Some("codex"), Some("pi"), Some("claude-code")),
+            resolve_agent(Some("codex"), Some("pi"), None, Some("claude-code")),
             Some(resolved("codex".to_owned(), Layer::Task))
         );
     }
@@ -327,7 +332,7 @@ mod tests {
     #[test]
     fn a_project_agent_wins_over_the_machine_agent() {
         assert_eq!(
-            resolve_agent(None, Some("pi"), Some("claude-code")),
+            resolve_agent(None, Some("pi"), None, Some("claude-code")),
             Some(resolved("pi".to_owned(), Layer::Project))
         );
     }
@@ -335,7 +340,7 @@ mod tests {
     #[test]
     fn the_machine_agent_applies_when_no_task_or_project_names_one() {
         assert_eq!(
-            resolve_agent(None, None, Some("claude-code")),
+            resolve_agent(None, None, None, Some("claude-code")),
             Some(resolved("claude-code".to_owned(), Layer::Machine))
         );
     }
@@ -343,13 +348,25 @@ mod tests {
     #[test]
     fn a_blank_agent_is_no_choice_at_any_layer() {
         assert_eq!(
-            resolve_agent(Some("  "), Some(""), Some("claude-code")),
+            resolve_agent(Some("  "), Some(""), None, Some("claude-code")),
             Some(resolved("claude-code".to_owned(), Layer::Machine))
         );
     }
 
     #[test]
     fn no_agent_at_any_layer_resolves_to_none() {
-        assert_eq!(resolve_agent(None, None, None), None);
+        assert_eq!(resolve_agent(None, None, None, None), None);
+    }
+
+    #[test]
+    fn a_role_agent_wins_over_the_machine_agent_but_not_the_project_agent() {
+        assert_eq!(
+            resolve_agent(None, None, Some("codex"), Some("claude-code")),
+            Some(resolved("codex".to_owned(), Layer::Role))
+        );
+        assert_eq!(
+            resolve_agent(None, Some("pi"), Some("codex"), Some("claude-code")),
+            Some(resolved("pi".to_owned(), Layer::Project))
+        );
     }
 }

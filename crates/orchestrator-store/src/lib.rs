@@ -147,8 +147,9 @@ pub use sqlite_review::{
     ApprovalDecisionView, ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES,
 };
 pub use sqlite_settings::{
-    AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
-    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch, WorkerLimits,
+    AgentChoice, AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings,
+    OrchestratorSettings, RoleChoices, SettingsPatch, SupervisionPatch, SupervisionSettings,
+    WakeLimitsPatch, WorkerLimits,
 };
 pub use sqlite_supervision::{
     GlobalOpenItem, OpenItemKind, RunningAttempt, ScopeLoad, TaskWakeFacts,

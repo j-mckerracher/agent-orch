@@ -972,7 +972,8 @@ export interface GroupsPatch {
   mcpEnabled?: boolean;
   /** The folder a task runs in when no project is clear. `null` clears it; a key left out leaves it alone. */
   homeDirectory?: string | null;
-  dispatchDefaults?: DispatchDefaults;
+  /** Shared by new tasks across projects: the defaults to save, with the values last read so a cleared backup is sent as null. */
+  dispatchDefaults?: DispatchDefaultsPatch;
   /** Global standing rules for every orchestrator turn. `null` clears them; omitted leaves them unchanged. */
   orchestratorRules?: string | null;
   /** Record retention, sent whole (DPES-1220). */
@@ -992,9 +993,27 @@ export interface GroupsPatch {
   /** Whether all orchestrators are paused from assigning work to agents. */
   workPaused?: boolean;
 }
+/** One provider and the model and effort it runs with. An empty `selection` means the provider's own defaults. */
+export interface AgentChoice {
+  agent: string;
+  selection: { model?: string; effort?: string };
+}
+/** A role's primary and backup. A `null` primary means the role's fallback; a `null` backup means none. */
+export interface RoleChoices {
+  primary: AgentChoice | null;
+  backup: AgentChoice | null;
+}
 export interface DispatchDefaults {
   defaultAgent: string | null;
   providers: Record<string, { model?: string; effort?: string }>;
+  implementationBackup: AgentChoice | null;
+  scout: RoleChoices;
+  subOrchestrator: RoleChoices;
+}
+/** The defaults to save, and the values last read from the daemon (decides whether a cleared backup is sent as null). */
+export interface DispatchDefaultsPatch {
+  value: DispatchDefaults;
+  lastRead: DispatchDefaults;
 }
 export interface SettingsSnapshot {
   limits: LoadLimits;
