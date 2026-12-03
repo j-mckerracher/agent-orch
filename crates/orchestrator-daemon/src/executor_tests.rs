@@ -6625,6 +6625,7 @@ fn workstream_with(
                 summary: "Tidy the billing code.".into(),
                 state: WorkstreamState::Active,
                 revision: INITIAL_REVISION,
+                repositories: Vec::new(),
             },
             "test",
         )
