@@ -645,3 +645,143 @@ fn an_approved_knowledge_set_the_store_refuses_fails_with_its_stable_code() {
     assert_eq!(failed.error_code.as_deref(), Some("over_budget"));
     assert!(!keys(&listed(&api, &workstream)).contains(&"extra".to_owned()));
 }
+
+fn stored(key: &str, kind: DocumentKind, body: &str) -> DocumentInput {
+    DocumentInput {
+        key: key.into(),
+        kind,
+        title: "Title".into(),
+        summary: "Summary.".into(),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn the_archive_pages_back_by_archive_before_id_and_says_when_older_rows_remain() {
+    let (_directory, api) = new_api();
+    let workstream = create_workstream(&api, "Alpha", "w-1");
+    for n in 0..51 {
+        let key = format!("doc-{n}");
+        api.store
+            .set_workstream_document(
+                &workstream,
+                stored(&key, DocumentKind::Reference, "Body."),
+                DocumentWriter::User,
+                1,
+            )
+            .unwrap();
+        api.store
+            .remove_workstream_document(&workstream, &key, DocumentWriter::User, 1)
+            .unwrap();
+    }
+    let newest = listed(&api, &workstream);
+    assert_eq!(newest["archived"].as_array().unwrap().len(), 50);
+    assert_eq!(newest["archive_has_more"], true);
+    let oldest_shown = newest["archived"][49]["id"].as_i64().unwrap();
+    let older = call(
+        &api,
+        "knowledge.list",
+        json!({"workstream_id": workstream, "archive_before_id": oldest_shown}),
+    )
+    .unwrap();
+    assert_eq!(older["archived"].as_array().unwrap().len(), 1);
+    assert_eq!(older["archived"][0]["key"], "doc-0");
+    assert_eq!(older["archive_has_more"], false);
+}
+
+/// A stop after a removal committed, before its claim completed. The next start finds the key
+/// gone, the removal holds, and the proposal completes once.
+#[test]
+fn a_removal_whose_stop_left_its_claim_open_completes_on_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let (workstream, proposal_id) = {
+        let api = DaemonApi::new(directory.path()).unwrap();
+        let workstream = create_workstream(&api, "Alpha", "w-1");
+        api.store
+            .set_workstream_document(
+                &workstream,
+                stored("pr-size", DocumentKind::Reference, "Under 400 lines."),
+                DocumentWriter::User,
+                1,
+            )
+            .unwrap();
+        let ids = propose(
+            &api,
+            "user-1",
+            &format!(
+                r#"{{"kind": "knowledge.remove", "workstream_id": "{workstream}", "key": "pr-size"}}"#
+            ),
+        );
+        api.store.approve_action_proposal(&ids[0], "user").unwrap();
+        let key = idempotency::stable_id("action", &ids[0]);
+        let params = json!({"workstream_id": workstream, "key": "pr-size", "idempotency_key": key});
+        let held = api.idempotency_gate.lock().unwrap();
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            idempotency::run_locked(&held, &api.store, "knowledge.remove", &key, &params, || {
+                api.store
+                    .remove_workstream_document(
+                        &workstream,
+                        "pr-size",
+                        DocumentWriter::Orchestrator,
+                        2,
+                    )
+                    .unwrap();
+                panic!("stopped before the claim completed")
+            })
+        }));
+        assert!(stopped.is_err());
+        drop(held);
+        (workstream, ids[0].clone())
+    };
+
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(proposal(&api, &proposal_id).state, ProposalState::Executed);
+    assert!(keys(&listed(&api, &workstream)).is_empty());
+}
+
+/// A stop before a save wrote anything, with its claim left open. The next start writes the same
+/// content again, so the document's confirmed time moves to that write.
+#[test]
+fn a_save_whose_stop_left_its_claim_open_is_written_again_on_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let (workstream, proposal_id) = {
+        let api = DaemonApi::new(directory.path()).unwrap();
+        let workstream = create_workstream(&api, "Alpha", "w-1");
+        api.store
+            .set_workstream_document(
+                &workstream,
+                stored("pr-size", DocumentKind::Reference, "Under 400 lines."),
+                DocumentWriter::User,
+                1,
+            )
+            .unwrap();
+        let ids = propose(
+            &api,
+            "user-1",
+            &action_set(&workstream, "pr-size", "reference", "Under 400 lines."),
+        );
+        api.store.approve_action_proposal(&ids[0], "user").unwrap();
+        let key = idempotency::stable_id("action", &ids[0]);
+        let params = json!({"workstream_id": workstream, "key": "pr-size",
+            "document": "reference", "title": "Title", "summary": "Summary.",
+            "body": "Under 400 lines.", "idempotency_key": key});
+        let held = api.idempotency_gate.lock().unwrap();
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            idempotency::run_locked(&held, &api.store, "knowledge.set", &key, &params, || {
+                panic!("stopped before the claim completed")
+            })
+        }));
+        assert!(stopped.is_err());
+        drop(held);
+        (workstream, ids[0].clone())
+    };
+
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(proposal(&api, &proposal_id).state, ProposalState::Executed);
+    let saved = api
+        .store
+        .workstream_document(&workstream, "pr-size")
+        .unwrap()
+        .unwrap();
+    assert!(saved.confirmed_at_ms > 1, "{saved:?}");
+}

@@ -1584,6 +1584,11 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             if let Some(workstream_id) = &set.workstream_id {
                 check(validate_id("workstream_id", workstream_id), "workstream_id")?;
             }
+            // The block and the stored parameters bound a proposal, so a larger body is one the user
+            // writes in the app.
+            if set.body.len() > crate::knowledge::MAX_PROPOSED_BODY_BYTES {
+                return Err(BlockError::InvalidField("body"));
+            }
             crate::knowledge::check_document(
                 &set.key,
                 set.document,
@@ -4957,6 +4962,43 @@ mod tests {
         assert_eq!(
             sole_refusal(&block(&orphan), BlockScope::Global),
             Err(BlockError::BadReference)
+        );
+    }
+
+    #[test]
+    fn a_proposed_body_at_the_limit_parses_even_when_every_byte_is_escaped() {
+        let limit = crate::knowledge::MAX_PROPOSED_BODY_BYTES;
+        let quotes = |bytes: usize| "\"".repeat(bytes);
+        let text = json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": "quotes",
+            "title": quotes(200), "summary": quotes(200), "body": quotes(limit)})
+        .to_string();
+        let parsed = parse(&block(&text)).expect("a body at the limit parses");
+        assert!(parsed.actions()[0].canonical(None).json.len() <= 20 * 1024);
+    }
+
+    #[test]
+    fn a_proposed_body_one_byte_over_the_limit_refuses_only_its_own_action() {
+        let limit = crate::knowledge::MAX_PROPOSED_BODY_BYTES;
+        let over = json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": "over",
+            "title": "Over", "summary": "Over.", "body": "\"".repeat(limit + 1)})
+        .to_string();
+        let small = json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": "small",
+            "title": "Small", "summary": "Small.", "body": "Short."})
+        .to_string();
+        let parsed = parse_block(&block(&format!("{over},{small}")), BlockScope::Global).unwrap();
+        assert_eq!(parsed.rejections().len(), 1);
+        assert_eq!(
+            parsed.rejections()[0],
+            Rejection {
+                index: 0,
+                kind: ActionKind::KnowledgeSet,
+                error: BlockError::InvalidField("body"),
+            }
+        );
+        assert_eq!(parsed.actions().len(), 1);
+        assert_eq!(
+            parsed.actions()[0].canonical(None).subject,
+            "knowledge.set:ws-1:reference:small"
         );
     }
 

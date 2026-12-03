@@ -28,6 +28,8 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct ListParams {
     workstream_id: String,
+    /// The id of the oldest archived row the last page showed. Omitted, the newest page is read.
+    archive_before_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -86,8 +88,9 @@ fn with_refusal(mut reply: Value, refusal: Option<KnowledgeRefusal>) -> Value {
 impl DaemonApi {
     /// `knowledge.list`: the workstream's documents as the index lists them, the instructions one
     /// first and then the most recently confirmed, with their sizes and staleness; the archived
-    /// versions; and the limits an editor must respect. Never a body. Open to every session that
-    /// negotiated `standing_approvals`.
+    /// versions, newest first, one page of at most 50 (`archive_before_id` reads the page below the
+    /// last one, and `archive_has_more` says whether there is one); and the limits an editor must
+    /// respect. Never a body. Open to every session that negotiated `standing_approvals`.
     pub(super) fn knowledge_list(&self, params: Value) -> Result<Value, RpcError> {
         let request: ListParams = parse_params(params)?;
         let archived_workstream = self.knowledge_workstream_archived(&request.workstream_id)?;
@@ -95,9 +98,9 @@ impl DaemonApi {
             .store
             .workstream_document_index(&request.workstream_id)
             .map_err(map_store_error)?;
-        let archived = self
+        let page = self
             .store
-            .workstream_document_archive(&request.workstream_id)
+            .workstream_document_archive(&request.workstream_id, request.archive_before_id)
             .map_err(map_store_error)?;
         let now = crate::executor::unix_now_ms();
         let bytes: usize = index.iter().map(|entry| entry.bytes).sum();
@@ -117,7 +120,8 @@ impl DaemonApi {
                 })
             })
             .collect();
-        let archived: Vec<Value> = archived
+        let archived: Vec<Value> = page
+            .archived
             .iter()
             .map(|entry| {
                 json!({
@@ -144,6 +148,7 @@ impl DaemonApi {
             "count": index.len(),
             "max_documents": MAX_DOCUMENTS,
             "archived": archived,
+            "archive_has_more": page.has_more,
             "limits": {
                 "max_key_bytes": MAX_KEY_BYTES,
                 "max_title_chars": MAX_TITLE_CHARS,

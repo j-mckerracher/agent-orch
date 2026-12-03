@@ -123,6 +123,15 @@ pub struct ArchivedDocument {
     pub bytes: usize,
 }
 
+/// One page of a workstream's archive, newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivePage {
+    /// At most [`KNOWLEDGE_ARCHIVE_LISTED`] rows, newest first. No bodies.
+    pub archived: Vec<ArchivedDocument>,
+    /// Whether older rows remain. The page's last id is the `before_id` that reads them.
+    pub has_more: bool,
+}
+
 /// What a write asks to store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentInput {
@@ -663,27 +672,38 @@ impl SqliteStore {
         })
     }
 
-    /// The workstream's archived versions, newest first, at most [`KNOWLEDGE_ARCHIVE_LISTED`].
-    /// No bodies.
+    /// One page of the workstream's archived versions, newest first: at most
+    /// [`KNOWLEDGE_ARCHIVE_LISTED`] rows with an id below `before_id`, or the newest rows when it
+    /// is `None`. No bodies.
     pub fn workstream_document_archive(
         &self,
         workstream_id: &str,
-    ) -> Result<Vec<ArchivedDocument>, StoreError> {
+        before_id: Option<i64>,
+    ) -> Result<ArchivePage, StoreError> {
         let workstream_id = workstream_id.to_owned();
         self.call(move |pool| async move {
             let mut connection = pool.acquire().await?;
             workstream_archived(&mut connection, &workstream_id).await?;
+            // One row past the page says whether an older one exists.
+            let fetch = i64::try_from(KNOWLEDGE_ARCHIVE_LISTED + 1).unwrap_or(i64::MAX);
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT id, key, kind, title, summary, written_by, archived_at_ms, reason, \
                  archived_by, restored_at_ms, {DOCUMENT_BYTES} AS bytes \
-                 FROM workstream_document_archive WHERE workstream_id = ? \
+                 FROM workstream_document_archive WHERE workstream_id = ? AND id < ? \
                  ORDER BY id DESC LIMIT ?"
             )))
             .bind(&workstream_id)
-            .bind(i64::try_from(KNOWLEDGE_ARCHIVE_LISTED).unwrap_or(i64::MAX))
+            .bind(before_id.unwrap_or(i64::MAX))
+            .bind(fetch)
             .fetch_all(&mut *connection)
             .await?;
-            rows.iter().map(archived_from_row).collect()
+            let has_more = rows.len() > KNOWLEDGE_ARCHIVE_LISTED;
+            let archived = rows
+                .iter()
+                .take(KNOWLEDGE_ARCHIVE_LISTED)
+                .map(archived_from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ArchivePage { archived, has_more })
         })
     }
 

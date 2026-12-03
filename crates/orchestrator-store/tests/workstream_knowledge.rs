@@ -135,7 +135,11 @@ fn a_write_creates_confirms_then_replaces_and_archives_the_old_version() {
         (confirmed.created_at_ms, confirmed.confirmed_at_ms),
         (10, 20)
     );
-    assert!(store.workstream_document_archive("w1").unwrap().is_empty());
+    assert!(store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived
+        .is_empty());
 
     assert_eq!(
         write(
@@ -152,7 +156,10 @@ fn a_write_creates_confirms_then_replaces_and_archives_the_old_version() {
     assert_eq!(updated.written_by, DocumentWriter::Orchestrator);
     assert_eq!((updated.created_at_ms, updated.confirmed_at_ms), (10, 30));
 
-    let archive = store.workstream_document_archive("w1").unwrap();
+    let archive = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived;
     assert_eq!(archive.len(), 1);
     assert_eq!(archive[0].key, "notes");
     assert_eq!(archive[0].reason, ArchiveReason::Replaced);
@@ -402,7 +409,11 @@ fn a_refused_write_stores_nothing_and_names_its_refusal() {
         );
     }
     assert!(store.workstream_document_index("w1").unwrap().is_empty());
-    assert!(store.workstream_document_archive("w1").unwrap().is_empty());
+    assert!(store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived
+        .is_empty());
 }
 
 #[test]
@@ -633,7 +644,10 @@ fn a_removed_document_is_archived_and_a_restore_brings_it_back_once() {
     );
     assert!(store.workstream_document("w1", "notes").unwrap().is_none());
     assert!(store.workstream_document_index("w1").unwrap().is_empty());
-    let archive = store.workstream_document_archive("w1").unwrap();
+    let archive = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived;
     assert_eq!(archive.len(), 1);
     assert_eq!(
         (
@@ -665,7 +679,13 @@ fn a_removed_document_is_archived_and_a_restore_brings_it_back_once() {
     assert_eq!(restored.body, "Kept text.");
     assert_eq!(restored.written_by, DocumentWriter::User);
     assert_eq!((restored.created_at_ms, restored.confirmed_at_ms), (5, 8));
-    assert!(store.workstream_document_archive("w1").unwrap()[0].restored);
+    assert!(
+        store
+            .workstream_document_archive("w1", None)
+            .unwrap()
+            .archived[0]
+            .restored
+    );
     assert_eq!(
         store.restore_workstream_document(id, 9).unwrap(),
         (
@@ -699,7 +719,11 @@ fn restoring_a_key_that_is_taken_again_is_refused_as_key_in_use() {
         DocumentWriter::User,
         3,
     );
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     assert_eq!(
         store.restore_workstream_document(id, 4).unwrap(),
         (
@@ -715,7 +739,13 @@ fn restoring_a_key_that_is_taken_again_is_refused_as_key_in_use() {
             .body,
         "Second."
     );
-    assert!(!store.workstream_document_archive("w1").unwrap()[0].restored);
+    assert!(
+        !store
+            .workstream_document_archive("w1", None)
+            .unwrap()
+            .archived[0]
+            .restored
+    );
 }
 
 #[test]
@@ -731,7 +761,11 @@ fn restoring_an_instructions_version_while_another_one_exists_is_refused() {
     store
         .remove_workstream_document("w1", "standing", DocumentWriter::User, 2)
         .unwrap();
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     write(
         &store,
         "w1",
@@ -779,7 +813,11 @@ fn restoring_past_the_document_cap_is_refused() {
     store
         .remove_workstream_document("w1", "d-0", DocumentWriter::User, 2)
         .unwrap();
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     write(
         &store,
         "w1",
@@ -809,7 +847,11 @@ fn restoring_past_the_workstream_budget_is_refused_with_the_size_it_would_have_h
     store
         .remove_workstream_document("w1", "large", DocumentWriter::User, 2)
         .unwrap();
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     for n in 1..=7 {
         write(
             &store,
@@ -853,7 +895,11 @@ fn a_restore_checks_the_rules_again_and_refuses_a_secret_planted_in_the_archive(
          'user', 1, 1, 2, 'removed', 'user')",
     )
     .unwrap();
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     assert_eq!(
         store.restore_workstream_document(id, 3).unwrap(),
         (
@@ -877,7 +923,11 @@ fn an_archived_workstream_refuses_writes_but_its_documents_stay_readable() {
     store
         .remove_workstream_document("w1", "notes", DocumentWriter::User, 2)
         .unwrap();
-    let id = store.workstream_document_archive("w1").unwrap()[0].id;
+    let id = store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived[0]
+        .id;
     write(
         &store,
         "w1",
@@ -935,7 +985,14 @@ fn an_archived_workstream_refuses_writes_but_its_documents_stay_readable() {
         "Live text."
     );
     assert_eq!(store.workstream_document_index("w1").unwrap().len(), 1);
-    assert_eq!(store.workstream_document_archive("w1").unwrap().len(), 1);
+    assert_eq!(
+        store
+            .workstream_document_archive("w1", None)
+            .unwrap()
+            .archived
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -949,7 +1006,7 @@ fn an_unknown_workstream_is_a_not_found_error_on_every_call() {
     ));
     assert!(is_unknown_workstream(store.workstream_knowledge("nope")));
     assert!(is_unknown_workstream(
-        store.workstream_document_archive("nope")
+        store.workstream_document_archive("nope", None)
     ));
     assert!(is_unknown_workstream(
         store.confirm_workstream_document("nope", "notes", 1)
@@ -1067,7 +1124,14 @@ fn a_write_and_the_archive_row_it_leaves_commit_together_or_not_at_all() {
         ),
         DocumentWriteOutcome::Updated
     );
-    assert_eq!(store.workstream_document_archive("w1").unwrap().len(), 1);
+    assert_eq!(
+        store
+            .workstream_document_archive("w1", None)
+            .unwrap()
+            .archived
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1096,7 +1160,11 @@ fn confirm_moves_only_the_confirmed_time_and_an_unknown_key_is_not_found() {
         ),
         ("Kept.", DocumentWriter::User, 10, 50)
     );
-    assert!(store.workstream_document_archive("w1").unwrap().is_empty());
+    assert!(store
+        .workstream_document_archive("w1", None)
+        .unwrap()
+        .archived
+        .is_empty());
     assert_eq!(
         store
             .confirm_workstream_document("w1", "missing", 60)
@@ -1123,10 +1191,45 @@ fn the_archive_lists_the_newest_first_and_at_most_fifty() {
             .remove_workstream_document("w1", &key, DocumentWriter::User, now)
             .unwrap();
     }
-    let archive = store.workstream_document_archive("w1").unwrap();
-    assert_eq!(archive.len(), 50);
-    assert_eq!(archive[0].key, "k-54");
-    assert_eq!(archive[49].key, "k-5");
+    let page = store.workstream_document_archive("w1", None).unwrap();
+    assert_eq!(page.archived.len(), 50);
+    assert!(page.has_more);
+    assert_eq!(page.archived[0].key, "k-54");
+    assert_eq!(page.archived[49].key, "k-5");
+}
+
+#[test]
+fn the_archive_pages_back_through_every_row_once_and_says_when_older_rows_remain() {
+    let (_directory, store) = open();
+    for n in 0..120_usize {
+        let key = format!("k-{n}");
+        let now = u64::try_from(n).unwrap() + 1;
+        write(
+            &store,
+            "w1",
+            document(&key, DocumentKind::Reference, "Body."),
+            DocumentWriter::User,
+            now,
+        );
+        store
+            .remove_workstream_document("w1", &key, DocumentWriter::User, now)
+            .unwrap();
+    }
+    let mut keys = Vec::new();
+    let mut page_sizes = Vec::new();
+    let mut before_id = None;
+    loop {
+        let page = store.workstream_document_archive("w1", before_id).unwrap();
+        page_sizes.push(page.archived.len());
+        keys.extend(page.archived.iter().map(|row| row.key.clone()));
+        if !page.has_more {
+            break;
+        }
+        before_id = page.archived.last().map(|row| row.id);
+    }
+    assert_eq!(page_sizes, [50, 50, 20]);
+    let newest_first: Vec<String> = (0..120_usize).rev().map(|n| format!("k-{n}")).collect();
+    assert_eq!(keys, newest_first);
 }
 
 #[test]

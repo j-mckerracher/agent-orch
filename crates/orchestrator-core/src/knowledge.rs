@@ -29,6 +29,11 @@ pub const MAX_SUMMARY_BYTES: usize = 200;
 pub const MAX_BODY_BYTES: usize = 32 * 1024;
 /// Longest instructions body, in bytes. Every worker the workstream dispatches pays for it.
 pub const MAX_INSTRUCTIONS_BODY_BYTES: usize = 4 * 1024;
+/// Longest reference body an orchestrator proposes, in bytes. A proposal is one action of a block
+/// of at most 16 KiB, and its stored parameters are capped at 20 KiB. JSON escaping can double a
+/// body (every quote takes two bytes), so a body of this size with its title and summary still
+/// fits. The app saves bodies up to [`MAX_BODY_BYTES`].
+pub const MAX_PROPOSED_BODY_BYTES: usize = 6 * 1024;
 /// Budget of one workstream's documents: the key, title, summary and body bytes of all of them.
 pub const WORKSTREAM_BUDGET_BYTES: usize = 256 * 1024;
 /// Most documents one workstream holds. A new key past it is refused, an existing key is not.
@@ -230,7 +235,10 @@ fn check_body(body: &str, kind: DocumentKind) -> Result<(), KnowledgeRefusal> {
     if !has_only_body_characters(body) {
         return Err(KnowledgeRefusal::ControlCharacter(KnowledgeField::Body));
     }
-    if body.lines().any(memory::looks_sensitive) {
+    // A token split across a line break is one token once the breaks are gone, so the body is
+    // screened whole as well as line by line.
+    let unbroken: String = body.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
+    if memory::looks_sensitive(&unbroken) || body.lines().any(memory::looks_sensitive) {
         return Err(KnowledgeRefusal::LooksSensitive(KnowledgeField::Body));
     }
     Ok(())
@@ -493,6 +501,47 @@ mod tests {
             Err(KnowledgeRefusal::ControlCharacter(KnowledgeField::Summary))
                 | Err(KnowledgeRefusal::LooksSensitive(KnowledgeField::Summary))
         ));
+    }
+
+    #[test]
+    fn a_token_split_across_a_line_break_is_refused_as_one_token() {
+        let split_prefix = format!("notes\nghp_{}\n{}", "a".repeat(20), "a".repeat(20));
+        assert_eq!(
+            reference_check("Title", "Summary", &split_prefix),
+            Err(KnowledgeRefusal::LooksSensitive(KnowledgeField::Body))
+        );
+        let split_behind_a_label =
+            format!("notes\ntoken:ghp_{}\n{}", "a".repeat(18), "a".repeat(18));
+        assert_eq!(
+            reference_check("Title", "Summary", &split_behind_a_label),
+            Err(KnowledgeRefusal::LooksSensitive(KnowledgeField::Body))
+        );
+        let split_url = "clone it from https:\n//user:pw@example.com/repo";
+        assert_eq!(
+            reference_check("Title", "Summary", split_url),
+            Err(KnowledgeRefusal::LooksSensitive(KnowledgeField::Body))
+        );
+    }
+
+    #[test]
+    fn an_ordinary_multi_line_markdown_body_is_accepted() {
+        let body = [
+            "# Release checklist",
+            "",
+            "- Run the suite before tagging.",
+            "- Update the changelog.",
+            "",
+            "## Steps",
+            "",
+            "1. Tag the release.",
+            "2. Publish the notes.",
+            "",
+            "```sh",
+            "cargo test --workspace",
+            "```",
+        ]
+        .join("\n");
+        assert_eq!(reference_check("Title", "Summary", &body), Ok(()));
     }
 
     #[test]

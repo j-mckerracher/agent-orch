@@ -750,8 +750,11 @@ impl Execution {
                     DocumentWriter::Orchestrator,
                     crate::executor::unix_now_ms(),
                 )? {
-                    RemoveOutcome::Removed => Ok(knowledge_result(&request.key)),
-                    RemoveOutcome::NotFound => Err(RpcError::NotFound.into()),
+                    // An absent key means the removal already holds, so a recovery rerun of a
+                    // committed removal succeeds.
+                    RemoveOutcome::Removed | RemoveOutcome::NotFound => {
+                        Ok(knowledge_result(&request.key))
+                    }
                     RemoveOutcome::Refused(refusal) => Err(ActionError::Code(refusal.code())),
                 }
             }
@@ -839,9 +842,11 @@ impl Execution {
             Self::ArchiveTask(_)
             | Self::DiscardTask(_)
             | Self::RemoveMemory(_)
-            | Self::RemoveKnowledge(_)
             | Self::UnlinkTask(_)
             | Self::PrioritizeWorkstream(_) => return Ok(None),
+            // A knowledge write stores no reply, so a rerun writes it again. The store confirms the
+            // same content and renews its time, and a removal of an absent key holds.
+            Self::SetKnowledge(_) | Self::RemoveKnowledge(_) => return Ok(None),
             Self::RemoveProject(request) => {
                 return match api.store.project_is_archived(&request.project_id) {
                     Ok(true) => Ok(Some(project_code(&request.project_id))),
@@ -892,20 +897,6 @@ impl Execution {
                     .iter()
                     .any(|entry| entry.key == request.key && entry.text == request.text)
                     .then(|| memory_result(*kind, &request.key)));
-            }
-            // The write is done when the document holds this content.
-            Self::SetKnowledge(request) => {
-                let document = api
-                    .store
-                    .workstream_document(&request.workstream_id, &request.key)?;
-                return Ok(document
-                    .filter(|document| {
-                        document.kind == request.document
-                            && document.title == request.title
-                            && document.summary == request.summary
-                            && document.body == request.body
-                    })
-                    .map(|_| knowledge_result(&request.key)));
             }
             Self::Route(request) => {
                 return Ok(api

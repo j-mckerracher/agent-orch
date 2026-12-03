@@ -126,9 +126,9 @@ pub use sqlite_handoff::{
 pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, CoordinatorScope};
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_knowledge::{
-    ArchiveReason, ArchivedDocument, ConfirmOutcome, DocumentIndexEntry, DocumentInput,
-    DocumentWriteOutcome, DocumentWriter, RemoveOutcome, RestoreOutcome, WorkstreamDocument,
-    WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
+    ArchivePage, ArchiveReason, ArchivedDocument, ConfirmOutcome, DocumentIndexEntry,
+    DocumentInput, DocumentWriteOutcome, DocumentWriter, RemoveOutcome, RestoreOutcome,
+    WorkstreamDocument, WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
 };
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
 pub use sqlite_mcp_servers::McpServerStoreError;
