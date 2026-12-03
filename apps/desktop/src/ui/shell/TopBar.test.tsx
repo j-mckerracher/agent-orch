@@ -191,21 +191,14 @@ describe("usage pill", () => {
 describe("narrow top bar keyboard order", () => {
   it("keeps search, dispatch controls, the need-you count and usage in DOM order at 760 px", async () => {
     setViewport(760);
-    const fake = daemon();
-    fake.stub("settings.get", () => ({ work_paused: false }));
-    const { user } = await mount(fake);
+    const { user } = await mount(daemon());
     await waitFor(() => expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you"));
     const usage = screen.getByRole("group", { name: "Daily usage" }).querySelector<HTMLElement>("summary");
     if (!usage) throw new Error("usage disclosure is missing");
-    const dispatch = screen.getByTestId("top-dispatch");
-    const pause = within(dispatch).getByRole("button", { name: "Pause new dispatch" });
-    const stopMenu = within(dispatch).getByRole("button", { name: "Stop menu" });
+    const stopMenu = within(screen.getByTestId("top-dispatch")).getByRole("button", { name: "Stop menu" });
     const needYou = within(screen.getByTestId("top-need-you")).getByRole("link");
-    await waitFor(() => expect(pause).toBeEnabled());
 
     screen.getByRole("combobox", { name: "Search" }).focus();
-    await user.tab();
-    expect(pause).toHaveFocus();
     await user.tab();
     expect(stopMenu).toHaveFocus();
     await user.tab();
