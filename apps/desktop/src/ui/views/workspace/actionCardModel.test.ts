@@ -10,6 +10,7 @@ import {
   doneOnItsOwnText,
   failureText,
   fieldsOf,
+  glimpseOf,
   newerRecord,
   openTaskId,
   openWorkstreamId,
@@ -19,6 +20,7 @@ import {
   projectFoldersOf,
   questionDraft,
   requestErrorText,
+  splitRoutine,
   viewOf,
 } from "./actionCardModel";
 
@@ -1184,5 +1186,35 @@ describe("knowledge cards", () => {
   it("opens the workstream the document belongs to once the change has run", () => {
     expect(openWorkstreamId(save("reference"), null, null)).toBe("ws-1");
     expect(openWorkstreamId(remove(), null, null)).toBe("ws-1");
+  });
+});
+
+describe("Details at a glance", () => {
+  it("cuts a long value to one line and leaves a short one whole", () => {
+    expect(glimpseOf(["Add tests.", "Run them."])).toBeNull();
+    const glimpse = glimpseOf("Step one.\n" + "x".repeat(500));
+    expect(glimpse).toHaveLength(200);
+    expect(glimpse?.startsWith("Step one. xxx")).toBe(true);
+    expect(glimpse?.endsWith("…")).toBe(true);
+  });
+
+  it("cuts a short value that spans many lines, so a body keeping its whitespace cannot grow tall", () => {
+    expect(glimpseOf("one\ntwo\nthree\nfour\nfive")).toBe("one two three four five");
+    expect(glimpseOf("a" + "\n".repeat(3) + "b")).toBeNull();
+    expect(glimpseOf("a" + " ".repeat(300) + "b")).toBe("a b");
+  });
+
+  it("moves fixed policy, defaults and ids behind the fields that decide an approval", () => {
+    const routed = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Recover the tasks." } });
+    const folder = projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))!;
+    const { main, routine } = splitRoutine([
+      { label: "Project", value: "alpha" },
+      { label: "Agent", value: "default" },
+      { label: "Delivery", value: "PullRequest" },
+      { label: "Autonomy", value: "Approval required, fixed by the app" },
+      folder,
+    ]);
+    expect(main.map((f) => f.label)).toEqual(["Project", "Delivery"]);
+    expect(routine.map((f) => f.label)).toEqual(["Agent", "Autonomy", "Repository folder"]);
   });
 });

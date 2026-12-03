@@ -463,6 +463,33 @@ function field(label: string, value: string | string[]): Field {
   return { label, value: value.length === 0 ? "(none)" : value };
 }
 
+/** The longest a Details row reads, and the most lines it shows, before the rest waits behind a click. */
+const GLANCE_CHARS = 200;
+const GLANCE_LINES = 4;
+
+/** Fields an approver rarely needs: fixed policy, defaults and ids. Details lists them under "More fields". */
+const ROUTINE_LABELS: readonly string[] = ["Agent", "Model", "Effort", "Parent", "Task kind", "Autonomy", "Verification", "Repository folder", "Routed request"];
+
+/**
+ * A one-line start of a value that is longer than `GLANCE_CHARS` or has more than `GLANCE_LINES` lines, cut on a character
+ * boundary; null when the value is short enough to show whole. The size is measured on the text as displayed, so a body
+ * that keeps its whitespace cannot grow tall below the cutoff.
+ */
+export function glimpseOf(value: string | string[]): string | null {
+  const raw = (typeof value === "string" ? value : value.join("\n")).trim();
+  if (Array.from(raw).length <= GLANCE_CHARS && raw.split("\n").length <= GLANCE_LINES) return null;
+  const chars = Array.from(raw.replace(/\s+/g, " "));
+  return chars.length <= GLANCE_CHARS ? chars.join("") : `${chars.slice(0, GLANCE_CHARS - 1).join("").trimEnd()}…`;
+}
+
+/** The fields that decide an approval, then the routine ones, each in the order `fieldsOf` gave them. */
+export function splitRoutine(fields: readonly Field[]): { main: Field[]; routine: Field[] } {
+  return {
+    main: fields.filter((f) => !ROUTINE_LABELS.includes(f.label)),
+    routine: fields.filter((f) => ROUTINE_LABELS.includes(f.label)),
+  };
+}
+
 /** The text one entry per non-blank line, so a long task is shown whole and stays readable. */
 function linesOf(value: string): string[] {
   return value.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "");

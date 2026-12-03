@@ -7,7 +7,6 @@ import { Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
 import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
-import { FieldValue } from "../workspace/ActionCard";
 import {
   approvedByText,
   briefOf,
@@ -27,6 +26,7 @@ import { checkLine, checksSummary, mergeableText, mergeStateText, plainRemote, p
 import { HOLD_REASON_ID, HoldControl } from "./HoldControl";
 import { MAX_HOLD_DAYS, heldUntilText, holdRange } from "./holdDates";
 import { KIND_LABEL, STATE_LABEL, TYPE_LABEL, approvalKind, questionTarget, type QueueItem } from "./queue";
+import { ProposalFields } from "../workspace/ProposalFields";
 import type { HoldsModel } from "./useHolds";
 import { MAX_ANSWER_CHARS, type QuestionsModel } from "./useQuestions";
 import type { PullsModel } from "./usePulls";
@@ -103,18 +103,7 @@ function Release({ item, env, label }: { item: QueueItem; env: RowEnv; label: st
 function FieldList({ proposal, names, folders }: { proposal: ActionProposal; names: WorkstreamNames; folders: ProjectFolders }) {
   const folder = projectFolderField(proposal, folders);
   const fields = folder === null ? fieldsOf(proposal, names, null) : [...fieldsOf(proposal, names, null), folder];
-  return (
-    <dl className="rq-fields">
-      {fields.map((field) => (
-        <div key={field.label}>
-          <dt>{field.label}</dt>
-          <dd>
-            <FieldValue field={field} />
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
+  return <ProposalFields fields={fields} className="rq-fields" />;
 }
 
 const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"]): string => {
