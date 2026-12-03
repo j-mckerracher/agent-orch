@@ -132,7 +132,8 @@ impl Drop for Daemon {
 }
 
 fn wait_for_ipc(dir: &Path, daemon: &mut Daemon) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A CI runner that builds in parallel can stall daemon startup for tens of seconds.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !dir.join("daemon.token").exists() || !dir.join("ipc/daemon.sock").exists() {
         assert!(
             daemon.child().try_wait().unwrap().is_none(),
