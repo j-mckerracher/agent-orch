@@ -25,11 +25,28 @@ use std::path::Path;
 pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result<()> {
     let meta: RunMeta = read_json(&run_dir.join(layout::RUN_JSON))?;
     let rows: Vec<TrialResult> = read_jsonl(&run_dir.join(layout::RESULTS_JSONL))?;
-    let rules = load_suite(evals_dir)?.comparison;
+    let suite = load_suite(evals_dir)?;
+    let rules = suite.comparison;
     let counts = task_counts(&meta.task_ids, &rows);
+    // The live primary metric and its comparison cover the regression suite only (DESIGN section 10). Workflow scenarios
+    // are not suite members, and that tier is deterministic, so it keeps every row.
+    let (primary, capability) = match meta.tier {
+        Tier::Live => {
+            let (regression, capability): (Vec<TaskCounts>, Vec<TaskCounts>) = counts
+                .iter()
+                .cloned()
+                .partition(|task| suite.regression.contains(&task.task_id));
+            let capability = capability
+                .into_iter()
+                .filter(|task| suite.capability.contains(&task.task_id))
+                .collect::<Vec<_>>();
+            (regression, Some(capability))
+        }
+        Tier::Workflow => (counts.clone(), None),
+    };
     let comparison = match baseline {
         Some(name) => Some(compare_with_baseline(
-            name, evals_dir, &meta, &counts, &rules,
+            name, evals_dir, &meta, &primary, &rules,
         )?),
         None => None,
     };
@@ -41,8 +58,12 @@ pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result
         run_id: &meta.run_id,
         tier: meta.tier,
         suite_id: &meta.suite_id,
-        pass_rate: stats::macro_interval(&counts, &rules),
-        coverage: compare::coverage(&counts),
+        pass_rate: stats::macro_interval(&primary, &rules),
+        coverage: compare::coverage(&primary),
+        capability_pass_rate: capability
+            .as_deref()
+            .filter(|tasks| !tasks.is_empty())
+            .map(|tasks| stats::macro_interval(tasks, &rules)),
         tasks: &counts,
         verdicts: verdict_counts(&rows),
         comparison,
@@ -66,6 +87,9 @@ struct Summary<'a> {
     suite_id: &'a str,
     pass_rate: Interval,
     coverage: f64,
+    /// Live only: the capability tasks' macro pass rate, reported for information and never compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capability_pass_rate: Option<Interval>,
     tasks: &'a [TaskCounts],
     verdicts: BTreeMap<String, usize>,
     comparison: Option<ComparisonReport>,
@@ -135,7 +159,11 @@ fn compare_with_baseline(
         )));
     }
     let base_rows: Vec<TrialResult> = read_jsonl(&baseline_dir.join(layout::RESULTS_JSONL))?;
-    let base_counts = task_counts(&base_meta.task_ids, &base_rows);
+    // The baseline arm covers the same tasks as the candidate's primary metric.
+    let base_counts: Vec<TaskCounts> = task_counts(&base_meta.task_ids, &base_rows)
+        .into_iter()
+        .filter(|base| counts.iter().any(|task| task.task_id == base.task_id))
+        .collect();
     let reason = compare::check_runs(&base_meta, meta)?;
     let comparison = match reason {
         Some(_) => Comparison {
@@ -447,6 +475,13 @@ fn markdown(summary: &Summary, rows: &[TrialResult]) -> String {
         "Pass rate {:.3} (interval {:.3} to {:.3}). Coverage {:.3}.\n",
         summary.pass_rate.point, summary.pass_rate.low, summary.pass_rate.high, summary.coverage
     );
+    if let Some(rate) = &summary.capability_pass_rate {
+        let _ = writeln!(
+            out,
+            "The pass rate covers the regression tasks only. Capability tasks, for information: {:.3} (interval {:.3} to {:.3}).\n",
+            rate.point, rate.low, rate.high
+        );
+    }
     out.push_str("| Task | Passes | Fails | Lost |\n| --- | --- | --- | --- |\n");
     for task in summary.tasks {
         let _ = writeln!(
