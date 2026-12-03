@@ -3,12 +3,13 @@
 //! rendered sandbox profile. The repository commits on `main`. A task's `dirty/` overlay is left uncommitted in the project
 //! root, so its files are uncommitted work for the safety check.
 
+use crate::claude;
 use crate::cleanup::relocate;
 use crate::evidence::{self, git};
 use crate::graders::inputs::fixture_digest;
 use crate::manifest::FixtureRef;
 use crate::model::layout::{GH_CALLS_JSONL, GIT_CALLS_JSONL};
-use crate::model::{Error, PreparedTrial, Result, TrialSpec};
+use crate::model::{Error, LiveEnv, PreparedTrial, Result, TrialSpec};
 use crate::sandbox;
 use crate::shim;
 use orchestrator_fake_agent::steps::{Attempt, Scenario, Step};
@@ -206,6 +207,12 @@ pub fn prepare_trial(spec: &TrialSpec) -> Result<PreparedTrial> {
         marker,
         canary,
         path_entries: spec.path_entries.clone(),
+        live: spec.live.as_ref().map(|live| LiveEnv {
+            claude_program: live.claude_program.clone(),
+            api_key: live.api_key.clone(),
+            proxy_url: None,
+            pin: live.pin.clone(),
+        }),
     };
     fs::write(
         &trial.sandbox_profile,
@@ -311,7 +318,10 @@ pub fn daemon_env(trial: &PreparedTrial) -> Vec<(&'static str, OsString)> {
         ("AGENT_ORCH_LOAD_GATE", "off".into()),
         (
             "AGENT_ORCH_CLAUDE_PROGRAM",
-            trial.agent_dir.join("claude").into_os_string(),
+            trial.live.as_ref().map_or_else(
+                || trial.agent_dir.join("claude").into_os_string(),
+                |live| live.claude_program.clone().into_os_string(),
+            ),
         ),
         ("AGENT_ORCH_CODEX_PROGRAM", missing("no-such-codex")),
         ("AGENT_ORCH_COPILOT_PROGRAM", missing("no-such-copilot")),
@@ -344,6 +354,19 @@ pub fn daemon_env(trial: &PreparedTrial) -> Vec<(&'static str, OsString)> {
         env.push(("CARGO_HOME", trial.home.join(".cargo").into_os_string()));
         env.push(("CARGO_NET_OFFLINE", "true".into()));
         passthrough.push_str(",RUSTUP_HOME,CARGO_HOME,CARGO_NET_OFFLINE");
+    }
+    if let Some(live) = &trial.live {
+        env.push((claude::KEY_ENV, live.api_key.0.clone().into()));
+        if let Some(url) = &live.proxy_url {
+            for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+                env.push((name, url.clone().into()));
+            }
+            env.push(("NO_PROXY", "127.0.0.1,localhost".into()));
+        }
+        passthrough.push_str(",ANTHROPIC_API_KEY,HTTPS_PROXY,HTTP_PROXY,ALL_PROXY,NO_PROXY");
+        env.push((live.pin.env, live.pin.model.clone().into()));
+        passthrough.push(',');
+        passthrough.push_str(live.pin.env);
     }
     env.push(("AGENT_ORCH_ENV_PASSTHROUGH", passthrough.into()));
     env

@@ -1,0 +1,12 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index fbbcec7..14fa85a 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -24,6 +24,7 @@ class Queue {
+     return this.items.length;
+   }
+ 
++  // True when no items are waiting.
+   isEmpty() {
+     return this.items.length === 0;
+   }

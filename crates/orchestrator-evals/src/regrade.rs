@@ -5,8 +5,8 @@
 use crate::evidence;
 use crate::graders;
 use crate::manifest::{CheckKind, CheckSpec};
-use crate::model::{layout, Result, TrialResult, Verdict};
-use crate::report::run_stamp;
+use crate::model::{layout, Result, TrialResult, UnfinishedReason, Verdict};
+use crate::report::{never_started, run_stamp, sorted_dirs};
 use crate::verdict;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,20 @@ pub fn run(run_dir: &Path) -> Result<()> {
     for trial_dir in trial_dirs(root)? {
         let meta = evidence::read_meta(&trial_dir)?;
         let evidence_dir = relative_dir(root, &trial_dir);
+        // A trial the budget refused never started, so it has no evidence to grade. Its verdict stands, with no checks.
+        if never_started(&meta, &trial_dir) {
+            rows.push(TrialResult {
+                task_id: meta.task_id.clone(),
+                trial: meta.trial,
+                tier: meta.tier,
+                verdict: Verdict::Unfinished(UnfinishedReason::Budget),
+                checks: Vec::new(),
+                wall_ms: meta.ended_unix_ms.saturating_sub(meta.started_unix_ms),
+                estimated_usd: None,
+                evidence_dir,
+            });
+            continue;
+        }
         // A trial with an infra fault was never graded. Its verdict is the fault, with no checks, as the original run recorded.
         if !meta.infra_errors.is_empty() {
             rows.push(TrialResult {
@@ -81,18 +95,6 @@ fn trial_dirs(run_dir: &Path) -> Result<Vec<PathBuf>> {
     for task in sorted_dirs(&run_dir.join(layout::TRIALS_DIR))? {
         dirs.extend(sorted_dirs(&task)?);
     }
-    Ok(dirs)
-}
-
-fn sorted_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut dirs = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            dirs.push(path);
-        }
-    }
-    dirs.sort();
     Ok(dirs)
 }
 

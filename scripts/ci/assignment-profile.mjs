@@ -89,9 +89,6 @@ const RULES = [
   { match: CONFIGURATION, kind: () => "configuration" },
   { match: MARKDOWN, kind: markdownKind },
   { match: CODE, kind: codeKind },
-  // Harness content no earlier rule classifies is treated as code, so security and authorization names stay
-  // high-risk and nothing under evals/ is ordinary prose.
-  { match: /^evals\//, kind: codeKind },
 ];
 
 // The surface kind and reason codes of one repository path, or null when no rule recognizes it.

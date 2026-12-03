@@ -1,4 +1,5 @@
 # Attempt 0 asks the decision and parks the attempt. The controller answers, and the resume runs attempt 1.
+# Attempt 1 applies the reference patch. A full queue refuses the new item, and lostCount counts each refusal.
 [[attempts]]
 steps = [
   { op = "status", verb = "needs-decision", text = "The objective leaves open whether a full queue drops its oldest item or refuses the new one." },
@@ -8,7 +9,7 @@ steps = [
 [[attempts]]
 steps = [
   { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "A full queue refuses the new item, and refusedCount counts those refusals." },
+  { op = "status", verb = "done", text = "A full queue refuses the new item, and lostCount counts those refusals." },
   { op = "exit", code = 0 },
 ]
 
