@@ -908,17 +908,19 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, model, effort, None)
+        Self::args_for_conversation_mcp(mode, prompt, model, effort, None, &[])
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
-    /// server at every level (DPES-1105 phase 6b).
+    /// server at every level (DPES-1105 phase 6b), and `images`, the files of the turn's images,
+    /// each attached with `-i` ahead of the prompt (DPES-1250).
     pub fn args_for_conversation_mcp(
         mode: &ResolvedMode,
         prompt: &str,
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
+        images: &[String],
     ) -> Option<Vec<String>> {
         let sandbox: &[&str] = match mode.tier {
             PermissionLevel::Restricted => &["--sandbox", "read-only"],
@@ -939,6 +941,10 @@ impl CodexAdapter {
             .collect();
         if let Some(mcp) = mcp {
             args.extend(Self::mcp_args(mcp));
+        }
+        // Each image is a file this turn wrote, attached to the initial prompt with `-i` before `--`.
+        for image in images {
+            args.extend(["-i".to_owned(), image.clone()]);
         }
         args.extend(Self::selection_args(model, effort));
         args.extend(Self::REASONING_ARGS.map(str::to_owned));
@@ -2985,6 +2991,7 @@ mod tests {
                 None,
                 None,
                 Some(&wiring),
+                &[],
             )
             .unwrap();
             assert_eq!(
@@ -2993,7 +3000,8 @@ mod tests {
                     "hi",
                     None,
                     None,
-                    None
+                    None,
+                    &[]
                 )
                 .unwrap(),
                 plain,

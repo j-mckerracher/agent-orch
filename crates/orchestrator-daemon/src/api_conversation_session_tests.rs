@@ -1511,13 +1511,13 @@ fn images_ride_only_the_routes_their_agent_can_carry() {
         offers_tools: true,
         ..plain
     };
-    // OMP and Claude Code carry images on either route. Codex carries them on neither.
+    // OMP, Claude Code and Codex carry images on either route. Copilot carries them in its session only.
     assert_eq!(image_refusal(OMP, false), None);
     assert_eq!(image_refusal(OMP, true), None);
     assert_eq!(image_refusal(CLAUDE, false), None);
     assert_eq!(image_refusal(CLAUDE, true), None);
-    assert!(image_refusal(CODEX, true).is_some());
-    assert!(image_refusal(CODEX, false).is_some());
+    assert_eq!(image_refusal(CODEX, true), None);
+    assert_eq!(image_refusal(CODEX, false), None);
     // GitHub Copilot carries images in its session only.
     assert_eq!(image_refusal(GITHUB_COPILOT, true), None);
     assert!(image_refusal(GITHUB_COPILOT, false).is_some());

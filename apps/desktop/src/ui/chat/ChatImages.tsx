@@ -29,6 +29,11 @@ const TRANSCRIPT_SCROLLER = ".ws-log";
 /** Finished payloads, least recently used first. Fetches still queued or in flight are not here, so the limit never evicts one. */
 const loaded = new Map<string, string>();
 
+/** Forgets every fetched picture, as a fresh app start does. Only a test that simulates a restart calls it. */
+export function forgetFetchedImages(): void {
+  loaded.clear();
+}
+
 interface QueuedFetch {
   promise: Promise<string>;
   /** Images waiting on or holding this fetch. A queued fetch nobody holds is dropped before it starts. */

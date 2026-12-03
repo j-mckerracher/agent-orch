@@ -20,6 +20,7 @@ import {
   stubValidate,
 } from "../../../test/m724Stubs";
 import type { DraftStorage } from "../../drafts";
+import { forgetFetchedImages } from "../../chat/ChatImages";
 import { ServicesProvider, type Services } from "../../services";
 import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
 import { workspaceRegistration } from "./register";
@@ -2102,5 +2103,33 @@ describe("pictures in the composer", () => {
     expect(screen.queryByText(/images_unsupported/)).toBeNull();
     expect(screen.getByRole("button", { name: "Remove dot.png" })).toBeInTheDocument();
     expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ images: [{ mime_type: "image/png", data: PNG_BASE64 }] });
+  });
+
+  it("still shows a sent picture after a restart, read from the daemon again", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const storage = memoryStorage();
+    const before = track(build({ fake, storage }));
+    const first = await mountView(before, false);
+    await waitLive(before);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(first.user, /Global orchestrator/);
+    await attachPicture(first.user);
+    await first.user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "see");
+    await first.user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await screen.findByRole("img", { name: "Attached image 1" });
+    first.view.unmount();
+
+    // The restart: the app forgets the pictures it fetched, and the daemon, which kept the message, serves them again.
+    forgetFetchedImages();
+    const fetchesBeforeRestart = fake.callsTo("conversations.attachment").length;
+    const after = track(build({ fake, storage }));
+    const { user } = await mountView(after, false);
+    await waitLive(after);
+    await screen.findByRole("button", { name: /Choose conversation target/ });
+    await pickTarget(user, /Global orchestrator/);
+    const image = await screen.findByRole("img", { name: "Attached image 1" }, { timeout: 3000 });
+    expect(image).toHaveAttribute("src", `data:image/png;base64,${PNG_BASE64}`);
+    expect(fake.callsTo("conversations.attachment").length).toBeGreaterThan(fetchesBeforeRestart);
   });
 });
