@@ -6,5 +6,5 @@
 
 [[baselines]]
 name = "workflow-clean"
-run = "20261202T211757Z-workflow-654d4ac"
-content_sha256 = "3f6f15009f5a0d400ed9e82b7c4e165b01a327a6b1a7c700dd5c62205704fa5f"
+run = "20261203T041734Z-workflow-78e4e69"
+content_sha256 = "01376006c70bab0d0e9ee3349114955d325dcbf8b8883b451977c534fed5905a"

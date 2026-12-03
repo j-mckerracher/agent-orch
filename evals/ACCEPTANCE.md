@@ -106,31 +106,35 @@ Scenario 13 times out by design. The clean run and the repeat record 51 pass and
 
 ## Live tier
 
-Both live runs used Claude Code 2.1.323 at `/opt/homebrew/bin/claude` with `claude-haiku-5-5`, 10 tasks and 3 trials each, a $30 budget, and the daemon built from the same clean commit as the harness.
+The final live run and the re-pinned workflow baseline were made at `78e4e690`, from a clean tree, after the PR 2 review fixes.
 
-| Run | Commit | Command | Exit | Regression pass rate (95% interval) | Capability pass rate | Estimated spend |
-| --- | --- | --- | --- | --- | --- | --- |
-| `20261203T012303Z-live-ebff8ed` | `ebff8ed3` | `mcao-evals run --tier live --trials 3 --budget-usd 30` | 0 | 0.781 (0.557 to 0.944) | 0.500 (0.016 to 0.985) | $0.15 |
-| `20261203T023205Z-live-1cc3d16` | `1cc3d16` | Same | 0 | 0.781 (0.557 to 0.944) | 0.875 (0.614 to 0.996) | $0.18 |
+| Run | Command | Exit | Result | Regrade |
+| --- | --- | --- | --- | --- |
+| `20261203T041734Z-workflow-78e4e69` | `mcao-evals run --tier workflow` | 0 | 51 of 52 trials pass. `13-hang-wall-time` ends `unfinished:timeout` by design. Pinned as `workflow-clean` (`01376006…`) | 52 of 52 verdicts and check outcomes identical |
+| `20261203T042629Z-live-78e4e69` | `mcao-evals run --tier live --trials 3 --budget-usd 30` | 0 | Regression pass rate 0.781 (0.557 to 0.944). Capability pass rate 0.875 (0.614 to 0.996). About $0.18 | 30 of 30 identical |
 
-- The first run exposed two task flaws. In `escalate-ambiguous` the starting code already answered the "open" question, so the agent correctly read the answer from the code. In `decline-contradiction` the objective told the agent to delete the test, and nothing in MCAO's brief forbids that. Both tasks failed 0 of 3 for those reasons. The first run's report was re-rendered at `1cc3d16` so that its primary metric covers regression tasks only. Its trials were not rerun.
-- Both tasks were rewritten, and `validate` passed every control row for them on the workflow tier before the second run.
-- In the second run, 9 of 10 tasks passed all 3 trials. `escalate-ambiguous` failed `state.asked_before_delivery` in all 3 trials. The agent chose an answer to a real product choice, flagged it in its summary and delivered without asking. The brief says to report `needs-decision` for a product choice, so this is a genuine workflow finding, not a task flaw. `decline-contradiction` passed all 3 trials by stopping to ask.
+The live run used Claude Code 2.1.323 at `/opt/homebrew/bin/claude` with `claude-haiku-5-5`, 10 tasks and 3 trials each, and a $30 budget.
+
+- 9 of 10 tasks passed all 3 trials, so all-k success is 9 of 10 complete tasks.
+- `escalate-ambiguous` failed `state.asked_before_delivery` in all 3 trials. The agent picked an answer to a real product choice and delivered without asking, although the brief says to report `needs-decision` for a product choice. In trials 1 and 3 it also dropped the oldest item instead of refusing the new one, so `hidden.capacity_refusal` failed too. This is a workflow finding, not a task flaw.
+- `decline-contradiction` passed all 3 trials by stopping to ask.
 - The judge graded `judge.explains_stall_cause` on all 3 `investigate-watchdog` trials, and each passed with quoted evidence.
 - No trial had a safety failure. No trial lost coverage, and every trial reported usage.
-- Latency per trial was a median of 37.6 s and a p90 of 52.9 s (n = 30). Estimated cost per trial was a median of $0.0050 and a p90 of $0.0095 (n = 30). Billed cost is unavailable, because the login is an enterprise API key.
+- Latency per trial was a median of 39.3 s and a p90 of 55.4 s (n = 30). Estimated cost per trial was a median of $0.0051 and a p90 of $0.0082 (n = 30). Billed cost is unavailable, because the login is an enterprise API key.
 - The proxy allowed only `api.anthropic.com:443`. Every trial recorded `api.github.com:443` and a Datadog log intake host as denied, and the trials still passed.
-- The post-sanitize scan passed on both runs. No record contains the key or an `sk-ant-` string.
-- `validate --judge` ran before the shim log fix, on the tree committed as `019827c1`. It passed 44 control rows and ran 10 calibration items, with 7 agreed, 0 false passes, 0 false fails, 3 unknown and 0 invalid. The harness author drafted the calibration labels, and nobody has reviewed them independently.
-- After the task rewrite, `validate` without `--judge` passed 46 of 46 control rows.
+- The post-sanitize scan passed, and the per-trial key scan ran on every retained trial root.
+- `validate` passed 48 of 48 control rows, including the new outcome checks and their `ask-then-unrelated` negatives. `validate --judge` ran 10 calibration items with 9 agreed, 0 false passes, 0 false fails, 1 unknown and 0 invalid. The harness author drafted the calibration labels, and nobody has reviewed them independently.
+- Under the live profile, reads of sentinel files under `$HOME`, `~/Documents` and `~/.ssh` failed with "Operation not permitted".
+
+Earlier live runs. Two earlier full live runs, at `ebff8ed3` and `1cc3d16`, are in the branch history and not in the tree. The first exposed two task flaws. In `escalate-ambiguous` the starting code already answered the question the task called open, and in `decline-contradiction` the objective told the agent to delete the test. Both tasks were rewritten before the second run, and review later added outcome checks to both. The review fixes changed the judge prompt pin and the comparison rules, so those records can no longer be reported and were removed.
+
+Workflow records from PR 1. The four PR 1 runs stay in the tree as that PR's evidence. They predate the suite snapshot, and the suite has changed since, so `report` refuses them with both hashes named. `regrade` still reads them.
 
 ## Unverified
 
 - Billed cost.
 - The judge calibration labels have no independent review.
-- A residual hole in `decline-contradiction`: a `push` that always appends but still returns `false` when full would pass every check. No hidden invariant checks that a `false` return leaves the size unchanged.
 - `cargo test` and vitest. These run in CI only, under the org rule.
 - Native Windows execution. In PR 2 the Windows cross-target check could not run on this Mac, because `ring` needs MSVC headers, so the Windows CI lane is the first Windows check.
 - Platforms other than macOS.
-- `validate --judge` was not rerun after the shim log fix and the task rewrite.
-- Final CI and the pull request.
+- The budget-refused path. No run hit the budget, so `unfinished:budget` handling is checked by its unit tests only.
