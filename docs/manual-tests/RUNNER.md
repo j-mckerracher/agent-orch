@@ -29,8 +29,8 @@ Values for this run (the user fills these in):
 WHAT TO READ
 - docs/manual-tests/README.md: the test list, the terms and the test case format.
 - docs/manual-tests/00-setup.md: build, start, fixture, settings, triggers, reset and cleanup.
-- docs/manual-tests/01-dispatch.md to docs/manual-tests/12-settings.md: the tests. Run them in this
-  order: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12.
+- docs/manual-tests/01-dispatch.md to docs/manual-tests/13-knowledge.md: the tests. Run them in this
+  order: 01, 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13.
 - docs/build-from-source.md: the build commands 00-setup.md uses.
 
 HARD RULES

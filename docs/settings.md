@@ -65,7 +65,7 @@ A new approval lasts 8 hours and 20 uses unless you change it. It can last from 
 
 ### Actions that always need approval
 
-Revising or discarding a task, and removing a project, always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.
+Revising or discarding a task, removing a project, setting a workstream's instructions, and removing a workstream document always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.
 
 ### Unattended merges
 
@@ -211,7 +211,7 @@ Removing a repository archives it. Its files on disk are not touched, and its pa
 
 **Settings > Agent Permissions** sets what the orchestrator may do without asking you. Each switch saves when you click it.
 
-- **Let the orchestrator act on its own** (on by default): after your messages, the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, records learnings, and hands work to project coordinators by itself, and a coordinator starts the tasks for work handed to it. It takes at most 5 such actions a turn. Cancelling, revising, or discarding a task, merging, removing or registering a project, removing a memory entry, holding a decision, and saving a preference are never done on its own. When the switch is off, every action waits for your approval unless a standing approval covers it.
+- **Let the orchestrator act on its own** (on by default): after your messages, the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, records learnings and reference documents for a workstream, and hands work to project coordinators by itself, and a coordinator starts the tasks for work handed to it. It takes at most 5 such actions a turn. Cancelling, revising, or discarding a task, merging, removing or registering a project, removing a memory entry, removing a workstream document, setting a workstream's instructions, holding a decision, and saving a preference are never done on its own. When the switch is off, every action waits for your approval unless a standing approval covers it.
 - **Propose tasks that end in a pull request** (on by default): the chat may propose tasks that deliver by pull request. You still approve each one unless the next switch is on.
 - **Read-only task tools in chat**: lets the chat look up a task's state and report. It applies from the next chat message.
 - **Run pull-request tasks without asking** (off by default): autonomous actions and standing approvals may start a task that ends in a pull request without an approval card.
