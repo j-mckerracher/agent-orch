@@ -304,6 +304,9 @@ pub struct StreamParser {
     finished_tools: HashSet<String>,
 }
 
+/// The model Claude Code names on the notices it writes itself. No API call produced them.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 /// API calls one turn has made, counted from its top-level assistant messages.
 #[derive(Debug, Clone, Default)]
 struct TurnCalls {
@@ -464,7 +467,7 @@ impl StreamParser {
     }
 
     /// Counts a top-level assistant message that carries usage as one API call. A subagent's
-    /// message names its parent tool use, so it is not this turn's call.
+    /// message names its parent tool use, and a notice Claude Code wrote itself made no call.
     fn count_api_call(&mut self, object: &serde_json::Map<String, Value>) {
         if object
             .get("parent_tool_use_id")
@@ -475,6 +478,9 @@ impl StreamParser {
         let Some(message) = object.get("message").and_then(Value::as_object) else {
             return;
         };
+        if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL) {
+            return;
+        }
         let Some(id) = message.get("id").and_then(Value::as_str) else {
             return;
         };

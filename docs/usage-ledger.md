@@ -36,7 +36,8 @@ the first call, which holds the startup context (hooks, skill listing, instructi
 prompt size is input plus cache reads plus cache writes of one call. A call missing
 one of those counts leaves its size unknown, and so does the peak. No other adapter
 reports these fields. Like the cost, they arrive with the `result` event, so a run that
-ends before its result has none.
+ends before its result has none. A result with no usage figures writes no receipt, so
+its calls stay unknown too. Claude Code's own notices (model `<synthetic>`) are not calls.
 
 ## Persistence
 
