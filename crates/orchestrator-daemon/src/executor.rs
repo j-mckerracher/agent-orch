@@ -810,9 +810,9 @@ pub(crate) struct Inner {
     board: Arc<ActivityBoard>,
     admission: AdmissionGate,
     low_battery: LowBatteryMonitor,
-    /// What the last battery-held pass would start: whether queued work would start, and the queue's pending count then.
-    /// None when no held pass recorded it (see `Inner::record_battery_work`).
-    battery_work: Mutex<Option<(bool, usize)>>,
+    /// What the last battery-held pass would start: whether queued work would start, the queue's pending count, and the
+    /// journal sequence both were read at. None when no held pass recorded it (see `Inner::record_battery_work`).
+    battery_work: Mutex<Option<(bool, usize, i64)>>,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
@@ -1737,30 +1737,44 @@ impl Inner {
             + self.store.tasks_ready_to_resume()?.len())
     }
 
-    /// Records what a held pass would start, for the idle check to read. The pass computes it on its own thread, so the
-    /// idle check never plans. An unreadable state records nothing, and the idle check then counts queued and resumable
-    /// work as held.
+    /// Records what a held pass would start, with the journal sequence and the pending count read before the plan, so a
+    /// change during the plan leaves the record older than the state it describes. An empty queue records "not startable"
+    /// without planning. An unreadable state records nothing, and the idle check then counts queued work as held.
     fn record_battery_work(&self, hold: DispatchHold) {
         let record = match hold {
             DispatchHold::Manual => None,
-            DispatchHold::LowBattery => {
-                match (self.queued_work_would_start(), self.battery_pending()) {
-                    (Ok(startable), Ok(pending)) => Some((startable, pending)),
-                    _ => None,
-                }
-            }
+            DispatchHold::LowBattery => self.battery_record(),
         };
         *lock(&self.battery_work) = record;
     }
 
-    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. A queue that
-    /// changed since the record counts as held, and so does a store that cannot be read.
+    /// One held pass's record: the journal sequence, the pending count, and whether that work would start.
+    fn battery_record(&self) -> Option<(bool, usize, i64)> {
+        let sequence = self.store.latest_event_sequence().ok()?;
+        let pending = self.battery_pending().ok()?;
+        if pending == 0 {
+            return Some((false, 0, sequence));
+        }
+        let startable = self.queued_work_would_start().ok()?;
+        Some((startable, pending, sequence))
+    }
+
+    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. The record holds
+    /// only while the pending count and the journal sequence are unchanged, so an eligibility change (a workstream
+    /// reactivated, a task unlinked) counts as held until the next held pass records it. A store that cannot be read
+    /// counts as held too.
     pub(crate) fn battery_held_work_pending(&self) -> bool {
-        let Ok(pending) = self.battery_pending() else {
+        let (Ok(pending), Ok(sequence)) =
+            (self.battery_pending(), self.store.latest_event_sequence())
+        else {
             return true;
         };
         match *lock(&self.battery_work) {
-            Some((startable, recorded)) if recorded == pending => startable,
+            Some((startable, recorded, recorded_sequence))
+                if recorded == pending && recorded_sequence == sequence =>
+            {
+                startable
+            }
             _ => pending > 0,
         }
     }
