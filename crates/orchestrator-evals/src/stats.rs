@@ -76,8 +76,12 @@ fn posterior_mean(task: &TaskCounts) -> f64 {
         / (f64::from(task.passes) + f64::from(task.fails) + 2.0 * PRIOR)
 }
 
-/// The macro pass rate over tasks, with its percentile interval from hierarchical resampling.
-pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Interval {
+/// The macro pass rate over tasks, with its percentile interval from hierarchical resampling. `None` when there are no tasks,
+/// because a mean over nothing has no value.
+pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Option<Interval> {
+    if tasks.is_empty() {
+        return None;
+    }
     let point = mean(tasks.iter().map(posterior_mean));
     let mut rng = Rng::new(rules.seed);
     let mut draws = Vec::with_capacity(rules.reps as usize);
@@ -92,7 +96,7 @@ pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Interval
         }
         draws.push(total / tasks.len() as f64);
     }
-    interval(point, draws, rules.confidence)
+    Some(interval(point, draws, rules.confidence))
 }
 
 /// A single unit's pass probability as the posterior mean of Beta(passes + 1/2, fails + 1/2), with its percentile
@@ -307,7 +311,8 @@ pub fn check_vectors(evals_dir: &Path) -> Result<()> {
                 high,
                 tolerance,
             } => {
-                let got = macro_interval(&counts(&tasks), &rules);
+                let got = macro_interval(&counts(&tasks), &rules)
+                    .ok_or_else(|| Error::Message(format!("stats vector {name}: no tasks")))?;
                 let close = |actual: f64, expected: f64| (actual - expected).abs() <= tolerance;
                 if !(close(got.point, point) && close(got.low, low) && close(got.high, high)) {
                     return Err(Error::Message(format!(

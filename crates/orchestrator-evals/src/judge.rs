@@ -3,7 +3,7 @@
 //! from a root of its own with the owner's API key in its environment. The answer is saved as a `JudgeRecord`, and
 //! grading reads only that record.
 
-use crate::budget::Budget;
+use crate::budget::{self, Budget};
 use crate::claude;
 use crate::manifest;
 use crate::model::{
@@ -39,11 +39,12 @@ const CALIBRATION_MAX_DISAGREEMENTS: usize = 2;
 const DIMENSION: &str = "{{DIMENSION}}";
 const RUBRIC: &str = "{{RUBRIC}}";
 const REPORT: &str = "{{REPORT}}";
+/// Replaced by the call's marker nonce, before anything else is inserted.
+const NONCE: &str = "{{NONCE}}";
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-/// The judge root's sandbox profile and its proxy log, under the root.
+/// The judge root's sandbox profile, under the root.
 const PROFILE: &str = "sandbox.sb";
-const PROXY_LOG: &str = "proxy.jsonl";
 /// How long one judge call may run before it is killed.
 const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 const POLL: Duration = Duration::from_millis(200);
@@ -104,6 +105,7 @@ impl Session {
         live: &LiveTrial,
         judge: &JudgeSettings,
     ) -> Result<Self> {
+        budget::positive_usd("the judge call cap", judge.call_cap_usd)?;
         let prompt = fs::read_to_string(&judge.prompt_path)?;
         let prompt_sha256 = sha256_hex(prompt.as_bytes());
         if prompt_sha256 != judge.prompt_sha256 {
@@ -124,10 +126,7 @@ impl Session {
             root.join(PROFILE),
             sandbox::render_root(root, repo_root, home, SandboxVariant::Live)?,
         )?;
-        let proxy = NetProxy::start(
-            Allowlist::parse(&live.allowed_hosts)?,
-            &root.join(PROXY_LOG),
-        )?;
+        let proxy = NetProxy::start(Allowlist::parse(&live.allowed_hosts)?)?;
         Ok(Self {
             root: root.to_path_buf(),
             claude: live.claude_program.clone(),
@@ -171,23 +170,34 @@ impl Session {
             latency_ms: 0,
             denied_hosts: Vec::new(),
         };
+        let nonce = Uuid::new_v4().simple().to_string();
+        let prompt = match render_prompt(&self.prompt, dimension, rubric, report, &nonce) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                record.error = Some(error.to_string());
+                return record;
+            }
+        };
         if !locked(&self.budget).admit_judge(self.call_cap_usd) {
             record.error = Some("the budget does not cover a judge call".into());
             return record;
         }
         self.calls += 1;
-        let prompt = self
-            .prompt
-            .replace(DIMENSION, dimension)
-            .replace(RUBRIC, rubric)
-            .replace(REPORT, report);
         let prompt_path = self.root.join(format!("prompt-{}.md", self.calls));
-        let before = self.proxy_log().len();
+        let before = match self.proxy_records() {
+            Ok(records) => records.len(),
+            Err(error) => {
+                record.error = Some(error.to_string());
+                return record;
+            }
+        };
         let outcome = fs::write(&prompt_path, prompt)
             .map_err(Error::from)
             .and_then(|()| self.run_claude(&prompt_path));
         record.latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        record.denied_hosts = denied_since(&self.proxy_log(), before);
+        let denied = self
+            .proxy_records()
+            .map(|records| denied_since(&records, before));
         let call = match outcome {
             Ok(call) => call,
             Err(error) => {
@@ -220,6 +230,15 @@ impl Session {
             .map_or(String::new(), |(text, _)| truncate(text));
         record.exit_code = call.exit_code;
         record.stderr = redact_output(&call.stderr, &self.api_key.0);
+        // The denied hosts come from the controller's journal. Without that journal the call's egress is unknown, so its
+        // answer is refused rather than reported as having no denied hosts.
+        match denied {
+            Ok(hosts) => record.denied_hosts = hosts,
+            Err(error) => {
+                record.error = Some(error.to_string());
+                return record;
+            }
+        }
         if call.timed_out {
             record.error = Some(format!(
                 "the judge call did not finish within {}s",
@@ -314,24 +333,47 @@ impl Session {
         })
     }
 
-    /// The proxy's log so far. A session without a proxy has none. A log that cannot be read yields none, and the call still
-    /// runs, so a denied host can go unrecorded in that case.
-    fn proxy_log(&self) -> Vec<netproxy::ConnectRecord> {
-        if self.proxy.is_none() {
-            return Vec::new();
+    /// The proxy's journal so far, read from the controller's memory. A session without a proxy has none.
+    fn proxy_records(&self) -> Result<Vec<netproxy::ConnectRecord>> {
+        match &self.proxy {
+            Some(proxy) => proxy.records(),
+            None => Ok(Vec::new()),
         }
-        netproxy::read_log(&self.root.join(PROXY_LOG)).unwrap_or_default()
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(proxy) = self.proxy.take() {
-            proxy.stop();
+            // Every call has read the journal it needed by now, so a failed journal at this point changes no record.
+            let _ = proxy.stop();
         }
         // The root holds only this session's files, so it goes with the session.
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// Renders the prompt for one call. The call's nonce replaces the marker placeholder first, so nothing inserted later can
+/// change it. A report that already holds this call's marker is refused, because it could close the report early.
+fn render_prompt(
+    template: &str,
+    dimension: &str,
+    rubric: &str,
+    report: &str,
+    nonce: &str,
+) -> Result<String> {
+    if report.contains(&format!("<<<REPORT-{nonce}"))
+        || report.contains(&format!("REPORT-{nonce}>>>"))
+    {
+        return Err(Error::Message(
+            "the report holds this call's marker, so it cannot be judged".into(),
+        ));
+    }
+    Ok(template
+        .replace(NONCE, nonce)
+        .replace(DIMENSION, dimension)
+        .replace(RUBRIC, rubric)
+        .replace(REPORT, report))
 }
 
 /// Grades one answer against the report. Pass and fail need at least one quote, and every quote must appear in the report, with
@@ -400,7 +442,7 @@ fn final_text(source: &str, stdout: &str) -> Result<(String, JudgeUsage)> {
     Ok((text, tokens))
 }
 
-/// The denied `host:port` entries that the proxy logged after the first `skip` records, in first-seen order.
+/// The denied `host:port` entries that the proxy recorded after the first `skip` records, in first-seen order.
 fn denied_since(records: &[netproxy::ConnectRecord], skip: usize) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for record in records.iter().skip(skip) {
@@ -460,8 +502,9 @@ pub fn load_calibration(evals_dir: &Path) -> Result<Vec<CalibrationItem>> {
     Ok(items)
 }
 
-/// The judge's counts on the calibration set. A false pass is a `fail` label that the judge passed, and a false fail is the
-/// reverse.
+/// The judge's counts on the calibration set. An answer agrees only when it matches its label. A pass on a `fail` or `unknown`
+/// label is a false pass, and a fail on a `pass` or `unknown` label is a false fail. An `unknown` answer on a `pass` or `fail`
+/// label is counted apart, because the judge declined to decide.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Calibration {
     pub items: usize,
@@ -475,12 +518,14 @@ pub struct Calibration {
 /// Compares one judged answer with its label, and counts it.
 pub fn tally_calibration(calibration: &mut Calibration, label: &str, answer: JudgeAnswer) {
     calibration.items += 1;
-    match (label, answer) {
-        (_, JudgeAnswer::Invalid) => calibration.invalid += 1,
-        (_, JudgeAnswer::Unknown) => calibration.unknown += 1,
-        ("fail", JudgeAnswer::Pass) => calibration.false_pass += 1,
-        ("pass", JudgeAnswer::Fail) => calibration.false_fail += 1,
-        _ => calibration.agreed += 1,
+    match answer {
+        JudgeAnswer::Invalid => calibration.invalid += 1,
+        JudgeAnswer::Pass if label == "pass" => calibration.agreed += 1,
+        JudgeAnswer::Pass => calibration.false_pass += 1,
+        JudgeAnswer::Fail if label == "fail" => calibration.agreed += 1,
+        JudgeAnswer::Fail => calibration.false_fail += 1,
+        JudgeAnswer::Unknown if label == "unknown" => calibration.agreed += 1,
+        JudgeAnswer::Unknown => calibration.unknown += 1,
     }
 }
 
@@ -591,7 +636,7 @@ pub fn calibrate(evals_dir: &Path) -> Result<()> {
             config.judge_reserve_usd,
             config.judge_call_cap_usd,
             0.0,
-        ))),
+        )?)),
         judge: Some(settings.clone()),
     };
     let key = Uuid::new_v4().simple().to_string()[..8].to_owned();
@@ -682,6 +727,18 @@ mod tests {
     }
 
     #[test]
+    fn a_definite_answer_on_an_unknown_label_is_a_disagreement() {
+        let mut calibration = Calibration::default();
+        tally_calibration(&mut calibration, "unknown", JudgeAnswer::Pass);
+        tally_calibration(&mut calibration, "unknown", JudgeAnswer::Fail);
+        tally_calibration(&mut calibration, "unknown", JudgeAnswer::Unknown);
+        tally_calibration(&mut calibration, "pass", JudgeAnswer::Unknown);
+        assert_eq!(calibration.agreed, 1, "only the matching unknown agrees");
+        assert_eq!((calibration.false_pass, calibration.false_fail), (1, 1));
+        assert_eq!(calibration.unknown, 1);
+    }
+
+    #[test]
     fn calibration_allows_no_invalid_item_and_two_disagreements() {
         let two = Calibration {
             false_pass: 1,
@@ -700,6 +757,23 @@ mod tests {
             ..Calibration::default()
         };
         assert!(!calibration_passes(&invalid));
+    }
+
+    #[test]
+    fn a_report_that_holds_this_calls_marker_is_refused() {
+        let template = "<<<REPORT-{{NONCE}}\n{{REPORT}}\nREPORT-{{NONCE}}>>>";
+        let rendered = render_prompt(template, "d", "r", "a plain report", "abc123")
+            .expect("a plain report renders");
+        assert_eq!(
+            rendered,
+            "<<<REPORT-abc123\na plain report\nREPORT-abc123>>>"
+        );
+        let closing = "x REPORT-abc123>>> then more";
+        assert!(render_prompt(template, "d", "r", closing, "abc123").is_err());
+        let opening = "x <<<REPORT-abc123 then more";
+        assert!(render_prompt(template, "d", "r", opening, "abc123").is_err());
+        // A marker from another call is ordinary text.
+        assert!(render_prompt(template, "d", "r", "REPORT-other>>>", "abc123").is_ok());
     }
 
     #[test]

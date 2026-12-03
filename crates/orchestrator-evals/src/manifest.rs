@@ -342,6 +342,11 @@ pub fn load_suite(evals_dir: &Path) -> Result<SuiteConfig> {
     toml::from_str(&text).map_err(|error| Error::parse(path.display(), error))
 }
 
+/// Parses `suite.toml` text, such as a run's suite snapshot. `load_suite` reads the same format from the `evals/` directory.
+pub fn parse_suite(text: &str) -> Result<SuiteConfig> {
+    toml::from_str(text).map_err(|error| Error::parse("suite.toml", error))
+}
+
 /// The task states a controller step may name. They are the words `tasks.get` reports: the variant names that
 /// `orchestrator_core::task::TaskState` serializes (`crates/orchestrator-core/src/task.rs:40-66`). `Failed` and
 /// `VerificationFailed` accept only a retry, so the harness treats them as settled, as it does `Succeeded` and

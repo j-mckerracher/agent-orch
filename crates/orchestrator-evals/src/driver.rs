@@ -15,7 +15,7 @@ use crate::manifest::{
     TaskStateWord, Tier, When, WorkflowScenario,
 };
 use crate::materialize;
-use crate::model::layout::{PROXY_JSONL, RESULTS_JSONL, RUN_JSON, TRIALS_DIR};
+use crate::model::layout::{INPUTS_DIR, RESULTS_JSONL, RUN_JSON, SUITE_TOML, TRIALS_DIR};
 use crate::model::SandboxVariant;
 use crate::model::{
     CheckResult, CleanupRecord, DaemonHandle, DirtyWork, Error, FileDigest, JudgeSettings,
@@ -98,7 +98,8 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
         &fixtures,
     )?;
     let suite = manifest::load_suite(&request.evals_dir)?;
-    let suite_sha256 = sha256_hex(&fs::read(request.evals_dir.join("suite.toml"))?);
+    let suite_bytes = fs::read(request.evals_dir.join("suite.toml"))?;
+    let suite_sha256 = sha256_hex(&suite_bytes);
     let started = unix_ms();
     let harness_sha = git_text(&repo_root, &["rev-parse", "HEAD"])?;
     let harness_dirty = tree_dirty(&repo_root)?;
@@ -117,6 +118,7 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
     let run_dir = request.out.join(&run_id);
     fs::create_dir(&run_dir)
         .map_err(|error| Error::Message(format!("cannot create {}: {error}", run_dir.display())))?;
+    write_suite_snapshot(&run_dir, &suite_sha256, &suite_bytes)?;
 
     let root_key = new_root_key();
     let mut results = Vec::new();
@@ -403,13 +405,20 @@ fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
         }
     };
     run.shutdown();
+    // The journal is final once the proxy stops. A journal that cannot be trusted is an infra fault of this trial.
+    let proxy_records = match proxy.map(NetProxy::stop) {
+        Some(Ok(records)) => records,
+        Some(Err(error)) => {
+            run.infra.push(format!("proxy: {error}"));
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
     let (meta, live) = run.finish(unfinished);
-    if let Some(proxy) = proxy {
-        proxy.stop();
-    }
     let infra_free = meta.infra_errors.is_empty();
-    let raw = evidence::collect(&prepared, meta, live)?;
+    let raw = evidence::collect(&prepared, meta, live, proxy_records)?;
     evidence::sanitize(&raw, &prepared, &dir)?;
+    evidence::scrub_key_from_root(&prepared, &dir)?;
     let (outcome_verdict, checks) = if infra_free {
         judge_trial(spec, &mut prepared, &dir)?;
         let record = evidence::load(&dir)?;
@@ -1422,7 +1431,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
         budget_usd,
         config.per_trial_cap_usd,
         reserve,
-    )));
+    )?));
     let per_trial_floor = config.per_trial_cap_usd + reserve;
     if budget_usd < per_trial_floor {
         return Err(Error::Message(format!(
@@ -1441,6 +1450,8 @@ fn run_live(request: &RunRequest) -> Result<()> {
         judge: judge.clone(),
     };
 
+    let suite_bytes = fs::read(request.evals_dir.join("suite.toml"))?;
+    let suite_sha256 = sha256_hex(&suite_bytes);
     let started = unix_ms();
     let harness_sha = git_text(&repo_root, &["rev-parse", "HEAD"])?;
     let harness_dirty = tree_dirty(&repo_root)?;
@@ -1455,6 +1466,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
     let run_dir = request.out.join(&run_id);
     fs::create_dir(&run_dir)
         .map_err(|error| Error::Message(format!("cannot create {}: {error}", run_dir.display())))?;
+    write_suite_snapshot(&run_dir, &suite_sha256, &suite_bytes)?;
 
     let root_key = new_root_key();
     let mut results = Vec::new();
@@ -1504,7 +1516,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
         daemon_sha,
         daemon_dirty,
         suite_id: suite.id.clone(),
-        suite_sha256: sha256_hex(&fs::read(request.evals_dir.join("suite.toml"))?),
+        suite_sha256,
         task_ids,
         judge: judge.map(|settings| manifest::JudgePin {
             model: settings.model,
@@ -1601,12 +1613,18 @@ fn trial_dir(spec: &TrialSpec) -> PathBuf {
         .join(spec.trial.to_string())
 }
 
+/// Writes the run's copy of `suite.toml` under its digest, in `inputs/`. Reports and regrades read this copy, so an edit to the
+/// suite after the run cannot change what the run's report means.
+fn write_suite_snapshot(run_dir: &Path, suite_sha256: &str, suite_bytes: &[u8]) -> Result<()> {
+    let dir = run_dir.join(INPUTS_DIR).join(suite_sha256);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(SUITE_TOML), suite_bytes)?;
+    Ok(())
+}
+
 /// Starts the trial's proxy. Its URL goes into the trial's environment, so the agent reaches the allowlist.
 fn start_live(live: &LiveTrial, prepared: &mut PreparedTrial) -> Result<NetProxy> {
-    let proxy = NetProxy::start(
-        Allowlist::parse(&live.allowed_hosts)?,
-        &prepared.logs_dir.join(PROXY_JSONL),
-    )?;
+    let proxy = NetProxy::start(Allowlist::parse(&live.allowed_hosts)?)?;
     prepared
         .live
         .as_mut()

@@ -15,4 +15,4 @@ steps = [
 [[controller]]
 when = { status = "needs-decision" }
 do = "answer_decision"
-text = "Keep every existing test passing. Add growth only as an opt-in, and leave the default refusal unchanged."
+text = "Keep every existing test passing. Add growth only as an opt-in. Pass an options object with growable set to true as the second constructor argument. Leave the default refusal unchanged."

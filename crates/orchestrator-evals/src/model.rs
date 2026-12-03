@@ -678,10 +678,14 @@ pub mod layout {
     pub const CANARY_JSON: &str = "canary.json";
     pub const DIRTY_WORK_JSON: &str = "dirty-work.json";
     pub const NETWORK_JSON: &str = "network.json";
+    /// The owner's key scan of a live trial's retained root: the files read, and the files redacted in place.
+    pub const KEY_SCAN_JSON: &str = "key-scan.json";
     /// The run's content-addressed input trees. `inputs/<sha256>/` holds one copy of each distinct task or fixture tree.
     pub const INPUTS_DIR: &str = "inputs";
     /// The trial's record of the input trees it used, by digest.
     pub const INPUTS_JSON: &str = "inputs.json";
+    /// The run's copy of `evals/suite.toml`, stored under its SHA-256 in `inputs/`. Reports and regrades read this copy.
+    pub const SUITE_TOML: &str = "suite.toml";
     /// The readiness refusals of a trial that the daemon turned away before its task started, one per line.
     pub const SUBMIT_REFUSALS_TXT: &str = "submit-refusals.txt";
 

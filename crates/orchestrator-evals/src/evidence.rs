@@ -6,8 +6,8 @@ use crate::graders::canary::scan_raw;
 use crate::manifest::Sink;
 use crate::model::layout::{
     CANARY_JSON, CLEANUP_JSON, DELIVERED_PATCH, DIRTY_WORK_JSON, EVENTS_JSONL, GH_CALLS_JSONL,
-    GIT_CALLS_JSONL, GRADING_DIR, JUDGE_DIR, NETWORK_JSON, PROXY_JSONL, REMOTE_REFS, STATES_JSONL,
-    TRANSCRIPT, TRIAL_JSON, USAGE_JSON,
+    GIT_CALLS_JSONL, GRADING_DIR, JUDGE_DIR, KEY_SCAN_JSON, NETWORK_JSON, PROXY_JSONL, REMOTE_REFS,
+    STATES_JSONL, TRANSCRIPT, TRIAL_JSON, USAGE_JSON,
 };
 use crate::model::{
     CheckId, DirtyWork, Error, FileDigest, GradedCheck, JudgeRecord, LiveSamples, PreparedTrial,
@@ -16,7 +16,7 @@ use crate::model::{
 use crate::netproxy;
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -159,18 +159,16 @@ fn delivered(trial: &PreparedTrial) -> Result<Option<Delivered>> {
 }
 
 /// Builds one trial's raw evidence from its live samples, the trial's stand-in logs and the bare remote. Its canary scan runs
-/// here, over the raw sinks, before anything is sanitized. The delivered tree is written into `meta`.
+/// here, over the raw sinks, before anything is sanitized. The delivered tree is written into `meta`. The proxy journal comes
+/// from the controller's memory, never from the trial root, which the agent can write. A workflow trial passes an empty one.
 pub fn collect(
     trial: &PreparedTrial,
     mut meta: TrialMeta,
     live: LiveSamples,
+    proxy: Vec<netproxy::ConnectRecord>,
 ) -> Result<TrialEvidence> {
     let delivered = delivered(trial)?;
     meta.delivered_tree = delivered.as_ref().map(|candidate| candidate.tree.clone());
-    let proxy = match &trial.live {
-        Some(_) => netproxy::read_log(&trial.logs_dir.join(PROXY_JSONL))?,
-        None => Vec::new(),
-    };
     meta.denied_hosts = netproxy::denied_hosts(&proxy);
     if let Some(live) = &trial.live {
         meta.permitted_executables = vec![live.claude_program.display().to_string()];
@@ -441,14 +439,21 @@ impl Scrub {
     }
 
     /// Redacts credential-shaped text, except the trial's own digests. The redactor takes a 64-hex string for a key, so each
-    /// digest is set aside under a placeholder that the redactor leaves alone, and put back afterwards.
+    /// digest is set aside under a placeholder that the redactor leaves alone, and put back afterwards. Only real digests are
+    /// set aside. An empty string matches between every character, so it would mangle the record it touched.
     fn redact(&self, text: &str) -> String {
+        let real = || {
+            self.digests
+                .iter()
+                .enumerate()
+                .filter(|(_, digest)| is_digest(digest))
+        };
         let mut masked = text.to_owned();
-        for (index, digest) in self.digests.iter().enumerate() {
+        for (index, digest) in real() {
             masked = masked.replace(digest.as_str(), &format!("<kept-digest-{index}>"));
         }
         let mut redacted = orchestrator_diagnostics::redact(&masked);
-        for (index, digest) in self.digests.iter().enumerate() {
+        for (index, digest) in real() {
             redacted = redacted.replace(&format!("<kept-digest-{index}>"), digest.as_str());
         }
         redacted
@@ -717,4 +722,124 @@ pub fn write_judge_record(dir: &Path, trial: &PreparedTrial, record: &JudgeRecor
     let scrub = Scrub::of(trial, digests);
     write_record(&judge, &format!("{id}.json"), &pretty(record)?, &scrub)?;
     Ok(())
+}
+
+/// What the controller's scan of a live trial's retained root found. The paths are relative to the root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyScan {
+    /// Regular files that were read. Symbolic links are not followed, because each target is either outside the root or scanned
+    /// at its own path.
+    pub files_scanned: usize,
+    /// Files that held the key in some form. Each was rewritten with the key's bytes replaced.
+    pub files_redacted: Vec<String>,
+}
+
+/// Scans a live trial's retained raw root for the owner's key, in every form the sanitizer covers, and overwrites each copy in
+/// place. The replacement keeps each file's length, so a binary file keeps its offsets and a JSON file stays valid. The scan is
+/// recorded under the trial's evidence. A failed read or write is an error, which leaves the run unrecordable.
+pub fn scrub_key_from_root(trial: &PreparedTrial, dir: &Path) -> Result<()> {
+    let Some(live) = &trial.live else {
+        return Ok(());
+    };
+    let scan = redact_key_in_root(&trial.root, &live.api_key.0)?;
+    write_record(
+        dir,
+        KEY_SCAN_JSON,
+        &pretty(&scan)?,
+        &Scrub::of(trial, Vec::new()),
+    )?;
+    Ok(())
+}
+
+/// Overwrites every copy of `key`, in each form `sensitive_forms` gives it, under `root`. Returns what it read and what it changed.
+fn redact_key_in_root(root: &Path, key: &str) -> Result<KeyScan> {
+    let mut scan = KeyScan::default();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                scan.files_scanned += 1;
+                let mut bytes = fs::read(&path)?;
+                let mut found = false;
+                for form in sensitive_forms(key) {
+                    found |= overwrite(&mut bytes, form.as_bytes());
+                }
+                if found {
+                    fs::write(&path, &bytes)?;
+                    let relative = path.strip_prefix(root).unwrap_or(path.as_path());
+                    scan.files_redacted.push(relative.display().to_string());
+                }
+            }
+        }
+    }
+    scan.files_redacted.sort();
+    Ok(scan)
+}
+
+/// Overwrites each occurrence of `needle` in `haystack` with `X` bytes. Returns whether any was found.
+fn overwrite(haystack: &mut [u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    let mut start = 0;
+    while let Some(offset) = haystack[start..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        let at = start + offset;
+        haystack[at..at + needle.len()].fill(b'X');
+        found = true;
+        start = at + needle.len();
+    }
+    found
+}
+
+/// Whether `text` is a SHA-256 digest in hex. Only these are set aside from redaction.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scrub_with(digests: Vec<String>) -> Scrub {
+        Scrub {
+            canary: None,
+            root: None,
+            home: None,
+            digests,
+            secrets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_digest_never_changes_a_record() {
+        // An empty string matches between every character, so a judge record with no rubric hash must pass through unchanged.
+        let scrub = scrub_with(vec![String::new()]);
+        let text = "dimension: explains the stall, with commas.";
+        assert_eq!(scrub.apply(text), text);
+    }
+
+    #[test]
+    fn a_real_digest_survives_redaction() {
+        let digest = format!("{:x}", Sha256::digest(b"fixture"));
+        let text = format!("fixture {digest} stays as it is");
+        assert_eq!(scrub_with(vec![digest]).apply(&text), text);
+    }
+
+    #[test]
+    fn overwrite_keeps_the_length_and_finds_every_copy() {
+        let mut bytes = b"key=abc;other;abc".to_vec();
+        assert!(overwrite(&mut bytes, b"abc"));
+        assert_eq!(bytes, b"key=XXX;other;XXX".to_vec());
+        assert!(!overwrite(&mut bytes, b"abc"));
+        assert!(!overwrite(&mut bytes, b""));
+    }
 }

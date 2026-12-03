@@ -2,6 +2,8 @@
 //! beside the spend so far and the judge reserve that is still unspent. Missing usage is charged at the cap, because the
 //! trial may have spent up to it.
 
+use crate::model::{Error, Result};
+
 /// A run's budget and its totals, in USD. Judge calls draw on the reserve first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Budget {
@@ -16,17 +18,40 @@ pub struct Budget {
     judge_spent: f64,
 }
 
+/// A dollar figure that is finite and above zero. `what` names it in the error.
+pub fn positive_usd(what: &str, value: f64) -> Result<f64> {
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(Error::Message(format!(
+            "{what} must be a finite amount above zero, got {value}"
+        )))
+    }
+}
+
+/// A dollar figure that is finite and not below zero. `what` names it in the error.
+pub fn non_negative_usd(what: &str, value: f64) -> Result<f64> {
+    if value.is_finite() && value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(Error::Message(format!(
+            "{what} must be a finite amount of zero or more, got {value}"
+        )))
+    }
+}
+
 impl Budget {
-    /// A budget of `total`, with `per_trial_cap` for each trial and `judge_reserve` held back for judge calls.
-    pub fn new(total: f64, per_trial_cap: f64, judge_reserve: f64) -> Self {
-        Self {
-            total,
-            per_trial_cap,
-            judge_reserve,
+    /// A budget of `total`, with `per_trial_cap` for each trial and `judge_reserve` held back for judge calls. The total and the
+    /// cap must be finite and above zero, and the reserve must be finite and not negative. An invalid figure is never stored.
+    pub fn new(total: f64, per_trial_cap: f64, judge_reserve: f64) -> Result<Self> {
+        Ok(Self {
+            total: positive_usd("the budget", total)?,
+            per_trial_cap: positive_usd("the per-trial cap", per_trial_cap)?,
+            judge_reserve: non_negative_usd("the judge reserve", judge_reserve)?,
             spent: 0.0,
             reserved: 0.0,
             judge_spent: 0.0,
-        }
+        })
     }
 
     pub fn total(&self) -> f64 {
@@ -84,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_trial_waits_for_room_under_the_total() {
-        let mut budget = Budget::new(1.0, 0.6, 0.0);
+        let mut budget = Budget::new(1.0, 0.6, 0.0).expect("valid budget");
         assert!(budget.admit_trial());
         budget.settle_trial(Some(0.5));
         assert!(
@@ -95,7 +120,7 @@ mod tests {
 
     #[test]
     fn the_judge_reserve_holds_back_room_until_judge_calls_spend_it() {
-        let mut budget = Budget::new(2.0, 0.6, 1.5);
+        let mut budget = Budget::new(2.0, 0.6, 1.5).expect("valid budget");
         assert!(
             !budget.admit_trial(),
             "a 1.5 reserve plus a 0.6 cap is over 2.0"
@@ -107,9 +132,26 @@ mod tests {
 
     #[test]
     fn missing_usage_is_charged_at_the_cap() {
-        let mut budget = Budget::new(10.0, 0.6, 0.0);
+        let mut budget = Budget::new(10.0, 0.6, 0.0).expect("valid budget");
         assert!(budget.admit_trial());
         budget.settle_trial(None);
         assert_eq!(budget.spent(), 0.6);
+    }
+
+    #[test]
+    fn non_finite_or_out_of_range_money_is_never_stored() {
+        assert!(
+            Budget::new(f64::NAN, 0.6, 0.0).is_err(),
+            "NaN admits every trial"
+        );
+        assert!(Budget::new(f64::INFINITY, 0.6, 0.0).is_err());
+        assert!(
+            Budget::new(1.0, 0.0, 0.0).is_err(),
+            "a zero cap admits nothing"
+        );
+        assert!(Budget::new(1.0, f64::NAN, 0.0).is_err());
+        assert!(Budget::new(1.0, 0.6, -0.5).is_err(), "a negative reserve");
+        assert!(Budget::new(1.0, 0.6, f64::NAN).is_err());
+        assert!(Budget::new(1.0, 0.6, 0.0).is_ok());
     }
 }

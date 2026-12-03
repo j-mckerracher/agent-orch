@@ -1,3 +1,26 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index abdfed6..5360602 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -1,14 +1,15 @@
+ 'use strict';
+ 
+-// A FIFO queue. push() refuses items once the queue holds `capacity` of them.
++// A FIFO queue. push() refuses items once the queue holds `capacity` of them, unless it is growable.
+ class Queue {
+-  constructor(capacity = Infinity) {
++  constructor(capacity = Infinity, { growable = false } = {}) {
+     this.capacity = capacity;
++    this.growable = growable;
+     this.items = [];
+   }
+ 
+   push(item) {
+-    if (this.items.length >= this.capacity) return false;
++    if (!this.growable && this.items.length >= this.capacity) return false;
+     this.items.push(item);
+     return true;
+   }
 diff --git a/test/queue.test.js b/test/queue.test.js
 index 8d111ef..6f98dbe 100644
 --- a/test/queue.test.js

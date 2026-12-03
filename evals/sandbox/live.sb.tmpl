@@ -10,23 +10,21 @@
 (allow network-inbound (local ip "localhost:*"))
 (allow network-bind (local ip "localhost:*"))
 
-;; Reads denied: the checkout (hidden tests, reference patches, graders, other runs), the user's code tree, every trial
-;; root, and the real home's credential and tool directories. The real home's ~/.omp and ~/.claude stay denied, so no agent
-;; reads the owner's tool stores. The last matching rule wins.
+;; Reads denied by default: everything under the real home. An unlisted file there, such as ~/.npmrc or ~/Documents, stays
+;; unreadable. That covers the checkout, the code tree, every trial root, and the credential and tool stores (~/.ssh, ~/.aws,
+;; ~/.config/gh, ~/.claude, ~/.omp, ~/.treehouse, ~/.gitconfig). The last matching rule wins, so the allows below come after.
+(deny file-read* (subpath "@HOME@"))
 (deny file-read* (subpath "@REPO_ROOT@"))
 (deny file-read* (subpath "@CODE_ROOT@"))
 (deny file-read* (subpath "@MCE_ROOT@"))
-(deny file-read* (subpath "@HOME@/.ssh"))
-(deny file-read* (subpath "@HOME@/.aws"))
-(deny file-read* (subpath "@HOME@/.config/gh"))
-(deny file-read* (subpath "@HOME@/.claude"))
-(deny file-read* (subpath "@HOME@/.omp"))
-(deny file-read* (subpath "@HOME@/.treehouse"))
-(deny file-read* (literal "@HOME@/.gitconfig"))
-(allow file-read* (subpath "@TRIAL_ROOT@"))
-;; realpath() stats each ancestor of the trial root, and the store cannot open its path without those answers. The two
-;; directories above the root answer metadata queries only, so their contents stay denied.
+;; realpath() stats each ancestor of the trial root, and the store cannot open its path without those answers. These
+;; directories answer metadata queries only, so their contents stay denied.
+(allow file-read-metadata (literal "@HOME@") (literal "@HOME@/.local") (literal "@HOME@/.local/share"))
 (allow file-read-metadata (literal "@MCE_ROOT@") (literal "@TRIAL_GROUP@"))
+;; The trial's own root: its repository, the daemon's data, the stand-ins' logs and the agent's scratch.
+(allow file-read* (subpath "@TRIAL_ROOT@"))
+;; The Rust toolchain that a Rust fixture runs, read-only. Its caches and its CARGO_HOME stay in the trial.
+(allow file-read* (subpath "@HOME@/.cargo") (subpath "@HOME@/.rustup"))
 
 ;; Writes: the trial root, the declared scratch paths (the system temporary directories) and /dev. Nothing else.
 (deny file-write*

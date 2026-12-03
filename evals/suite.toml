@@ -27,7 +27,7 @@ seed = 1249
 [judge]
 # The judge is the live tier's pinned model. Its prompt is evals/judge/prompt.txt, and the hash pins that file's bytes.
 model = "claude-haiku-5-5"
-prompt_sha256 = "91b320eadabed18f420835a529333a35165c8058502050c9c95c076e374b6753"
+prompt_sha256 = "d2ebc6ca5b8b64a9b4287c797dee97e6502da9ca5b9ecaed9c0f14ed6f5e22d9"
 
 [live]
 # The live tier runs the real Claude Code agent with the pinned haiku model. Dollar figures are price-table estimates, not bills

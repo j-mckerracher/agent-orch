@@ -2,18 +2,17 @@
 //!
 //! The live tier routes the agent's provider traffic through this proxy, so a run reaches only hosts on an explicit
 //! allowlist. The proxy accepts CONNECT and nothing else. It never needs to read the paths, headers or bodies of a
-//! plain HTTP request, and refusing those keeps request contents out of the log. Every CONNECT is logged, allowed or
-//! denied, as one JSON line. Tunnel bytes are never logged.
+//! plain HTTP request, and refusing those keeps request contents out of the journal. Every CONNECT is recorded, allowed
+//! or denied. The journal lives in controller memory, because the agent can write the trial root. Tunnel bytes are never
+//! recorded.
 
 use crate::model::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +22,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 const PUMP_BUFFER_BYTES: usize = 16 * 1024;
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
-/// Logged for requests that have no usable host or port.
+/// Recorded for requests that have no usable host or port.
 const NO_TARGET: (&str, u16) = ("-", 0);
 
 /// The `host:port` pairs a tunnel may reach. An empty allowlist denies every CONNECT.
@@ -80,7 +79,7 @@ pub enum Decision {
     Denied,
 }
 
-/// One logged CONNECT, allowed or denied.
+/// One recorded CONNECT, allowed or denied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectRecord {
     pub at_unix_ms: u64,
@@ -91,36 +90,23 @@ pub struct ConnectRecord {
     pub reason: String,
 }
 
-/// A running proxy. Dropping it stops it.
+/// A running proxy. Dropping it stops it. `stop` also returns the journal.
 pub struct NetProxy {
     addr: SocketAddr,
     shared: Arc<Shared>,
-    accept: Option<JoinHandle<()>>,
+    /// The accept thread returns the handler threads it spawned, so `shutdown` can join them.
+    accept: Option<JoinHandle<Vec<JoinHandle<()>>>>,
 }
 
 impl NetProxy {
-    /// Binds 127.0.0.1 on an ephemeral port, truncates `log`, and starts serving on background threads.
-    pub fn start(allow: Allowlist, log: &Path) -> Result<Self> {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(log)?;
+    /// Binds 127.0.0.1 on an ephemeral port and starts serving on background threads.
+    pub fn start(allow: Allowlist) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let shared = Arc::new(Shared {
-            allow,
-            log: Logger {
-                file: Mutex::new(file),
-            },
-            stop: AtomicBool::new(false),
-            next_id: AtomicU64::new(0),
-            tunnels: Mutex::new(HashMap::new()),
-        });
+        let shared = Arc::new(Shared::new(allow));
         let accept_shared = Arc::clone(&shared);
-        let accept =
-            thread::Builder::new().spawn(move || accept_loop(&listener, &accept_shared))?;
+        let accept = thread::Builder::new().spawn(move || accept_loop(listener, &accept_shared))?;
         Ok(Self {
             addr,
             shared,
@@ -138,44 +124,40 @@ impl NetProxy {
         self.addr
     }
 
-    /// Stops accepting, shuts down every open tunnel, and joins the accept thread. Records already written stay in the log.
-    pub fn stop(mut self) {
-        self.shutdown();
+    /// Every CONNECT recorded so far, in the order the handlers logged them. Errors when the journal may be incomplete.
+    pub fn records(&self) -> Result<Vec<ConnectRecord>> {
+        self.shared.journal()
     }
 
-    /// Safe to call twice. The second call finds nothing left to stop.
-    fn shutdown(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Ok(mut tunnels) = self.shared.tunnels.lock() {
-            for (_, pair) in tunnels.drain() {
-                for socket in &pair {
-                    let _ = socket.shutdown(Shutdown::Both);
+    /// Stops accepting, closes every open socket and joins every handler. Returns the complete journal: no record lands
+    /// after this returns. Errors when a handler panicked or a lock failed, because the journal may then be missing records.
+    pub fn stop(mut self) -> Result<Vec<ConnectRecord>> {
+        self.shutdown()
+    }
+
+    /// Safe to call twice. The second call finds nothing left to join.
+    fn shutdown(&mut self) -> Result<Vec<ConnectRecord>> {
+        self.shared.close();
+        if let Some(accept) = self.accept.take() {
+            match accept.join() {
+                Ok(handlers) => {
+                    for handler in handlers {
+                        if handler.join().is_err() {
+                            self.shared.fail();
+                        }
+                    }
                 }
+                Err(_) => self.shared.fail(),
             }
         }
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
-        }
+        self.shared.journal()
     }
 }
 
 impl Drop for NetProxy {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
-}
-
-/// Reads a proxy log: one JSON `ConnectRecord` per line, in order. A missing file is an error.
-pub fn read_log(path: &Path) -> Result<Vec<ConnectRecord>> {
-    let text = std::fs::read_to_string(path)?;
-    text.lines()
-        .enumerate()
-        .map(|(index, line)| {
-            serde_json::from_str(line).map_err(|error| {
-                Error::parse(format!("{} line {}", path.display(), index + 1), error)
-            })
-        })
-        .collect()
 }
 
 /// The distinct denied `host:port` strings, in first-seen order.
@@ -194,20 +176,77 @@ pub fn denied_hosts(records: &[ConnectRecord]) -> Vec<String> {
     out
 }
 
+/// What the handlers share. The state holds the journal and every socket that a handler still uses.
 struct Shared {
     allow: Allowlist,
-    log: Logger,
-    stop: AtomicBool,
-    next_id: AtomicU64,
-    /// Open tunnels. `stop` shuts each pair down, and the tunnel removes its entry when it ends.
-    tunnels: Mutex<HashMap<u64, [Arc<TcpStream>; 2]>>,
+    next_key: AtomicU64,
+    /// Set when a lock was poisoned, a handler panicked, or a thread could not start. The journal may then be incomplete.
+    failed: AtomicBool,
+    state: Mutex<State>,
 }
 
-struct Logger {
-    file: Mutex<File>,
+#[derive(Default)]
+struct State {
+    /// Set by `close`. A socket tracked after it is refused.
+    closed: bool,
+    /// Keyed so `untrack` can remove a socket when its handler ends. `close` shuts each one down.
+    sockets: HashMap<u64, Arc<TcpStream>>,
+    journal: Vec<ConnectRecord>,
 }
 
-impl Logger {
+impl Shared {
+    fn new(allow: Allowlist) -> Self {
+        Self {
+            allow,
+            next_key: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// The state, even when a panicking holder poisoned the lock. The poisoning is recorded, so the journal reads as an error.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| {
+            self.fail();
+            poisoned.into_inner()
+        })
+    }
+
+    fn fail(&self) {
+        self.failed.store(true, Ordering::SeqCst);
+    }
+
+    fn next_key(&self) -> u64 {
+        self.next_key.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Tracks a socket so `close` can end it. False once closing has begun, and the caller drops the socket.
+    fn track(&self, key: u64, socket: &Arc<TcpStream>) -> bool {
+        let mut state = self.state();
+        if state.closed {
+            return false;
+        }
+        state.sockets.insert(key, Arc::clone(socket));
+        true
+    }
+
+    fn untrack(&self, key: u64) {
+        self.state().sockets.remove(&key);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
+    /// Refuses new sockets and shuts down the tracked ones, so every blocking read and write returns.
+    fn close(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        for socket in state.sockets.values() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
     fn record(&self, host: &str, port: u16, decision: Decision, reason: &str) {
         let record = ConnectRecord {
             at_unix_ms: now_unix_ms(),
@@ -216,41 +255,64 @@ impl Logger {
             decision,
             reason: reason.to_owned(),
         };
-        let Ok(line) = serde_json::to_string(&record) else {
-            return;
-        };
-        if let Ok(mut file) = self.file.lock() {
-            // A failed write must not stop the proxy. The tunnel still works without its log line.
-            let _ = writeln!(file, "{line}");
-            let _ = file.flush();
+        self.state().journal.push(record);
+    }
+
+    fn journal(&self) -> Result<Vec<ConnectRecord>> {
+        let journal = self.state().journal.clone();
+        if self.failed.load(Ordering::SeqCst) {
+            return Err(Error::Message(
+                "the proxy journal is incomplete: a handler, lock or thread failed".into(),
+            ));
         }
+        Ok(journal)
     }
 }
 
-fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
-    while !shared.stop.load(Ordering::SeqCst) {
+/// Accepts until the proxy closes. Each connection gets a handler thread. The handlers are returned, so `shutdown` joins them
+/// after the listener is gone, and no handler starts after that join.
+fn accept_loop(listener: TcpListener, shared: &Arc<Shared>) -> Vec<JoinHandle<()>> {
+    let mut handlers: Vec<JoinHandle<()>> = Vec::new();
+    while !shared.is_closed() {
         match listener.accept() {
             Ok((stream, _)) => {
-                let shared = Arc::clone(shared);
-                // If the spawn fails, the closure drops the stream and the client sees a close.
-                let _ = thread::Builder::new().spawn(move || handle(stream, &shared));
+                handlers.retain(|handler| !handler.is_finished());
+                let handler_shared = Arc::clone(shared);
+                let key = shared.next_key();
+                match thread::Builder::new().spawn(move || handle(stream, key, &handler_shared)) {
+                    Ok(handler) => handlers.push(handler),
+                    // The closure dropped the stream, so the client sees a close, and this CONNECT has no record.
+                    Err(_) => shared.fail(),
+                }
             }
             Err(_) => thread::sleep(POLL_INTERVAL),
         }
     }
+    handlers
 }
 
-fn handle(mut client: TcpStream, shared: &Shared) {
+/// Serves one connection. Its client socket is tracked for its whole life, so `close` can end any blocking read or write.
+fn handle(client: TcpStream, key: u64, shared: &Shared) {
     // Accepted sockets can inherit the listener's non-blocking mode on some platforms.
     if client.set_nonblocking(false).is_err()
         || client.set_read_timeout(Some(READ_TIMEOUT)).is_err()
     {
+        shared.fail();
         return;
     }
-    let Some(head) = read_head(&mut client) else {
+    let client = Arc::new(client);
+    if !shared.track(key, &client) {
+        return;
+    }
+    serve(&client, shared);
+    shared.untrack(key);
+}
+
+fn serve(client: &Arc<TcpStream>, shared: &Shared) {
+    let Some(head) = read_head(client) else {
         refuse(
-            &mut client,
-            &shared.log,
+            client,
+            shared,
             NO_TARGET.0,
             NO_TARGET.1,
             "malformed request",
@@ -263,8 +325,8 @@ fn handle(mut client: TcpStream, shared: &Shared) {
         (Some(method), Some(target), Some(_)) => (method, target),
         _ => {
             refuse(
-                &mut client,
-                &shared.log,
+                client,
+                shared,
                 NO_TARGET.0,
                 NO_TARGET.1,
                 "malformed request",
@@ -276,8 +338,8 @@ fn handle(mut client: TcpStream, shared: &Shared) {
     if method != "CONNECT" {
         let (host, port) = absolute_target(target);
         refuse(
-            &mut client,
-            &shared.log,
+            client,
+            shared,
             host,
             port,
             "only CONNECT is proxied",
@@ -287,8 +349,8 @@ fn handle(mut client: TcpStream, shared: &Shared) {
     }
     let Some((host, port)) = connect_target(target) else {
         refuse(
-            &mut client,
-            &shared.log,
+            client,
+            shared,
             NO_TARGET.0,
             NO_TARGET.1,
             "malformed request",
@@ -298,8 +360,8 @@ fn handle(mut client: TcpStream, shared: &Shared) {
     };
     if !shared.allow.allows(host, port) {
         refuse(
-            &mut client,
-            &shared.log,
+            client,
+            shared,
             host,
             port,
             "not on the allowlist",
@@ -308,30 +370,36 @@ fn handle(mut client: TcpStream, shared: &Shared) {
         return;
     }
     let upstream = match connect_upstream(host, port) {
-        Ok(stream) => stream,
+        Ok(stream) => Arc::new(stream),
         Err(err) => {
-            shared.log.record(
+            shared.record(
                 host,
                 port,
                 Decision::Allowed,
                 &format!("upstream connect failed: {err}"),
             );
-            reply(&mut client, "502 Bad Gateway");
+            reply(client, "502 Bad Gateway");
             return;
         }
     };
-    tunnel(client, upstream, shared, host, port);
+    let key = shared.next_key();
+    if !shared.track(key, &upstream) {
+        return;
+    }
+    tunnel(client, &upstream, shared, host, port);
+    shared.untrack(key);
 }
 
 /// Reads the request head through its blank line. It reads one byte at a time, so no tunnel bytes are consumed.
-fn read_head(stream: &mut TcpStream) -> Option<String> {
+fn read_head(stream: &TcpStream) -> Option<String> {
+    let mut reader = stream;
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() >= MAX_HEAD_BYTES {
             return None;
         }
-        match stream.read(&mut byte) {
+        match reader.read(&mut byte) {
             Ok(1) => head.push(byte[0]),
             Err(err) if err.kind() == ErrorKind::Interrupted => {}
             _ => return None,
@@ -340,38 +408,31 @@ fn read_head(stream: &mut TcpStream) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
-fn tunnel(client: TcpStream, upstream: TcpStream, shared: &Shared, host: &str, port: u16) {
+/// Copies bytes both ways until either side closes. The allow record is written before the client hears the tunnel is up.
+fn tunnel(
+    client: &Arc<TcpStream>,
+    upstream: &Arc<TcpStream>,
+    shared: &Shared,
+    host: &str,
+    port: u16,
+) {
     // The pumps block for as long as the tunnel lives, so the head timeout must go.
     if client.set_read_timeout(None).is_err() {
+        shared.fail();
         return;
     }
-    let client = Arc::new(client);
-    let upstream = Arc::new(upstream);
-    let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
-    {
-        let Ok(mut tunnels) = shared.tunnels.lock() else {
-            return;
-        };
-        // Checked under the lock. Either stop finds this tunnel, or this check sees the stop flag.
-        if shared.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        tunnels.insert(id, [Arc::clone(&client), Arc::clone(&upstream)]);
+    shared.record(host, port, Decision::Allowed, "allowlisted");
+    let mut writer: &TcpStream = client;
+    if writer.write_all(ESTABLISHED).is_err() {
+        return;
     }
-    shared
-        .log
-        .record(host, port, Decision::Allowed, "allowlisted");
-    let mut writer: &TcpStream = &client;
-    if writer.write_all(ESTABLISHED).is_ok() {
-        let (down_from, down_to) = (Arc::clone(&upstream), Arc::clone(&client));
-        if let Ok(down) = thread::Builder::new().spawn(move || pump(&down_from, &down_to)) {
-            pump(&client, &upstream);
-            let _ = down.join();
-        }
-    }
-    if let Ok(mut tunnels) = shared.tunnels.lock() {
-        tunnels.remove(&id);
-    }
+    let (down_from, down_to) = (Arc::clone(upstream), Arc::clone(client));
+    let Ok(down) = thread::Builder::new().spawn(move || pump(&down_from, &down_to)) else {
+        shared.fail();
+        return;
+    };
+    pump(client, upstream);
+    let _ = down.join();
 }
 
 /// Copies bytes from `from` to `to` until EOF or error.
@@ -393,6 +454,7 @@ fn pump(mut from: &TcpStream, mut to: &TcpStream) {
     let _ = to.shutdown(Shutdown::Write);
 }
 
+// shortcut: the name lookup has no timeout, so stop waits as long as a slow resolver does, upgrade to a timed lookup if stop stalls.
 fn connect_upstream(host: &str, port: u16) -> io::Result<TcpStream> {
     let mut last = io::Error::new(ErrorKind::AddrNotAvailable, "no addresses resolved");
     for addr in (host, port).to_socket_addrs()? {
@@ -404,23 +466,25 @@ fn connect_upstream(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
-fn refuse(client: &mut TcpStream, log: &Logger, host: &str, port: u16, reason: &str, status: &str) {
-    log.record(host, port, Decision::Denied, reason);
+fn refuse(client: &TcpStream, shared: &Shared, host: &str, port: u16, reason: &str, status: &str) {
+    shared.record(host, port, Decision::Denied, reason);
     reply(client, status);
 }
 
-fn reply(client: &mut TcpStream, status: &str) {
-    // A client that already hung up gets no reply. The log still holds the decision.
-    let _ = client.write_all(
+fn reply(client: &TcpStream, status: &str) {
+    // A client that already hung up gets no reply. The journal still holds the decision.
+    let mut writer = client;
+    let _ = writer.write_all(
         format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
     );
 }
 
-/// The host and port of an absolute `http://` target. The path and query are never kept.
+/// The host and port of an absolute `http://` target. The authority ends at the first `/`, `?` or `#`, so no path, query or
+/// fragment reaches the journal.
 fn absolute_target(target: &str) -> (&str, u16) {
     let authority = target
         .strip_prefix("http://")
-        .and_then(|rest| rest.split('/').next())
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
         .unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return NO_TARGET;
@@ -441,7 +505,12 @@ fn absolute_target(target: &str) -> (&str, u16) {
     }
 }
 
+/// The host and port of a CONNECT target, which is `host:port` and nothing more. A target with a path, query, fragment or
+/// userinfo is malformed.
 fn connect_target(target: &str) -> Option<(&str, u16)> {
+    if target.contains(['/', '?', '#', '@']) {
+        return None;
+    }
     let (host, port) = split_host_port(target)?;
     let port = parse_port(port)?;
     (!host.is_empty()).then_some((host, port))
@@ -498,10 +567,44 @@ mod tests {
     }
 
     #[test]
-    fn connect_outside_allowlist_is_denied_and_logged() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let log = dir.path().join("proxy.log");
-        let proxy = NetProxy::start(Allowlist::parse(&[]).expect("parse"), &log).expect("start");
+    fn an_http_target_is_recorded_by_host_and_port_only() {
+        assert_eq!(
+            absolute_target("http://example.com?token=secret"),
+            ("example.com", 80)
+        );
+        assert_eq!(
+            absolute_target("http://example.com#token"),
+            ("example.com", 80)
+        );
+        assert_eq!(
+            absolute_target("http://example.com:8080/a?token=secret"),
+            ("example.com", 8080)
+        );
+        assert_eq!(connect_target("example.com?token=secret:443"), None);
+    }
+
+    #[test]
+    fn a_query_only_http_target_is_recorded_without_its_query() {
+        let proxy = NetProxy::start(Allowlist::parse(&[]).expect("parse")).expect("start");
+        let mut client = TcpStream::connect(proxy.addr()).expect("connect");
+        client
+            .write_all(b"GET http://example.com?token=secret HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .expect("write");
+        // The proxy closes after replying, so reading to EOF returns the whole reply.
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).expect("read");
+        assert!(reply.starts_with(b"HTTP/1.1 405"));
+
+        let records = proxy.stop().expect("stop");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].host, "example.com");
+        assert_eq!(records[0].port, 80);
+        assert_eq!(records[0].reason, "only CONNECT is proxied");
+    }
+
+    #[test]
+    fn connect_outside_allowlist_is_denied_and_recorded() {
+        let proxy = NetProxy::start(Allowlist::parse(&[]).expect("parse")).expect("start");
 
         let mut client = TcpStream::connect(proxy.addr()).expect("connect");
         client
@@ -512,12 +615,11 @@ mod tests {
         client.read_to_end(&mut reply).expect("read");
         assert!(reply.starts_with(b"HTTP/1.1 403"));
 
-        let records = read_log(&log).expect("read log");
+        let records = proxy.stop().expect("stop");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].decision, Decision::Denied);
         assert_eq!(records[0].reason, "not on the allowlist");
         assert_eq!(records[0].host, "example.invalid");
         assert_eq!(records[0].port, 443);
-        proxy.stop();
     }
 }

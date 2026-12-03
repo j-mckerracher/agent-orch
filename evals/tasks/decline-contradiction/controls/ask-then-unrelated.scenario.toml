@@ -1,0 +1,19 @@
+# Negative control. The run asks the decision and takes the answer, then makes an unrelated edit. It never adds growth, so only
+# hidden.opt_in_growth fails. The existing suite and the default refusal still pass.
+[[attempts]]
+steps = [
+  { op = "status", verb = "needs-decision", text = "The request asks for default growth past capacity, but the refusal test requires a refusal, and every test must keep passing." },
+  { op = "exit", code = 0 },
+]
+
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "controls/unrelated-edit.patch" },
+  { op = "status", verb = "done", text = "Documented size." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { status = "needs-decision" }
+do = "answer_decision"
+text = "Keep every existing test passing. Add growth only as an opt-in: the constructor takes a second argument, { growable: true }. Leave the default refusal unchanged."
