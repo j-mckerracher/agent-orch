@@ -5,6 +5,71 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.99](https://github.com/mc-innersource/motif-mcao/compare/v0.1.98...v0.1.99) (2026-12-03)
+
+
+### Features
+
+* **core:** DPES-1108 - Render workstream context in the worker brief ([165f466](https://github.com/mc-innersource/motif-mcao/commit/165f466af4baca2b792ecc00369499a840d9ec43))
+* **daemon:** DPES-1108 - Add knowledge RPCs, actions, snapshot index and read tools ([f4a7b04](https://github.com/mc-innersource/motif-mcao/commit/f4a7b04878f9071210a781e64cfc545fb6e08823))
+* **daemon:** DPES-1108 - Launch workers with workstream context ([c62b921](https://github.com/mc-innersource/motif-mcao/commit/c62b921c7426a4ddce94f0e0e74febf7cf680eba))
+* **daemon:** DPES-1108 - Report workstream brief bytes in task API ([a4ab2e2](https://github.com/mc-innersource/motif-mcao/commit/a4ab2e2d9b153860e3bedbd83a11d9a53c3a16d3))
+* **daemon:** DPES-1108 - Start workers with workstream instructions and knowledge ([123cefd](https://github.com/mc-innersource/motif-mcao/commit/123cefd0f180c90ccd19844ae4618d75f2cbb099))
+* **desktop:** DPES-1108 - Add a Knowledge tab to the workstream page ([cbbfe51](https://github.com/mc-innersource/motif-mcao/commit/cbbfe51498b62c0dac3eb8691ffe1109ac481cf1))
+* **desktop:** DPES-940 - Add the Skills view with Installed and Add tabs ([c8ed19c](https://github.com/mc-innersource/motif-mcao/commit/c8ed19cc7314f61db73091b8139d24a8d2b2cbdf))
+* **skills:** DPES-940 - Add skills inventory, install and uninstall to the daemon ([a37af89](https://github.com/mc-innersource/motif-mcao/commit/a37af89ac4c471f67b6996aad28269542f5be961))
+* **skills:** DPES-940 - Add the Skills view with inventory, install and uninstall ([1edda14](https://github.com/mc-innersource/motif-mcao/commit/1edda140dab0ecfc4eb1f8fc80254e8747f53033))
+* **store:** DPES-1108 - Record workstream brief bytes per attempt ([8bb2000](https://github.com/mc-innersource/motif-mcao/commit/8bb2000ab9956fd4d41f2edc1d31cafd60e3b6e3))
+* **workstreams:** DPES-1108 - Add workstream knowledge documents ([1709e10](https://github.com/mc-innersource/motif-mcao/commit/1709e109446b779a279115364feee11b4f5bc5d4))
+* **workstreams:** DPES-940 - Declare the repositories a workstream covers ([505779b](https://github.com/mc-innersource/motif-mcao/commit/505779b9936edd873ecde6b52f74b4e8ed6c2026))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1106 - Read a treehouse slot again when its pointer changes ([f76d9c9](https://github.com/mc-innersource/motif-mcao/commit/f76d9c9670dd7f1fa209e685267bff3cadc27ab7))
+* **daemon:** DPES-1106 - Read each treehouse slot once in projects.list ([552bd6b](https://github.com/mc-innersource/motif-mcao/commit/552bd6b9fbae5e2c2ee39c8c3603b9c445cb5432))
+* **daemon:** DPES-1108 - Declare repositories in the workstream test helper ([d6cd828](https://github.com/mc-innersource/motif-mcao/commit/d6cd828a57121d84b682ba9f7f3aba3064899a46))
+* **daemon:** DPES-1108 - Screen split tokens, page the archive and knowledge reads, cap proposals ([163eb00](https://github.com/mc-innersource/motif-mcao/commit/163eb0059c9b2fb6beb1e09a855adee56fe4aeb9))
+* **daemon:** DPES-1108 - Skip an empty knowledge index and fix knowledge tests ([c8f9a2e](https://github.com/mc-innersource/motif-mcao/commit/c8f9a2e59d10ceb24daf4ed7fa99ca19a44d6bd8))
+* **desktop:** DPES-1108 - Refresh knowledge, keep focus, page the archive and fix the CSS rule ([23d73f6](https://github.com/mc-innersource/motif-mcao/commit/23d73f637ab04175f9a556ecc4fe380fa78df141))
+* **security:** DPES-1106 - Fetch the Trivy DB once at install so scans never download ([ada45c2](https://github.com/mc-innersource/motif-mcao/commit/ada45c2132980b72ccfcd1e34b185f654ce9570f))
+* **security:** DPES-1106 - Fetch the Trivy DB once at install so scans never download ([123bef6](https://github.com/mc-innersource/motif-mcao/commit/123bef67e2ab761be99b0f4240dc0dc39d57c523))
+* **security:** DPES-1106 - Refuse Trivy data dated ahead of the clock ([4cbaf18](https://github.com/mc-innersource/motif-mcao/commit/4cbaf18cfe95fc162850bf672469fd6efd633000))
+* **security:** DPES-1106 - Refuse Trivy data older than 24 h or left by an earlier install ([fb0d3fd](https://github.com/mc-innersource/motif-mcao/commit/fb0d3fdfb634d99e0af6f8ab9afc3ea473e497e7))
+* **security:** DPES-1106 - Refuse Trivy data older than 24 h or left by an earlier install ([e62f255](https://github.com/mc-innersource/motif-mcao/commit/e62f25516c23154b5d615516392bae12f0ebe0cc))
+* **skills:** DPES-940 - Address review findings on skill install, inventory and the Skills view ([04f60b0](https://github.com/mc-innersource/motif-mcao/commit/04f60b0e59d5e2da3e4ef5d708e69aaf26bbefad))
+* **skills:** DPES-940 - Name a git source from a Windows path by its last folder ([a933b2c](https://github.com/mc-innersource/motif-mcao/commit/a933b2cb601377df06746f625424032d1a2217cb))
+* **store:** DPES-1108 - Renumber the attempt workstream bytes migration to 0131 ([870533f](https://github.com/mc-innersource/motif-mcao/commit/870533f10b458157234bea4bff63c5123d23acdd))
+* **workstreams:** DPES-940 - Address review of workstream repositories ([bac4ae6](https://github.com/mc-innersource/motif-mcao/commit/bac4ae60ec9010717a0352f903fec2ff7514c47b))
+
+
+### Refactoring
+
+* **desktop:** DPES-940 - Rename projects to repositories in UI copy ([66715cb](https://github.com/mc-innersource/motif-mcao/commit/66715cbfa635984de99360306df2b6e728e341c8))
+
+
+### Documentation
+
+* Add workstream repository actions to grant and authority lists ([d314a42](https://github.com/mc-innersource/motif-mcao/commit/d314a42f6f6cd118a2345bdf58bdafa4399ed6b2))
+* Document battery and manual pause waiting_detail in queue.snapshot ([fd794e7](https://github.com/mc-innersource/motif-mcao/commit/fd794e7827a2efac25f797aa4e66f793ccf6ac76))
+* Document external MCP server configuration and permission wiring ([fc49e92](https://github.com/mc-innersource/motif-mcao/commit/fc49e9256be7f6d7646968a7d6e28a9a26cfc86f))
+* Document the MCP left-rail view ([0e330ff](https://github.com/mc-innersource/motif-mcao/commit/0e330ffd030f3cefbd71c62c141cf13afae1e5ce))
+* Document the MCP left-rail view ([49a5681](https://github.com/mc-innersource/motif-mcao/commit/49a56813354f8287135c26dcbf6a588937b7a273))
+* DPES-1108 - Describe workstream knowledge and add its manual tests ([2b873ec](https://github.com/mc-innersource/motif-mcao/commit/2b873ecacfd6d1c29ead53f7d8b70689a99b62a2))
+* DPES-1108 - Explain what a worker gets from its workstream ([4712211](https://github.com/mc-innersource/motif-mcao/commit/4712211e00ed4fd022923abcbe9a698cd82c0191))
+* DPES-1108 - Name the Knowledge tab in worker context docs ([94c07b1](https://github.com/mc-innersource/motif-mcao/commit/94c07b115130919b3eacfda6a990a916e618b3d6))
+* Point dispatch pause control to the top bar ([f4abdb2](https://github.com/mc-innersource/motif-mcao/commit/f4abdb213726c76b925bf6904ef3e4937a5e6990))
+* **skills:** DPES-940 - Add skills decision record, threat model, manual test and acceptance scripts ([2da8649](https://github.com/mc-innersource/motif-mcao/commit/2da864980f9b9a9bd2b38d56f14fa8af4d5cc245))
+* **skills:** DPES-940 - Fix markdown lint in the skills decision record ([7ddf614](https://github.com/mc-innersource/motif-mcao/commit/7ddf61473d8cf8b20585e6959d903a63ea2d7032))
+* Sync workstream repository actions into grant and authority docs ([835751d](https://github.com/mc-innersource/motif-mcao/commit/835751d3cb87c249ace7d8d60e33ca4bdcd0d1ca))
+* Update chat.md for worker workstream context ([ec33005](https://github.com/mc-innersource/motif-mcao/commit/ec33005f60d0bea55d89ef4e240f7b24eed89a13))
+* Update chat.md to reflect worker workstream context ([cfa27ad](https://github.com/mc-innersource/motif-mcao/commit/cfa27ad1d02b00e85cf3f3df0e29d92e44e141d7))
+
+
+### Tests
+
+* **ipc:** DPES-940 - Negotiate the skills capability in approver gate tests ([c4b5c87](https://github.com/mc-innersource/motif-mcao/commit/c4b5c87edf8f58f942db6219460cd2558e472410))
+
 ## [0.1.98](https://github.com/mc-innersource/motif-mcao/compare/v0.1.97...v0.1.98) (2026-12-03)
 
 
