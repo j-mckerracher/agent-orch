@@ -38,7 +38,7 @@ The permission level control is in the model picker's panel. Auto is the default
 
 The picker offers Copilot when the daemon can launch the `copilot` CLI, and shows why when it cannot. A Copilot message uses premium requests or AI credits on your Copilot seat. The picker has a sign-in check that makes one billable Copilot call, so use it only when needed.
 
-The picker lists the models your Copilot account can use, and the effort levels each model supports. The daemon reads them from the Copilot CLI's `--acp` server, which does not make a billable call. The daemon keeps the list for 30 minutes. A model you choose is sent to Copilot with your message. If the daemon cannot read the list, the model picker stays empty and shows why, and Copilot uses the model configured in Copilot.
+The picker lists the models your Copilot account can use, and the effort levels each model supports. The daemon reads them from the Copilot CLI's `--acp` server, which does not make a billable call. The daemon keeps the list for 30 minutes. A model you choose is sent to Copilot with your message. If the daemon cannot read the list, the model picker stays empty and shows why, with a **Retry now** button, and Copilot uses the model configured in Copilot.
 
 ## Sign in under OMP
 
