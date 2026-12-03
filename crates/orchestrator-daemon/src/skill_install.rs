@@ -739,8 +739,9 @@ fn folder_name(path: &Path) -> Option<String> {
 
 /// The folder name a git source installs under when it names no subpath: the repository's name.
 fn repository_name(url: &str) -> Option<String> {
-    let trimmed = url.trim_end_matches('/');
-    let last = trimmed.rsplit(['/', ':']).next()?;
+    // A local Windows path separates with `\`, and an scp-style address ends its host with `:`.
+    let trimmed = url.trim_end_matches(['/', '\\']);
+    let last = trimmed.rsplit(['/', '\\', ':']).next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
     is_folder_name(name).then(|| name.to_owned())
 }

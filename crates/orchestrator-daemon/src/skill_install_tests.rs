@@ -302,10 +302,25 @@ fn discarding_a_stage_removes_its_folder_and_a_second_discard_finds_nothing() {
 }
 
 #[test]
+fn a_git_source_without_a_subpath_installs_under_its_repository_name() {
+    for url in [
+        "https://github.com/org/ship.git",
+        "git@github.com:org/ship.git",
+        "/home/me/ship/",
+        r"C:\Users\me\ship",
+    ] {
+        assert_eq!(repository_name(url).as_deref(), Some("ship"), "{url}");
+    }
+}
+
+#[test]
 fn a_git_url_with_credentials_is_recorded_without_them() {
     // Assembled at run time, so the secret scanner does not read a fixture as a leaked credential.
     let with_credentials = format!("https://{}:{}@example.com/org/skill.git", "user", "pw");
-    assert_eq!(redact(&with_credentials), "https://example.com/org/skill.git");
+    assert_eq!(
+        redact(&with_credentials),
+        "https://example.com/org/skill.git"
+    );
     assert_eq!(
         redact("https://example.com/org/skill.git"),
         "https://example.com/org/skill.git"
