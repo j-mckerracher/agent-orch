@@ -609,6 +609,7 @@ impl RpcHandler for DaemonApi {
             Capability::ProjectConversations,
             Capability::PermissionLevels,
             Capability::ChatModes,
+            Capability::ConversationImages,
             Capability::OrchestratorActions,
             Capability::Settings,
             Capability::Monitoring,

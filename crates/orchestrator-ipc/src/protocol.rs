@@ -72,6 +72,9 @@ pub enum Capability {
     /// `mode` on the send and `modes` in the catalog. Not advertised by an older
     /// daemon, which takes only `permission`.
     ChatModes,
+    /// `images` on `conversations.send` and the `conversations.attachment` read (DPES-1250).
+    /// Not advertised by an older daemon, which rejects the unknown `images` field.
+    ConversationImages,
     /// A completed reply may end in one `mcao-actions` block that becomes
     /// pending proposals (DPES-1105). Not advertised by an older daemon, which
     /// never parses a reply.
@@ -102,7 +105,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -122,6 +125,7 @@ impl Capability {
         Self::ProjectConversations,
         Self::PermissionLevels,
         Self::ChatModes,
+        Self::ConversationImages,
         Self::OrchestratorActions,
         Self::Settings,
         Self::Monitoring,
@@ -153,6 +157,7 @@ impl Capability {
             Self::ProjectConversations => "project_conversations",
             Self::PermissionLevels => "permission_levels",
             Self::ChatModes => "chat_modes",
+            Self::ConversationImages => "conversation_images",
             Self::OrchestratorActions => "orchestrator_actions",
             Self::Settings => "settings",
             Self::Monitoring => "monitoring",

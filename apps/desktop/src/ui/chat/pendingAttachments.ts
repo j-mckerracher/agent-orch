@@ -134,9 +134,13 @@ export async function readPendingAttachments(
   return { added, error: refused.length > 0 ? refused.join(" ") : null };
 }
 
-/** The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left. */
+/**
+ * The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left.
+ * `reading` is true from the moment an add is requested until its files are staged, so a send can wait for them.
+ */
 export function usePendingAttachments(): {
   attachments: PendingAttachment[];
+  reading: boolean;
   addFiles: (files: readonly File[]) => Promise<void>;
   remove: (id: string) => void;
   clear: () => void;
@@ -144,6 +148,7 @@ export function usePendingAttachments(): {
 } {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
   // Mirrors `attachments` so an add that finishes later builds on the newest list, not the one it started from.
   const latest = useRef<PendingAttachment[]>([]);
   // Bumped by clear(), so an add still reading when the target changes drops its files instead of staging them there.
@@ -157,13 +162,20 @@ export function usePendingAttachments(): {
 
   return {
     attachments,
+    reading: reads > 0,
     addFiles: (files) => {
       const started = generation.current;
+      setReads((count) => count + 1);
       const run = queue.current.then(async () => {
-        const result = await readPendingAttachments(files, latest.current);
-        if (started !== generation.current) return;
-        commit([...latest.current, ...result.added]);
-        setNotice(result.error);
+        try {
+          const result = await readPendingAttachments(files, latest.current);
+          if (started !== generation.current) return;
+          commit([...latest.current, ...result.added]);
+          setNotice(result.error);
+        } finally {
+          // clear() already zeroed the count, so a read it cancelled has nothing left to subtract.
+          if (started === generation.current) setReads((count) => count - 1);
+        }
       });
       queue.current = run;
       return run;
@@ -173,6 +185,7 @@ export function usePendingAttachments(): {
       generation.current += 1;
       commit([]);
       setNotice(null);
+      setReads(0);
     },
     notice,
   };

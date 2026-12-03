@@ -27,6 +27,7 @@ export type Capability =
   | "project_conversations"
   | "permission_levels"
   | "chat_modes"
+  | "conversation_images"
   | "orchestrator_actions"
   | "settings"
   | "monitoring"
@@ -56,6 +57,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "project_conversations",
   "permission_levels",
   "chat_modes",
+  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -83,6 +85,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "project_conversations",
   "permission_levels",
   "chat_modes",
+  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -92,6 +95,12 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "cli_permissions",
   "cloud",
 ];
+
+/**
+ * The optional capability added most recently. A daemon from just before it is asked again without this one alone,
+ * so it keeps every other optional feature, before the handshake gives up all of them.
+ */
+export const NEWEST_OPTIONAL_CAPABILITY: Capability = "conversation_images";
 
 export interface Welcome {
   version: number;

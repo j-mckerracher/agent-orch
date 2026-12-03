@@ -58,6 +58,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   before any row is written, with a message leading `images_unsupported:`; a
   send with images and `delivery` `queue` or `steer` is refused the same way,
   leading `images_not_queueable:`.
+  The daemon advertises capability
+  `conversation_images` for `images` and `conversations.attachment`; a client
+  sends `images` only to a daemon that advertises it, because an older daemon
+  rejects the unknown field.
   `files` (attachments) is an optional list of `{name, data}`, at most 3 per
   message, `data` standard base64 of any file's bytes, at least 1 byte and at
   most 8 MiB decoded per file. Images and files together stay within 8 MiB

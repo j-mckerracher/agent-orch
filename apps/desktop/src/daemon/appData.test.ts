@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppData, PROPOSALS_REFRESH_MS, timelineKey } from "./appData";
 import { ConnectionManager } from "./connection";
 import { DaemonError } from "./errors";
-import { OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
+import { NEWEST_OPTIONAL_CAPABILITY, OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
 import { FakeDaemon, mkEvent, mkSession, mkTask, until } from "../test/fakeDaemon";
 
 const submission: TaskSubmission = {
@@ -96,14 +96,29 @@ describe("ConnectionManager", () => {
     const { connection } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
-    expect(fake.openRequests).toHaveLength(2);
+    expect(fake.openRequests).toHaveLength(3);
     for (const capability of OPTIONAL_CAPABILITIES) {
       expect(fake.openRequests[0]).toContain(capability);
-      expect(fake.openRequests[1]).not.toContain(capability);
+      expect(fake.openRequests[2]).not.toContain(capability);
       expect(connection.getSnapshot().capabilities).not.toContain(capability);
     }
-    expect(fake.openRequests[1]).toContain("tasks");
+    expect(fake.openRequests[2]).toContain("tasks");
     expect(connection.getSnapshot().capabilities).toContain("tasks");
+  });
+
+  it("keeps every other optional capability when the daemon lacks only the newest one", async () => {
+    const fake = new FakeDaemon();
+    fake.unknownCapabilities = [NEWEST_OPTIONAL_CAPABILITY];
+    const { connection } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    expect(fake.openRequests).toHaveLength(2);
+    expect(fake.openRequests[0]).toContain(NEWEST_OPTIONAL_CAPABILITY);
+    expect(fake.openRequests[1]).not.toContain(NEWEST_OPTIONAL_CAPABILITY);
+    expect(connection.getSnapshot().capabilities).not.toContain(NEWEST_OPTIONAL_CAPABILITY);
+    for (const capability of OPTIONAL_CAPABILITIES.filter((name) => name !== NEWEST_OPTIONAL_CAPABILITY)) {
+      expect(connection.getSnapshot().capabilities).toContain(capability);
+    }
   });
 
   it("asks for the optional capabilities again on the next connection, so an upgraded daemon is used in full", async () => {
@@ -125,7 +140,7 @@ describe("ConnectionManager", () => {
     const { connection } = setup(fake);
     connection.start();
     await until(() => status(connection) === "incompatible");
-    expect(fake.openRequests).toHaveLength(2);
+    expect(fake.openRequests).toHaveLength(3);
     expect(fake.channels).toHaveLength(0);
   });
 
