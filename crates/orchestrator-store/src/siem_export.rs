@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
 use crate::siem_spool::QuarantinedEvent;
-use crate::{SqliteStore, StoreError};
+use crate::{AuditChainBreak, SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
@@ -208,6 +208,8 @@ pub struct Exporter {
     key: SigningKey,
     agent: ureq::Agent,
     quarantine_poison_rows: bool,
+    /// What the last cycle's chain verification found. `None` means the chain verified.
+    chain_finding: Mutex<Option<AuditChainBreak>>,
 }
 
 impl Exporter {
@@ -251,13 +253,41 @@ impl Exporter {
             key,
             agent,
             quarantine_poison_rows: config.quarantine_poison_rows,
+            chain_finding: Mutex::new(None),
         })
     }
 
-    /// Projects new journal rows, then sends the oldest unacknowledged batch once. When projection
-    /// refuses a row, the records already spooled ahead of it are delivered first, and the
-    /// refusal is returned afterwards. With `quarantine_poison_rows`, a row refused for its own
-    /// content is set aside instead and does not stop the step.
+    /// The first break the last cycle's chain verification found, or `None` when the chain verified
+    /// or no cycle has run. An edited or deleted `durable_events` record shows here in the cycle that
+    /// follows the change, whether or not the record was already exported.
+    pub fn audit_chain_finding(&self) -> Option<AuditChainBreak> {
+        self.finding_slot().clone()
+    }
+
+    fn finding_slot(&self) -> MutexGuard<'_, Option<AuditChainBreak>> {
+        self.chain_finding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Verifies the whole local audit chain and records the result. A break is a finding, not an
+    /// error: export carries on, so the receiver keeps getting events while the operator is told.
+    /// A store failure is an error, because an unverified chain must not read as a verified one.
+    fn verify_audit_chain(&self) -> Result<(), ExportError> {
+        let finding = match self.store.verify_audit_chain() {
+            Ok(_) => None,
+            Err(StoreError::AuditChain(found)) => Some(found),
+            Err(other) => return Err(other.into()),
+        };
+        *self.finding_slot() = finding;
+        Ok(())
+    }
+
+    /// Verifies the audit chain (see `audit_chain_finding`), projects new journal rows, then sends
+    /// the oldest unacknowledged batch once. When projection refuses a row, the records already
+    /// spooled ahead of it are delivered first, and the refusal is returned afterwards. With
+    /// `quarantine_poison_rows`, a row refused for its own content is set aside instead and does
+    /// not stop the step.
     pub fn run_once(&self) -> Result<Step, ExportError> {
         self.run_once_reporting(|_| {})
     }
@@ -266,6 +296,7 @@ impl Exporter {
         &self,
         mut on_quarantine: impl FnMut(&QuarantinedEvent),
     ) -> Result<Step, ExportError> {
+        self.verify_audit_chain()?;
         let failure = if self.quarantine_poison_rows {
             self.store
                 .siem_project_pending_quarantining(&self.context, &mut on_quarantine)
@@ -339,8 +370,9 @@ impl Exporter {
     }
 
     fn run_forever(self, diagnostics: &Diagnostics) {
+        let mut reported_finding = None;
         loop {
-            let pause = match self.run_once_reporting(|row| {
+            let step = self.run_once_reporting(|row| {
                 diagnostics.error(
                     "siem_export",
                     "row_quarantined",
@@ -350,7 +382,9 @@ impl Exporter {
                         ("reason", &row.reason),
                     ],
                 );
-            }) {
+            });
+            report_chain_finding(diagnostics, &mut reported_finding, self.audit_chain_finding());
+            let pause = match step {
                 Ok(Step::Acked(_)) => Duration::ZERO,
                 Ok(Step::Idle) => IDLE_POLL,
                 Ok(Step::RetryAfter(delay)) => {
@@ -369,6 +403,28 @@ impl Exporter {
             std::thread::sleep(pause);
         }
     }
+}
+
+/// Logs a change in the audit chain finding once, so a standing break does not repeat on every cycle.
+/// `reported` is what was last logged. `audit_chain_broken` is an error with the first break's
+/// structure only. `audit_chain_recovered` follows when the chain verifies again.
+fn report_chain_finding(
+    diagnostics: &Diagnostics,
+    reported: &mut Option<AuditChainBreak>,
+    current: Option<AuditChainBreak>,
+) {
+    if *reported == current {
+        return;
+    }
+    match &current {
+        Some(found) => diagnostics.error(
+            "siem_export",
+            "audit_chain_broken",
+            &[("reason", &found.to_string())],
+        ),
+        None => diagnostics.info("siem_export", "audit_chain_recovered", &[]),
+    }
+    *reported = current;
 }
 
 /// What [`start`] armed: the export worker, when export is on, and the identity that worker carries for the
@@ -567,6 +623,26 @@ mod tests {
             headers.insert("retry-after", HeaderValue::from_static(value));
         }
         headers
+    }
+
+    #[test]
+    fn a_standing_chain_break_is_logged_once_and_its_recovery_once() {
+        let diagnostics = Diagnostics::memory();
+        let mut reported = None;
+        let broken = Some(AuditChainBreak::Hash { sequence: 4 });
+
+        for current in [None, broken.clone(), broken.clone(), None, None] {
+            report_chain_finding(&diagnostics, &mut reported, current);
+        }
+
+        let lines = diagnostics.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let broken: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(broken["level"], "error");
+        assert_eq!(broken["event"], "audit_chain_broken");
+        assert_eq!(broken["reason"], "audit record hash mismatch at sequence 4");
+        let recovered: Value = serde_json::from_str(&lines[1]).unwrap();
+        assert_eq!(recovered["event"], "audit_chain_recovered");
     }
 
     #[test]

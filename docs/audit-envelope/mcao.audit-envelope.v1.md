@@ -95,7 +95,8 @@ the stored sanitized payload text, never the raw input, and the writer fields `e
 are not the writer-supplied source `prev_hash` above, and the mapper does not read them.
 
 `SqliteStore::verify_audit_chain` detects sequence gaps, broken links, hash mismatches, and a
-removed tail. `SqliteStore::rotate_audit_chain` verifies the whole chain, then deletes rows
+removed tail. Each SIEM export cycle runs it and reports a break (see `docs/siem-export.md`).
+`SqliteStore::rotate_audit_chain` verifies the whole chain, then deletes rows
 through the given sequence and moves the anchor there. Rows written before the migration stay
 outside the chain, behind the anchor. The chain is tamper evidence, not tamper proofing: a writer
 who can rewrite the database can rewrite the head pin. The head is not signed; signed batches below
