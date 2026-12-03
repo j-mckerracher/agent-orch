@@ -38,6 +38,7 @@ These documents describe design and implementation. They are written for maintai
 - [Security gate](security/dpes-1100-security-gate.md): the CI security gate.
 - [Dependency review](security/m6-01-threat-model-and-dependency-review.md): dependencies, environment allowlists, and delivery boundaries.
 - [Agent permission levels design](design/agent-permission-levels.md): per-agent flags and open decisions.
+- [Skills inventory](design/skills-inventory.md): the Skills view's roots, precedence, and install rules, with the observed root × harness × level matrix.
 - [Orchestrator actions](design/orchestrator-actions.md): design for the Global orchestrator and its crew of agents.
 - [Orchestrator actions on remote hosts](design/orchestrator-actions-remote-hosts.md): threat model for remote crew hosts.
 - [Orchestrator actions map](design/orchestrator-actions-firstmate-map.md): each firstmate capability mapped to MCAO.
