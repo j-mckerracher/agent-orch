@@ -102,12 +102,13 @@ const WAITING_LABEL: Record<WaitingReason, { text: string; tone: Tone }> = {
 };
 
 /** What stops every queued task from starting. A full slot count or a per-task wait is not one. */
-type DispatchBlock = { kind: "load"; hold: LoadHold } | { kind: "paused" };
+type DispatchBlock = { kind: "load"; hold: LoadHold } | { kind: "paused" } | { kind: "battery" };
 
 const METER_LABEL: Record<LoadHold["meter"], string> = { cpu: "CPU", memory: "memory", disk: "disk" };
 
 function blockText(block: DispatchBlock): string {
   if (block.kind === "paused") return "Work is paused. Resume dispatch below to let agents start.";
+  if (block.kind === "battery") return "Dispatch is paused for low battery. It resumes when the battery recovers or the machine is plugged in.";
   const { meter, meanPercent, limitPercent, reopenPercent } = block.hold;
   const name = METER_LABEL[meter];
   // The daemon rounds the mean down, so a mean shown at the reopen level is still just over it.
@@ -597,6 +598,7 @@ export function ActivityPanel() {
     !settingsReadFailed && settingsResult.status === "ok" && settingsResult.data.gate.state === "closed" ? settingsResult.data.gate.hold : null;
   const blocks: DispatchBlock[] = [
     ...(workPauseState === "paused" ? [{ kind: "paused" } as const] : []),
+    ...(batteryHolds ? [{ kind: "battery" } as const] : []),
     ...(loadHold ? [{ kind: "load", hold: loadHold } as const] : []),
   ];
   const agentsBlocked = blocks.length > 0 && queued.length > 0;

@@ -703,6 +703,7 @@ describe("Activity panel low-battery pause", () => {
     const status = await within(panel).findByRole("status", { name: "Work status: paused for low battery" });
     expect(status).toHaveTextContent("Paused: battery low");
     expect(status.closest(".activity-work-status")).toHaveAttribute("data-battery-pause", "true");
+    expect(within(panel).getByTestId("activity-blocked-battery")).toHaveTextContent("paused for low battery");
     expect(within(panel).getByRole("button", { name: "Pause new dispatch" })).toBeInTheDocument();
   });
 

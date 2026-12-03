@@ -7,13 +7,19 @@ import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
 
 const THRESHOLD = "Pause new dispatch below this battery percent";
+const PER_PROJECT = "Max workers per project";
 const SAVE = "Save changes";
+const WORKER_SAVED = "Saved. New limits apply to tasks that start after this.";
 const ON_BATTERY: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
   gate: { state: "open", hold: null, meters: [] },
   feed: "sampler",
   low_battery_threshold_percent: 20,
   low_battery: { supported: true, paused: false, percent: 80, on_ac_power: false },
+};
+const WITH_WORKERS: SettingsWire = {
+  ...ON_BATTERY,
+  worker_limits: { max_concurrent_workers: 10, max_workers_per_project: 10 },
 };
 
 const stops: Array<() => void> = [];
@@ -94,5 +100,29 @@ describe("Low-battery pause section", () => {
         expect.objectContaining({ low_battery_threshold_percent: null }),
       ),
     );
+  });
+
+  it("saving another limit does not resend a threshold the user did not change", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected(WITH_WORKERS);
+    renderSettingsPage(services, "limits");
+    const perProject = await screen.findByRole("spinbutton", { name: PER_PROJECT });
+    await user.clear(perProject);
+    await user.type(perProject, "4");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    const result = await screen.findByRole("status", { name: "Save result" });
+    await waitFor(() => expect(result).toHaveTextContent(WORKER_SAVED));
+    const sent = fake.callsTo("settings.set").map((call) => call.params as Record<string, unknown>);
+    expect(sent.some((params) => "worker_limits" in params)).toBe(true);
+    expect(sent.some((params) => "low_battery_threshold_percent" in params)).toBe(false);
+  });
+
+  it("says the battery could not be read while a threshold is set and no pause is running", async () => {
+    const { services } = await connected({
+      ...ON_BATTERY,
+      low_battery: { supported: true, paused: false, percent: null, on_ac_power: null },
+    });
+    renderSettingsPage(services, "limits");
+    expect(await screen.findByTestId("low-battery-unreadable")).toHaveTextContent("The battery could not be read.");
   });
 });
