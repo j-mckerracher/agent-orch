@@ -872,16 +872,20 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
-    /// True while the low-battery pause holds queued work. The daemon stays up then, so the queue resumes when the
-    /// machine is plugged in or the battery recovers, without a client to wake it (DPES-1273).
+    /// True while the low-battery pause holds work the scheduler would start or resume. The daemon stays up then, so
+    /// the queue resumes when the machine is plugged in or the battery recovers, without a client to wake it (DPES-1273).
     fn battery_holds_queue(&self) -> bool {
         self.executor
             .as_ref()
             .is_some_and(|executor| executor.battery_holding())
-            && self
+            && (self
                 .store
                 .count_tasks_in_states(&[TaskState::Queued])
                 .map_or(true, |queued| queued > 0)
+                || self
+                    .store
+                    .tasks_ready_to_resume()
+                    .map_or(true, |ready| !ready.is_empty()))
     }
 
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {

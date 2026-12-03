@@ -6396,3 +6396,102 @@ fn update_idle_is_refused_while_a_battery_hold_keeps_queued_work_waiting() {
     assert!(!api.try_begin_idle_shutdown());
     api.shutdown();
 }
+
+#[test]
+fn update_idle_is_refused_while_a_battery_hold_keeps_a_task_ready_to_resume() {
+    use orchestrator_core::task::{
+        Attempt, AttemptState, Session, SessionState, TaskEvent, WaitReason,
+    };
+    use orchestrator_store::WorkerQuestion;
+
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 90,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-resume",
+            "low_battery_threshold_percent": 50,
+        }),
+    )
+    .unwrap();
+    *battery.lock().unwrap() = BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    };
+    // The hold is observed before the task exists, so no pass starts or resumes it while it is set up.
+    thread::sleep(Duration::from_millis(300));
+
+    // A worker parked on a question that an orchestrator answers: its resume is ready, and only the pause holds it.
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let task_id = fixture.submit(&api, "battery-resume", 0);
+    store
+        .add_attempt(
+            &task_id,
+            &Attempt {
+                id: "attempt-1".into(),
+                task_id: task_id.clone(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: None,
+            },
+        )
+        .unwrap();
+    store
+        .transition(&task_id, TaskEvent::ExecutionStarted)
+        .unwrap();
+    store
+        .update_attempt_state(&task_id, "attempt-1", AttemptState::Running)
+        .unwrap();
+    store
+        .add_session(
+            &task_id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    store
+        .update_session_state(&task_id, "session-1", SessionState::Running)
+        .unwrap();
+    store
+        .enter_waiting(
+            &task_id,
+            "attempt-1",
+            "session-1",
+            WaitReason::Decision,
+            &[WorkerQuestion {
+                id: "q-battery-1".to_owned(),
+                question: "Which port?".to_owned(),
+                key: Some("k-q-battery-1".to_owned()),
+            }],
+        )
+        .unwrap();
+    api.orchestrator_answer_question(
+        "q-battery-1",
+        "Use port 8080.",
+        "Matches existing service config",
+        "conversation:global",
+        "ans-battery",
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(300));
+
+    assert!(store.tasks_ready_to_resume().unwrap().contains(&task_id));
+    assert!(!api.try_begin_idle_shutdown());
+    api.shutdown();
+}

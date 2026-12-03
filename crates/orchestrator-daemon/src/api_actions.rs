@@ -82,7 +82,7 @@ pub(super) static FORCED_GRANT_READ_ERRORS: std::sync::Mutex<std::collections::B
 /// Why one step of an execution failed: the typed workstream store error, or the
 /// `RpcError` the matching task method would have answered with.
 #[derive(Debug)]
-pub(super) enum ActionError {
+pub(crate) enum ActionError {
     Store(WorkstreamStoreError),
     Rpc(RpcError),
     /// A write failed that the next start can repeat. The proposal stays `approved`.
