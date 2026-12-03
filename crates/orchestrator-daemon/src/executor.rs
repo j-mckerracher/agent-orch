@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
 use crate::api::skills::{project_dir, skill_roots, worker_message, STAGED_SKILLS_DIR};
+use crate::battery::{self, BatterySource, LowBatteryMonitor};
 use crate::health_audit::HealthBeat;
 use crate::provider_limits::{provider_limit, ProviderLimits};
 use crate::role_choices;
@@ -61,6 +62,7 @@ use orchestrator_cloud::limits::{
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::assignment_profile::AgentSource;
+use orchestrator_core::battery::BatteryReading;
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
 use orchestrator_core::contract::{
     DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
@@ -857,6 +859,13 @@ impl Executor {
         let admission = AdmissionGate::new(
             config.admission.clone(),
             config.data_dir.clone(),
+            config.diagnostics.clone(),
+        );
+        let low_battery = LowBatteryMonitor::new(
+            config
+                .battery_source
+                .clone()
+                .unwrap_or_else(battery::platform_source),
             config.diagnostics.clone(),
         );
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)

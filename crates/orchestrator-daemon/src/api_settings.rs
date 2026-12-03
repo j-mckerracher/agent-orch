@@ -823,6 +823,12 @@ impl DaemonApi {
             .orchestrator_settings()
             .map_err(map_store_error)?;
         let LoadReading { limits, status } = self.config.load.read(Instant::now());
+        let (reading, paused) = self
+            .executor
+            .as_ref()
+            .map_or((BatteryReading::Unavailable, false), |executor| {
+                executor.low_battery_status()
+            });
         Ok(json!({
             "load": limits_wire(limits),
             "gate": gate_wire(&status),

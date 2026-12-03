@@ -761,3 +761,37 @@ fn question_stance_defaults_to_always_ask_user_and_round_trips_all_levels() {
         Err(RpcError::InvalidParams)
     );
 }
+
+#[test]
+fn the_low_battery_threshold_is_off_by_default_round_trips_and_refuses_values_outside_five_to_ninety_five(
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(get(&api)["low_battery_threshold_percent"], Value::Null);
+    assert_eq!(get(&api)["low_battery"]["paused"], false);
+
+    for (n, percent) in [4, 96].into_iter().enumerate() {
+        let key = format!("battery-refused-{n}");
+        assert_eq!(
+            api.dispatch(
+                "settings.set",
+                json!({"idempotency_key": key, "low_battery_threshold_percent": percent}),
+            ),
+            Err(RpcError::InvalidParams)
+        );
+    }
+    assert_eq!(get(&api)["low_battery_threshold_percent"], Value::Null);
+
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "battery-set", "low_battery_threshold_percent": 5}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["low_battery_threshold_percent"], 5);
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "battery-off", "low_battery_threshold_percent": null}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["low_battery_threshold_percent"], Value::Null);
+}
