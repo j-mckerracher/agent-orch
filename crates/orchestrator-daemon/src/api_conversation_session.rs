@@ -62,8 +62,9 @@ const SESSION_DIR_PREFIX: &str = "session-";
 const CLI_SESSION_FILE: &str = "cli-session-id";
 /// Holds the live session child's PID inside its session directory, removed when the session stops.
 const SESSION_PID_FILE: &str = "session-pid";
-/// Prompt tokens a session may use before a planned stop, when the agent names no window.
-const DEFAULT_CONTEXT_TOKENS: u64 = 150_000;
+/// Most prompt tokens a session may use before a planned stop, even in a larger window, and the
+/// limit with no window named. Every turn re-sends the snapshot, so a prompt keeps growing.
+const MAX_CONTEXT_TOKENS: u64 = 150_000;
 /// Bytes exchanged before a planned stop, for an agent that reports no usage.
 const ESTIMATE_BYTES: u64 = 300 * 1024;
 /// How long a handoff turn may run before the session stops without one.
@@ -200,9 +201,9 @@ impl Gauges {
         *lock(&self.last_active)
     }
 
-    /// Whether the session hands off before its next turn: three quarters of the window is used,
-    /// or, while the agent reports no usage, the bytes exchanged pass the estimate. With no window
-    /// named, the default token figure stands.
+    /// Whether the session hands off before its next turn: prompt tokens reach three quarters
+    /// of the window, capped at the token ceiling, or, while the agent reports no usage, the bytes
+    /// exchanged pass the estimate. With no window named, the token ceiling stands.
     fn rotation_due(&self) -> bool {
         let tokens = self.prompt_tokens.load(Ordering::Acquire);
         if tokens == 0 {
@@ -210,9 +211,9 @@ impl Gauges {
         }
         let window = self.window.load(Ordering::Acquire);
         let limit = if window == 0 {
-            DEFAULT_CONTEXT_TOKENS
+            MAX_CONTEXT_TOKENS
         } else {
-            window / 4 * 3
+            (window / 4 * 3).min(MAX_CONTEXT_TOKENS)
         };
         tokens >= limit
     }
@@ -1487,12 +1488,23 @@ mod tests {
     }
 
     #[test]
-    fn session_rotation_uses_three_quarters_of_the_window_then_the_default_then_bytes() {
+    fn session_rotation_uses_three_quarters_of_a_window_up_to_a_ceiling_then_default_then_bytes() {
         let gauges = Gauges::new();
         assert!(!gauges.rotation_due());
         gauges.observe(Some(749), Some(1000));
         assert!(!gauges.rotation_due());
         gauges.observe(Some(750), Some(1000));
+        assert!(gauges.rotation_due());
+        gauges.observe(Some(74_999), Some(100_000));
+        assert!(!gauges.rotation_due());
+        gauges.observe(Some(75_000), Some(100_000));
+        assert!(gauges.rotation_due());
+        gauges.observe(Some(149_999), Some(1_000_000));
+        assert!(
+            !gauges.rotation_due(),
+            "a 1,000,000 window is capped at the 150,000-token ceiling"
+        );
+        gauges.observe(Some(150_000), Some(1_000_000));
         assert!(gauges.rotation_due());
         gauges.observe(Some(149_999), Some(0));
         assert!(
