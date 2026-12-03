@@ -14,6 +14,7 @@ use crate::contract::{
     ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
     TurnOutcome,
 };
+use crate::omp::transport::encode_base64;
 use async_trait::async_trait;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_runtime::process_tree::RunMarker;
@@ -535,15 +536,27 @@ impl AgentHandle for CodexAppServerHandle {
     }
 }
 
+/// The `turn/start` input: the text item, then one inline image item per image, in the order sent.
+/// The text item is left out only for an image turn with no text, so no empty text is sent.
+fn turn_input(prompt: &str, images: &[ImageInput]) -> Vec<Value> {
+    let mut input = Vec::with_capacity(images.len() + 1);
+    if !prompt.is_empty() || images.is_empty() {
+        input.push(json!({"text": prompt, "text_elements": [], "type": "text"}));
+    }
+    input.extend(images.iter().map(|image| {
+        let url = format!(
+            "data:{};base64,{}",
+            image.mime_type,
+            encode_base64(&image.data)
+        );
+        json!({"type": "image", "url": url})
+    }));
+    input
+}
+
 #[async_trait]
 impl InteractiveAgentHandle for CodexAppServerHandle {
     async fn send_turn(&mut self, prompt: &str, images: &[ImageInput]) -> Result<()> {
-        // Refused before any write: images are never dropped.
-        if !images.is_empty() {
-            return Err(AgentError::Protocol(
-                "codex app-server takes no image input".to_owned(),
-            ));
-        }
         if self.exited {
             return Err(AgentError::Protocol("app-server has exited".to_owned()));
         }
@@ -560,7 +573,7 @@ impl InteractiveAgentHandle for CodexAppServerHandle {
                 "turn/start",
                 json!({
                     "collaborationMode": {"mode": mode, "settings": {"model": model}},
-                    "input": [{"text": prompt, "text_elements": [], "type": "text"}],
+                    "input": turn_input(prompt, images),
                     "model": model,
                     // The profile's sandbox applies to every turn, and the thread keeps it after.
                     "sandboxPolicy": self.profile.sandbox_policy(),

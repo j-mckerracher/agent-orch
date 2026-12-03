@@ -411,7 +411,7 @@ async fn ac7_send_turn_while_a_turn_runs_is_refused_without_writing() {
 }
 
 #[tokio::test]
-async fn send_turn_with_images_is_refused_before_any_write() {
+async fn send_turn_with_images_sends_each_as_an_inline_image_item() {
     let run = Run::new();
     run.script(&[]);
     let mut handle = run.spawn(None).await;
@@ -420,13 +420,25 @@ async fn send_turn_with_images_is_refused_before_any_write() {
         mime_type: "image/png".to_owned(),
         data: b"foo".to_vec(),
     };
-    let refused = handle.send_turn("look", &[image]).await;
-    assert!(matches!(&refused, Err(AgentError::Protocol(m)) if m.contains("image")));
+    handle
+        .send_turn("look", &[image])
+        .await
+        .expect("the turn with an image is sent");
     handle.wait().await.expect("wait");
-    assert!(run
+    let turns: Vec<Value> = run
         .stdin_lines()
         .iter()
-        .all(|line| !line.contains("turn/start")));
+        .map(|line| serde_json::from_str::<Value>(line).expect("stdin line is JSON"))
+        .filter(|frame| frame["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(
+        turns[0]["params"]["input"],
+        json!([
+            {"text": "look", "text_elements": [], "type": "text"},
+            {"type": "image", "url": "data:image/png;base64,Zm9v"},
+        ])
+    );
 }
 
 #[tokio::test]
