@@ -4,7 +4,7 @@
  * index: the add form and the removed documents, which can be restored. A refusal is named by its plain sentence, keeps
  * the typed text, and saves nothing.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type {
@@ -18,6 +18,7 @@ import type {
   KnowledgeSetResult,
   KnowledgeSnapshot,
   KnowledgeSource,
+  SurfaceResult,
 } from "../../../sources/surfaces/types";
 import { useAction } from "../../action";
 import { useGate, useServices, useSurface, type SurfaceState } from "../../services";
@@ -49,6 +50,14 @@ interface Draft {
 
 const EMPTY_DRAFT: Draft = { key: "", kind: "reference", title: "", summary: "", body: "" };
 
+/** An open edit: its draft, and the `confirmed_at_ms` of the version it was read from. A listed change to that version drops it. */
+interface Edit extends Draft {
+  confirmedAtMs: number;
+}
+
+/** How often an open page reads its index again, so an orchestrator's write shows without a reload. */
+const KNOWLEDGE_POLL_MS = 15_000;
+
 /** What a finished write says: the sentence, and for a refusal the code and field the core named. */
 interface Status {
   tone: "ok" | "info" | "bad";
@@ -56,16 +65,35 @@ interface Status {
   refusal?: { code: string; field: KnowledgeField | null };
 }
 
-/** The index, read again on `reload`. The last answer for the same workstream stays on screen while a refresh loads. */
-function useKnowledgeIndex(source: KnowledgeSource, workstreamId: string, enabled: boolean) {
+/**
+ * The index and its first `pages` pages of removed documents. Each page after the first starts below the oldest row read so far.
+ */
+async function readIndex(source: KnowledgeSource, workstreamId: string, pages: number): Promise<SurfaceResult<KnowledgeSnapshot>> {
+  const first = await source.list(workstreamId);
+  if (first.status !== "ok") return first;
+  let snapshot = first.data;
+  for (let page = 1; page < pages && snapshot.archiveHasMore; page++) {
+    const older = await source.list(workstreamId, snapshot.archived[snapshot.archived.length - 1].id);
+    if (older.status !== "ok") return older;
+    snapshot = { ...snapshot, archived: [...snapshot.archived, ...older.data.archived], archiveHasMore: older.data.archiveHasMore };
+  }
+  return { ...first, data: snapshot };
+}
+
+/**
+ * The index, read again on `reload`, on the poll and on focus, so an orchestrator's write shows without a reload. The last
+ * answer for the same workstream stays on screen while a refresh loads.
+ */
+function useKnowledgeIndex(source: KnowledgeSource, workstreamId: string, enabled: boolean, pages: number) {
   const [nonce, setNonce] = useState(0);
   const loaded = useSurface(
     () =>
       enabled
-        ? source.list(workstreamId)
+        ? readIndex(source, workstreamId, pages)
         : Promise.resolve(notOk<KnowledgeSnapshot>(source.provenance, "unsupported", "Nothing to read.", observation(Date.now()))),
-    `knowledge:${workstreamId}#${nonce}`,
+    `knowledge:${workstreamId}:${pages}#${nonce}`,
     source.provenance,
+    enabled ? { pollMs: KNOWLEDGE_POLL_MS, onFocus: true } : undefined,
   );
   const last = useRef<SurfaceState<KnowledgeSnapshot> | null>(null);
   if (loaded.status !== "loading") last.current = loaded;
@@ -80,6 +108,7 @@ function KnowledgeBody({
   access,
   live,
   reload,
+  showOlder,
 }: {
   workstreamId: string;
   snapshot: KnowledgeSnapshot;
@@ -87,6 +116,8 @@ function KnowledgeBody({
   access: string | null;
   live: boolean;
   reload: () => void;
+  /** Shows the next page of removed documents. */
+  showOlder: () => void;
 }) {
   const { surfaces } = useServices();
   const source = surfaces.knowledge;
@@ -94,9 +125,9 @@ function KnowledgeBody({
   const [target, setTarget] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [shown, setShown] = useState<KnowledgeDocument | null>(null);
-  const [editing, setEditing] = useState<Draft | null>(null);
+  const [editing, setEditing] = useState<Edit | null>(null);
   const [addDraft, setAddDraft] = useState<Draft>(EMPTY_DRAFT);
-  const { documents, archived, limits, budget } = snapshot;
+  const { documents, archived, limits, budget, archiveHasMore } = snapshot;
   const blocked = access ?? (snapshot.workstreamArchived ? ARCHIVED_REASON : null);
   const busy = action.pending;
   const writeOff = blocked !== null || busy;
@@ -111,6 +142,19 @@ function KnowledgeBody({
   const addInUse = documents.some((doc) => doc.key === addDraft.key);
   const editRefusal = editing === null ? null : draftRefusal(editing, snapshot);
   const editAfter = editing === null ? 0 : projectedBytes(snapshot, editing.key, documentBytes(editing.key, editing.title, editing.summary, editing.body));
+
+  // A listed document whose confirmed_at_ms moved is a new version: a body or draft read from the old one is dropped.
+  useEffect(() => {
+    const confirmedAt = new Map(documents.map((doc) => [doc.key, doc.confirmedAtMs] as const));
+    setShown((doc) => (doc !== null && confirmedAt.get(doc.key) === doc.confirmedAtMs ? doc : null));
+    setEditing((edit) => (edit !== null && confirmedAt.get(edit.key) === edit.confirmedAtMs ? edit : null));
+  }, [documents]);
+
+  /** Drops the open body and the edit draft of `key`, so neither shows text that a write has replaced. */
+  const forgetDocument = (key: string) => {
+    setShown((doc) => (doc?.key === key ? null : doc));
+    setEditing((edit) => (edit?.key === key ? null : edit));
+  };
 
   /** A refusal in the core's words: the sentence, and the code and field a test or a support person can read. */
   const refused = (code: KnowledgeRefusalCode | null, field: KnowledgeField | null, bytes: number | null, budgetOf: number | null): Status => ({
@@ -171,7 +215,7 @@ function KnowledgeBody({
 
   const openEdit = async (key: string) => {
     const doc = await read(key);
-    if (doc) setEditing({ key, kind: doc.kind, title: doc.title, summary: doc.summary, body: doc.body });
+    if (doc) setEditing({ key, kind: doc.kind, title: doc.title, summary: doc.summary, body: doc.body, confirmedAtMs: doc.confirmedAtMs });
   };
 
   const saveEdit = () => {
@@ -180,7 +224,7 @@ function KnowledgeBody({
     perform(
       `edit:${draft.key}`,
       "Saving…",
-      () => source.set(workstreamId, { ...draft }),
+      () => source.set(workstreamId, { key: draft.key, kind: draft.kind, title: draft.title, summary: draft.summary, body: draft.body }),
       setAnswer,
       () => {
         setEditing(null);
@@ -197,7 +241,10 @@ function KnowledgeBody({
       "Adding…",
       () => source.set(workstreamId, { ...draft }),
       setAnswer,
-      () => setAddDraft(EMPTY_DRAFT),
+      () => {
+        setAddDraft(EMPTY_DRAFT);
+        forgetDocument(draft.key);
+      },
     );
   };
 
@@ -216,10 +263,7 @@ function KnowledgeBody({
       () => source.remove(workstreamId, key),
       (result) =>
         result.outcome === "refused" ? refused(result.refusal, null, null, null) : { tone: "ok", text: `Removed ${key}. It is under Removed documents.` },
-      () => {
-        if (shown?.key === key) setShown(null);
-        if (editing?.key === key) setEditing(null);
-      },
+      () => forgetDocument(key),
     );
 
   const restore = (row: KnowledgeArchived) =>
@@ -285,7 +329,7 @@ function KnowledgeBody({
                 variant="primary"
                 aria-label={`Save document ${doc.key}`}
                 pending={mine(`edit:${doc.key}`)}
-                disabled={waiting(`edit:${doc.key}`) || writeOff || editRefusal !== null}
+                disabled={blocked !== null || waiting(`edit:${doc.key}`) || editRefusal !== null}
               >
                 Save
               </Button>
@@ -305,7 +349,7 @@ function KnowledgeBody({
             <Button
               aria-label={`Confirm document ${doc.key}`}
               pending={mine(`confirm:${doc.key}`)}
-              disabled={writeOff || waiting(`confirm:${doc.key}`)}
+              disabled={blocked !== null || waiting(`confirm:${doc.key}`)}
               onClick={() => void confirm(doc.key)}
             >
               Confirm
@@ -313,7 +357,7 @@ function KnowledgeBody({
             <Button
               aria-label={`Remove document ${doc.key}`}
               pending={mine(`remove:${doc.key}`)}
-              disabled={writeOff || waiting(`remove:${doc.key}`)}
+              disabled={blocked !== null || waiting(`remove:${doc.key}`)}
               onClick={() => void remove(doc.key)}
             >
               Remove
@@ -379,7 +423,7 @@ function KnowledgeBody({
             <input type="text" autoComplete="off" value={addDraft.key} disabled={writeOff} onChange={(event) => setAddDraft({ ...addDraft, key: event.target.value })} />
           </label>
           <p className="ws-subtle">
-            {addInUse
+            {addInUse && addRefusal === null
               ? "This key is in use. Saving replaces its text, and the old text goes under Removed documents."
               : `Lowercase letters, digits and hyphens, at most ${limits.maxKeyBytes} bytes.`}
           </p>
@@ -403,7 +447,7 @@ function KnowledgeBody({
             document: {bytesText(addAfter, budget)} used.
           </p>
           <div className="ws-row">
-            <Button type="submit" variant="primary" pending={mine("add")} disabled={writeOff || addRefusal !== null || waiting("add")}>
+            <Button type="submit" variant="primary" pending={mine("add")} disabled={blocked !== null || addRefusal !== null || waiting("add")}>
               Add document
             </Button>
           </div>
@@ -431,7 +475,7 @@ function KnowledgeBody({
                     <Button
                       aria-label={`Restore document ${row.key}`}
                       pending={mine(`restore:${row.id}`)}
-                      disabled={writeOff || waiting(`restore:${row.id}`)}
+                      disabled={blocked !== null || waiting(`restore:${row.id}`)}
                       onClick={() => void restore(row)}
                     >
                       Restore
@@ -441,6 +485,11 @@ function KnowledgeBody({
               </li>
             ))}
           </ul>
+          {archiveHasMore && (
+            <div className="ws-row">
+              <Button onClick={showOlder}>Show older removed documents</Button>
+            </div>
+          )}
         </details>
       )}
 
@@ -470,7 +519,10 @@ export function KnowledgeSection({ workstreamId, locked }: { workstreamId: strin
   const live = source.provenance.kind === "daemon";
   // Read from the negotiated list, so the tab does not flicker while the connection restarts.
   const supported = !live || gate.connection.capabilities.includes("standing_approvals");
-  const index = useKnowledgeIndex(source, workstreamId, supported);
+  // How many pages of removed documents the page shows, for the workstream on screen.
+  const [paging, setPaging] = useState({ workstreamId, pages: 1 });
+  const pages = paging.workstreamId === workstreamId ? paging.pages : 1;
+  const index = useKnowledgeIndex(source, workstreamId, supported, pages);
   if (!supported) return <p className="ws-subtle">Knowledge is not available on this daemon.</p>;
   const access = live && !gate.connected ? NOT_CONNECTED_REASON : live && !gate.connection.approver ? APPROVER_REQUIRED_NOTICE : locked;
   const { result } = index;
@@ -482,5 +534,15 @@ export function KnowledgeSection({ workstreamId, locked }: { workstreamId: strin
       </Notice>
     );
   }
-  return <KnowledgeBody key={workstreamId} workstreamId={workstreamId} snapshot={result.data} access={access} live={live} reload={index.reload} />;
+  return (
+    <KnowledgeBody
+      key={workstreamId}
+      workstreamId={workstreamId}
+      snapshot={result.data}
+      access={access}
+      live={live}
+      reload={index.reload}
+      showOlder={() => setPaging({ workstreamId, pages: pages + 1 })}
+    />
+  );
 }

@@ -616,6 +616,8 @@
   padding: 0;
   list-style: none;
   font-size: 13px;
+}
+
 /* Workstream knowledge (DPES-1108): the Instructions slot and the index of documents, each with its own controls. */
 .ws-knowledge {
   display: grid;

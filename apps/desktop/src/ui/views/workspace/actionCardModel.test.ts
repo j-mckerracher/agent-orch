@@ -1104,12 +1104,26 @@ describe("knowledge cards", () => {
       { label: "Key", value: "rate-limits" },
       { label: "Title", value: "Rate limits" },
       { label: "Summary", value: "Requests are capped per minute" },
-      { label: "Body", value: ["The API allows 100 requests a minute."] },
+      { label: "Body", value: "The API allows 100 requests a minute.", preformatted: true },
     ]);
     expect(fieldsOf(remove(), NAMES, null)).toEqual([
       { label: "Workstream", value: "Alpha stream" },
       { label: "Key", value: "rate-limits" },
     ]);
+  });
+
+  it("shows a knowledge body as written, so bodies that differ only in blank lines or indentation stay different", () => {
+    const params = save("reference").params;
+    expect(fieldsOf(save("reference", { params: { ...params, body: "Plan:\n\n  run tests\n  - then review" } }), NAMES, null).at(-1)).toEqual({
+      label: "Body",
+      value: "Plan:\n\n  run tests\n  - then review",
+      preformatted: true,
+    });
+    expect(fieldsOf(save("reference", { params: { ...params, body: "Plan:\nrun tests\n- then review" } }), NAMES, null).at(-1)).toEqual({
+      label: "Body",
+      value: "Plan:\nrun tests\n- then review",
+      preformatted: true,
+    });
   });
 
   it("says what approving does for standing instructions, a reference document and a removal", () => {

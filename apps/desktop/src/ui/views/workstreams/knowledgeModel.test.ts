@@ -24,6 +24,7 @@ const snapshotOf = (bytes: number, documents: Array<{ key: string; bytes: number
   count: documents.length,
   maxDocuments: 50,
   archived: [],
+  archiveHasMore: false,
   limits: CORE_KNOWLEDGE_LIMITS,
 });
 
@@ -109,5 +110,17 @@ describe("knowledge form checks", () => {
     const over = { ...snapshotOf(300, [{ key: "bulk", bytes: 300 }]), budget: 200 };
     expect(overBudget(over, 280)).toBe(false);
     expect(overBudget(over, 320)).toBe(true);
+  });
+
+  it("refuses a save that would change the kind of a live key, as the core does, before it is sent", () => {
+    const held = snapshotOf(10, [{ key: "api-notes", bytes: 10 }]);
+    expect(draftRefusal(draft({ kind: "instructions" }), held)).toEqual({ code: "key_in_use", field: null, bytes: null, budget: null });
+    expect(draftRefusal(draft(), held)).toBeNull();
+  });
+
+  it("names both ways out of a key that a live document already has", () => {
+    expect(refusalText("key_in_use", null, CORE_KNOWLEDGE_LIMITS, null, null)).toBe(
+      "A live document already has this key, so nothing was changed. To save under this key, pick another key or remove the existing document first. To restore an archived document, remove the live document with this key first.",
+    );
   });
 });

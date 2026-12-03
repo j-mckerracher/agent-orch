@@ -1852,6 +1852,8 @@ export interface KnowledgeSnapshot {
   count: number;
   maxDocuments: number;
   archived: KnowledgeArchived[];
+  /** True when older removed rows exist below the last row of `archived`; list again with that row's id to read them. */
+  archiveHasMore: boolean;
   limits: KnowledgeLimits;
 }
 
@@ -1916,8 +1918,8 @@ export type KnowledgeReceipt<T> =
 
 export interface KnowledgeSource {
   readonly provenance: Provenance;
-  /** Derived: `knowledge.list`. Fixture: sample documents, or none for the `empty` scenario. */
-  list(workstreamId: string): Promise<SurfaceResult<KnowledgeSnapshot>>;
+  /** Derived: `knowledge.list`. Fixture: sample documents, or none for the `empty` scenario. `archiveBeforeId` reads the removed rows below it. */
+  list(workstreamId: string, archiveBeforeId?: number): Promise<SurfaceResult<KnowledgeSnapshot>>;
   /** Derived: `knowledge.get`, one document with its body. */
   get(workstreamId: string, key: string): Promise<SurfaceResult<KnowledgeDocument>>;
   /** Derived: `knowledge.set`, user-only. A refusal is an outcome; the call rejects only on failure. Fixture: saves nothing. */
@@ -2008,6 +2010,7 @@ export interface StorageCleanup {
   decisionRowsRemoved: number;
   handoffsRemoved: number;
   briefVersionsRemoved: number;
+  knowledgeVersionsRemoved: number;
   tasksPruned: number;
   depsDirsRemoved: number;
   worktreeSlotsRemoved: number;

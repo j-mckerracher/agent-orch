@@ -302,6 +302,8 @@ export type WorkstreamNames = ReadonlyMap<string, string>;
 export interface Field {
   label: string;
   value: string | string[];
+  /** Shown as written, with its whitespace and blank lines kept (a knowledge body), instead of one list item per line. */
+  preformatted?: boolean;
 }
 
 export interface ViewContext {
@@ -713,7 +715,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Key", text(x.key)),
         field("Title", text(x.title)),
         field("Summary", text(x.summary)),
-        field("Body", linesOf(text(x.body))),
+        { ...field("Body", text(x.body)), preformatted: true },
       ];
     }
     case "knowledge.remove":

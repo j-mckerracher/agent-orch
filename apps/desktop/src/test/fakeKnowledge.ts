@@ -12,6 +12,7 @@ const INVALID = -32602;
 const IDEMPOTENCY_CONFLICT = -32013;
 const BUDGET = 262_144;
 const MAX_DOCUMENTS = 50;
+const ARCHIVE_PAGE = 50;
 const KEY = /^[a-z0-9][a-z0-9-]*$/;
 const DAY_MS = 86_400_000;
 const LIMITS = {
@@ -117,6 +118,11 @@ export function installFakeKnowledge(fake: FakeDaemon, seed: KnowledgeSeed = {},
 
   fake.stub("knowledge.list", (params: Params) => {
     const workstreamId = String(params.workstream_id);
+    // A page is the removed rows below `archive_before_id`, newest first; without one it is the newest page.
+    const before = typeof params.archive_before_id === "number" ? params.archive_before_id : Number.POSITIVE_INFINITY;
+    const removed = state.archive
+      .filter((row) => row.workstream_id === workstreamId && row.id < before)
+      .sort((a, b) => b.id - a.id);
     const docs = [...docsOf(workstreamId)].sort(byOrder);
     return {
       workstream_id: workstreamId,
@@ -136,10 +142,8 @@ export function installFakeKnowledge(fake: FakeDaemon, seed: KnowledgeSeed = {},
       budget: BUDGET,
       count: docs.length,
       max_documents: MAX_DOCUMENTS,
-      archived: state.archive
-        .filter((row) => row.workstream_id === workstreamId)
-        .reverse()
-        .slice(0, MAX_DOCUMENTS)
+      archived: removed
+        .slice(0, ARCHIVE_PAGE)
         .map((row) => ({
           id: row.id,
           key: row.key,
@@ -153,6 +157,7 @@ export function installFakeKnowledge(fake: FakeDaemon, seed: KnowledgeSeed = {},
           restored: row.restored,
           bytes: sizeOf(row),
         })),
+      archive_has_more: removed.length > ARCHIVE_PAGE,
       limits: LIMITS,
     };
   });
@@ -187,6 +192,7 @@ export function installFakeKnowledge(fake: FakeDaemon, seed: KnowledgeSeed = {},
     if (state.archived.has(workstreamId)) return answer("refused", { refusal: "workstream_archived" });
     const content = contentRefusal(next);
     if (content) return answer("refused", { refusal: content.refusal, ...(content.field ? { field: content.field } : {}) });
+    if (existing && existing.kind !== kind) return answer("refused", { refusal: "key_in_use" });
     if (kind === "instructions" && docs.some((doc) => doc.kind === "instructions" && doc.key !== next.key)) {
       return answer("refused", { refusal: "instructions_exists" });
     }

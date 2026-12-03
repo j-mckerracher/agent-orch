@@ -73,6 +73,8 @@ export function draftRefusal(
     return { code: "instructions_too_long", field: "body", bytes: null, budget: null };
   }
   if (textBytes(draft.body) > limits.maxBodyBytes) return { code: "body_too_long", field: "body", bytes: null, budget: null };
+  const current = documents.find((doc) => doc.key === draft.key);
+  if (current !== undefined && current.kind !== draft.kind) return { code: "key_in_use", field: null, bytes: null, budget: null };
   if (draft.kind === "instructions" && documents.some((doc) => doc.kind === "instructions" && doc.key !== draft.key)) {
     return { code: "instructions_exists", field: null, bytes: null, budget: null };
   }
@@ -126,7 +128,7 @@ export function refusalText(
     case "workstream_archived":
       return "This workstream is archived, so its knowledge cannot change. Nothing was changed.";
     case "key_in_use":
-      return "A live document already has this key, so the archived document was not restored. Nothing was changed.";
+      return "A live document already has this key, so nothing was changed. To save under this key, pick another key or remove the existing document first. To restore an archived document, remove the live document with this key first.";
     case "already_restored":
       return "This document was already restored. Nothing was changed.";
     default:

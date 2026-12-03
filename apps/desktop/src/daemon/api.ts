@@ -1234,9 +1234,12 @@ export class DaemonApi {
     return this.session.request("memory.restore", { archive_id: archiveId, idempotency_key: idempotencyKey });
   }
 
-  /** DPES-1108. One workstream's index, archive and limits, with no bodies. A read; needs `standing_approvals`. */
-  async knowledgeList(workstreamId: string): Promise<KnowledgeListWire> {
-    return this.session.request("knowledge.list", { workstream_id: realId(workstreamId) });
+  /** DPES-1108. One workstream's index, limits and a page of its archive, with no bodies. A read; needs `standing_approvals`. */
+  async knowledgeList(workstreamId: string, archiveBeforeId?: number): Promise<KnowledgeListWire> {
+    return this.session.request("knowledge.list", {
+      workstream_id: realId(workstreamId),
+      ...(archiveBeforeId === undefined ? {} : { archive_before_id: archiveBeforeId }),
+    });
   }
 
   /** DPES-1108. One document with its body. A read; needs `standing_approvals`. */

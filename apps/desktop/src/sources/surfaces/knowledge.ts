@@ -73,6 +73,7 @@ export function mapKnowledgeList(wire: KnowledgeListWire): KnowledgeSnapshot {
       restored: row.restored,
       bytes: row.bytes,
     })),
+    archiveHasMore: wire.archive_has_more,
     limits: {
       maxKeyBytes: wire.limits.max_key_bytes,
       maxTitleChars: wire.limits.max_title_chars,
@@ -119,7 +120,8 @@ export function createLiveKnowledge(
   };
   return {
     provenance,
-    list: (workstreamId) => liveRead(provenance, now, async () => mapKnowledgeList(await connection.api().knowledgeList(workstreamId))),
+    list: (workstreamId, archiveBeforeId) =>
+      liveRead(provenance, now, async () => mapKnowledgeList(await connection.api().knowledgeList(workstreamId, archiveBeforeId))),
     get: (workstreamId, key) => liveRead(provenance, now, async () => mapKnowledgeGet(await connection.api().knowledgeGet(workstreamId, key))),
     set: (workstreamId, input) =>
       change(`knowledge:set:${workstreamId}:${input.key}`, JSON.stringify(input), async (idempotencyKey) => {
@@ -236,6 +238,7 @@ export function createFixtureKnowledge(scenario: SurfaceFixtureScenario, now: ()
                   bytes: documentBytes({ key: "old-branch", title: "Old branch", summary: "Branch from develop" }),
                 },
               ],
+        archiveHasMore: false,
         limits: CORE_KNOWLEDGE_LIMITS,
       };
       return Promise.resolve(okResult(provenance, snapshot, observation(now())));

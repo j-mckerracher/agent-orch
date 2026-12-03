@@ -16,6 +16,7 @@ describe("knowledge source", () => {
       archived: [
         { id: 7, key: "old", kind: "reference", title: "Old", summary: "Gone", written_by: "orchestrator", archived_at_ms: 3, reason: "replaced", archived_by: "user", restored: false, bytes: 20 },
       ],
+      archive_has_more: true,
       limits: { max_key_bytes: 40, max_title_chars: 200, max_summary_bytes: 200, max_body_bytes: 32768, max_instructions_bytes: 4096, stale_after_days: 180 },
     });
     expect(snapshot).toEqual({
@@ -27,6 +28,7 @@ describe("knowledge source", () => {
       count: 1,
       maxDocuments: 50,
       archived: [{ id: 7, key: "old", kind: "reference", title: "Old", summary: "Gone", writtenBy: "orchestrator", archivedAtMs: 3, reason: "replaced", archivedBy: "user", restored: false, bytes: 20 }],
+      archiveHasMore: true,
       limits: { maxKeyBytes: 40, maxTitleChars: 200, maxSummaryBytes: 200, maxBodyBytes: 32768, maxInstructionsBytes: 4096, staleAfterDays: 180 },
     });
   });

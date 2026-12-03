@@ -1496,6 +1496,8 @@ export interface StorageCleanupReport {
   decision_rows_removed: number;
   handoffs_removed: number;
   brief_versions_removed: number;
+  /** Replaced versions of workstream knowledge documents beyond the newest kept per document. */
+  knowledge_versions_removed: number;
   tasks_pruned: number;
   deps_dirs_removed: number;
   worktree_slots_removed: number;
@@ -2214,8 +2216,8 @@ export interface KnowledgeArchivedWire {
 }
 
 /**
- * `knowledge.list` result: one workstream's index (instructions first, then most recently confirmed), its archive
- * (newest first, at most 50) and its limits. Bodies are never listed.
+ * `knowledge.list` result: one workstream's index (instructions first, then most recently confirmed), one page of its archive
+ * (newest first, at most 50, and the rows below `archive_before_id` when that was sent) and its limits. Bodies are never listed.
  */
 export interface KnowledgeListWire {
   workstream_id: string;
@@ -2227,6 +2229,8 @@ export interface KnowledgeListWire {
   count: number;
   max_documents: number;
   archived: KnowledgeArchivedWire[];
+  /** True when older removed rows exist below the last row of `archived`. */
+  archive_has_more: boolean;
   limits: {
     max_key_bytes: number;
     max_title_chars: number;

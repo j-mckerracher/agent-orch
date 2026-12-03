@@ -31,6 +31,7 @@ const CLEANUP: StorageCleanupReport = {
   decision_rows_removed: 0,
   handoffs_removed: 0,
   brief_versions_removed: 0,
+  knowledge_versions_removed: 0,
   tasks_pruned: 0,
   deps_dirs_removed: 4,
   worktree_slots_removed: 2,

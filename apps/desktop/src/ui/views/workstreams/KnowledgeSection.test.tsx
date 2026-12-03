@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
@@ -212,9 +212,119 @@ describe("knowledge section", () => {
     await user.click(screen.getByRole("button", { name: "Restore document api-notes" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveAttribute("data-refusal", "key_in_use");
-    expect(alert).toHaveTextContent("A live document already has this key, so the archived document was not restored.");
+    expect(alert).toHaveTextContent("A live document already has this key, so nothing was changed. To save under this key, pick another key or remove the existing document first. To restore an archived document, remove the live document with this key first.");
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 4, idempotency_key: expect.any(String) });
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore document api-notes" })).toBeEnabled());
+  });
+
+  it("refuses a save that would change the kind of a live key before it is sent, and names how to fix it", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    await openAdd(user);
+    await user.selectOptions(screen.getByLabelText("Kind"), "instructions");
+    await fillNew(user, { key: "api-notes" });
+    const reason = await screen.findByText(/^A live document already has this key, so nothing was changed\./);
+    expect(reason).toHaveAttribute("data-refusal", "key_in_use");
+    expect(screen.getByRole("button", { name: "Add document" })).toBeDisabled();
+    expect(fake.callsTo("knowledge.set")).toHaveLength(0);
+  });
+
+  it("reads the index again when the page regains focus, so an orchestrator's change shows without a reload", async () => {
+    const { state } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    state.documents["ws-1"]![0]!.title = "API notes, revised";
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText("API notes, revised")).toBeInTheDocument();
+  });
+
+  it("drops a viewed body and an open edit when an orchestrator writes that document, and keeps the others", async () => {
+    const { state, user } = await section({
+      seed: docs(doc("api-notes", "API notes", { body: "Pages are cursor based." }), doc("release-freeze", "Release freeze")),
+    });
+    await user.click(within(rowOf("api-notes")).getByRole("button", { name: "View document api-notes" }));
+    expect(await screen.findByText("Pages are cursor based.")).toBeInTheDocument();
+    await user.click(within(rowOf("release-freeze")).getByRole("button", { name: "Edit document release-freeze" }));
+    expect(await screen.findByLabelText("Body for release-freeze")).toBeInTheDocument();
+
+    state.documents["ws-1"]!.find((item) => item.key === "api-notes")!.confirmed_at_ms = NOW;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(screen.queryByText("Pages are cursor based.")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Body for release-freeze")).toBeInTheDocument();
+
+    state.documents["ws-1"]!.find((item) => item.key === "release-freeze")!.confirmed_at_ms = NOW;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(screen.queryByLabelText("Body for release-freeze")).not.toBeInTheDocument());
+  });
+
+  it("clears a viewed body when an add replaces its document", async () => {
+    const { user } = await section({ seed: docs(doc("api-notes", "API notes", { body: "Old body." })) });
+    await user.click(within(rowOf("api-notes")).getByRole("button", { name: "View document api-notes" }));
+    expect(await screen.findByText("Old body.")).toBeInTheDocument();
+    await openAdd(user);
+    await fillNew(user, { key: "api-notes", title: "API notes v2", summary: "New summary", body: "New body." });
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    expect(await screen.findByText("Changed api-notes. The old text is under Removed documents.")).toBeInTheDocument();
+    await waitFor(() => expect(within(list()).getByText("API notes v2")).toBeInTheDocument());
+    expect(screen.queryByText("Old body.")).not.toBeInTheDocument();
+  });
+
+  it("clears an open edit of the document an add replaces", async () => {
+    const { user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    await user.click(within(rowOf("api-notes")).getByRole("button", { name: "Edit document api-notes" }));
+    expect(await screen.findByLabelText("Body for api-notes")).toBeInTheDocument();
+    await openAdd(user);
+    await fillNew(user, { key: "api-notes", title: "API notes v2", summary: "New summary", body: "New body." });
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    await waitFor(() => expect(screen.queryByLabelText("Body for api-notes")).not.toBeInTheDocument());
+  });
+
+  it("keeps the button of its own pending write enabled, so focus stays on it, and disables the others", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes"), doc("release-freeze", "Release freeze")) });
+    fake.delayNext("knowledge.confirm", 200);
+    const confirm = screen.getByRole("button", { name: "Confirm document api-notes" });
+    await user.click(confirm);
+    expect(confirm).toHaveAttribute("aria-busy", "true");
+    expect(confirm).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Confirm document release-freeze" })).toBeDisabled();
+    expect(await screen.findByText("Confirmed api-notes.")).toBeInTheDocument();
+  });
+
+  it("keeps Add document enabled while its own save is pending", async () => {
+    const { fake, user } = await section();
+    fake.delayNext("knowledge.set", 200);
+    await openAdd(user);
+    await fillNew(user);
+    const add = screen.getByRole("button", { name: "Add document" });
+    await user.click(add);
+    expect(add).toHaveAttribute("aria-busy", "true");
+    expect(add).toBeEnabled();
+    expect(await screen.findByText("Added api.")).toBeInTheDocument();
+  });
+
+  it("shows the newest 50 removed documents, appends the older ones on request, and restores an appended row", async () => {
+    const archive: FakeKnowledgeArchived[] = Array.from({ length: 60 }, (_, index) => ({
+      ...doc(`old-${index + 1}`, `Old ${index + 1}`),
+      id: index + 1,
+      workstream_id: "ws-1",
+      reason: "removed",
+      archived_at_ms: NOW - DAY,
+      archived_by: "user",
+      restored: false,
+    }));
+    const { fake, user } = await section({ seed: { archive } });
+    await user.click(screen.getByText("Removed documents (50)"));
+    const removed = screen.getByRole("list", { name: "Removed documents" });
+    expect(within(removed).getAllByRole("listitem")).toHaveLength(50);
+    expect(within(removed).queryByRole("button", { name: "Restore document old-1" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show older removed documents" }));
+    expect(await screen.findByText("Removed documents (60)")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.list").at(-1)!.params).toEqual({ workstream_id: "ws-1", archive_before_id: 11 });
+    expect(within(removed).getAllByRole("listitem")).toHaveLength(60);
+    expect(screen.queryByRole("button", { name: "Show older removed documents" })).not.toBeInTheDocument();
+
+    await user.click(within(removed).getByRole("button", { name: "Restore document old-1" }));
+    expect(await screen.findByText("Restored old-1.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 1, idempotency_key: expect.any(String) });
+    await waitFor(() => expect(document.querySelector('[data-archive-id="1"]')).toHaveTextContent("Restored"));
   });
 
   // Each refusal the daemon can name shows its own sentence, on the field the core named, and nothing is saved.
