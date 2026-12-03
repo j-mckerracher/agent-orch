@@ -5,6 +5,27 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.92](https://github.com/mc-innersource/motif-mcao/compare/v0.1.91...v0.1.92) (2026-12-03)
+
+
+### Features
+
+* **desktop:** DPES-940 - Show harness, model, effort, agent and skills in Technical details ([2ffece6](https://github.com/mc-innersource/motif-mcao/commit/2ffece6d22b383dfa66ad3c36326455c6e3e607a))
+* **desktop:** DPES-940 - Show harness, model, effort, agent and skills in Technical details ([29ff722](https://github.com/mc-innersource/motif-mcao/commit/29ff72288d19d59d3d2d80b86a2d836b56683fc3))
+* **store:** DPES-740 - Verify the audit chain in every SIEM export cycle ([520faba](https://github.com/mc-innersource/motif-mcao/commit/520fabab62411d0f67f3724c6c140fcb865fff25))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-940 - Remove the contract-derived launch object ([13a05cc](https://github.com/mc-innersource/motif-mcao/commit/13a05cc99f9c3558ef6bf45b200cd4364d57442f))
+* **desktop:** DPES-940 - Report launch facts from the session that ran ([4dd9145](https://github.com/mc-innersource/motif-mcao/commit/4dd9145b40fe5b6872e7787d32cd7a968e29dcbf))
+
+
+### Documentation
+
+* **evals:** Add a step-by-step guide to running evaluations ([437c9ae](https://github.com/mc-innersource/motif-mcao/commit/437c9ae1de0846526804f0d996014d993db58b47))
+* **evals:** Add a step-by-step guide to running evaluations ([ea6138e](https://github.com/mc-innersource/motif-mcao/commit/ea6138e5c8370eaf48b6c92789d032c500c1db26))
+
 ## [0.1.91](https://github.com/mc-innersource/motif-mcao/compare/v0.1.90...v0.1.91) (2026-12-03)
 
 
