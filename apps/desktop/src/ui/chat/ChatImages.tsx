@@ -1,5 +1,5 @@
 /** The images on a sent message. Bytes are fetched one attachment at a time by id, since history reads carry metadata only. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 export interface ChatImageAttachment {
   id: string;
@@ -13,19 +13,68 @@ export interface ChatImagesProps {
   fetchAttachment: (id: string) => Promise<string>;
 }
 
-// Module-level, so a remount or re-render never fetches the same bytes twice. A failed fetch is evicted, so the next render retries it.
+/** An image is fetched once it scrolls into view, and at most this many fetches run at a time. */
+export const MAX_CONCURRENT_IMAGE_FETCHES = 3;
+/** Decoded images kept for reuse. The oldest-used one is dropped past this, so a long transcript cannot hold every image. */
+export const MAX_CACHED_IMAGES = 24;
+
+// Module-level, so a remount or re-render never fetches the same bytes twice. Map order is use order: a hit moves its entry last.
+// A failed fetch is evicted, so a Retry fetches it again.
 const cache = new Map<string, Promise<string>>();
+
+let activeFetches = 0;
+const waitingFetches: Array<() => void> = [];
+
+function limited(task: () => Promise<string>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeFetches += 1;
+      // Deferring the call through then turns a synchronous throw from the task into a rejection.
+      Promise.resolve()
+        .then(task)
+        .then(resolve, reject)
+        .finally(() => {
+          activeFetches -= 1;
+          waitingFetches.shift()?.();
+        });
+    };
+    if (activeFetches < MAX_CONCURRENT_IMAGE_FETCHES) start();
+    else waitingFetches.push(start);
+  });
+}
 
 function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): Promise<string> {
   const cached = cache.get(id);
-  if (cached) return cached;
-  // Deferring the call through then turns a synchronous throw from fetchAttachment into a rejection.
-  const loading = Promise.resolve().then(() => fetchAttachment(id));
+  if (cached) {
+    cache.delete(id);
+    cache.set(id, cached);
+    return cached;
+  }
+  const loading = limited(() => fetchAttachment(id));
   cache.set(id, loading);
+  for (const oldest of cache.keys()) {
+    if (cache.size <= MAX_CACHED_IMAGES) break;
+    cache.delete(oldest);
+  }
   loading.catch(() => {
     if (cache.get(id) === loading) cache.delete(id);
   });
   return loading;
+}
+
+/** True once the element has been on screen. Stays true, so scrolling away never unloads an image. Without IntersectionObserver the element counts as visible. */
+function useSeen(ref: RefObject<Element | null>): boolean {
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const element = ref.current;
+    if (seen || !element) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [seen, ref]);
+  return seen;
 }
 
 type ImageLoad = { status: "loading" } | { status: "loaded"; base64: string } | { status: "failed" };
@@ -55,8 +104,11 @@ function AttachedImage({
   fetchAttachment: ChatImagesProps["fetchAttachment"];
 }) {
   const [load, setLoad] = useState<ImageLoad>({ status: "loading" });
+  const figure = useRef<HTMLElement>(null);
+  const seen = useSeen(figure);
 
   useEffect(() => {
+    if (!seen) return;
     let active = true;
     loadAttachment(attachment.id, fetchAttachment).then(
       (base64) => {
@@ -69,10 +121,10 @@ function AttachedImage({
     return () => {
       active = false;
     };
-  }, [attachment.id, fetchAttachment]);
+  }, [seen, attachment.id, fetchAttachment]);
 
   return (
-    <figure className="ws-chat-image">
+    <figure ref={figure} className="ws-chat-image">
       {load.status === "loaded" ? (
         <img src={`data:${attachment.mimeType};base64,${load.base64}`} alt={alt} />
       ) : (
