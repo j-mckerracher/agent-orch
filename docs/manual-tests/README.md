@@ -12,7 +12,7 @@ These test cases check documented behaviors of the Global Orchestrator through t
 | 6 | Workers start from a brief, wait for a reply and resume | [06-workers.md](06-workers.md) |
 | 7 | The orchestrator acts on its own within bounds; some actions still need the user's word | [07-authority.md](07-authority.md) |
 | 8 | Preferences and learnings | [08-preferences.md](08-preferences.md) |
-| 9 | Repository coordinators take routed work and report back | [09-coordinators.md](09-coordinators.md) |
+| 9 | Routing to workstreams; existing repository coordinators finish their open work | [09-coordinators.md](09-coordinators.md) |
 | 10 | Reply etiquette, pull request links and wake caps | [10-etiquette-and-caps.md](10-etiquette-and-caps.md) |
 | 11 | An older database upgrades without losing data | [11-upgrade.md](11-upgrade.md) |
 | 12 | Every operation in Settings | [12-settings.md](12-settings.md) |
@@ -29,7 +29,7 @@ The docs describe these behaviors differently from the plain-language names abov
 
 - **Dispatch.** The agent ends a reply with one structured action block. The daemon turns each action into a card (`docs/design/orchestrator-actions.md` N1; `docs/m7-08-conversation-service.md` "Task proposals (DPES-1105, phase 2)"). With **Let the orchestrator act on its own** on (the default), a task from a reply to the user's message starts at once and its card reads "Done on its own". With the switch off, the task runs only after the user approves the card (`docs/security.md` section 6; **Settings** > **Agent Permissions**).
 - **Wake.** A wake turn is an automatic turn started by an event, such as a failed task, a worker that waits, or a coordinator report, or by a timer while work is active. It is not a user message (`docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher"). A wake turn does not start new work on its own initiative. It may retry, message or ask about existing work. A repository coordinator may also start tasks for a request routed to it (`09-coordinators.md`).
-- **Sub-orchestrator.** A sub-orchestrator is a workstream conversation, made by a `workstream.create` action: on its own when the switch is on, after the user's approval when it is off. It has its own entry in the conversation target picker. It cannot create workstreams itself (TC-S-07). A repository coordinator is the other kind: one orchestrator per repository, which receives work routed from Global (`09-coordinators.md`).
+- **Sub-orchestrator.** A sub-orchestrator is a workstream conversation, made by a `workstream.create` action: on its own when the switch is on, after the user's approval when it is off. It has its own entry in the conversation target picker. It cannot create workstreams itself (TC-S-07). A repository coordinator is the other kind: one orchestrator per repository. Global no longer routes work to one. An existing coordinator keeps the work routed to it before DPES-1108 (`09-coordinators.md`).
 - **Intermediary.** The Global conversation reaches the user through cards, wake notices, relayed scout reports, the **Needs you** tab of **Review**, coordinator reports, and the "Routed here by the global orchestrator" strip. The user talks to a workstream or a coordinator directly by choosing it in the target picker. Workers never address the user. The docs do not describe the Global Orchestrator forwarding chat text to workers. A test that expects that is out of scope.
 
 ## Rules for the runner
@@ -109,10 +109,11 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Waiting for a decision or help; no spend, no slot; no stall notice | `docs/tasks.md` "Task states"; Phase 4 | TC-B-03, TC-B-06, TC-B-07 |
 | Answer and `task.message` resume the same session | Phase 4 items 13 to 20 | TC-B-04, TC-B-05, TC-B-08 |
 | Workers start with their workstream's instructions and a knowledge index; unchanged outside a workstream | `docs/tasks.md` "What a worker gets from its workstream" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13 |
-| Scope sentence and routing from Global | `docs/chat.md` "Work with a repository coordinator" | TC-C-01, TC-C-02, TC-C-08 |
-| Coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-03, TC-C-04 |
-| Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-05 |
-| Idle by default; removal refused with open work | `docs/chat.md` | TC-C-06, TC-C-07 |
+| Routing from Global to workstreams; no repository coordinator can be added | `docs/chat.md` "Route work from Global" | TC-C-01, TC-C-02, TC-C-03, TC-C-09 |
+| Existing coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-04, TC-C-05 |
+| Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-06 |
+| Idle by default; removal refused with open work; no add back | `docs/chat.md` | TC-C-07, TC-C-08 |
+| Scope sentence of an existing coordinator | `docs/chat.md` "Work with a repository coordinator" | TC-C-10 |
 | Etiquette block on every turn | `docs/chat.md` "How the orchestrator writes to you" | TC-E-01 |
 | Pull request links from records only | same; Phase 8 items 4 to 7 | TC-E-02, TC-E-03 |
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |

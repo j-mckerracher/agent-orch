@@ -325,7 +325,7 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
     let route = store
         .complete_conversation_turn(
             "g1",
-            block(r#"{"kind": "coordinator.route", "project": "p-3fa9c1d2", "work": "Fix it."}"#),
+            block(r#"{"kind": "coordinator.route", "workstream_id": "ws-1", "work": "Fix it."}"#),
         )
         .unwrap()
         .unwrap();

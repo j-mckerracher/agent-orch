@@ -96,7 +96,8 @@ impl SqliteStore {
 
     /// Add a coordinator to a project that has none, either never added or removed.
     /// It starts empty, because removal deleted its log. Idempotent: an active
-    /// coordinator is left as it is.
+    /// coordinator is left as it is. The daemon no longer calls this (DPES-1108 E0); it stays so
+    /// tests can seed the coordinators that predate E0 until task E removes them.
     pub fn restore_coordinator(&self, project_id: &str) -> Result<CoordinatorChange, StoreError> {
         let project_id = project_id.to_owned();
         self.call(move |pool| async move {

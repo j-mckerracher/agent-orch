@@ -224,7 +224,7 @@ there; they show in its conversation.
 Legacy `coordinator.get` notes remain readable and are shown before runtime
 exchanges; they are not replayed as agent requests. Clearing or removing a
 coordinator deletes both histories in one transaction and refuses while a user
-turn runs. Restore starts empty. Older clients may still use the legacy note API;
+turn runs. Restore is refused since DPES-1108, so a removed coordinator stays removed. Older clients may still use the legacy note API;
 new clients never fall back to it for sending.
 
 Migration 0054 adds project conversation scopes without changing existing
@@ -587,8 +587,8 @@ the desktop treats that as a reset as well, not as an error.
 **Coordinators.** Migration `0032` adds `coordinator_scopes` with a `removed`
 flag and a `clear_generation`. A coordinator is opt-in: a project has one only
 while its row has `removed = 0`. Registering a project only makes it available
-for work and adds no coordinator. `coordinator.restore` adds one (shown as
-"Add coordinator"), and it starts empty. `coordinator.remove` deletes the log and
+for work and adds no coordinator. Since DPES-1108, `coordinator.restore` is refused with `invalid-params`: a repository
+coordinator cannot be added, and Global routes work only to workstreams. `coordinator.remove` deletes the log and
 sets `removed`. `coordinator.clear` empties the log. Sends, proposals and reads
 refuse a project without a coordinator with `not_found`. `projects.list` returns
 `coordinator_active` for each project. Migration `0053_coordinators_opt_in.sql`
@@ -598,7 +598,7 @@ writes one `remove` audit row for each one it removes.
 **Methods and capability.** The methods are `conversations.clear
 {target, idempotency_key}`, `coordinator.clear {project_id, idempotency_key}`,
 `coordinator.remove {project_id, idempotency_key}` and
-`coordinator.restore {project_id, idempotency_key}`. They need the capability
+`coordinator.restore {project_id, idempotency_key}`, refused since DPES-1108. They need the capability
 `conversation_history`, which older daemons do not advertise. A desktop that
 asks for it against an older daemon degrades: the handshake retries without it,
 and the actions are disabled with a reason. Each method is idempotent by key and

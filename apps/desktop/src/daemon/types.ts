@@ -256,7 +256,7 @@ export interface TaskSteerWire {
 /** `projects.list` row. The id is the canonical repository root. */
 export interface ProjectRow {
   id: string;
-  /** False while the project has no coordinator: registering adds none, `coordinator.restore` adds one (DPES-1105). Absent from older daemons, where it is active. */
+  /** False while the repository has no active coordinator. Registering adds none, and none can be added (DPES-1108). Absent from older daemons, where it is active. */
   coordinator_active?: boolean;
   /** The project's delivery mode; present only for a project with saved defaults (DPES-1105). */
   mode?: string;
@@ -1178,7 +1178,10 @@ export interface ProposalTargetWire {
   running_tasks?: number;
   /** Present only on a `delivery.merge` card: the pull request as the daemon last read it. */
   pull?: PullFactsWire;
-  /** Present only on a `coordinator.route` card (DPES-1108): whether the project has an active coordinator. */
+  /** Present only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
+  workstream_id?: string;
+  workstream_title?: string;
+  /** Present only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived. */
   coordinator_active?: boolean;
   /** Present only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   request_work?: string;
@@ -2397,7 +2400,7 @@ export interface CoordinatorClearResult {
   clear_generation: number;
 }
 
-/** `coordinator.remove` and `coordinator.restore` result (DPES-1105). */
+/** `coordinator.remove` result (DPES-1105). */
 export interface CoordinatorChangeResult {
   project_id: string;
   changed: boolean;

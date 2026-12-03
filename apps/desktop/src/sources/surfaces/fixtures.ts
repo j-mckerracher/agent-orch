@@ -455,11 +455,7 @@ function conversationSource(ctx: Ctx): ConversationSource {
     },
     removeCoordinator: (projectId: string): Promise<CoordinatorChangeReceipt> => {
       const base = receipt("D10", envelope, ctx, counter, `removal of the ${projectId} coordinator`);
-      return Promise.resolve({ simulated: true, provenance: base.provenance, changed: true, removed: true, notice: base.notice });
-    },
-    restoreCoordinator: (projectId: string): Promise<CoordinatorChangeReceipt> => {
-      const base = receipt("D10", envelope, ctx, counter, `restore of the ${projectId} coordinator`);
-      return Promise.resolve({ simulated: true, provenance: base.provenance, changed: true, removed: false, notice: base.notice });
+      return Promise.resolve({ simulated: true, provenance: base.provenance, changed: true, notice: base.notice });
     },
     setCoordinatorScope: (projectId: string): Promise<ScopeReceipt> => {
       const base = receipt("D10", envelope, ctx, counter, `scope change of the ${projectId} coordinator`);

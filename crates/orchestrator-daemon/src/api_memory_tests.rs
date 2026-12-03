@@ -591,7 +591,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
     let (_directory, api) = new_api();
     let proj_a = "/repo/alpha-04";
     let proj_b = "/repo/beta-04";
-    for (idx, p) in [proj_a, proj_b].into_iter().enumerate() {
+    for p in [proj_a, proj_b] {
         api.store
             .register_project(&orchestrator_core::records::Project {
                 id: p.into(),
@@ -599,12 +599,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
                 settings: json!({}),
             })
             .unwrap();
-        call(
-            &api,
-            "coordinator.restore",
-            json!({"project_id": p, "idempotency_key": format!("rest-04-{idx}")}),
-        )
-        .unwrap();
+        api.store.restore_coordinator(p).unwrap();
     }
     let ws = create_workstream(&api, "ws-04", "ws-04-key");
     // Global rule + project rules on both A and B.

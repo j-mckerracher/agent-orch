@@ -1,4 +1,4 @@
-/* Conversation header actions and the add-coordinator list (DPES-1105). Kept apart from workspace.css. */
+/* Conversation header actions (DPES-1105). Kept apart from workspace.css. */
 .ws-actions {
   position: relative;
   margin-left: auto;
@@ -64,23 +64,7 @@
   line-height: 1.4;
 }
 
-.ws-actions :focus-visible,
-.ws-add-list :focus-visible {
+.ws-actions :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
-}
-
-.ws-add-list {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ws-add-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }

@@ -945,9 +945,9 @@ impl DaemonApi {
             self.store.archived_project_ids().map_err(map_store_error)?
         };
         let projects = self.store.list_projects().map_err(map_store_error)?;
-        // `coordinator_active` is true only after the project's coordinator was added
-        // with `coordinator.restore`: registration does not create one. The project
-        // itself is listed either way.
+        // `coordinator_active` is true only for a project that has a coordinator. Registration
+        // never creates one, and `coordinator.restore` no longer adds one (DPES-1108 E0). The
+        // project itself is listed either way.
         let without_coordinator = self
             .store
             .projects_without_coordinator()

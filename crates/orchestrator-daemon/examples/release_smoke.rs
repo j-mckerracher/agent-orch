@@ -28,8 +28,8 @@
 //!    upgraded one) terminates any orphan, marks the task `Failed` without relaunching, and
 //!    `tasks.retry` starts a new attempt;
 //! 4. upgrade: records written by the old daemon (project, canceled task) are read back
-//!    unchanged by the new one, and the registered project has no coordinator until
-//!    `coordinator.restore` adds one;
+//!    unchanged by the new one, and the registered project has no coordinator, which
+//!    `coordinator.restore` now refuses to add (DPES-1108 E0);
 //! 5. approvals: a requested approval survives a hard daemon kill and restart; approve
 //!    delivers a review ref at exactly the candidate commit; reject delivers nothing and
 //!    blocks a later approve or delivery. The new daemon is started as the desktop host
@@ -623,7 +623,7 @@ fn scenario(options: &Options) -> Value {
     step(
         5,
         "records written by the old daemon are read back unchanged; the project has no \
-         coordinator until one is added",
+         coordinator, and coordinator.restore refuses to add one",
     );
     let projects = call(&env.data, "projects.list", |client| {
         client.projects_list().ok()
@@ -650,21 +650,21 @@ fn scenario(options: &Options) -> Value {
             Err(_) => None,
         }
     });
-    call(&env.data, "coordinator.restore", |client| {
-        client
-            .coordinator_restore(&project_id, "smoke-coordinator-add-1")
-            .ok()
-    });
-    let message = call(&env.data, "coordinator.send_message", |client| {
-        client
-            .coordinator_send_message(&project_id, "Plan it", "smoke-msg-1")
-            .ok()
-    });
-    assert_eq!(message["author"], "user");
-    let page = call(&env.data, "coordinator.get", |client| {
-        client.coordinator_get(&project_id, None).ok()
-    });
-    assert_eq!(page["entries"][0]["body"], "Plan it");
+    // DPES-1108 E0: no repository coordinator is added again, so the restore is refused and the
+    // project stays without one.
+    let mut client = connect(&env.data).expect("connect to the upgraded daemon");
+    let refused = client.coordinator_restore(&project_id, "smoke-coordinator-add-1");
+    assert!(
+        matches!(refused, Err(IpcError::InvalidParams)),
+        "coordinator.restore must be refused as invalid params: {refused:?}"
+    );
+    assert!(
+        matches!(
+            client.coordinator_get(&project_id, None),
+            Err(IpcError::NotFound)
+        ),
+        "a refused restore leaves the project without a coordinator"
+    );
 
     step(
         6,

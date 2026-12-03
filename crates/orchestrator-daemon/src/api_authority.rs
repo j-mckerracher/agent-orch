@@ -349,10 +349,11 @@ impl DaemonApi {
     }
 
     /// The project bound: a task's project is registered and not removed, and a task the action
-    /// names exists in such a project. Work is routed on its own only to such a project whose
-    /// coordinator is active (DPES-1108 integration); the parser already lets only the global
-    /// conversation route. The executions refuse most of these too; checking first keeps a
-    /// refused action a card the user can read instead of a failed run.
+    /// names exists in such a project. Work is routed on its own only to a workstream that is not
+    /// archived, or to one that a create earlier in the same pass made (the store refuses a route
+    /// whose create did not run). The parser already lets only the global conversation route. The
+    /// executions refuse most of these too; checking first keeps a refused action a card the user
+    /// can read instead of a failed run.
     fn inside_bounds(&self, action: &Action) -> Result<bool, ()> {
         let project = match action {
             Action::TaskPropose(propose) => {
@@ -362,27 +363,14 @@ impl DaemonApi {
                 }
             }
             Action::CoordinatorRoute(route) => {
-                if let Some(code) = &route.project {
-                    let Some(project) = project_id_for_code(&self.store, code) else {
-                        return Ok(false);
-                    };
-                    if self
-                        .store
-                        .coordinator_scope(&project)
-                        .map_err(|_| ())?
-                        .removed
-                    {
-                        return Ok(false);
-                    }
-                    project
-                } else if let Some(workstream_id) = &route.workstream_id {
-                    let active = self.store.get_workstream(workstream_id).is_ok_and(|ws| {
-                        ws.state != orchestrator_core::workstream::WorkstreamState::Archived
-                    });
-                    return Ok(active);
-                } else {
-                    return Ok(false);
-                }
+                // A ref names the create that ran earlier in this pass, so it is in bounds here.
+                let Some(workstream_id) = &route.workstream_id else {
+                    return Ok(true);
+                };
+                let active = self.store.get_workstream(workstream_id).is_ok_and(|ws| {
+                    ws.state != orchestrator_core::workstream::WorkstreamState::Archived
+                });
+                return Ok(active);
             }
             Action::WorkstreamLinkTask(link) => match self.task_project(&link.task_id)? {
                 Some(project) => project,

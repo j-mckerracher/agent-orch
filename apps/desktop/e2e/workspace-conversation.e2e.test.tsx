@@ -13,7 +13,6 @@ import { createServices } from "../src/ui/createServices";
 import { ServicesProvider } from "../src/ui/services";
 import { WorkspaceView } from "../src/ui/views/workspace/WorkspaceView";
 import { CHOICE_PREFERENCE_KEY } from "../src/ui/views/workspace/modelChoice";
-import { projectLabel } from "../src/ui/views/workspace/targets";
 import { NodeConnector, fakeAgentEnv, noAgentsEnv, startDaemon } from "./harness";
 
 const CODEX_MODE_KEY = "agent-orch.chat.mode.codex";
@@ -244,18 +243,12 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
     }, "turn settled");
   }
 
-  it.each(["global", "project"] as const)("shows the agent's reply in the %s UI, with no task, approval or simulated text", async (kind) => {
+  it("shows the agent's reply in the Global UI, with no task, approval or simulated text", async () => {
     const t = await prepare(fakeAgentEnv());
     try {
-      const project = kind === "project" ? await t.direct((api) => api.projectsRegister(t.daemon.repo)) : null;
-      const target = project ? { kind: "project" as const, project_id: project.id } : { kind: "global" as const };
-      const label = project ? projectLabel(project.id) : "Global orchestrator";
-      if (project) {
-        await t.direct((api) => api.coordinatorRestore(project.id, "add-coordinator"));
-        await t.direct((api) => api.coordinatorSendMessage(project.id, "Earlier coordinator note", "legacy-note"));
-        await t.services.data.refreshAll();
-      }
-      t.services.drafts.setWorkspaceTarget(project ? `project:${project.id}` : "global");
+      const target = { kind: "global" as const };
+      const label = "Global orchestrator";
+      t.services.drafts.setWorkspaceTarget("global");
       // A cold agent catalog makes the first send a retryable conflict; warm it first.
       await until(async () => (await t.direct((api) => api.agentsCatalog())).some((c) => c.agent === "codex" && c.state === "available"), "catalog warm");
       render(
@@ -264,7 +257,6 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
         </ServicesProvider>,
       );
       await screen.findByRole("heading", { name: `Talking to: ${label}` }, { timeout: 15000 });
-      if (project) expect(await screen.findByText("Earlier coordinator note")).toBeTruthy();
       const box = screen.getByRole("textbox", { name: `Message ${label}` });
       await userEvent.type(box, "hello fake agent");
       const sendButton = () => screen.getByRole("button", { name: `Send message to ${label}` });

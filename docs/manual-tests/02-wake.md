@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md). Wake events are listed in setup section 8d. Run these tests with **Let the orchestrator act on its own** off (setup section 6, step 5), so "approve the task" means a click on **Approve**.
 
-Before TC-W-01, add a coordinator for `manual-test-project` (open the target picker, choose **Add coordinator…**, click **Add** next to `manual-test-project`). It gives you a second target to stay on while you wait. A coordinator with no work stays idle and costs nothing.
+Before TC-W-01, create a second target. In **Global orchestrator**, send `Propose exactly one action and nothing else: workstream.create with title "Second target", summary "Second target for the manual tests" and ref "second".` Approve the card if the switch is off. The picker then lists `Second target orchestrator`. It gives you a second target to stay on while you wait.
 
 UI parts used here, all on the **Workspace** page:
 

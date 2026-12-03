@@ -55,7 +55,7 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "workstream.add_repository": { heading: "Add repository to workstream", done: "Added" },
   "workstream.remove_repository": { heading: "Remove repository from workstream", done: "Removed" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
-  "coordinator.route": { heading: "Route work to the repository coordinator", done: "Routed" },
+  "coordinator.route": { heading: "Route work to a workstream", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
 };
 
@@ -160,7 +160,7 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     not_found: "The repository or workstream of this conversation is gone. Nothing was saved.",
   },
   "coordinator.route": {
-    not_found: "The repository has no active coordinator. Nothing was routed. Add its coordinator, then ask again.",
+    not_found: "The workstream is gone or archived. Nothing was routed.",
     conflict: "The coordinator cannot take this work now. Nothing was routed.",
     invalid: "The request is outside this conversation, or the work is not valid. Nothing was routed.",
   },
@@ -235,7 +235,7 @@ const ESCALATE_EFFECT =
   "The question moves to the next level: the global orchestrator, then you. A question raised while \"Always decide and log\" was set never reaches you.";
 const MERGE_WARNING = "Approving merges exactly this commit on GitHub and cannot be undone from here.";
 const ROUTE_EFFECT =
-  "The repository coordinator gets this work as a routed request and reports back here. Its tasks wake the coordinator, not this conversation.";
+  "The workstream's coordinator gets this work as a routed request and reports back here. Its tasks wake that coordinator, not this conversation.";
 const REPORT_EFFECT = "The global orchestrator reads this report. An answer closes the routed request it names.";
 
 const REMOVE_EFFECT =
@@ -344,7 +344,13 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>): str
   if (copy === null) return null;
   if (kind === "memory.set") return lookup(MEMORY_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
   if (kind === "knowledge.set") return lookup(KNOWLEDGE_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
+  if (isRepositoryRoute(kind, params)) return "Route work to a repository coordinator";
   return copy.heading;
+}
+
+/** A route stored before routing went to workstreams only: it names a repository, and the daemon refuses to run it. */
+function isRepositoryRoute(kind: string, params: Readonly<Record<string, unknown>>): boolean {
+  return kind === "coordinator.route" && text(params.project) !== "";
 }
 
 function text(value: unknown): string {
@@ -439,7 +445,9 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set" || KNOWLEDGE_KINDS.includes(p.kind)) return shorten(text(p.params.key));
-  if (p.kind === "project.remove" || p.kind === "coordinator.route") return shorten(p.target?.projectName || text(p.params.project));
+  if (p.kind === "coordinator.route") {
+    return shorten(p.target?.workstreamTitle || text(p.params.workstream_id) || text(p.params.project) || "new workstream");
+  }
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
   // The number and the commit name the merge in a button, so the title (remote text) stays out of it.
   if (p.kind === "delivery.merge") return `${text(p.params.pr_number)} at commit ${shortSha(text(p.params.head_sha))}`;
@@ -464,6 +472,14 @@ function linesOf(value: string): string[] {
 function workstreamOf(id: string, names: WorkstreamNames, parent: ActionProposal | null): string {
   if (id !== "") return names.get(id) ?? id;
   return parent !== null ? `The workstream from “${parentLabel(parent)}”` : "";
+}
+
+/** The workstream a route card names: its title and id when the daemon read them, else the id, else a new workstream from this reply. */
+function routedWorkstreamText(p: ActionProposal): string {
+  const title = p.target?.workstreamTitle;
+  const id = p.target?.workstreamId || text(p.params.workstream_id);
+  if (title) return id !== "" ? `${title} (${id})` : title;
+  return id !== "" ? id : "New workstream from this reply";
 }
 
 /** The state the daemon reported, or `unknown` for a value this app version does not know. */
@@ -604,15 +620,11 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       ];
     }
     case "coordinator.route": {
-      const project = text(x.project);
-      const name = p.target?.projectName;
+      if (isRepositoryRoute(p.kind, x)) return [field("Repository", text(x.project)), field("Work", linesOf(text(x.work)))];
       const active = p.target?.coordinatorActive;
       return [
-        field("Repository", name ? `${name} (${project})` : project),
-        field(
-          "Coordinator",
-          active === undefined ? "(not available)" : active ? "Active" : "Not active. Add the coordinator before approving.",
-        ),
+        field("Workstream", routedWorkstreamText(p)),
+        field("Coordinator", active === undefined ? "(not available)" : active ? "Active" : "Archived. This work cannot be routed here."),
         field("Work", linesOf(text(x.work))),
       ];
     }
@@ -945,7 +957,9 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
     case "knowledge.remove":
       return `Removed the document “${subjectOf(p, names)}” from the workstream. It is under Removed documents.`;
     case "coordinator.route":
-      return `Routed the work to the “${subjectOf(p, names)}” coordinator. It reports back in this conversation.`;
+      return isRepositoryRoute(p.kind, p.params)
+        ? `Routed to the “${subjectOf(p, names)}” repository coordinator, which reports back in this conversation.`
+        : `Routed to the “${subjectOf(p, names)}” workstream, which reports back in this conversation.`;
     case "coordinator.report":
       return "Reported to the global orchestrator.";
     case "delivery.merge":

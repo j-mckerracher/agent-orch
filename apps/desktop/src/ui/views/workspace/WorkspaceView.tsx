@@ -39,7 +39,7 @@ import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
 import { projectCode } from "../settings/projectCode";
-import { AddCoordinatorDialog, ConversationActions, historyActionReason } from "./ConversationActions";
+import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
 import { ModelPicker } from "./ModelPicker";
@@ -97,8 +97,8 @@ export function WorkspaceView() {
   const gate = useGate();
   const monitoring = useMonitoring();
   const live = surfaces.conversation.provenance.kind === "daemon";
-  // Live targets are workstreams and projects with an explicitly added coordinator;
-  // fixtures derive project targets from the placeholder workstreams.
+  // Live targets are workstreams and repository coordinators that are still active (none is added, DPES-1108).
+  // Fixtures derive project targets from the placeholder workstreams.
   // A workstream created on the Workstreams view becomes a target here as soon as it lands (DPES-1105).
   const workstreamsVersion = useWorkstreamsVersion();
   const workstreams = useSurface(
@@ -109,9 +109,6 @@ export function WorkspaceView() {
   const [simulated, setSimulated] = useState<Record<string, SimulatedEntry[]>>({});
   // Coordinators removed in this session's fixture mode (DPES-1105). Live state comes from the daemon.
   const [fixtureRemoved, setFixtureRemoved] = useState<readonly string[]>([]);
-  const [addOpen, setAddOpen] = useState(false);
-  const [addBusy, setAddBusy] = useState<string | null>(null);
-  const [addError, setAddError] = useState<DaemonError | null>(null);
   const [actionNote, setActionNote] = useState<{
     notice: string | null;
     error: DaemonError | null;
@@ -150,17 +147,6 @@ export function WorkspaceView() {
     },
     [taskList.data],
   );
-  const addable = useMemo(
-    () => Array.from(removedIds).map((id) => ({ id, label: projectLabel(id) })),
-    [removedIds],
-  );
-  const addReason = historyActionReason({
-    live,
-    connected: gate.connected,
-    supported: gate.can("conversation_history"),
-    running: false,
-    busy: addBusy !== null,
-  });
 
   const removeCoordinator = async (projectId: string) => {
     setActionNote(null);
@@ -180,26 +166,7 @@ export function WorkspaceView() {
     }
   };
 
-  const addCoordinator = async (projectId: string) => {
-    setAddBusy(projectId);
-    setAddError(null);
-    setActionNote(null);
-    try {
-      const receipt = await surfaces.conversation.restoreCoordinator!(projectId);
-      if (live) void data.refreshAll();
-      else setFixtureRemoved((ids) => ids.filter((id) => id !== projectId));
-      drafts.setWorkspaceTarget(targetKey({ kind: "project", projectId }));
-      setAddOpen(false);
-      setActionNote({ notice: receipt.notice, error: null, action: "" });
-    } catch (thrown) {
-      // The dialog stays open over this page, so the failure is shown inside it.
-      setAddError(asDaemonError(thrown));
-    } finally {
-      setAddBusy(null);
-    }
-  };
-
-  const coordinatorControls = Boolean(surfaces.conversation.removeCoordinator && surfaces.conversation.restoreCoordinator);
+  const coordinatorControls = Boolean(surfaces.conversation.removeCoordinator);
   const stored = snapshot.workspace?.target ?? null;
   const known = stored !== null && options.some((option) => option.key === stored);
   const workstreamsLoading = workstreams.status === "loading";
@@ -273,18 +240,8 @@ export function WorkspaceView() {
           })
         }
         onRemoveCoordinator={coordinatorControls ? removeCoordinator : undefined}
-        addCoordinator={coordinatorControls ? { onAdd: () => setAddOpen(true), reason: addReason } : undefined}
         proposalId={proposalId}
       />
-      {addOpen && (
-        <AddCoordinatorDialog
-          projects={addable}
-          busyId={addBusy}
-          error={addError}
-          onAdd={(projectId) => void addCoordinator(projectId)}
-          onClose={() => setAddOpen(false)}
-        />
-      )}
     </div>
   );
 }
@@ -317,7 +274,7 @@ export function buildOptions(
         })
       : [];
   if (live) {
-    // A removed coordinator is not a target until it is added back (DPES-1105).
+    // A removed coordinator is not a target again: a repository coordinator cannot be added back (DPES-1108).
     const projects = (liveProjects ?? []).filter((project) => !removedIds.has(project.id)).map<TargetOption>((project) => ({
       key: targetKey({ kind: "project", projectId: project.id }),
       target: { kind: "project", projectId: project.id },
@@ -392,7 +349,6 @@ interface ConversationProps {
   /** Project coordinators only; absent when the surface cannot remove coordinators. */
   /** Resolves when the removal ends; its dialog shows pending until then. */
   onRemoveCoordinator?: (projectId: string) => Promise<void>;
-  addCoordinator?: { onAdd: () => void; reason: string | null };
   /** The proposal an "Ask about this" opened the chat for; undefined on an ordinary visit. */
   proposalId?: string;
 }
@@ -434,7 +390,6 @@ function Conversation({
   onSimulated,
   onSimulatedCleared,
   onRemoveCoordinator,
-  addCoordinator,
   proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history } = useServices();
@@ -1114,7 +1069,6 @@ function Conversation({
           options={options}
           selectedKey={option.key}
           onSelect={onSelect}
-          addCoordinator={addCoordinator}
           globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
         />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
@@ -1143,7 +1097,8 @@ function Conversation({
               canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
             />
           )}
-          {target.kind === "project" && (
+          {/* A workstream shows the work routed to it too; only a repository coordinator has a scope sentence to edit. */}
+          {target.kind !== "global" && (
             <CoordinatorStrip
               key={option.key}
               snapshot={transcript.status === "ok" ? transcript.data : null}
@@ -1154,7 +1109,7 @@ function Conversation({
                 approver: gate.connection.approver,
               })}
               onSaveScope={
-                surfaces.conversation.setCoordinatorScope
+                target.kind === "project" && surfaces.conversation.setCoordinatorScope
                   ? (sentence) => surfaces.conversation.setCoordinatorScope!(target.projectId, sentence)
                   : undefined
               }

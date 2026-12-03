@@ -2,13 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
-  AddCoordinatorDialog,
   ConversationActions,
   historyActionReason,
   type ConversationActionsProps,
 } from "./ConversationActions";
-import { DaemonError } from "../../../daemon/errors";
-import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { GLOBAL_TARGET, type TargetOption } from "./targets";
 
 const coordinator: TargetOption = {
@@ -258,7 +255,7 @@ describe("clear history confirmation", () => {
 });
 
 describe("remove coordinator confirmation", () => {
-  it("states the conversation is deleted, the project, scope and preferences stay, and the coordinator can be added back", async () => {
+  it("states the conversation is deleted, the repository, scope and preferences stay, and a removed coordinator cannot be added back", async () => {
     const u = user();
     const props = actions();
     await openMenu(u);
@@ -268,99 +265,10 @@ describe("remove coordinator confirmation", () => {
     expect(
       within(dialog).getByText(/its tasks, the coordinator's scope sentence and the repository's preferences and learnings are kept/),
     ).toBeVisible();
-    expect(within(dialog).getByText(/starts with an empty conversation/)).toBeVisible();
+    expect(within(dialog).getByText(/cannot be added back/)).toBeVisible();
     expect(dialog).not.toHaveTextContent(/notes/);
     await u.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
     expect(props.onRemove).toHaveBeenCalledTimes(1);
     expect(props.onClear).not.toHaveBeenCalled();
-  });
-});
-
-describe("add coordinator dialog", () => {
-  it("lists the removed coordinators and adds the chosen one", async () => {
-    const u = user();
-    const onAdd = vi.fn();
-    render(
-      <AddCoordinatorDialog
-        projects={[{ id: "auth", label: "auth coordinator" }]}
-        busyId={null}
-        onAdd={onAdd}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByText(/keeps its scope sentence and the repository's preferences and learnings/)).toBeVisible();
-    expect(screen.queryByText(/notes/)).toBeNull();
-    const list = screen.getByRole("list", { name: "Repositories without a coordinator" });
-    await u.click(within(list).getByRole("button", { name: "Add auth coordinator" }));
-    expect(onAdd).toHaveBeenCalledWith("auth");
-  });
-
-  it("says so when every project has a coordinator, and shows progress while one is added", () => {
-    const { rerender } = render(
-      <AddCoordinatorDialog projects={[]} busyId={null} onAdd={vi.fn()} onClose={vi.fn()} />,
-    );
-    expect(screen.getByText("Every repository already has an active coordinator.")).toBeVisible();
-    rerender(
-      <AddCoordinatorDialog
-        projects={[{ id: "auth", label: "auth coordinator" }]}
-        busyId="auth"
-        onAdd={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Add auth coordinator" })).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("button", { name: "Add auth coordinator" })).toHaveTextContent("Adding…");
-  });
-
-  it("shows a failed add inside the dialog as an alert, since the dialog covers the page", () => {
-    render(
-      <AddCoordinatorDialog
-        projects={[{ id: "auth", label: "auth coordinator" }]}
-        busyId={null}
-        error={new DaemonError("timeout", "the daemon did not answer")}
-        onAdd={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole("alert")).toHaveTextContent("Adding the coordinator failed.");
-  });
-});
-
-describe("target picker add entry", () => {
-  const options = [global, coordinator];
-
-  it("opens the add dialog through the entry when it is available", async () => {
-    const u = user();
-    const onAdd = vi.fn();
-    render(
-      <ConversationTargetPicker
-        options={options}
-        selectedKey="global"
-        onSelect={vi.fn()}
-        addCoordinator={{ onAdd, reason: null }}
-      />,
-    );
-    await u.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await u.click(screen.getByRole("button", { name: "Add coordinator…" }));
-    expect(onAdd).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the entry disabled with its reason and does nothing when unavailable", async () => {
-    const u = user();
-    const onAdd = vi.fn();
-    render(
-      <ConversationTargetPicker
-        options={options}
-        selectedKey="global"
-        onSelect={vi.fn()}
-        addCoordinator={{ onAdd, reason: "Offline: reconnect to the daemon to change history." }}
-      />,
-    );
-    await u.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    const add = screen.getByRole("button", { name: "Add coordinator…" });
-    expect(add).toHaveAttribute("aria-disabled", "true");
-    expect(add).toHaveAccessibleDescription("Offline: reconnect to the daemon to change history.");
-    await u.click(add);
-    expect(onAdd).not.toHaveBeenCalled();
   });
 });

@@ -8,11 +8,6 @@ export interface ConversationTargetPickerProps {
   options: readonly TargetOption[];
   selectedKey: string;
   onSelect: (option: TargetOption) => void;
-  /**
-   * The "Add coordinator…" entry (DPES-1105). `reason` explains why it is unavailable; while it is
-   * set the entry is shown disabled and does nothing.
-   */
-  addCoordinator?: { onAdd: () => void; reason: string | null };
   /** Unseen automatic updates in the Global conversation (DPES-1105 Phase 3); the Global option shows a badge when above 0. */
   globalUnseen?: number;
 }
@@ -31,7 +26,7 @@ const ARROW_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]);
  * always-mounted status region, because a live region that appears together with its text is not
  * reliably announced.
  */
-export function ConversationTargetPicker({ options, selectedKey, onSelect, addCoordinator, globalUnseen = 0 }: ConversationTargetPickerProps) {
+export function ConversationTargetPicker({ options, selectedKey, onSelect, globalUnseen = 0 }: ConversationTargetPickerProps) {
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -167,27 +162,6 @@ export function ConversationTargetPicker({ options, selectedKey, onSelect, addCo
         <p id={statusId} role="status" className="ws-target-status">
           {status}
         </p>
-        {addCoordinator && (
-          <div className="ws-target-add">
-            <button
-              type="button"
-              className="ws-chip-button"
-              aria-haspopup="dialog"
-              aria-disabled={addCoordinator.reason !== null || undefined}
-              aria-describedby={addCoordinator.reason !== null ? `${ids}-add-reason` : undefined}
-              onClick={() => {
-                if (addCoordinator.reason === null) addCoordinator.onAdd();
-              }}
-            >
-              Add coordinator…
-            </button>
-            {addCoordinator.reason !== null && (
-              <p id={`${ids}-add-reason`} className="ws-small">
-                {addCoordinator.reason}
-              </p>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

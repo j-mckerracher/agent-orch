@@ -46,6 +46,11 @@ const PROPOSAL_BYTES: usize = 256 * 1024;
 const TARGET_TITLE_BYTES: usize = 80;
 /// Failure code for a proposal the daemon will not run as stored.
 const INVALID: &str = "invalid";
+/// Failure code of a stored `coordinator.route` that names a repository. Routes go to workstreams
+/// only (DPES-1108 E0), so such a proposal is refused and never runs.
+const REPOSITORY_ROUTE_REFUSED: &str = "repository_route_refused";
+/// What that refusal tells the user.
+const REPOSITORY_ROUTE_DETAIL: &str = "Work is routed only to workstreams now. This request named a repository, so it did not run. Route it to a workstream instead.";
 /// The refusal of an orchestrator's `decision.ask` for an ordinary choice, or of a card the autonomy
 /// pass would leave to the user, under "always decide and log" (DPES-1108 Section G).
 pub(super) const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
@@ -1371,7 +1376,7 @@ fn authority_error(error: StoreError) -> ActionError {
 
 /// The id of the routed request an execution under `key` makes: `r-` and 16 hex digits, the
 /// correlation id the coordinator and its reports name.
-fn request_id(key: &str) -> String {
+pub(super) fn request_id(key: &str) -> String {
     let full = idempotency::stable_id("r", key);
     full.chars().take(18).collect()
 }
@@ -1782,6 +1787,39 @@ impl DaemonApi {
             .proposal_approver(&proposal.id)
             .map_err(map_store_error)?
             .unwrap_or_else(|| APPROVER.to_owned());
+        // A route stored before routes went to workstreams names a repository and no longer parses.
+        // Refuse it before any check reads it as an action, unless an earlier build already made
+        // its request and stopped before recording that: then it ran, and the record says so.
+        if proposal.kind == orchestrator_core::orchestrator_action::ActionKind::CoordinatorRoute
+            && serde_json::from_str::<Value>(&proposal.params_json)
+                .is_ok_and(|params| params.get("project").is_some())
+        {
+            let key = idempotency::stable_id("action", &proposal.id);
+            if let Some(routed) = self
+                .store
+                .routed_request(&request_id(&key))
+                .map_err(map_store_error)?
+            {
+                let result_ref = format!("request:{}", routed.id);
+                return self
+                    .store
+                    .record_action_outcome(
+                        &proposal.id,
+                        ActionOutcome::Executed {
+                            result_ref: &result_ref,
+                        },
+                        &approver,
+                    )
+                    .map(|_| ())
+                    .map_err(map_resolve_error);
+            }
+            return self.record_failed(
+                proposal,
+                REPOSITORY_ROUTE_REFUSED,
+                Some(REPOSITORY_ROUTE_DETAIL),
+                &approver,
+            );
+        }
         let grant_id = approver.strip_prefix("grant:");
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
@@ -2199,10 +2237,10 @@ impl DaemonApi {
         settle(execution.run(self, actor))
     }
 
-    /// Turns one proposal into the change it names. `parent` is the proposal an
-    /// `objective.add` or `task.propose` by ref joins, which has executed by the time
-    /// this runs. `autonomous` is true when the orchestrator approved it itself: a task it
-    /// makes must then cite the user turn as its origin.
+    /// Turns one proposal into the change it names. `parent` is the proposal an `objective.add`,
+    /// `task.propose` or `coordinator.route` by ref joins, which has executed by the time this
+    /// runs. `autonomous` is true when the orchestrator approved it itself: a task it makes must
+    /// then cite the user turn as its origin.
     fn build_execution(
         &self,
         proposal: &ActionProposal,
@@ -2470,15 +2508,12 @@ impl DaemonApi {
                 })
             }
             Action::CoordinatorRoute(route) => {
-                let target = match (&route.project, &route.workstream_id) {
-                    (Some(project), None) => {
-                        CoordinatorTarget::Project(self.resolve_project(project)?)
-                    }
-                    (None, Some(workstream_id)) => {
-                        CoordinatorTarget::Workstream(workstream_id.clone())
-                    }
-                    _ => return Err(INVALID.into()),
+                let workstream_id = match (route.workstream_id, parent) {
+                    (Some(workstream_id), _) => workstream_id,
+                    (None, Some(parent)) => parent.result_ref.clone().ok_or(INVALID)?,
+                    (None, None) => return Err(INVALID.into()),
                 };
+                let target = CoordinatorTarget::Workstream(workstream_id);
                 Execution::Route(RouteParams {
                     target_kind: target.kind(),
                     target_id: target.id().to_owned(),
@@ -2780,34 +2815,30 @@ impl DaemonApi {
             .collect()
     }
 
-    /// What a `coordinator.route` card shows: the project's folder name or workstream title and
-    /// whether it has an active coordinator now (the route fails closed without one).
+    /// What a `coordinator.route` card shows: the workstream's title and whether it takes work now
+    /// (a route to an archived one is refused). A ref shows its workstream once the create it
+    /// names has run.
     fn route_target(&self, route: &orchestrator_core::orchestrator_action::RouteWork) -> Value {
-        if let Some(code) = &route.project {
-            let Ok(project_id) = self.resolve_project(code) else {
-                return Value::Null;
-            };
-            let active = self
-                .store
-                .coordinator_scope(&project_id)
-                .is_ok_and(|scope| !scope.removed);
-            return json!({
-                "project_name": project_name(&project_id),
-                "coordinator_active": active,
-            });
-        }
-        if let Some(workstream_id) = &route.workstream_id {
-            let Ok(ws) = self.store.get_workstream(workstream_id) else {
-                return Value::Null;
-            };
-            let active = ws.state != orchestrator_core::workstream::WorkstreamState::Archived;
-            return json!({
-                "workstream_id": ws.id,
-                "workstream_title": cut_at_char(&ws.title, TARGET_TITLE_BYTES),
-                "coordinator_active": active,
-            });
-        }
-        Value::Null
+        let workstream_id = match (&route.workstream_id, &route.workstream_ref) {
+            (Some(workstream_id), _) => workstream_id.clone(),
+            (None, Some(create)) => {
+                let created = self.store.action_proposal(create).ok().flatten();
+                match created.and_then(|proposal| proposal.result_ref) {
+                    Some(workstream_id) => workstream_id,
+                    None => return Value::Null,
+                }
+            }
+            (None, None) => return Value::Null,
+        };
+        let Ok(ws) = self.store.get_workstream(&workstream_id) else {
+            return Value::Null;
+        };
+        let active = ws.state != orchestrator_core::workstream::WorkstreamState::Archived;
+        json!({
+            "workstream_id": ws.id,
+            "workstream_title": cut_at_char(&ws.title, TARGET_TITLE_BYTES),
+            "coordinator_active": active,
+        })
     }
 
     /// The registered project whose code is `token`. `Err("not_found")` for none,
@@ -3149,9 +3180,9 @@ fn action_decision_summary(action: &Action) -> String {
         Action::KnowledgeRemove(a) => a.key.clone(),
         Action::CoordinatorRoute(a) => format!(
             "{} {}",
-            a.project
+            a.workstream_id
                 .as_deref()
-                .or(a.workstream_id.as_deref())
+                .or(a.workstream_ref.as_deref())
                 .unwrap_or_default(),
             a.work
         ),

@@ -149,8 +149,7 @@ something happen instead of only making a card the user can refuse.
 (except archiving, which is terminal), `objective.add`, `objective.revise`, `task.propose`,
 `task.cancel` (DPES-1220), `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`,
 `task.message`, `memory.set` of a
-learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered repository
-whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
+learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to an active workstream (DPES-1108), and `coordinator.report` from a coordinator (phase 7).
 A `knowledge.set` of a reference document follows the rule for a learning: it runs on its own only from a turn with the user's words.
 
 **Worker questions.** A worker's question text is untrusted, and with a question stance other

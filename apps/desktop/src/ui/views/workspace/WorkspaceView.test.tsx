@@ -1478,7 +1478,7 @@ describe("registration", () => {
   });
 });
 
-// DPES-1105: clearing history and removing or adding project coordinators, as the user sees them.
+// DPES-1105 and DPES-1108: clearing history and removing repository coordinators, as the user sees them.
 describe("workspace view, history actions", () => {
   it("removing a coordinator deletes its conversation, drops it from the picker, switches to Global and discards its draft", async () => {
     const fake = liveDaemon();
@@ -1509,29 +1509,26 @@ describe("workspace view, history actions", () => {
     expect(screen.getByRole("radio", { name: /beta coordinator/ })).toBeInTheDocument();
   });
 
-  it("adds a removed coordinator back from the picker and selects it", async () => {
+  it("offers no way to add a repository coordinator, and an active one stays selectable", async () => {
     const fake = liveDaemon();
     fake.projects = [
       { id: ALPHA, coordinator_active: false },
       { id: BETA, coordinator_active: true },
     ];
-    fake.stub("coordinator.restore", () => {
-      fake.projects = fake.projects.map((p) => (p.id === ALPHA ? { ...p, coordinator_active: true } : p));
-      return { project_id: ALPHA, changed: true, removed: false, entries_deleted: 0, clear_generation: 1 };
-    });
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
     await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 });
 
     await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await user.click(screen.getByRole("button", { name: "Add coordinator…" }));
-    const dialog = screen.getByRole("dialog", { name: "Add a coordinator" });
-    await user.click(within(dialog).getByRole("button", { name: "Add alpha coordinator" }));
+    expect(screen.queryByRole("button", { name: "Add coordinator…" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /alpha coordinator/ })).toBeNull();
+    await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator", level: 2 })).toBeInTheDocument();
 
-    expect(fake.callsTo("coordinator.restore")[0].params).toMatchObject({ project_id: ALPHA });
-    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
+    await user.click(screen.getByRole("radio", { name: /beta coordinator/ }));
+    expect(await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 })).toBeInTheDocument();
   });
 
   it("removing_a_coordinator_that_owns_open_work_says_so_in_plain_words", async () => {
@@ -1599,6 +1596,27 @@ describe("workspace view, history actions", () => {
     expect(within(region).getByRole("textbox", { name: "Scope sentence" })).toBeDisabled();
     expect(within(region).getByRole("button", { name: "Save scope" })).toBeDisabled();
     expect(within(region).getByText(APPROVER_REQUIRED_NOTICE)).toBeInTheDocument();
+  });
+
+  it("a_workstream_conversation_shows_the_work_routed_to_it_with_no_scope_editor", async () => {
+    const fake = populate(new FakeDaemon());
+    const conversation = stubConversation(fake, "completed");
+    conversation.coordinator = {
+      scope_sentence: "Harden sessions.",
+      open_tasks: 0,
+      open_requests: 1,
+      routed_requests: [{ id: "r-0123456789abcdef", work: "Write the troubleshooting page.", answered: false, created_at: "2026-11-16T21:04:11Z" }],
+      reports: [],
+    };
+    const services = track(build({ fake, storage: memoryStorage() }));
+    services.drafts.setWorkspaceTarget("workstream:ws-1");
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" });
+    await user.click(screen.getByRole("button", { name: /Conversation actions for/ }));
+    const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
+    expect(region.textContent).toContain("r-0123456789abcdef: Write the troubleshooting page.");
+    expect(within(region).queryByRole("textbox", { name: "Scope sentence" })).toBeNull();
   });
 
   it("clearing a coordinator's history asks first, empties the transcript and keeps the unsent draft", async () => {

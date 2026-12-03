@@ -360,6 +360,7 @@ fn delivery_params(seeded: &Value, approval_id: &str, key: &str) -> Value {
 const FORBIDDEN: i64 = -32012;
 const CONFLICT: i64 = -32011;
 const NOT_FOUND: i64 = -32010;
+const INVALID_PARAMS: i64 = -32602;
 const NOT_NEGOTIATED: i64 = -32004;
 const PROPOSAL_NOT_FOUND: i64 = -32021;
 
@@ -388,8 +389,8 @@ fn the_host_launches_the_real_daemon_and_drives_an_approval_to_delivery() {
     let bridge = &fixture.bridge;
     let connection = opened.connection_id;
 
-    // Coordinator: the real conversation store, idempotent, no authority.
-    // Registration adds no coordinator, so one is added before the first message.
+    // Coordinator: the real conversation store, no authority. A registered project has no
+    // coordinator, and the daemon refuses to add one (DPES-1108).
     assert_eq!(
         frames.error_code(
             bridge,
@@ -398,29 +399,28 @@ fn the_host_launches_the_real_daemon_and_drives_an_approval_to_delivery() {
             json!({"project_id": project_id, "after_sequence": null}),
         ),
         NOT_FOUND,
-        "a registered project has no coordinator until one is added"
+        "a registered project has no coordinator"
     );
-    frames.result(
-        bridge,
-        connection,
-        "coordinator.restore",
-        json!({"project_id": project_id, "idempotency_key": "coordinator-add-1"}),
+    assert_eq!(
+        frames.error_code(
+            bridge,
+            connection,
+            "coordinator.restore",
+            json!({"project_id": project_id, "idempotency_key": "coordinator-add-1"}),
+        ),
+        INVALID_PARAMS,
+        "a repository coordinator cannot be added"
     );
-    let message = frames.result(
-        bridge,
-        connection,
-        "coordinator.send_message",
-        json!({"project_id": project_id, "text": "Review it", "idempotency_key": "msg-1"}),
+    assert_eq!(
+        frames.error_code(
+            bridge,
+            connection,
+            "coordinator.send_message",
+            json!({"project_id": project_id, "text": "Review it", "idempotency_key": "msg-1"}),
+        ),
+        NOT_FOUND,
+        "a registered project with no coordinator takes no message"
     );
-    assert_eq!(message["author"], "user");
-    let page = frames.result(
-        bridge,
-        connection,
-        "coordinator.get",
-        json!({"project_id": project_id, "after_sequence": null}),
-    );
-    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(page["entries"][0]["body"], "Review it");
     assert_eq!(
         frames.error_code(
             bridge,
