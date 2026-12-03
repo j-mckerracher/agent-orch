@@ -75,7 +75,7 @@ These controls are in **Settings > Agent Permissions**. They decide how often yo
 Two more controls are outside Settings:
 
 - **Monitoring** (the chip on the Workspace): On, Quiet (no notifications), Away (quiet, with a summary when you return), or Off (no automatic replies).
-- **Pause new dispatch** (the Activity panel): the orchestrators assign no new work and the scheduler launches no queued task until you click **Resume dispatch**.
+- **Pause new dispatch** (the top bar): the orchestrators assign no new work and the scheduler launches no queued task until you click **Resume dispatch**.
 
 Details: [Settings](docs/settings.md#agent-permissions).
 
