@@ -108,6 +108,22 @@ fn report_transient(error: io::Error) -> TransportError {
     TransportError::Io(io::ErrorKind::WouldBlock)
 }
 
+// Usable bytes of sun_path, less the NUL terminator: 107 on Linux (108 bytes), 103 on macOS and the BSDs (104 bytes).
+#[cfg(target_os = "linux")]
+const SOCKET_PATH_LIMIT: usize = 107;
+#[cfg(not(target_os = "linux"))]
+const SOCKET_PATH_LIMIT: usize = 103;
+
+/// Refuses a socket path longer than `limit` bytes before anything binds it. Only the lengths
+/// are reported: the path can name the user's folders.
+#[cfg(unix)]
+fn check_socket_path_len(len: usize, limit: usize) -> Result<(), TransportError> {
+    if len > limit {
+        return Err(TransportError::SocketPathTooLong { len, limit });
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn prepare_socket_path(data_dir: &Path) -> Result<(PathBuf, u32), TransportError> {
     let owner = fs::metadata(data_dir)?.uid();
@@ -132,6 +148,7 @@ fn prepare_socket_path(data_dir: &Path) -> Result<(PathBuf, u32), TransportError
         return Err(TransportError::UnsafePath);
     }
     let path = dir.join("daemon.sock");
+    check_socket_path_len(path.as_os_str().as_encoded_bytes().len(), SOCKET_PATH_LIMIT)?;
     if fs::symlink_metadata(&path).is_ok() {
         reclaim_stale(&path, owner)?;
     }
@@ -222,3 +239,32 @@ pub(crate) fn random_token() -> Result<[u8; 32], TransportError> {
 #[cfg(test)]
 #[path = "timeout_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod socket_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_exactly_at_the_limit_passes() {
+        assert!(check_socket_path_len(103, 103).is_ok());
+        assert!(check_socket_path_len(107, 107).is_ok());
+    }
+
+    #[test]
+    fn one_byte_over_the_limit_fails_with_a_message_naming_both_numbers() {
+        let error = check_socket_path_len(104, 103).unwrap_err();
+        let TransportError::SocketPathTooLong { len, limit } = error else {
+            panic!("expected the socket path error, got {error}");
+        };
+        assert_eq!((len, limit), (104, 103));
+        assert_eq!(
+            error.to_string(),
+            "daemon socket path is 104 bytes; this platform allows at most 103. Use a shorter data directory."
+        );
+    }
+
+    #[test]
+    fn zero_length_is_checked_like_any_other() {
+        assert!(check_socket_path_len(0, 103).is_ok());
+    }
+}

@@ -160,6 +160,9 @@ fn map_transport(error: TransportError) -> IpcError {
     match error {
         TransportError::AlreadyRunning => IpcError::AlreadyRunning,
         TransportError::UnsafePath => IpcError::UnsafePath,
+        TransportError::SocketPathTooLong { len, limit } => {
+            IpcError::SocketPathTooLong { len, limit }
+        }
         TransportError::Io(_) => IpcError::Operation,
     }
 }

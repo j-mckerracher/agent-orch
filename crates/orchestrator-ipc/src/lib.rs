@@ -418,6 +418,9 @@ pub enum IpcError {
     AlreadyRunning,
     #[error("local IPC path has unsafe or ambiguous ownership")]
     UnsafePath,
+    /// The socket path is longer than the platform allows. Carries lengths only, never the path.
+    #[error("daemon socket path is {len} bytes; this platform allows at most {limit}. Use a shorter data directory.")]
+    SocketPathTooLong { len: usize, limit: usize },
     #[error("invalid RPC parameters")]
     InvalidParams,
     #[error("RPC resource not found")]

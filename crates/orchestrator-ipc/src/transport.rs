@@ -10,6 +10,10 @@ pub(crate) enum TransportError {
     AlreadyRunning,
     #[error("local IPC transport I/O failed: {0}")]
     Io(io::ErrorKind),
+    // Built only by the Unix listener; other targets leave it unconstructed.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    #[error("daemon socket path is {len} bytes; this platform allows at most {limit}. Use a shorter data directory.")]
+    SocketPathTooLong { len: usize, limit: usize },
 }
 
 impl From<io::Error> for TransportError {

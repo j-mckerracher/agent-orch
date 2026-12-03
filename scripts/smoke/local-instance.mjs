@@ -94,12 +94,24 @@ export function interpretPgrep({ status, error }) {
 
 const run = (label, command, argv, cwd, env = {}) => ({ kind: "run", label, command, args: argv, cwd, env });
 
+// The daemon listens on <data-dir>/ipc/daemon.sock. sun_path holds 108 bytes on Linux and 104 on macOS and the BSDs,
+// one of them the NUL terminator. A longer path makes the daemon fail with a generic error, so it is refused before any step runs.
+// Only the length is reported: the path can name the user's folders.
+export function checkSocketPath(dataDir, platform) {
+  const limit = platform === "linux" ? 107 : 103;
+  const bytes = Buffer.byteLength(path.join(dataDir, "ipc", "daemon.sock"));
+  if (bytes > limit) {
+    throw new Error(`daemon socket path is ${bytes} bytes; this platform allows at most ${limit}. Use a shorter data directory.`);
+  }
+}
+
 export function planSmoke(args, facts) {
   if (facts.platform !== "darwin") throw new Error("the smoke instance runs on macOS only: the app is launched with `open`");
   const targetDir = resolveTargetDir(facts.env.CARGO_TARGET_DIR);
   const { dataDir } = facts;
   const clash = facts.protectedDirs.find((dir) => overlaps(dir, dataDir));
   if (clash) throw new Error(`refusing ${dataDir}: it is, or holds, your real data directory ${clash}`);
+  checkSocketPath(dataDir, facts.platform);
   if (facts.running) throw new Error(`an instance is already running on ${dataDir}; quit it first`);
   if (!args.keepData && !canWipe(facts.dirState)) {
     throw new Error(`${dataDir} holds files that are not from a smoke instance; pick another --data-dir or use --keep-data`);
