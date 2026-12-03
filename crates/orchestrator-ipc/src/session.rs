@@ -765,6 +765,11 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // ones. Only a session that negotiated `orchestrator_actions` can do either.
         // `actions.pending` only reads, so it is not a user-only method.
         "actions.resolve" | "actions.pending" => Some(Capability::OrchestratorActions),
+        // DPES-940: `skills.list` only reads names, paths and descriptions. The other four add or
+        // remove a skill folder, so they are user-only (approver.rs).
+        "skills.list" | "skills.stage" | "skills.install" | "skills.uninstall" | "skills.discard" => {
+            Some(Capability::Skills)
+        }
         _ => None,
     }
 }

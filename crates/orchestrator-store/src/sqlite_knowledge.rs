@@ -1,4 +1,4 @@
-//! Workstream knowledge (DPES-1108, migration 0130): a workstream's documents, its one instructions
+//! Workstream knowledge (DPES-1108, migration 0132): a workstream's documents, its one instructions
 //! document, and the archive of every version that left them.
 //!
 //! [`orchestrator_core::knowledge`] holds the rules. Every write runs in one `BEGIN IMMEDIATE`

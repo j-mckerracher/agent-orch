@@ -35,6 +35,7 @@ export type Capability =
   | "landing"
   | "standing_approvals"
   | "cli_permissions"
+  | "skills"
   | "mcp_servers"
   | "cloud";
 
@@ -68,6 +69,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "cli_permissions",
   "mcp_servers",
   "cloud",
+  "skills",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
@@ -97,6 +99,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "cli_permissions",
   "mcp_servers",
   "cloud",
+  "skills",
 ];
 
 export interface Welcome {
@@ -2438,4 +2441,128 @@ export interface ConversationAttachmentWire {
 /** `conversations.attachment` result: one image's bytes as standard base64, with its metadata. */
 export interface ConversationAttachmentResult extends ConversationAttachmentWire {
   data: string;
+}
+
+/** A `{code, message}` error or warning on a skill or a staged copy. Codes stay strings so a new one degrades. */
+export interface SkillDiagnosticWire {
+  code: string;
+  message: string;
+}
+
+/** One harness and the permission levels at which it loads a skill. Only Auto and Full are observed today. */
+export interface SkillLoadedByWire {
+  agent: string;
+  levels: string[];
+}
+
+/** A copy that decides a skill's name for one harness. `effect` is `hidden` or `renamed`; other values stay strings. */
+export interface SkillShadowWire {
+  agent: string;
+  root_id: string;
+  path: string;
+  effect: string;
+}
+
+/** One install or uninstall, as the audit history records it. */
+export interface SkillHistoryWire {
+  event: string;
+  name: string;
+  root_id: string;
+  path: string;
+  source_kind: string;
+  source: string;
+  commit: string | null;
+  digest: string;
+  replaced: boolean;
+  at_ms: number;
+}
+
+/** A hidden entry a root did not read, and why. `path` is the entry's full path. */
+export interface SkillSkippedWire {
+  path: string;
+  reason: string;
+}
+
+/** Whether a root loads for one harness at one level. A pair missing from the list was not observed. */
+export interface SkillRootLoadWire {
+  agent: string;
+  level: string;
+  loaded: boolean;
+}
+
+/** A folder skills load from. `install_target` roots are the only ones MCAO installs into and removes from. */
+export interface SkillRootWire {
+  id: string;
+  label: string;
+  path: string;
+  scope: string;
+  project_id: string | null;
+  exists: boolean;
+  install_target: boolean;
+  loads: SkillRootLoadWire[];
+  skill_count: number;
+  error_count: number;
+  skipped: SkillSkippedWire[];
+}
+
+/** One skill folder. A malformed one is still listed with its errors; `description` is null without a readable one. */
+export interface SkillWire {
+  name: string;
+  description: string | null;
+  root_id: string;
+  path: string;
+  loaded_by: SkillLoadedByWire[];
+  shadowed_by: SkillShadowWire[];
+  description_tokens: number;
+  errors: SkillDiagnosticWire[];
+  warnings: SkillDiagnosticWire[];
+  installed: SkillHistoryWire | null;
+}
+
+/** `skills.list` result (capability `skills`, read-only). */
+export interface SkillsListWire {
+  roots: SkillRootWire[];
+  skills: SkillWire[];
+  history: SkillHistoryWire[];
+}
+
+/** Where a skill to stage comes from: a local folder, copied, or a git URL pinned to the commit it resolves to. */
+export type SkillSourceWire = { kind: "folder"; path: string } | { kind: "git"; url: string; ref?: string; subpath?: string };
+
+/** A skill location: one root and the folder path inside it. */
+export interface SkillRootRefWire {
+  root_id: string;
+  path: string;
+}
+
+/** One file of a staged copy. `text` is null when the file is not UTF-8 or is over 64 KiB. */
+export interface SkillStagedFileWire {
+  path: string;
+  bytes: number;
+  executable: boolean;
+  text: string | null;
+}
+
+/** `skills.stage` result (user-only). `expires_at_ms` is when the staged copy expires if it is neither installed nor discarded. */
+export interface SkillStageWire {
+  stage_id: string;
+  name: string | null;
+  description: string | null;
+  commit: string | null;
+  digest: string;
+  files: SkillStagedFileWire[];
+  errors: SkillDiagnosticWire[];
+  warnings: SkillDiagnosticWire[];
+  conflicts: SkillRootRefWire[];
+  expires_at_ms: number;
+}
+
+/** `skills.install` result: every location the staged copy was written to. */
+export interface SkillInstallWire {
+  installed: SkillRootRefWire[];
+}
+
+/** `skills.uninstall` result: the one folder that was removed. */
+export interface SkillUninstallWire {
+  removed: SkillRootRefWire;
 }

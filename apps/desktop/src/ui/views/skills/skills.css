@@ -1,0 +1,174 @@
+/* Skills view. `skills-` classes read theme tokens only; the page frame, tabs and inputs reuse the ws- classes. */
+
+.skills-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skills-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.skills-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.skills-group-head h3,
+.skills-files h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.skills-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  min-width: 0;
+}
+
+.skills-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.skills-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.skills-path {
+  color: var(--subtle);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.skills-loads,
+.skills-diagnostics {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.skills-meta,
+.skills-hint,
+.skills-note,
+.skills-reason {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.skills-note {
+  color: var(--ink);
+}
+
+.skills-plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.skills-form {
+  display: grid;
+  gap: 14px;
+  max-width: 680px;
+  min-width: 0;
+}
+
+.skills-form fieldset {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.skills-form legend {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.skills-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.skills-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+
+/* The global `label input` rule makes inputs block-level and 20rem wide. */
+.skills-choice input {
+  display: inline-block;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+}
+
+.skills-installed input[type="search"] {
+  width: 100%;
+  max-width: 420px;
+}
+
+.skills-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skills-review {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.skills-files {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.skills-file {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.skills-file-text {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

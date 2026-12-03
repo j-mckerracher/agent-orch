@@ -47,20 +47,39 @@ impl SkillRoot {
     }
 }
 
+/// An installed plugin and the folders its manifest names as skill folders. The skills inventory
+/// lists each plugin as one root; `roots_from` reads each folder as a skill root.
+pub(crate) struct PluginFolder {
+    /// The `name@marketplace` key of the index, or the npm package name.
+    pub(crate) key: String,
+    pub(crate) install: PathBuf,
+    /// Declared skill folders in manifest order: a folder of skill folders, or one skill folder.
+    pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) kind: PluginKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PluginKind {
+    Claude,
+    Omp,
+}
+
 /// Where each tool keeps the user's files.
-struct Homes {
-    claude: PathBuf,
-    agents: PathBuf,
-    omp: PathBuf,
+pub(crate) struct Homes {
+    /// The user's home folder.
+    pub(crate) home: PathBuf,
+    pub(crate) claude: PathBuf,
+    pub(crate) agents: PathBuf,
+    pub(crate) omp: PathBuf,
     /// `PI_CODING_AGENT_DIR`, else `~/.omp/agent`.
-    omp_agent: PathBuf,
+    pub(crate) omp_agent: PathBuf,
     /// `CODEX_HOME`, else `~/.codex`.
-    codex: PathBuf,
-    copilot: PathBuf,
+    pub(crate) codex: PathBuf,
+    pub(crate) copilot: PathBuf,
 }
 
 impl Homes {
-    fn from_env() -> Option<Self> {
+    pub(crate) fn from_env() -> Option<Self> {
         let home = home_dir()?;
         let omp = home.join(".omp");
         Some(Self {
@@ -70,6 +89,7 @@ impl Homes {
             codex: env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             copilot: copilot_home()?,
             omp,
+            home,
         })
     }
 }
@@ -114,63 +134,78 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
         }
     }
     if let Some(homes) = homes {
-        // OMP installs a project-scope plugin in the project's own registry. That file comes
-        // from the repository, so its plugins must live in the project or in OMP's plugin folder.
-        let mut indexes = vec![(homes.omp.join("plugins"), Vec::new())];
-        if let Some(project) = project {
-            let allowed: Vec<PathBuf> = [project.to_path_buf(), homes.omp.join("plugins")]
-                .iter()
-                .filter_map(|dir| fs::canonicalize(dir).ok())
-                .collect();
-            // An empty list would allow every folder, so such a registry is not read at all.
-            if !allowed.is_empty() {
-                indexes.push((project.join(".omp").join("plugins"), allowed));
-            }
+        for plugin in plugin_folders(homes, project) {
+            roots.extend(plugin.dirs.into_iter().map(|dir| SkillRoot {
+                dir,
+                within: Some(plugin.install.clone()),
+            }));
         }
-        let settings = read_json(&homes.claude.join("settings.json"));
-        let blocked = read_json(&homes.claude.join("plugins").join("blocklist.json"));
-        let claude_off = |key: &str| {
-            settings
-                .as_ref()
-                .and_then(|s| s.get("enabledPlugins")?.get(key))
-                == Some(&Value::Bool(false))
-                || blocked
-                    .as_ref()
-                    .and_then(|b| b.get("plugins")?.as_array())
-                    .is_some_and(|list| list.iter().any(|entry| entry["plugin"] == key))
-        };
-        installed_plugins(
-            &homes.claude.join("plugins").join("installed_plugins.json"),
-            project,
-            &claude_off,
-            &[],
-            &mut roots,
-        );
-        let omp_plugins = homes.omp.join("plugins");
-        let lock = read_json(&omp_plugins.join("omp-plugins.lock.json"));
-        // OMP's lock names a marketplace plugin by its bare name, the part before `@`. An npm
-        // scope also starts with `@`, so only a later `@` ends the name.
-        let omp_off = |key: &str| {
-            let name = key
-                .rsplit_once('@')
-                .filter(|(name, _)| !name.is_empty())
-                .map_or(key, |(name, _)| name);
-            lock.as_ref()
-                .and_then(|l| l.get("plugins")?.get(name)?.get("enabled"))
-                == Some(&Value::Bool(false))
-        };
-        for (index, allowed) in indexes {
-            installed_plugins(
-                &index.join("installed_plugins.json"),
-                project,
-                &omp_off,
-                &allowed,
-                &mut roots,
-            );
-        }
-        npm_plugins(&omp_plugins, &omp_off, &mut roots);
     }
     roots
+}
+
+/// The installed plugins a message may read skills from: Claude Code's and OMP's installed
+/// plugins and OMP's npm plugins. Shared with the skills inventory, which lists each one as a root.
+pub(crate) fn plugin_folders(homes: &Homes, project: Option<&Path>) -> Vec<PluginFolder> {
+    let mut found = Vec::new();
+    // OMP installs a project-scope plugin in the project's own registry. That file comes
+    // from the repository, so its plugins must live in the project or in OMP's plugin folder.
+    let mut indexes = vec![(homes.omp.join("plugins"), Vec::new())];
+    if let Some(project) = project {
+        let allowed: Vec<PathBuf> = [project.to_path_buf(), homes.omp.join("plugins")]
+            .iter()
+            .filter_map(|dir| fs::canonicalize(dir).ok())
+            .collect();
+        // An empty list would allow every folder, so such a registry is not read at all.
+        if !allowed.is_empty() {
+            indexes.push((project.join(".omp").join("plugins"), allowed));
+        }
+    }
+    let settings = read_json(&homes.claude.join("settings.json"));
+    let blocked = read_json(&homes.claude.join("plugins").join("blocklist.json"));
+    let claude_off = |key: &str| {
+        settings
+            .as_ref()
+            .and_then(|s| s.get("enabledPlugins")?.get(key))
+            == Some(&Value::Bool(false))
+            || blocked
+                .as_ref()
+                .and_then(|b| b.get("plugins")?.as_array())
+                .is_some_and(|list| list.iter().any(|entry| entry["plugin"] == key))
+    };
+    installed_plugins(
+        &homes.claude.join("plugins").join("installed_plugins.json"),
+        project,
+        &claude_off,
+        &[],
+        PluginKind::Claude,
+        &mut found,
+    );
+    let omp_plugins = homes.omp.join("plugins");
+    let lock = read_json(&omp_plugins.join("omp-plugins.lock.json"));
+    // OMP's lock names a marketplace plugin by its bare name, the part before `@`. An npm
+    // scope also starts with `@`, so only a later `@` ends the name.
+    let omp_off = |key: &str| {
+        let name = key
+            .rsplit_once('@')
+            .filter(|(name, _)| !name.is_empty())
+            .map_or(key, |(name, _)| name);
+        lock.as_ref()
+            .and_then(|l| l.get("plugins")?.get(name)?.get("enabled"))
+            == Some(&Value::Bool(false))
+    };
+    for (index, allowed) in indexes {
+        installed_plugins(
+            &index.join("installed_plugins.json"),
+            project,
+            &omp_off,
+            &allowed,
+            PluginKind::Omp,
+            &mut found,
+        );
+    }
+    npm_plugins(&omp_plugins, &omp_off, &mut found);
+    found
 }
 
 /// The skill folders of each plugin an `installed_plugins.json` lists (Claude Code and OMP share
@@ -182,7 +217,8 @@ fn installed_plugins(
     project: Option<&Path>,
     off: &dyn Fn(&str) -> bool,
     allowed: &[PathBuf],
-    roots: &mut Vec<SkillRoot>,
+    kind: PluginKind,
+    found: &mut Vec<PluginFolder>,
 ) {
     let Some(index) = read_json(index) else {
         return;
@@ -216,15 +252,21 @@ fn installed_plugins(
             let root = Path::new(root);
             let manifest = read_json(&root.join(".claude-plugin").join("plugin.json"));
             let listed = manifest.as_ref().and_then(|m| m.get("skills"));
-            declared(root, Some(&Value::from("skills")), roots);
-            declared(root, listed, roots);
+            let mut dirs = declared_dirs(root, Some(&Value::from("skills")));
+            dirs.extend(declared_dirs(root, listed));
+            found.push(PluginFolder {
+                key: key.clone(),
+                install: root.to_path_buf(),
+                dirs,
+                kind,
+            });
         }
     }
 }
 
 /// OMP's npm plugins: each dependency of `plugins/package.json` that the user has not turned off
 /// and whose own `package.json` names skill folders under `omp` or `pi`.
-fn npm_plugins(plugins: &Path, off: &dyn Fn(&str) -> bool, roots: &mut Vec<SkillRoot>) {
+fn npm_plugins(plugins: &Path, off: &dyn Fn(&str) -> bool, found: &mut Vec<PluginFolder>) {
     let Some(index) = read_json(&plugins.join("package.json")) else {
         return;
     };
@@ -239,25 +281,27 @@ fn npm_plugins(plugins: &Path, off: &dyn Fn(&str) -> bool, roots: &mut Vec<Skill
         let skills = ["omp", "pi"]
             .iter()
             .find_map(|key| package.get(*key)?.get("skills"));
-        declared(&root, skills, roots);
+        found.push(PluginFolder {
+            key: name.clone(),
+            dirs: declared_dirs(&root, skills),
+            install: root,
+            kind: PluginKind::Omp,
+        });
     }
 }
 
 /// The folders a manifest's `skills` value names: one path or a list, relative to the plugin
 /// `root`. A skill must resolve inside the plugin, so a manifest cannot reach other files.
-fn declared(root: &Path, skills: Option<&Value>, roots: &mut Vec<SkillRoot>) {
+pub(crate) fn declared_dirs(root: &Path, skills: Option<&Value>) -> Vec<PathBuf> {
     let paths: Vec<&str> = match skills {
         Some(Value::String(path)) => vec![path.as_str()],
         Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    roots.extend(paths.into_iter().map(|path| SkillRoot {
-        dir: root.join(path),
-        within: Some(root.to_path_buf()),
-    }));
+    paths.into_iter().map(|path| root.join(path)).collect()
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
@@ -504,6 +548,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |path: &str| dir.path().join(path);
         let homes = Homes {
+            home: at("home"),
             claude: at("claude"),
             agents: at("agents"),
             omp: at("omp"),

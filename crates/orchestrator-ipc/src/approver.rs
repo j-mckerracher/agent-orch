@@ -118,6 +118,10 @@ impl ApproverSecret {
 /// `agents.login` (DPES-1234) starts a provider's sign-in, which writes credentials into the
 /// user's OMP store, so only the user's app may start it. `agents.check_sign_in` only reads.
 ///
+/// `skills.stage`, `skills.install`, `skills.uninstall` and `skills.discard` (DPES-940) add a skill
+/// folder to, or remove one from, a folder a harness reads, and the staged copy comes from a
+/// folder or a git source the person named. Only the user's app may do either. `skills.list` only
+/// reads, and stays open.
 /// `mcp_servers.add`, `mcp_servers.set_enabled` and `mcp_servers.remove` change which external
 /// MCP servers every agent launch runs, so only the user's app may change them.
 /// `mcp_servers.discover` reads the servers other tools configure here, with their URLs and
@@ -174,6 +178,10 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "storage.cleanup",
     "agents.login",
     "conversations.set_composer",
+    "skills.stage",
+    "skills.install",
+    "skills.uninstall",
+    "skills.discard",
     "mcp_servers.list",
     "mcp_servers.add",
     "mcp_servers.set_enabled",

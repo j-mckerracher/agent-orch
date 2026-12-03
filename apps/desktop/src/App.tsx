@@ -14,6 +14,7 @@ const GLOBAL_VIEW_TITLES: Record<GlobalView, string> = {
   workspace: "Orchestrator Workspace",
   workstreams: "Workstreams",
   agents: "Agents & Sessions",
+  skills: "Skills",
   review: "Review & Decisions",
   mcp: "MCP",
   settings: "Settings",

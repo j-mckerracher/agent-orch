@@ -25,7 +25,7 @@ export function normalizeFilter(value: string): TaskFilter {
 }
 
 /** Global (not project-scoped) views of the app shell, in navigation order. Hash form: `#/<view>`. */
-export const GLOBAL_VIEWS = ["workspace", "workstreams", "agents", "review", "mcp", "settings"] as const;
+export const GLOBAL_VIEWS = ["workspace", "workstreams", "agents", "skills", "review", "mcp", "settings"] as const;
 export type GlobalView = (typeof GLOBAL_VIEWS)[number];
 
 const isGlobalView = (segment: string | undefined): segment is GlobalView =>

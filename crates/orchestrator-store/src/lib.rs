@@ -88,6 +88,8 @@ mod sqlite_replace;
 mod sqlite_reports;
 mod sqlite_review;
 mod sqlite_settings;
+mod sqlite_skill_audit;
+pub use sqlite_skill_audit::SkillAuditRow;
 mod sqlite_supervision;
 mod sqlite_thinking;
 mod sqlite_tool_calls;

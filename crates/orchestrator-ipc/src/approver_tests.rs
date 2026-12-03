@@ -26,7 +26,7 @@ const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
 /// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 16] = [
+const NEGOTIATED: [Capability; 17] = [
     Capability::Health,
     Capability::Tasks,
     Capability::Agents,
@@ -43,6 +43,7 @@ const NEGOTIATED: [Capability; 16] = [
     Capability::Sessions,
     Capability::CliPermissions,
     Capability::McpServers,
+    Capability::Skills,
 ];
 
 /// Answers with the method name and records every call that reaches it, so a
@@ -662,6 +663,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "storage.cleanup",
             "agents.login",
             "conversations.set_composer",
+            "skills.stage",
+            "skills.install",
+            "skills.uninstall",
+            "skills.discard",
             "mcp_servers.list",
             "mcp_servers.add",
             "mcp_servers.set_enabled",
@@ -757,6 +762,32 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         assert!(
             method_capability(method).is_some(),
             "{method} is not a routed method"
+        );
+    }
+}
+
+#[test]
+fn skills_list_is_open_and_the_four_skill_writes_are_user_only_on_the_skills_capability() {
+    assert!(!USER_ONLY_METHODS.contains(&"skills.list"));
+    for method in [
+        "skills.stage",
+        "skills.install",
+        "skills.uninstall",
+        "skills.discard",
+    ] {
+        assert!(USER_ONLY_METHODS.contains(&method), "{method}");
+    }
+    for method in [
+        "skills.list",
+        "skills.stage",
+        "skills.install",
+        "skills.uninstall",
+        "skills.discard",
+    ] {
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::Skills),
+            "{method}"
         );
     }
 }

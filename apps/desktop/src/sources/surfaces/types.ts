@@ -2032,6 +2032,139 @@ export interface StorageSource {
   cleanup(): Promise<StorageReceipt<StorageCleanup>>;
 }
 
+// D17 -- SkillsSource. Derived: skills.list (capability `skills`) is open. skills.stage, skills.install, skills.uninstall and skills.discard are user-only and need the approver secret.
+
+/** A `{code, message}` error or warning. Every error except `unexpected_fields` blocks an install. */
+export interface SkillDiagnostic {
+  code: string;
+  message: string;
+}
+
+/** A skill location: one root and the folder path inside it. */
+export interface SkillRootRef {
+  rootId: string;
+  path: string;
+}
+
+/** One install or uninstall in the audit history. */
+export interface SkillHistoryRow {
+  event: string;
+  name: string;
+  rootId: string;
+  path: string;
+  sourceKind: string;
+  source: string;
+  commit: string | null;
+  replaced: boolean;
+  atMs: number;
+}
+
+/** Whether a root loads for one harness at one level. The daemon lists only the pairs it observed. */
+export interface SkillRootLoad {
+  agent: string;
+  level: string;
+  loaded: boolean;
+}
+
+export interface SkillRoot {
+  id: string;
+  label: string;
+  path: string;
+  exists: boolean;
+  /** MCAO installs into and removes from a root only when this is true. */
+  installTarget: boolean;
+  /** The observed cells. A harness and level missing here were not observed, which is neither loaded nor not loaded. */
+  loads: SkillRootLoad[];
+  skillCount: number;
+  errorCount: number;
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+export interface SkillLoadedBy {
+  agent: string;
+  levels: string[];
+}
+
+export interface SkillShadow {
+  agent: string;
+  rootId: string;
+  path: string;
+  /** `hidden` or `renamed`; other values stay strings. */
+  effect: string;
+}
+
+export interface SkillEntry {
+  name: string;
+  description: string | null;
+  rootId: string;
+  path: string;
+  loadedBy: SkillLoadedBy[];
+  shadowedBy: SkillShadow[];
+  descriptionTokens: number;
+  errors: SkillDiagnostic[];
+  warnings: SkillDiagnostic[];
+  installed: SkillHistoryRow | null;
+}
+
+export interface SkillsSnapshot {
+  roots: SkillRoot[];
+  skills: SkillEntry[];
+  history: SkillHistoryRow[];
+}
+
+/** A local folder, copied into MCAO's data folder, or a git URL with an optional ref and subfolder. */
+export type SkillSource = { kind: "folder"; path: string } | { kind: "git"; url: string; ref?: string; subpath?: string };
+
+export interface StagedSkillFile {
+  path: string;
+  bytes: number;
+  executable: boolean;
+  /** Null for a file that is not UTF-8 or is over 64 KiB. */
+  text: string | null;
+}
+
+export interface SkillStage {
+  stageId: string;
+  name: string | null;
+  description: string | null;
+  /** The full commit SHA of a git source; null for a local folder. */
+  commit: string | null;
+  files: StagedSkillFile[];
+  errors: SkillDiagnostic[];
+  warnings: SkillDiagnostic[];
+  conflicts: SkillRootRef[];
+}
+
+export interface SkillStageReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  stage: SkillStage;
+}
+
+export interface SkillInstallReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  installed: SkillRootRef[];
+}
+
+export interface SkillUninstallReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  removed: SkillRootRef;
+}
+
+export interface SkillsSource {
+  readonly provenance: Provenance;
+  list(): Promise<SurfaceResult<SkillsSnapshot>>;
+  stage(source: SkillSource, targets: string[]): Promise<SkillStageReceipt>;
+  install(stageId: string, overwrite: boolean): Promise<SkillInstallReceipt>;
+  uninstall(rootId: string, name: string): Promise<SkillUninstallReceipt>;
+  discard(stageId: string): Promise<void>;
+}
+
 export interface SurfaceSources {
   workstreams: WorkstreamSource;
   conversation: ConversationSource;
@@ -2054,4 +2187,5 @@ export interface SurfaceSources {
   memory: MemorySource;
   knowledge: KnowledgeSource;
   storage: StorageSource;
+  skills: SkillsSource;
 }

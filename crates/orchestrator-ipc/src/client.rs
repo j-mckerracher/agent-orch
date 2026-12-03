@@ -742,6 +742,31 @@ impl Client {
         self.call_feature(Capability::Holds, "holds.list", json!({}))
     }
 
+    /// `skills.list`: the skill roots, the skills in them, and the install history.
+    pub fn skills_list(&mut self) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Skills, "skills.list", json!({}))
+    }
+
+    /// `skills.stage`: validates a folder or git source into a staged copy. User-only.
+    pub fn skills_stage(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Skills, "skills.stage", params)
+    }
+
+    /// `skills.install`: installs a staged skill into its target roots. User-only.
+    pub fn skills_install(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Skills, "skills.install", params)
+    }
+
+    /// `skills.uninstall`: removes one installed skill folder. User-only.
+    pub fn skills_uninstall(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Skills, "skills.uninstall", params)
+    }
+
+    /// `skills.discard`: drops a staged skill. User-only.
+    pub fn skills_discard(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Skills, "skills.discard", params)
+    }
+
     pub fn review_evidence(
         &mut self,
         task_id: &str,
