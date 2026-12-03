@@ -6199,3 +6199,45 @@ fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
     assert_eq!(task.state, TaskState::Running);
     assert_eq!(local_scheduler_state(&task), TaskState::Created);
 }
+
+#[test]
+fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
+    let project = TempDir::new().unwrap();
+    let skill = project.path().join(".claude/skills/mcao-reply-probe");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: mcao-reply-probe\n---\nProbe body.",
+    )
+    .unwrap();
+    let reply = |kind, text: &str| orchestrator_store::PendingReply {
+        id: 1,
+        kind,
+        question: None,
+        text: text.to_owned(),
+    };
+    let replies = [
+        reply(
+            orchestrator_store::ReplyKind::UserMessage,
+            "/mcao-reply-probe go",
+        ),
+        reply(
+            orchestrator_store::ReplyKind::Message,
+            "/mcao-reply-probe go",
+        ),
+    ];
+
+    let rendered = replies_for_worker(
+        &replies,
+        project.path().to_str().unwrap(),
+        MAX_WORKER_SKILL_BYTES,
+    );
+
+    assert!(
+        rendered[0].text.contains("Probe body.")
+            && rendered[0].text.ends_with("\n\n/mcao-reply-probe go"),
+        "{}",
+        rendered[0].text
+    );
+    assert_eq!(rendered[1].text, "/mcao-reply-probe go");
+}

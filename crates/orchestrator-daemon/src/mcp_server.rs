@@ -1793,4 +1793,4 @@ fn sanitize(text: &str) -> String {
 
 #[cfg(test)]
 #[path = "mcp_server_tests.rs"]
-mod tests;
+pub(crate) mod tests;

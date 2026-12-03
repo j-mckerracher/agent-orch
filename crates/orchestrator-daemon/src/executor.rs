@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
-use crate::api::skills::{project_dir, skill_roots, worker_message, SkillRoot};
+use crate::api::skills::{project_dir, skill_roots, worker_message, MAX_WORKER_SKILL_BYTES};
 use crate::health_audit::HealthBeat;
 use crate::provider_limits::{provider_limit, ProviderLimits};
 use crate::role_choices;
@@ -2027,11 +2027,6 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
-        let skills = skill_roots(project_dir(&job.project_id).as_deref());
-        let early: Vec<_> = early
-            .iter()
-            .map(|reply| reply_for_worker(reply, &skills))
-            .collect();
         let cli_guard = cli_guard_for_task_launch(store, &job);
         let pull_request_base = job
             .owns_pull_request
@@ -2054,6 +2049,11 @@ impl Inner {
             &status_file,
             template,
         );
+        // The early replies share what is left of a launch prompt the size of a resume turn, so
+        // an invoked skill that does not fit is named by its file and the command line holds.
+        let budget = orchestrator_core::brief::MAX_RESUME_BYTES.saturating_sub(job.objective.len())
+            / early.len().max(1);
+        let early = replies_for_worker(&early, &job.project_id, budget);
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));
         let path = checkout.path.display().to_string();
@@ -2244,11 +2244,7 @@ impl Inner {
         let replies = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
-        let skills = skill_roots(project_dir(&contract.project_id).as_deref());
-        let rendered: Vec<_> = replies
-            .iter()
-            .map(|reply| reply_for_worker(reply, &skills))
-            .collect();
+        let rendered = replies_for_worker(&replies, &contract.project_id, MAX_WORKER_SKILL_BYTES);
         let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
@@ -2364,29 +2360,42 @@ impl Inner {
     }
 }
 
-/// A stored reply as the worker reads it. A user message that invokes a skill carries it.
-fn reply_for_worker(
-    reply: &orchestrator_store::PendingReply,
-    skills: &[SkillRoot],
-) -> orchestrator_core::brief::Reply {
+/// The stored replies as the worker reads them. A user message that invokes a skill carries it
+/// when both fit `budget` bytes, else names its file. Skill folders are read only when some user
+/// message starts with `/`.
+fn replies_for_worker(
+    replies: &[orchestrator_store::PendingReply],
+    project_id: &str,
+    budget: usize,
+) -> Vec<orchestrator_core::brief::Reply> {
     use orchestrator_core::brief::{Reply, ReplyKind};
-    let kind = match reply.kind {
-        orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
-        orchestrator_store::ReplyKind::OrchestratorAnswer => ReplyKind::OrchestratorAnswer,
-        orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
-        orchestrator_store::ReplyKind::Message => ReplyKind::Message,
-        orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
-        orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
+    let user = |reply: &orchestrator_store::PendingReply| {
+        matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
     };
-    Reply {
-        text: if kind == ReplyKind::UserMessage {
-            worker_message(skills, &reply.text)
-        } else {
-            reply.text.clone()
-        },
-        kind,
-        question: reply.question.clone(),
-    }
+    let skills = if replies.iter().any(|r| user(r) && r.text.starts_with('/')) {
+        skill_roots(project_dir(project_id).as_deref())
+    } else {
+        Vec::new()
+    };
+    replies
+        .iter()
+        .map(|reply| Reply {
+            kind: match reply.kind {
+                orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
+                orchestrator_store::ReplyKind::OrchestratorAnswer => ReplyKind::OrchestratorAnswer,
+                orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
+                orchestrator_store::ReplyKind::Message => ReplyKind::Message,
+                orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
+                orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
+            },
+            question: reply.question.clone(),
+            text: if user(reply) {
+                worker_message(&skills, &reply.text, budget)
+            } else {
+                reply.text.clone()
+            },
+        })
+        .collect()
 }
 
 /// Where a task runs: a fresh worktree, or (in place) the project directory itself.

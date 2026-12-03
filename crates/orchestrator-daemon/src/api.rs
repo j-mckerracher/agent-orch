@@ -2557,8 +2557,7 @@ impl DaemonApi {
         self.store
             .queue_message(&task.contract.id, key, text, MessageAuthor::User, false)
             .map_err(map_wait_error)?;
-        let skills = skills::skill_roots(skills::project_dir(&task.contract.project_id).as_deref());
-        executor.steer_task(&task.contract.id, skills::with_skill(&skills, text))?;
+        executor.steer_task(&task.contract.id, text.to_owned())?;
         self.wake_resumes();
         Ok(json!({"task_id": task.contract.id, "steered": true}))
     }

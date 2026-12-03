@@ -22,8 +22,9 @@ use super::*;
 const MAX_SKILL_BYTES: u64 = 128 * 1024;
 
 /// The replies a worker resumes with share one turn of [`MAX_RESUME_BYTES`], and a reply that
-/// does not fit fails the resume, so a worker message carries a skill only up to this size.
-const MAX_WORKER_SKILL_BYTES: usize = MAX_RESUME_BYTES / 2;
+/// does not fit fails the resume, so a resumed worker's message carries a skill only up to this
+/// size.
+pub(crate) const MAX_WORKER_SKILL_BYTES: usize = MAX_RESUME_BYTES / 2;
 
 pub(crate) const SKILL_BEGIN: &str = "=== INVOKED SKILL ===";
 pub(crate) const SKILL_END: &str = "=== END INVOKED SKILL ===";
@@ -117,52 +118,97 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
         }
     }
     if let Some(homes) = homes {
-        for plugins in [homes.claude.join("plugins"), homes.omp.join("plugins")] {
-            installed_plugins(&plugins.join("installed_plugins.json"), project, &mut roots);
-        }
-        npm_plugins(&homes.omp.join("plugins"), &mut roots);
+        let settings = read_json(&homes.claude.join("settings.json"));
+        let blocked = read_json(&homes.claude.join("plugins").join("blocklist.json"));
+        let claude_off = |key: &str| {
+            settings
+                .as_ref()
+                .and_then(|s| s.get("enabledPlugins")?.get(key))
+                == Some(&Value::Bool(false))
+                || blocked
+                    .as_ref()
+                    .and_then(|b| b.get("plugins")?.as_array())
+                    .is_some_and(|list| list.iter().any(|entry| entry["plugin"] == key))
+        };
+        installed_plugins(
+            &homes.claude.join("plugins").join("installed_plugins.json"),
+            project,
+            &claude_off,
+            &mut roots,
+        );
+        let omp_plugins = homes.omp.join("plugins");
+        let lock = read_json(&omp_plugins.join("omp-plugins.lock.json"));
+        // OMP's lock names a marketplace plugin by its bare name, the part before `@`. An npm
+        // scope also starts with `@`, so only a later `@` ends the name.
+        let omp_off = |key: &str| {
+            let name = key
+                .rsplit_once('@')
+                .filter(|(name, _)| !name.is_empty())
+                .map_or(key, |(name, _)| name);
+            lock.as_ref()
+                .and_then(|l| l.get("plugins")?.get(name)?.get("enabled"))
+                == Some(&Value::Bool(false))
+        };
+        installed_plugins(
+            &omp_plugins.join("installed_plugins.json"),
+            project,
+            &omp_off,
+            &mut roots,
+        );
+        npm_plugins(&omp_plugins, &omp_off, &mut roots);
     }
     roots
 }
 
 /// The skill folders of each plugin an `installed_plugins.json` lists (Claude Code and OMP share
-/// the format): the plugin's `skills` folder and whatever its manifest names. A plugin installed
-/// for another project is skipped.
-fn installed_plugins(index: &Path, project: Option<&Path>, roots: &mut Vec<SkillRoot>) {
+/// the format): the plugin's `skills` folder and whatever its manifest names. A plugin the user
+/// turned off, or installed for another project, is skipped.
+fn installed_plugins(
+    index: &Path,
+    project: Option<&Path>,
+    off: &dyn Fn(&str) -> bool,
+    roots: &mut Vec<SkillRoot>,
+) {
     let Some(index) = read_json(index) else {
         return;
     };
     let Some(plugins) = index.get("plugins").and_then(Value::as_object) else {
         return;
     };
-    for install in plugins.values().filter_map(Value::as_array).flatten() {
-        let elsewhere = install
-            .get("projectPath")
-            .and_then(Value::as_str)
-            .is_some_and(|path| project != Some(Path::new(path)));
-        let Some(root) = install.get("installPath").and_then(Value::as_str) else {
-            continue;
-        };
-        if elsewhere {
+    for (key, installs) in plugins {
+        if off(key) {
             continue;
         }
-        let root = Path::new(root);
-        roots.push(SkillRoot::open(root.join("skills")));
-        let manifest = read_json(&root.join(".claude-plugin").join("plugin.json"));
-        declared(root, manifest.as_ref().and_then(|m| m.get("skills")), roots);
+        for install in installs.as_array().into_iter().flatten() {
+            let elsewhere = install
+                .get("projectPath")
+                .and_then(Value::as_str)
+                .is_some_and(|path| project != Some(Path::new(path)));
+            let Some(root) = install.get("installPath").and_then(Value::as_str) else {
+                continue;
+            };
+            if elsewhere {
+                continue;
+            }
+            let root = Path::new(root);
+            let manifest = read_json(&root.join(".claude-plugin").join("plugin.json"));
+            let listed = manifest.as_ref().and_then(|m| m.get("skills"));
+            declared(root, Some(&Value::from("skills")), roots);
+            declared(root, listed, roots);
+        }
     }
 }
 
-/// OMP's npm plugins: each dependency of `plugins/package.json` whose own `package.json` names
-/// skill folders under `omp` or `pi`.
-fn npm_plugins(plugins: &Path, roots: &mut Vec<SkillRoot>) {
+/// OMP's npm plugins: each dependency of `plugins/package.json` that the user has not turned off
+/// and whose own `package.json` names skill folders under `omp` or `pi`.
+fn npm_plugins(plugins: &Path, off: &dyn Fn(&str) -> bool, roots: &mut Vec<SkillRoot>) {
     let Some(index) = read_json(&plugins.join("package.json")) else {
         return;
     };
     let Some(dependencies) = index.get("dependencies").and_then(Value::as_object) else {
         return;
     };
-    for name in dependencies.keys() {
+    for name in dependencies.keys().filter(|name| !off(name)) {
         let root = plugins.join("node_modules").join(name);
         let Some(package) = read_json(&root.join("package.json")) else {
             continue;
@@ -174,18 +220,18 @@ fn npm_plugins(plugins: &Path, roots: &mut Vec<SkillRoot>) {
     }
 }
 
-/// The folders a manifest's `skills` value names: one path or a list, relative to `root`.
+/// The folders a manifest's `skills` value names: one path or a list, relative to the plugin
+/// `root`. A skill must resolve inside the plugin, so a manifest cannot reach other files.
 fn declared(root: &Path, skills: Option<&Value>, roots: &mut Vec<SkillRoot>) {
     let paths: Vec<&str> = match skills {
         Some(Value::String(path)) => vec![path.as_str()],
         Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    roots.extend(
-        paths
-            .into_iter()
-            .map(|path| SkillRoot::open(root.join(path))),
-    );
+    roots.extend(paths.into_iter().map(|path| SkillRoot {
+        dir: root.join(path),
+        within: Some(root.to_path_buf()),
+    }));
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -260,16 +306,14 @@ pub(crate) fn with_skill(roots: &[SkillRoot], text: &str) -> String {
     }
 }
 
-/// What a worker reads for the user's message: the invoked skill ahead of it, or, when the skill
-/// is too large for a resume turn, a line naming the skill's file.
-pub(crate) fn worker_message(roots: &[SkillRoot], text: &str) -> String {
+/// What a worker reads for the user's message: the invoked skill ahead of it when both fit
+/// `budget` bytes, else a line naming the skill's file.
+pub(crate) fn worker_message(roots: &[SkillRoot], text: &str, budget: usize) -> String {
     let Some(skill) = invoked(roots, text) else {
         return text.to_owned();
     };
     match block(&skill) {
-        Some(block) if block.len() + text.len() <= MAX_WORKER_SKILL_BYTES => {
-            format!("{block}\n\n{text}")
-        }
+        Some(block) if block.len() + text.len() <= budget => format!("{block}\n\n{text}"),
         _ => format!(
             "{text}\n\nThe user invoked the {} skill, which is too large to include here. Its \
              file is {}.",
@@ -466,17 +510,43 @@ mod tests {
             "undeclared",
             "Not declared.",
         );
+        skill("here-plugin/skills", "here-skill", "This project's plugin.");
+        skill("off-plugin/skills", "off-skill", "Turned off.");
+        skill("blocked-plugin/skills", "blocked-skill", "Blocked.");
+        skill(
+            "omp/plugins/node_modules/@scope/on/s",
+            "scoped-skill",
+            "Scoped.",
+        );
+        skill(
+            "omp/plugins/node_modules/@scope/off/s",
+            "scoped-off",
+            "Scoped, off.",
+        );
+        let plugin = |path: &str| json!([{"installPath": at(path)}]);
         write_json(
             &at("claude/plugins/installed_plugins.json"),
             json!({"version": 2, "plugins": {
                 "a@market": [{"scope": "user", "installPath": at("cc-plugin")}],
                 "b@market": [{"scope": "project", "projectPath": at("elsewhere"),
                               "installPath": at("other-plugin")}],
+                "here@market": [{"scope": "project", "projectPath": &project,
+                                 "installPath": at("here-plugin")}],
+                "off@market": plugin("off-plugin"),
+                "blocked@market": plugin("blocked-plugin"),
             }}),
         );
         write_json(
+            &at("claude/settings.json"),
+            json!({"enabledPlugins": {"off@market": false, "a@market": true}}),
+        );
+        write_json(
+            &at("claude/plugins/blocklist.json"),
+            json!({"plugins": [{"plugin": "blocked@market", "reason": "test"}]}),
+        );
+        write_json(
             &at("omp/plugins/installed_plugins.json"),
-            json!({"version": 2, "plugins": {"hve@mayo": [{"installPath": at("hve")}]}}),
+            json!({"version": 2, "plugins": {"hve@mayo": plugin("hve")}}),
         );
         write_json(
             &at("hve/.claude-plugin/plugin.json"),
@@ -484,12 +554,28 @@ mod tests {
         );
         write_json(
             &at("omp/plugins/package.json"),
-            json!({"dependencies": {"pkg": "1.0.0"}}),
+            json!({"dependencies": {"pkg": "1", "dep": "1", "@scope/on": "1", "@scope/off": "1"}}),
+        );
+        write_json(
+            &at("omp/plugins/omp-plugins.lock.json"),
+            json!({"plugins": {"hve": {"enabled": true}, "@scope/off": {"enabled": false}}}),
         );
         write_json(
             &at("omp/plugins/node_modules/pkg/package.json"),
-            json!({"name": "pkg", "pi": {"skills": ["./skills"]}}),
+            json!({"name": "pkg", "pi": {"skills": "./skills"}}),
         );
+        write_json(
+            &at("omp/plugins/node_modules/dep/package.json"),
+            json!({"name": "dep"}),
+        );
+        for scoped in ["on", "off"] {
+            write_json(
+                &at(&format!(
+                    "omp/plugins/node_modules/@scope/{scoped}/package.json"
+                )),
+                json!({"omp": {"skills": ["./s"]}}),
+            );
+        }
 
         let skills = discover(&roots_from(Some(&homes), Some(&project)));
         assert_eq!(
@@ -500,11 +586,13 @@ mod tests {
                 ("claude-code", "Listed by the manifest."),
                 ("codex-skill", "Codex."),
                 ("copilot-skill", "Copilot."),
+                ("here-skill", "This project's plugin."),
                 ("managed", "Managed."),
                 ("npm-skill", "OMP npm plugin."),
                 ("omp-skill", "OMP."),
                 ("project-github", "Project Copilot."),
                 ("project-omp", "Project OMP."),
+                ("scoped-skill", "Scoped."),
                 ("shared", "Claude wins."),
             ]
         );
@@ -528,18 +616,29 @@ mod tests {
         );
         let roots = [user_root(root.path())];
 
-        let small = worker_message(&roots, "/small now");
+        let small = worker_message(&roots, "/small now", MAX_WORKER_SKILL_BYTES);
         assert!(small.starts_with(SKILL_BEGIN), "{small}");
         assert!(small.ends_with(&format!("Do the small thing.\n{SKILL_END}\n\n/small now")));
-        assert_eq!(
-            worker_message(&roots, "/large now"),
+        let named = |name: &str, file: &Path| {
             format!(
-                "/large now\n\nThe user invoked the large skill, which is too large to include \
+                "/{name} now\n\nThe user invoked the {name} skill, which is too large to include \
                  here. Its file is {}.",
-                large.join("SKILL.md").display()
+                file.display()
             )
+        };
+        assert_eq!(
+            worker_message(&roots, "/large now", MAX_WORKER_SKILL_BYTES),
+            named("large", &large.join("SKILL.md"))
         );
-        assert_eq!(worker_message(&roots, "/missing now"), "/missing now");
+        // A launch prompt with little room left names even a small skill's file.
+        assert_eq!(
+            worker_message(&roots, "/small now", 50),
+            named("small", &root.path().join("small").join("SKILL.md"))
+        );
+        assert_eq!(
+            worker_message(&roots, "/missing now", MAX_WORKER_SKILL_BYTES),
+            "/missing now"
+        );
     }
 
     #[test]
