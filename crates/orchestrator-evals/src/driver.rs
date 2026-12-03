@@ -374,8 +374,8 @@ fn run_spec(spec: &mut TrialSpec) -> Result<TrialOutcome> {
 }
 
 /// Runs one trial end to end and returns its record. A trial that cannot start, or whose daemon or controller faults, records an
-/// infra failure with the reason. A record that fails the sanitize gate is an error instead. A live trial's proxy, sign-in copy
-/// and judge run around the daemon's run, and the sign-in copy is removed when the trial ends.
+/// infra failure with the reason. A record that fails the sanitize gate is an error instead. A live trial's proxy and judge run
+/// around the daemon's run.
 fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
     let started = unix_ms();
     let dir = trial_dir(spec);
@@ -387,7 +387,7 @@ fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
     let proxy = match &spec.live {
         Some(live) => match start_live(live, &mut prepared) {
             Ok(proxy) => Some(proxy),
-            Err(error) => return infra_outcome(spec, &dir, started, format!("sign-in: {error}")),
+            Err(error) => return infra_outcome(spec, &dir, started, format!("proxy: {error}")),
         },
         None => None,
     };
@@ -1159,12 +1159,14 @@ impl<'a> Run<'a> {
             return Ok(None);
         }
         let reported = &totals["reported"];
-        let estimated_usd = totals["estimated"]["costs"]
-            .as_array()
+        // The CLI's own cost for the sessions that reported one, and the price-table estimate for the rest. Neither is a bill.
+        let usd: Vec<f64> = [reported, &totals["estimated"]]
             .into_iter()
-            .flatten()
-            .find(|cost| cost["currency"] == "USD")
-            .and_then(|cost| cost["amount"].as_str()?.parse::<f64>().ok());
+            .flat_map(|figures| figures["costs"].as_array().into_iter().flatten())
+            .filter(|cost| cost["currency"] == "USD")
+            .filter_map(|cost| cost["amount"].as_str()?.parse::<f64>().ok())
+            .collect();
+        let estimated_usd = (!usd.is_empty()).then(|| usd.iter().sum::<f64>());
         Ok(Some(Usage {
             input_tokens: token_count(reported, "input_tokens")?,
             output_tokens: token_count(reported, "output_tokens")?,
@@ -1403,6 +1405,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
         .model
         .clone()
         .unwrap_or_else(|| config.model.clone());
+    let pin = claude::pin(&model)?;
     let budget_usd = request.live.budget_usd.unwrap_or(config.budget_usd);
     let reserve = if judged {
         config.judge_reserve_usd
@@ -1422,7 +1425,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
         )));
     }
     let live = LiveTrial {
-        model: model.clone(),
+        pin: pin.clone(),
         allowed_hosts: config.allowed_hosts.clone(),
         claude_program: claude_program.clone(),
         agent_version: agent_version.clone(),
@@ -1462,7 +1465,7 @@ fn run_live(request: &RunRequest) -> Result<()> {
                 tier: Tier::Live,
                 name: item.name.clone(),
                 trial,
-                scenario: live_scenario(&item.scenario, &config),
+                scenario: live_scenario(&item.scenario, &config, pin.alias),
                 task_dir: item.task_dir.clone(),
                 scenario_dir: item.scenario_dir.clone(),
                 control: None,
@@ -1525,15 +1528,18 @@ fn run_live(request: &RunRequest) -> Result<()> {
 }
 
 /// A live scenario: the task's own checks and controller, with the live agent and its pinned model. It has no scripted attempts.
-fn live_scenario(scenario: &WorkflowScenario, config: &manifest::LiveConfig) -> WorkflowScenario {
+fn live_scenario(
+    scenario: &WorkflowScenario,
+    config: &manifest::LiveConfig,
+    alias: &str,
+) -> WorkflowScenario {
     let mut live = scenario.clone();
-    live.submission = manifest::live_submission(&scenario.submission, config);
+    live.submission = manifest::live_submission(&scenario.submission, config, alias);
     live.attempts = Vec::new();
     live
 }
 
 /// One live trial, admitted by the budget first. A trial that does not fit is recorded `unfinished:budget` and never starts.
-/// Before a trial starts, its sign-in must outlast the wall time and the margin, so the owner's token is refreshed when needed.
 fn run_live_trial(spec: &mut TrialSpec, budget: &Mutex<Budget>) -> Result<TrialOutcome> {
     if !locked(budget).admit_trial() {
         return unfinished_outcome(spec, UnfinishedReason::Budget);

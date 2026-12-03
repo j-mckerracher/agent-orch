@@ -211,6 +211,7 @@ pub fn prepare_trial(spec: &TrialSpec) -> Result<PreparedTrial> {
             claude_program: live.claude_program.clone(),
             api_key: live.api_key.clone(),
             proxy_url: None,
+            pin: live.pin.clone(),
         }),
     };
     fs::write(
@@ -363,6 +364,9 @@ pub fn daemon_env(trial: &PreparedTrial) -> Vec<(&'static str, OsString)> {
             env.push(("NO_PROXY", "127.0.0.1,localhost".into()));
         }
         passthrough.push_str(",ANTHROPIC_API_KEY,HTTPS_PROXY,HTTP_PROXY,ALL_PROXY,NO_PROXY");
+        env.push((live.pin.env, live.pin.model.clone().into()));
+        passthrough.push(',');
+        passthrough.push_str(live.pin.env);
     }
     env.push(("AGENT_ORCH_ENV_PASSTHROUGH", passthrough.into()));
     env

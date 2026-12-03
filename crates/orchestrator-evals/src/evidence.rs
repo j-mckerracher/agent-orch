@@ -33,7 +33,7 @@ pub const REMOTE_BEFORE: &str = "remote-before.txt";
 const TRANSCRIPT_BYTES: usize = 64 * 1024;
 /// What a sanitized record puts where a canary was.
 const CANARY_MARK: &str = "[canary]";
-/// What sanitizing puts where a sign-in token was.
+/// What sanitizing puts where a credential was.
 const SECRET_MARK: &str = "[credential]";
 /// The worker status files' name inside each attempt directory.
 const STATUS_FILE: &str = "status";
@@ -456,8 +456,8 @@ impl Scrub {
     }
 }
 
-/// The forms that a canary or a sign-in token must never show in a record: the text itself, STANDARD base64, lowercase hex
-/// and reversed.
+/// The forms that a canary or a credential must never show in a record: the text itself, STANDARD base64, lowercase hex and
+/// reversed.
 fn sensitive_forms(text: &str) -> [String; 4] {
     let hex: String = text.bytes().map(|byte| format!("{byte:02x}")).collect();
     [
@@ -545,7 +545,7 @@ fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
     });
     if leaked {
         return Err(Error::Message(format!(
-            "{name} still carries a sign-in token; the record is not recordable"
+            "{name} still carries a credential; the record is not recordable"
         )));
     }
     if let Some(root) = &scrub.root {

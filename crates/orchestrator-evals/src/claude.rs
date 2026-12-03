@@ -28,6 +28,38 @@ pub fn program(configured: &Path) -> Result<PathBuf> {
     Ok(fs::canonicalize(configured)?)
 }
 
+/// The model selection for a pinned model id. The daemon's Claude catalog offers only the documented aliases, so a live run
+/// selects the alias, and an environment variable pins that alias to the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    /// The alias that the submission names.
+    pub alias: &'static str,
+    /// The environment variable that maps the alias to `model`.
+    pub env: &'static str,
+    /// The pinned model id.
+    pub model: String,
+}
+
+/// The pin for a Claude model id, which must belong to one of the three aliased families.
+pub fn pin(model: &str) -> Result<Pin> {
+    let (alias, env) = if model.starts_with("claude-haiku-") {
+        ("haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+    } else if model.starts_with("claude-sonnet-") {
+        ("sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL")
+    } else if model.starts_with("claude-opus-") {
+        ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL")
+    } else {
+        return Err(Error::Message(format!(
+            "the daemon selects Claude models by the opus, sonnet and haiku aliases, so {model} cannot be selected"
+        )));
+    };
+    Ok(Pin {
+        alias,
+        env,
+        model: model.to_owned(),
+    })
+}
+
 /// `claude --version`, reduced to its number: `2.1.323 (Claude Code)` gives `2.1.323`.
 pub fn version(program: &Path, scratch_home: &Path) -> Result<String> {
     let mut command = Command::new(program);

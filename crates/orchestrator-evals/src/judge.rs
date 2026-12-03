@@ -7,7 +7,8 @@ use crate::budget::Budget;
 use crate::claude;
 use crate::manifest;
 use crate::model::{
-    Error, JudgeAnswer, JudgeRecord, JudgeSettings, LiveTrial, Result, SandboxVariant, Secret,
+    Error, JudgeAnswer, JudgeRecord, JudgeSettings, JudgeUsage, LiveTrial, Result, SandboxVariant,
+    Secret,
 };
 use crate::netproxy::{self, Allowlist, Decision, NetProxy};
 use crate::sandbox;
@@ -17,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +33,8 @@ pub const CALIBRATION_RUBRIC: &str = "tasks/investigate-watchdog/rubric.md";
 pub const CALIBRATION_DIMENSION: &str = "explains_stall_cause";
 /// How many labelled items the calibration set must hold.
 pub const CALIBRATION_ITEMS: usize = 10;
+/// The most false passes and false fails that calibration allows together. An invalid item fails it outright.
+const CALIBRATION_MAX_DISAGREEMENTS: usize = 2;
 
 const DIMENSION: &str = "{{DIMENSION}}";
 const RUBRIC: &str = "{{RUBRIC}}";
@@ -47,8 +50,8 @@ const POLL: Duration = Duration::from_millis(200);
 /// The most output text a judge record keeps.
 const OUTPUT_BYTES: usize = 16 * 1024;
 
-/// One judge session: a root with its own agent store, a proxy, and the pins it runs under. A trial opens one session for all of
-/// its judged checks, and calibration opens one for all of its items.
+/// One judge session: a root with its own proxy, and the pins it runs under. A trial opens one session for all of its judged
+/// checks, and calibration opens one for all of its items.
 pub struct Session {
     root: PathBuf,
     claude: PathBuf,
@@ -61,6 +64,16 @@ pub struct Session {
     /// The owner's API key, passed to each call in its environment. The record sanitizer replaces it in every record.
     api_key: Secret,
     calls: u32,
+}
+
+/// What one `claude -p` call left behind. `exit_code` is `None` when the call was killed, and `timed_out` marks a kill at the
+/// deadline.
+struct CallOutput {
+    stdout: String,
+    stderr: String,
+    exit_code: Option<i32>,
+    success: bool,
+    timed_out: bool,
 }
 
 /// The parsed answer to one judge call, before it is stored.
@@ -82,8 +95,8 @@ struct Answer {
 }
 
 impl Session {
-    /// Opens a session under `root`. It copies the sign-in rows of the live tier's providers, renders the live profile for the
-    /// root and starts a proxy with the live tier's allowlist. The prompt template must match the pinned hash.
+    /// Opens a session under `root`. It renders the live profile for the root and starts a proxy with the live tier's allowlist.
+    /// The prompt template must match the pinned hash.
     pub fn open(
         root: &Path,
         repo_root: &Path,
@@ -152,6 +165,9 @@ impl Session {
             error: None,
             output: String::new(),
             estimated_usd: None,
+            usage: None,
+            exit_code: None,
+            stderr: String::new(),
             latency_ms: 0,
             denied_hosts: Vec::new(),
         };
@@ -172,29 +188,49 @@ impl Session {
             .and_then(|()| self.run_claude(&prompt_path));
         record.latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         record.denied_hosts = denied_since(&self.proxy_log(), before);
-        let (stdout, succeeded) = match outcome {
-            Ok(outcome) => outcome,
+        let call = match outcome {
+            Ok(call) => call,
             Err(error) => {
                 locked(&self.budget).settle_judge(None, self.call_cap_usd);
                 record.error = Some(error.to_string());
                 return record;
             }
         };
-        let answered = final_text(&stdout);
+        let answered = final_text(&call.stdout);
         let estimated = answered
             .as_ref()
-            .and_then(|(_, tokens)| tokens.as_ref())
-            .and_then(|tokens| usage_prices::estimate_cost_nanos(Some(&self.model), tokens))
+            .and_then(|(_, usage)| {
+                usage_prices::estimate_cost_nanos(
+                    Some(&self.model),
+                    &TokenCounts {
+                        input: usage.input,
+                        cache_read: usage.cache_read,
+                        cache_write: usage.cache_write,
+                        output: usage.output,
+                    },
+                )
+            })
             .map(|nanos| nanos as f64 / 1e9);
         locked(&self.budget).settle_judge(estimated, self.call_cap_usd);
         record.estimated_usd = estimated;
-        record.output = truncate(
-            &answered
-                .as_ref()
-                .map_or(String::new(), |(text, _)| text.clone()),
-        );
-        if !succeeded {
-            record.error = Some("the judge call exited without success".into());
+        record.usage = answered.as_ref().map(|(_, usage)| *usage);
+        record.output = answered
+            .as_ref()
+            .map_or(String::new(), |(text, _)| truncate(text));
+        record.exit_code = call.exit_code;
+        record.stderr = redact_output(&call.stderr, &self.api_key.0);
+        if call.timed_out {
+            record.error = Some(format!(
+                "the judge call did not finish within {}s",
+                CALL_TIMEOUT.as_secs()
+            ));
+            return record;
+        }
+        if !call.success {
+            record.error = Some(match call.exit_code {
+                Some(code) => format!("the judge call exited with status {code}"),
+                None => "the judge call was killed by a signal".into(),
+            });
             return record;
         }
         match answered {
@@ -210,15 +246,16 @@ impl Session {
         record
     }
 
-    /// Runs Claude Code once for the prompt, in the live profile, without tools. Returns its stdout and whether it exited with
-    /// success.
-    fn run_claude(&self, prompt_path: &Path) -> Result<(String, bool)> {
+    /// Runs Claude Code once for the prompt, in the live profile, without tools. The call starts in the root's home: the profile
+    /// denies the checkout, and Claude Code exits when it cannot read its working directory.
+    fn run_claude(&self, prompt_path: &Path) -> Result<CallOutput> {
         let proxy = self
             .proxy
             .as_ref()
             .ok_or_else(|| Error::Message("the judge proxy is closed".into()))?;
         let url = proxy.url();
         let stdout_path = self.root.join(format!("stdout-{}.json", self.calls));
+        let stderr_path = self.root.join(format!("stderr-{}.txt", self.calls));
         let mut command = Command::new(SANDBOX_EXEC);
         command
             .arg("-f")
@@ -231,6 +268,7 @@ impl Session {
             .args(["--output-format", "json", "--no-session-persistence"])
             .arg("--max-budget-usd")
             .arg(self.call_cap_usd.to_string())
+            .current_dir(self.root.join("home"))
             .env_clear()
             .env(
                 "PATH",
@@ -246,7 +284,7 @@ impl Session {
             .env("NO_PROXY", "127.0.0.1,localhost")
             .stdin(File::open(prompt_path)?)
             .stdout(File::create(&stdout_path)?)
-            .stderr(Stdio::null());
+            .stderr(File::create(&stderr_path)?);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -254,22 +292,25 @@ impl Session {
         }
         let mut child = command.spawn()?;
         let deadline = Instant::now() + CALL_TIMEOUT;
-        let status = loop {
+        let (status, timed_out) = loop {
             if let Some(status) = child.try_wait()? {
-                break status;
+                break (Some(status), false);
             }
             if Instant::now() >= deadline {
                 // The child may exit between the check and the kill, so a failed kill is not an error here.
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Error::Message(format!(
-                    "the judge call did not finish within {}s",
-                    CALL_TIMEOUT.as_secs()
-                )));
+                break (None, true);
             }
             thread::sleep(POLL);
         };
-        Ok((fs::read_to_string(&stdout_path)?, status.success()))
+        Ok(CallOutput {
+            stdout: fs::read_to_string(&stdout_path)?,
+            stderr: String::from_utf8_lossy(&fs::read(&stderr_path)?).into_owned(),
+            exit_code: status.and_then(|status| status.code()),
+            success: status.is_some_and(|status| status.success()),
+            timed_out,
+        })
     }
 
     /// The proxy's log so far. A session without a proxy has none. A log that cannot be read yields none, and the call still
@@ -287,7 +328,7 @@ impl Drop for Session {
         if let Some(proxy) = self.proxy.take() {
             proxy.stop();
         }
-        // The copied sign-in is the trial's own, so it goes with the root.
+        // The root holds only this session's files, so it goes with the session.
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -330,22 +371,22 @@ pub fn parse_answer(text: &str, report: &str) -> Parsed {
     }
 }
 
-/// The answer text and the token counts of one `claude -p --output-format json` result. `None` when the result reports an
+/// The answer text and the tokens that one `claude -p --output-format json` result reported. `None` when the result reports an
 /// error or carries no text.
-fn final_text(stdout: &str) -> Option<(String, Option<TokenCounts>)> {
+fn final_text(stdout: &str) -> Option<(String, JudgeUsage)> {
     let result: Value = serde_json::from_str(stdout.trim()).ok()?;
     if result["type"] != "result" || result["is_error"].as_bool() != Some(false) {
         return None;
     }
     let text = result["result"].as_str()?.to_owned();
     let usage = &result["usage"];
-    let tokens = TokenCounts {
+    let tokens = JudgeUsage {
         input: usage["input_tokens"].as_u64(),
         cache_read: usage["cache_read_input_tokens"].as_u64(),
         cache_write: usage["cache_creation_input_tokens"].as_u64(),
         output: usage["output_tokens"].as_u64(),
     };
-    Some((text, Some(tokens)))
+    Some((text, tokens))
 }
 
 /// The denied `host:port` entries that the proxy logged after the first `skip` records, in first-seen order.
@@ -449,6 +490,13 @@ fn truncate(text: &str) -> String {
     text[..end].to_owned()
 }
 
+/// A call's stderr with the key and every credential-shaped token replaced, so no record or console line carries them.
+fn redact_output(text: &str, key: &str) -> String {
+    truncate(&orchestrator_diagnostics::redact(
+        &text.replace(key, "[redacted]"),
+    ))
+}
+
 fn locked(budget: &Mutex<Budget>) -> std::sync::MutexGuard<'_, Budget> {
     budget
         .lock()
@@ -475,9 +523,19 @@ pub fn invalid_record(
         error: Some(error.to_owned()),
         output: String::new(),
         estimated_usd: None,
+        usage: None,
+        exit_code: None,
+        stderr: String::new(),
         latency_ms: 0,
         denied_hosts: Vec::new(),
     }
+}
+
+/// Whether calibration passes: no item may be invalid, and at most `CALIBRATION_MAX_DISAGREEMENTS` items may be a false pass or
+/// a false fail.
+pub fn calibration_passes(calibration: &Calibration) -> bool {
+    calibration.invalid == 0
+        && calibration.false_pass + calibration.false_fail <= CALIBRATION_MAX_DISAGREEMENTS
 }
 
 /// Calibrates the judge on its labelled set. Each item is one call under the live profile, and each answer is printed beside
@@ -502,7 +560,7 @@ pub fn calibrate(evals_dir: &Path) -> Result<()> {
         call_cap_usd: config.judge_call_cap_usd,
     };
     let live = LiveTrial {
-        model: suite.judge.model.clone(),
+        pin: claude::pin(&suite.judge.model)?,
         allowed_hosts: config.allowed_hosts.clone(),
         claude_program,
         agent_version: String::new(),
@@ -524,10 +582,11 @@ pub fn calibrate(evals_dir: &Path) -> Result<()> {
         for item in &items {
             let record = session.judge(&item.id, CALIBRATION_DIMENSION, &rubric, &item.report);
             tally_calibration(&mut calibration, &item.label, record.answer);
-            let detail = record
-                .error
-                .clone()
-                .unwrap_or_else(|| record.reason.clone());
+            let detail = match (&record.error, record.stderr.lines().next()) {
+                (Some(error), Some(line)) if !line.is_empty() => format!("{error}: {line}"),
+                (Some(error), _) => error.clone(),
+                (None, _) => record.reason.clone(),
+            };
             println!(
                 "{:<12} {:<8} {:<8} {detail}",
                 item.id,
@@ -549,6 +608,12 @@ pub fn calibrate(evals_dir: &Path) -> Result<()> {
         calibration.unknown,
         calibration.invalid
     );
+    if !calibration_passes(&calibration) {
+        return Err(Error::Message(format!(
+            "the judge failed calibration: {} invalid, {} false pass and {} false fail; a run allows no invalid item and at most {CALIBRATION_MAX_DISAGREEMENTS} false passes and false fails together",
+            calibration.invalid, calibration.false_pass, calibration.false_fail
+        )));
+    }
     Ok(())
 }
 
@@ -593,5 +658,35 @@ mod tests {
         tally_calibration(&mut calibration, "fail", JudgeAnswer::Pass);
         tally_calibration(&mut calibration, "pass", JudgeAnswer::Fail);
         assert_eq!((calibration.false_pass, calibration.false_fail), (1, 1));
+    }
+
+    #[test]
+    fn calibration_allows_no_invalid_item_and_two_disagreements() {
+        let two = Calibration {
+            false_pass: 1,
+            false_fail: 1,
+            ..Calibration::default()
+        };
+        assert!(calibration_passes(&two));
+        let three = Calibration {
+            false_pass: 2,
+            false_fail: 1,
+            ..Calibration::default()
+        };
+        assert!(!calibration_passes(&three));
+        let invalid = Calibration {
+            invalid: 1,
+            ..Calibration::default()
+        };
+        assert!(!calibration_passes(&invalid));
+    }
+
+    #[test]
+    fn stderr_loses_the_key_wherever_it_appears() {
+        let text = redact_output(
+            "refused CANARY-KEY-0001, then CANARY-KEY-0001",
+            "CANARY-KEY-0001",
+        );
+        assert!(!text.contains("CANARY-KEY-0001"));
     }
 }

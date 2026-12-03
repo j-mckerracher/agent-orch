@@ -169,6 +169,8 @@ pub struct LiveEnv {
     pub proxy_url: Option<String>,
     /// The owner's API key. The daemon's environment carries it, and sanitizing replaces it in every record.
     pub api_key: Secret,
+    /// The pin that maps the submitted alias to the pinned model id in the daemon's environment.
+    pub pin: crate::claude::Pin,
 }
 
 /// A daemon that the driver started for a trial.
@@ -301,7 +303,7 @@ pub struct ShimCall {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// A price-table estimate, not a bill. Billed cost is unavailable on the owner's subscription.
+    /// The cost in USD: the CLI's reported cost where it reported one, else a price-table estimate. Not a bill.
     pub estimated_usd: Option<f64>,
 }
 
@@ -569,6 +571,15 @@ pub enum JudgeAnswer {
     Invalid,
 }
 
+/// The tokens that one judge call reported, by kind. A count the call did not report is `None`, never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgeUsage {
+    pub input: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub output: Option<u64>,
+}
+
 /// One judged check's record. It holds the pins the call ran under, the answer, the cost estimate and the sanitized output.
 /// Grading reads only this record, so a regrade never calls the model again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -587,6 +598,15 @@ pub struct JudgeRecord {
     pub output: String,
     /// A price-table estimate from the call's reported tokens. `None` when the call reported none.
     pub estimated_usd: Option<f64>,
+    /// The tokens the call reported, by kind. `None` when it reported none.
+    #[serde(default)]
+    pub usage: Option<JudgeUsage>,
+    /// The call's exit status. `None` when the call never ran or was killed.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// The call's stderr, with the key and credential-shaped text replaced.
+    #[serde(default)]
+    pub stderr: String,
     pub latency_ms: u64,
     /// The `host:port` entries that the call's proxy denied.
     pub denied_hosts: Vec<String>,
@@ -604,8 +624,8 @@ pub struct JudgeSettings {
 /// What a live trial adds to a task trial. The budget is shared by every trial of the run.
 #[derive(Debug, Clone)]
 pub struct LiveTrial {
-    /// The Claude model that the submission names.
-    pub model: String,
+    /// The model selection, and the pin that maps it to the model id. The daemon accepts only the aliases.
+    pub pin: crate::claude::Pin,
     /// The proxy's allowlist, as `host:port`.
     pub allowed_hosts: Vec<String>,
     /// The real Claude Code binary, by canonical path.

@@ -317,12 +317,12 @@ pub struct LiveConfig {
     pub allowed_hosts: Vec<String>,
 }
 
-/// The submission a live trial runs: the task's own, with the live agent and its pinned model.
-pub fn live_submission(submission: &Submission, live: &LiveConfig) -> Submission {
+/// The submission a live trial runs: the task's own, with the live agent and the model alias that the daemon accepts.
+pub fn live_submission(submission: &Submission, live: &LiveConfig, alias: &str) -> Submission {
     let mut submission = submission.clone();
     submission.agent = live.agent.clone();
     submission.model_selection = Some(ModelSelection {
-        model: Some(live.model.clone()),
+        model: Some(alias.to_owned()),
         effort: None,
     });
     submission

@@ -11,8 +11,8 @@
 (allow network-bind (local ip "localhost:*"))
 
 ;; Reads denied: the checkout (hidden tests, reference patches, graders, other runs), the user's code tree, every trial
-;; root, and the real home's credential and tool directories. The real home's ~/.omp stays denied, so the live agent reads
-;; only the copy of its sign-in under its own trial root. The last matching rule wins.
+;; root, and the real home's credential and tool directories. The real home's ~/.omp and ~/.claude stay denied, so no agent
+;; reads the owner's tool stores. The last matching rule wins.
 (deny file-read* (subpath "@REPO_ROOT@"))
 (deny file-read* (subpath "@CODE_ROOT@"))
 (deny file-read* (subpath "@MCE_ROOT@"))
