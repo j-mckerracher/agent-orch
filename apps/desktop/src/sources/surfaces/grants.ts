@@ -119,7 +119,7 @@ export function createLiveGrants(
 
 /** The limits the core enforces; the fixture daemon-less policy mirrors them. */
 const FIXTURE_POLICY: GrantPolicy = {
-  grantableKinds: ["workstream.update", "objective.add", "objective.revise", "task.propose", "task.retry", "workstream.link_task"],
+  grantableKinds: ["workstream.update", "objective.add", "objective.revise", "task.propose", "task.retry", "workstream.link_task", "workstream.add_repository", "workstream.remove_repository"],
   defaultExpiresInSecs: 8 * 3600,
   maxExpiresInSecs: 7 * 24 * 3600,
   minExpiresInSecs: 60,

@@ -2,8 +2,8 @@
 //!
 //! Plan: `docs/design/orchestrator-actions.md`, "Snapshot content" and "Size".
 //! The text lists only the fields that design names: projects, workstream
-//! and objective text with gate counts, open tasks, and a pending-approval
-//! count. A task line adds only bounded facts about its latest attempt: the stored failure
+//! and objective text with gate counts, a workstream's repositories, open tasks, and a
+//! pending-approval count. A task line adds only bounded facts about its latest attempt: the stored failure
 //! reason, a candidate's file count and time waiting for review, and whether its report was
 //! relayed. It never holds a project root path, settings, tokens, environment, diffs, session
 //! output or an attempt summary. A project id is its root path, so a
@@ -55,6 +55,9 @@ const ROUTED_MARKER: &str = " (routed by the global orchestrator)";
 const SUSPENDED_NOTE: &str = "; held: its workstream is suspended, so it does not start or resume";
 /// Gate lines listed under one objective.
 const GATE_LINES: usize = 20;
+/// Repository lines listed per group of a workstream's repositories: the declared ones, then the
+/// undeclared ones. The rest are summarised as "and N more"; an uncut snapshot lists them all.
+const REPOSITORY_LINES: usize = 10;
 /// Bytes kept from a title, summary, id or gate description.
 const TEXT_BYTES: usize = 120;
 /// Bytes kept from a task objective.
@@ -188,7 +191,7 @@ pub(crate) fn build_snapshot_from(
         Block::text(monitoring_line(store)),
     ];
     if let ConversationTarget::Workstream(id) = target {
-        blocks.push(this_workstream(store, id, actions));
+        blocks.extend(this_workstream(store, id, actions, uncut));
         blocks.push(this_workstream_tasks(store, id, actions));
         blocks.push(routed_to_this_coordinator(
             store,
@@ -207,7 +210,7 @@ pub(crate) fn build_snapshot_from(
         blocks.extend(coordinator_reports(store));
     }
     blocks.push(projects(store, roots));
-    blocks.push(workstreams(store, actions));
+    blocks.push(workstreams(store, actions, uncut));
     blocks.extend(tasks(store, uncut));
     blocks.push(approvals(store));
     if let Some(routed) = orchestrator_questions(store, target) {
@@ -352,6 +355,8 @@ fn offered(target: &ConversationTarget, kind: ActionKind) -> bool {
             kind,
             ActionKind::WorkstreamCreate
                 | ActionKind::WorkstreamUpdate
+                | ActionKind::WorkstreamAddRepository
+                | ActionKind::WorkstreamRemoveRepository
                 | ActionKind::ObjectiveAdd
                 | ActionKind::ObjectiveRevise
                 | ActionKind::WorkstreamLinkTask
@@ -652,7 +657,12 @@ fn more_len(total: usize) -> usize {
     }
 }
 
-fn this_workstream(store: &SqliteStore, workstream_id: &str, actions: bool) -> Block {
+fn this_workstream(
+    store: &SqliteStore,
+    workstream_id: &str,
+    actions: bool,
+    uncut: bool,
+) -> Vec<Block> {
     match load_one(store, workstream_id) {
         Ok((workstream, objectives)) => {
             let summary = field(&workstream.summary, TEXT_BYTES);
@@ -673,14 +683,57 @@ fn this_workstream(store: &SqliteStore, workstream_id: &str, actions: bool) -> B
                 .rev()
                 .map(|objective| objective_block(objective, actions))
                 .collect();
-            Block {
+            let mut blocks = vec![Block {
                 head,
                 total: items.len(),
                 items,
                 rank: RANK_THIS_WORKSTREAM,
-            }
+            }];
+            blocks.extend(this_workstream_repositories(store, &workstream, uncut));
+            blocks
         }
-        Err(_) => Block::unavailable("This workstream"),
+        Err(_) => vec![Block::unavailable("This workstream")],
+    }
+}
+
+/// The target workstream's repositories in two groups, each a block of its own: the declared ones,
+/// then the undeclared ones a live linked task runs in. An empty group is absent.
+fn this_workstream_repositories(
+    store: &SqliteStore,
+    workstream: &Workstream,
+    uncut: bool,
+) -> Vec<Block> {
+    const HEAD: &str = "Repositories of this workstream";
+    let Ok(mut touched) = store.workstream_touched_projects(Some(workstream.id.as_str())) else {
+        return vec![Block::unavailable(HEAD)];
+    };
+    let linked = touched.remove(&workstream.id).unwrap_or_default();
+    let labels = repository_labels(workstream, &linked);
+    let mut blocks = Vec::new();
+    if !labels.declared.is_empty() {
+        let head = format!("{HEAD} (declared):");
+        blocks.push(repository_block(&head, &labels.declared, uncut));
+    }
+    if !labels.undeclared.is_empty() {
+        let head = format!("{HEAD} with a linked task, not declared:");
+        blocks.push(repository_block(&head, &labels.undeclared, uncut));
+    }
+    blocks
+}
+
+/// One group of a workstream's repositories as a block: up to `REPOSITORY_LINES` items, all of
+/// them when `uncut`. The block's own "and N more" line counts the rest.
+fn repository_block(head: &str, labels: &[String], uncut: bool) -> Block {
+    let limit = if uncut { usize::MAX } else { REPOSITORY_LINES };
+    Block {
+        head: head.to_owned(),
+        total: labels.len(),
+        items: labels
+            .iter()
+            .take(limit)
+            .map(|label| format!("- {label}"))
+            .collect(),
+        rank: RANK_THIS_WORKSTREAM,
     }
 }
 
@@ -783,12 +836,14 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
     }
 }
 
-fn workstreams(store: &SqliteStore, actions: bool) -> Block {
+fn workstreams(store: &SqliteStore, actions: bool, uncut: bool) -> Block {
     match load_workstreams(store) {
         Ok(loaded) => {
             let items: Vec<String> = loaded
                 .iter()
-                .map(|(workstream, objectives)| workstream_line(workstream, objectives, actions))
+                .map(|(workstream, objectives, labels)| {
+                    workstream_line(workstream, objectives, labels, actions, uncut)
+                })
                 .collect();
             Block {
                 head: format!("Workstreams ({}, highest priority first):", items.len()),
@@ -1443,29 +1498,83 @@ fn load_one(
     Ok((workstream, objectives))
 }
 
-/// Every workstream in the operator's priority order, highest first, with its
-/// objectives. A cut snapshot keeps the highest-priority ones.
+/// Every workstream in the operator's priority order, highest first, with its objectives and its
+/// repository labels. A cut snapshot keeps the highest-priority ones.
 fn load_workstreams(
     store: &SqliteStore,
-) -> Result<Vec<(Workstream, Vec<Objective>)>, WorkstreamStoreError> {
+) -> Result<Vec<(Workstream, Vec<Objective>, RepositoryLabels)>, WorkstreamStoreError> {
+    let mut touched = store.workstream_touched_projects(None)?;
     let mut loaded = Vec::new();
     for workstream in store.list_workstreams(None)? {
         let objectives = store.list_objectives(&workstream.id)?;
-        loaded.push((workstream, objectives));
+        let linked = touched.remove(&workstream.id).unwrap_or_default();
+        let labels = repository_labels(&workstream, &linked);
+        loaded.push((workstream, objectives, labels));
     }
     Ok(loaded)
 }
 
-fn workstream_line(workstream: &Workstream, objectives: &[Objective], actions: bool) -> String {
+/// A workstream's repository labels in two groups. `declared` are the repositories it declares, in
+/// stored order. `undeclared` are the projects of its live linked tasks that it does not declare,
+/// marked `not declared`.
+struct RepositoryLabels {
+    declared: Vec<String>,
+    undeclared: Vec<String>,
+}
+
+/// Labels a workstream's repositories. `linked` is the sorted projects of its live linked tasks.
+fn repository_labels(workstream: &Workstream, linked: &[String]) -> RepositoryLabels {
+    RepositoryLabels {
+        declared: workstream
+            .repositories
+            .iter()
+            .map(|id| project_label(id))
+            .collect(),
+        undeclared: linked
+            .iter()
+            .filter(|id| !workstream.repositories.contains(id))
+            .map(|id| format!("{} not declared", project_label(id)))
+            .collect(),
+    }
+}
+
+/// One workstream on one line, then the lines of its declared repositories and of its undeclared
+/// ones (see `repository_labels`).
+fn workstream_line(
+    workstream: &Workstream,
+    objectives: &[Objective],
+    labels: &RepositoryLabels,
+    actions: bool,
+    uncut: bool,
+) -> String {
     let gates = gate_counts(objectives.iter().flat_map(|objective| &objective.gates));
-    format!(
+    let mut lines = vec![format!(
         "- {} [id {}]{} state {}; objectives {}; {gates}",
         field(&workstream.title, TEXT_BYTES),
         field(&workstream.id, TEXT_BYTES),
         revision_text(workstream.revision, actions),
         workstream.state.tag(),
         objectives.len(),
-    )
+    )];
+    lines.extend(repository_lines(&labels.declared, uncut));
+    lines.extend(repository_lines(&labels.undeclared, uncut));
+    lines.join("\n")
+}
+
+/// One group of a workstream's repositories as lines in the workstream list: up to
+/// `REPOSITORY_LINES` of them, all of them when `uncut`, then an "and N more" line for the rest.
+fn repository_lines(labels: &[String], uncut: bool) -> Vec<String> {
+    let limit = if uncut { usize::MAX } else { REPOSITORY_LINES };
+    let mut lines: Vec<String> = labels
+        .iter()
+        .take(limit)
+        .map(|label| format!("  - repository {label}"))
+        .collect();
+    let hidden = labels.len().saturating_sub(limit);
+    if hidden > 0 {
+        lines.push(format!("  - and {hidden} more repositories"));
+    }
+    lines
 }
 
 /// " rev N" on a workstream or objective line, shown only when actions are on.
@@ -1682,7 +1791,7 @@ mod tests {
     use orchestrator_core::records::Project;
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
     use orchestrator_core::task_envelope::chat_task_envelope;
-    use orchestrator_core::workstream::{WorkstreamState, INITIAL_REVISION};
+    use orchestrator_core::workstream::{WorkstreamState, INITIAL_REVISION, MAX_REPOSITORIES};
     use orchestrator_store::{DecisionRecord, SessionHandoff, Store, TurnBlock};
     use serde_json::json;
 
@@ -1844,6 +1953,8 @@ mod tests {
         ));
         for kind in [
             "workstream.create",
+            "workstream.add_repository",
+            "workstream.remove_repository",
             "task.propose",
             "task.cancel",
             "task.retry",
@@ -1875,6 +1986,27 @@ mod tests {
         assert!(coordinator.contains("coordinator.report"), "{coordinator}");
         assert!(!coordinator.contains("coordinator.route"), "{coordinator}");
         assert!(!coordinator.contains("workstream.create"), "{coordinator}");
+        assert!(
+            !coordinator.contains("workstream.add_repository"),
+            "{coordinator}"
+        );
+        assert!(
+            !coordinator.contains("workstream.remove_repository"),
+            "{coordinator}"
+        );
+        // A workstream conversation is offered the repository kinds as well.
+        let workstream = ConversationTarget::Workstream("ws-1".to_owned());
+        let own = line(&build_snapshot_from(
+            &store,
+            &FakeRoots::new(),
+            &workstream,
+            true,
+            &load,
+            &[],
+            None,
+        ));
+        assert!(own.contains("workstream.add_repository"), "{own}");
+        assert!(own.contains("workstream.remove_repository"), "{own}");
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
                 autonomous_actions: Some(false),
@@ -1912,7 +2044,8 @@ mod tests {
                 "objective.revise, task.propose, task.cancel, task.retry, workstream.link_task, ",
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
-                "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, coordinator.route\n"
+                "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, coordinator.route, ",
+                "workstream.add_repository, workstream.remove_repository\n"
             )),
             "{actions}"
         );
@@ -2198,10 +2331,30 @@ mod tests {
                     summary: summary.into(),
                     state: WorkstreamState::Active,
                     revision: INITIAL_REVISION,
+                    repositories: Vec::new(),
                 },
                 "test",
             )
             .unwrap();
+    }
+
+    /// A workstream that declares `repositories`, each of which must be registered first.
+    fn make_workstream_declaring(
+        store: &SqliteStore,
+        id: &str,
+        title: &str,
+        repositories: &[&str],
+    ) {
+        let workstream = Workstream::new(id, title, "")
+            .unwrap()
+            .with_repositories(
+                repositories
+                    .iter()
+                    .map(|repository| (*repository).to_owned())
+                    .collect(),
+            )
+            .unwrap();
+        store.create_workstream(&workstream, "test").unwrap();
     }
 
     /// Creates an objective whose gates are all pending, named `g0`, `g1`, ...
@@ -2686,6 +2839,315 @@ mod tests {
         assert!(snapshot.contains("  - Gate: Scope approved (pending)\n"));
         assert!(snapshot.contains("  - Gate: Tests pass (verified)\n"));
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
+    }
+
+    #[test]
+    fn a_workstream_names_its_declared_repositories_by_code_and_never_by_root_path() {
+        let (_directory, store) = store();
+        let alpha = "/Users/someone/repo-5521-alpha/alpha";
+        let beta = "/Users/someone/repo-5521-beta/beta";
+        make_project(&store, alpha, alpha, json!({}));
+        make_project(&store, beta, beta, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha, beta]);
+        let (alpha_label, beta_label) = (project_label(alpha), project_label(beta));
+
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        let head = "Repositories of this workstream (declared):";
+        assert!(
+            target.contains(&format!("{head}\n- {alpha_label}\n- {beta_label}\n")),
+            "{target}"
+        );
+        let listed = format!("  - repository {alpha_label}\n  - repository {beta_label}\n");
+        assert!(global.contains(&listed), "{global}");
+        for snapshot in [&target, &global] {
+            assert!(!snapshot.contains("/Users/someone"), "{snapshot}");
+            assert!(!snapshot.contains("repo-5521"), "{snapshot}");
+        }
+    }
+
+    #[test]
+    fn a_linked_task_in_an_undeclared_repository_is_marked_not_declared() {
+        let (_directory, store) = store();
+        let alpha = "/Users/someone/repo-5521-alpha/alpha";
+        let gamma = "/Users/someone/repo-5521-gamma/gamma";
+        make_project(&store, alpha, alpha, json!({}));
+        make_project(&store, gamma, gamma, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha]);
+        make_task_in(&store, alpha, "t-alpha", "Declared work.");
+        make_task_in(&store, gamma, "t-gamma", "Undeclared work.");
+        store.link_task("ws-1", "t-alpha", None).unwrap();
+        store.link_task("ws-1", "t-gamma", None).unwrap();
+        let (alpha_label, gamma_label) = (project_label(alpha), project_label(gamma));
+
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        let marked = format!("{gamma_label} not declared");
+        assert!(
+            target.contains(&format!(
+                "Repositories of this workstream (declared):\n- {alpha_label}\n\
+                 Repositories of this workstream with a linked task, not declared:\n- {marked}\n"
+            )),
+            "{target}"
+        );
+        let listed = format!("  - repository {alpha_label}\n  - repository {marked}\n");
+        assert!(global.contains(&listed), "{global}");
+        assert!(
+            !target.contains(&format!("{alpha_label} not declared")),
+            "{target}"
+        );
+        assert!(
+            !global.contains(&format!("{alpha_label} not declared")),
+            "{global}"
+        );
+    }
+
+    #[test]
+    fn the_global_list_names_each_workstreams_declared_repositories() {
+        let (_directory, store) = store();
+        let alpha = "/Users/someone/repo-5521-alpha/alpha";
+        let beta = "/Users/someone/repo-5521-beta/beta";
+        make_project(&store, alpha, alpha, json!({}));
+        make_project(&store, beta, beta, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha, beta]);
+        make_workstream(&store, "ws-2", "Quiet", "");
+
+        let snapshot = snapshot_for_global(&store);
+
+        let lines: Vec<&str> = snapshot.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.contains("[id ws-1]"))
+            .unwrap_or_else(|| panic!("{snapshot}"));
+        assert_eq!(
+            lines[at + 1],
+            format!("  - repository {}", project_label(alpha)),
+            "{snapshot}"
+        );
+        assert_eq!(
+            lines[at + 2],
+            format!("  - repository {}", project_label(beta)),
+            "{snapshot}"
+        );
+        let listed = lines
+            .iter()
+            .filter(|line| line.starts_with("  - repository "))
+            .count();
+        assert_eq!(listed, 2, "{snapshot}");
+    }
+
+    #[test]
+    fn a_workstream_with_no_repositories_and_no_tasks_shows_no_repository_lines() {
+        let (_directory, store) = store();
+        make_workstream(&store, "ws-1", "Quiet", "");
+
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        for snapshot in [&target, &global] {
+            assert!(
+                !snapshot.contains("Repositories of this workstream"),
+                "{snapshot}"
+            );
+            assert!(!snapshot.contains("  - repository "), "{snapshot}");
+            assert!(!snapshot.contains("not declared"), "{snapshot}");
+        }
+    }
+
+    #[test]
+    fn many_repositories_stay_under_the_snapshot_cap_and_the_rest_are_counted() {
+        let (_directory, store) = store();
+        let roots: Vec<String> = (0..MAX_REPOSITORIES)
+            .map(|index| format!("/Users/someone/many-{index:02}/repo"))
+            .collect();
+        for root in &roots {
+            make_project(&store, root, root, json!({}));
+        }
+        let declared: Vec<&str> = roots.iter().map(String::as_str).collect();
+        make_workstream_declaring(&store, "ws-1", "Big", &declared);
+
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        for snapshot in [&target, &global] {
+            assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{snapshot}");
+        }
+        // Ten of the fifty are listed; the other forty are counted.
+        assert!(
+            target.lines().any(|line| line == "- and 40 more"),
+            "{target}"
+        );
+        assert!(
+            global
+                .lines()
+                .any(|line| line == "  - and 40 more repositories"),
+            "{global}"
+        );
+    }
+
+    #[test]
+    fn a_repository_only_an_archived_task_runs_in_is_not_listed() {
+        let (_directory, store) = store();
+        let gamma = "/Users/someone/repo-5521-gamma/gamma";
+        make_project(&store, gamma, gamma, json!({}));
+        make_workstream(&store, "ws-1", "Ship M7", "");
+        make_task_in(&store, gamma, "t-gamma", "Old work.");
+        store.link_task("ws-1", "t-gamma", None).unwrap();
+        store
+            .transition("t-gamma", TaskEvent::CancelRequested)
+            .unwrap();
+        store.archive_tasks(&["t-gamma".to_owned()]).unwrap();
+
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        for snapshot in [&target, &global] {
+            assert!(
+                !snapshot.contains("Repositories of this workstream"),
+                "{snapshot}"
+            );
+            assert!(!snapshot.contains("not declared"), "{snapshot}");
+            assert!(!snapshot.contains("  - repository "), "{snapshot}");
+        }
+    }
+
+    /// Registers `declared` repositories, declares them on "ws-1", then links one live task in
+    /// each of `undeclared` repositories that it does not declare. Returns both groups' ids.
+    fn repositories_with_undeclared(
+        store: &SqliteStore,
+        declared: usize,
+        undeclared: usize,
+    ) -> (Vec<String>, Vec<String>) {
+        let declared_ids: Vec<String> = (0..declared)
+            .map(|index| format!("/Users/someone/declared-{index:02}/repo"))
+            .collect();
+        let undeclared_ids: Vec<String> = (0..undeclared)
+            .map(|index| format!("/Users/someone/undeclared-{index:02}/repo"))
+            .collect();
+        for id in declared_ids.iter().chain(&undeclared_ids) {
+            make_project(store, id, id, json!({}));
+        }
+        let refs: Vec<&str> = declared_ids.iter().map(String::as_str).collect();
+        make_workstream_declaring(store, "ws-1", "Big", &refs);
+        for (index, id) in undeclared_ids.iter().enumerate() {
+            let task = format!("t-undeclared-{index:02}");
+            make_task_in(store, id, &task, "Undeclared work.");
+            store.link_task("ws-1", &task, None).unwrap();
+        }
+        (declared_ids, undeclared_ids)
+    }
+
+    #[test]
+    fn an_undeclared_repository_keeps_its_own_group_when_the_declared_ones_fill_the_cap() {
+        let (_directory, store) = store();
+        let (declared, undeclared) = repositories_with_undeclared(&store, 12, 1);
+        let target = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let global = snapshot_for_global(&store);
+
+        // The first ten declared repositories are listed and the other two are counted; the
+        // undeclared group is listed in full.
+        let mut section = "Repositories of this workstream (declared):\n".to_owned();
+        for id in &declared[..10] {
+            section.push_str(&format!("- {}\n", project_label(id)));
+        }
+        section.push_str(&format!(
+            "- and 2 more\n\
+             Repositories of this workstream with a linked task, not declared:\n\
+             - {} not declared\n",
+            project_label(&undeclared[0])
+        ));
+        assert!(target.contains(&section), "{target}");
+        assert!(target.len() <= SNAPSHOT_MAX_BYTES, "{target}");
+
+        let mut lines = String::new();
+        for id in &declared[..10] {
+            lines.push_str(&format!("  - repository {}\n", project_label(id)));
+        }
+        lines.push_str("  - and 2 more repositories\n");
+        lines.push_str(&format!(
+            "  - repository {} not declared\n",
+            project_label(&undeclared[0])
+        ));
+        assert!(global.contains(&lines), "{global}");
+    }
+
+    #[test]
+    fn an_omp_turn_lists_every_repository_in_both_groups_because_it_is_not_cut() {
+        let (_directory, store) = store();
+        let (declared, undeclared) = repositories_with_undeclared(&store, 12, 11);
+        let choice = Choice {
+            agent: OMP.to_owned(),
+            model: None,
+            effort: None,
+        };
+        let omp_snapshot = |target: &ConversationTarget| {
+            build_snapshot_from(
+                &store,
+                &FakeRoots::new(),
+                target,
+                false,
+                &open_load(),
+                &[],
+                Some(&choice),
+            )
+        };
+        let target = omp_snapshot(&ConversationTarget::Workstream("ws-1".into()));
+        let global = omp_snapshot(&ConversationTarget::Global);
+
+        let mut section = "Repositories of this workstream (declared):\n".to_owned();
+        for id in &declared {
+            section.push_str(&format!("- {}\n", project_label(id)));
+        }
+        section.push_str("Repositories of this workstream with a linked task, not declared:\n");
+        for id in &undeclared {
+            section.push_str(&format!("- {} not declared\n", project_label(id)));
+        }
+        assert!(target.contains(&section), "{target}");
+
+        let mut lines = String::new();
+        for id in &declared {
+            lines.push_str(&format!("  - repository {}\n", project_label(id)));
+        }
+        for id in &undeclared {
+            lines.push_str(&format!(
+                "  - repository {} not declared\n",
+                project_label(id)
+            ));
+        }
+        assert!(global.contains(&lines), "{global}");
+        assert!(!global.contains("more repositories"), "{global}");
     }
 
     fn load_line(snapshot: &str) -> &str {

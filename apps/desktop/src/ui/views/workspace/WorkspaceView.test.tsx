@@ -1747,6 +1747,7 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
       summary: "Tasks the global orchestrator proposed without naming a workstream.",
       state: "active",
       revision: 1,
+      repositories: [],
     });
   }
 

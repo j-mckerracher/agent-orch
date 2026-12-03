@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isFixtureId } from "../../../daemon/api";
 import type { Loadable } from "../../../daemon/appData";
 import { presentError } from "../../../daemon/errors";
-import { taskDisplayTitle, type Approval, type SessionEntry, type TaskContract, type TaskRecord, type TaskState } from "../../../daemon/types";
+import { taskDisplayTitle, type Approval, type ProjectRow, type SessionEntry, type TaskContract, type TaskRecord, type TaskState } from "../../../daemon/types";
 import type {
   Measured,
   PermissionLevel,
@@ -24,7 +24,7 @@ import type {
   WorkstreamTask,
 } from "../../../sources/surfaces/types";
 import type { Provenance } from "../../../sources/types";
-import { pendingApprovals } from "../../format";
+import { basename, pendingApprovals } from "../../format";
 import type { Tone } from "../../theme";
 import { useGate, useServices, useStore, useSurface } from "../../services";
 import { taskPermissionLevel } from "../workspace/permissionLevel";
@@ -70,6 +70,8 @@ export interface WsGroup {
   /** The revision the next `workstreams.update` must quote. */
   revision: number;
   projectIds: string[];
+  /** Declared repositories (project ids), sorted. Touched-but-undeclared repositories are `projectIds` minus these. */
+  repositories: string[];
   tasks: WsTask[];
   counts: Measured<Record<TaskState, number>>;
   objectives: Measured<WorkstreamObjective[]>;
@@ -240,6 +242,7 @@ export function deriveLiveGroups(
       state: ws.state,
       revision: ws.revision,
       projectIds: ws.projectIds,
+      repositories: ws.repositories,
       tasks: own,
       counts: ws.counts,
       objectives: ws.objectives,
@@ -281,6 +284,7 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
     state: ws.state,
     revision: ws.revision,
     projectIds: ws.projectIds,
+    repositories: ws.repositories,
     tasks: ws.tasks.map<WsTask>((task) => ({
       id: task.id,
       projectId: task.projectId,
@@ -302,6 +306,51 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
     objectives: ws.objectives,
     unreadReason: null,
   }));
+}
+
+/** A registered repository holds the id and is not archived. */
+export function isRegistered(id: string, registered: readonly ProjectRow[]): boolean {
+  return registered.some((row) => row.id === id && row.archived !== true);
+}
+
+/** One declared repository, named by its folder. `removed` is true when the registered list no longer holds it, or holds it archived. */
+export interface RepositoryRow {
+  id: string;
+  name: string;
+  removed: boolean;
+}
+
+/**
+ * The declared repositories in the daemon's order. `registered` is the loaded `projects.list`; null means it is not
+ * loaded, so nothing is known to be removed.
+ */
+export function declaredRepositories(repositories: readonly string[], registered: readonly ProjectRow[] | null): RepositoryRow[] {
+  return repositories.map((id) => ({
+    id,
+    name: basename(id),
+    removed: registered !== null && !isRegistered(id, registered),
+  }));
+}
+
+/** The registered repositories a workstream does not declare yet: the choices of its Add control. */
+export function addableRepositories(repositories: readonly string[], registered: readonly ProjectRow[]): ProjectRow[] {
+  return registered.filter((row) => row.archived !== true && !repositories.includes(row.id));
+}
+
+/** Repositories that linked tasks touch but the workstream does not declare, shown apart so they can be declared. */
+export function touchedRepositories(group: Pick<WsGroup, "projectIds" | "repositories">): string[] {
+  return group.projectIds.filter((id) => !group.repositories.includes(id));
+}
+
+/**
+ * Where the repository list stands for the forms that offer it: `loading` before any read has finished, `failed` when
+ * the first read failed, `stale` when a later read failed and the rows shown are from before it, and `ready` otherwise.
+ */
+export type RepositoryListState = "loading" | "failed" | "stale" | "ready";
+
+export function repositoryListState(projects: Loadable<ProjectRow[]>): RepositoryListState {
+  if (projects.status === "error") return projects.data === null ? "failed" : "stale";
+  return projects.data === null ? "loading" : "ready";
 }
 
 /** Succeeded tasks out of all tasks, from the live task rows; null when the tasks could not be read. */

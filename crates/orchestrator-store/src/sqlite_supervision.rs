@@ -730,6 +730,7 @@ mod tests {
                     summary: String::new(),
                     state: WorkstreamState::Active,
                     revision: 1,
+                    repositories: Vec::new(),
                 },
                 "test",
             )

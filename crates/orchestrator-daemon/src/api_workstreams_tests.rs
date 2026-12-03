@@ -1,3 +1,4 @@
+use super::workstreams::CreateParams;
 use super::*;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
@@ -559,4 +560,193 @@ fn task_submission_is_unchanged_by_the_workstream_model() {
     let submitted = call(&api, "tasks.submit", params).unwrap();
     assert_eq!(submitted["contract"]["objective"], "Plain task");
     assert!(submitted.get("workstream_id").is_none());
+}
+
+fn repository_call(
+    api: &DaemonApi,
+    method: &str,
+    id: &str,
+    project: &str,
+    revision: i64,
+    key: &str,
+) -> Result<Value, RpcError> {
+    call(
+        api,
+        method,
+        json!({
+            "workstream_id": id,
+            "project_id": project,
+            "expected_revision": revision,
+            "idempotency_key": key
+        }),
+    )
+}
+
+fn workstream_id(workstream: &Value) -> String {
+    workstream["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn create_with_repositories_is_returned_sorted_by_get_and_list() {
+    let (_dir, api) = new_api();
+    register_project(&api, "p1");
+    register_project(&api, "p2");
+    let created = call(
+        &api,
+        "workstreams.create",
+        json!({"title": "Ship", "repositories": ["p2", "p1"], "idempotency_key": "k1"}),
+    )
+    .unwrap();
+    assert_eq!(created["repositories"], json!(["p1", "p2"]));
+    let id = workstream_id(&created);
+    let got = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap();
+    assert_eq!(got["workstream"]["repositories"], json!(["p1", "p2"]));
+    let listed = call(&api, "workstreams.list", json!({})).unwrap();
+    assert_eq!(listed[0]["repositories"], json!(["p1", "p2"]));
+    assert_eq!(
+        create_workstream(&api, "k2")["repositories"],
+        json!([]),
+        "a workstream created without repositories declares none"
+    );
+}
+
+#[test]
+fn create_refuses_unknown_duplicate_and_too_many_repositories() {
+    let (_dir, api) = new_api();
+    register_project(&api, "p1");
+    let create = |repositories: Value, key: &str| {
+        call(
+            &api,
+            "workstreams.create",
+            json!({"title": "Ship", "repositories": repositories, "idempotency_key": key}),
+        )
+    };
+    assert_eq!(create(json!(["p1", "nope"]), "k1"), Err(RpcError::NotFound));
+    assert_eq!(
+        create(json!(["p1", "p1"]), "k2"),
+        Err(RpcError::InvalidParams)
+    );
+    let many: Vec<String> = (0..=50).map(|i| format!("p{i}")).collect();
+    assert_eq!(create(json!(many), "k3"), Err(RpcError::InvalidParams));
+    assert_eq!(
+        call(&api, "workstreams.list", json!({})).unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn add_and_remove_repository_bump_the_revision_and_show_undeclared_touched_projects() {
+    let (_dir, api) = new_api();
+    register_project(&api, "p1");
+    register_project(&api, "p2");
+    create_task(&api, "p2", "t-p2");
+    let id = workstream_id(&create_workstream(&api, "k1"));
+    let added = repository_call(&api, "workstreams.add_repository", &id, "p1", 1, "k2").unwrap();
+    assert_eq!(
+        (added["revision"].clone(), added["repositories"].clone()),
+        (json!(2), json!(["p1"]))
+    );
+    call(
+        &api,
+        "workstreams.link_task",
+        json!({"workstream_id": id, "task_id": "t-p2", "idempotency_key": "k3"}),
+    )
+    .unwrap();
+
+    let got = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap();
+    assert_eq!(got["workstream"]["repositories"], json!(["p1"]));
+    assert_eq!(got["project_ids"], json!(["p2"]));
+
+    let removed =
+        repository_call(&api, "workstreams.remove_repository", &id, "p1", 2, "k4").unwrap();
+    assert_eq!(
+        (removed["revision"].clone(), removed["repositories"].clone()),
+        (json!(3), json!([]))
+    );
+}
+
+#[test]
+fn refused_repository_changes_map_to_stable_errors_and_write_nothing() {
+    let (_dir, api) = new_api();
+    register_project(&api, "p1");
+    register_project(&api, "p2");
+    let id = workstream_id(&create_workstream(&api, "k1"));
+    repository_call(&api, "workstreams.add_repository", &id, "p1", 1, "k2").unwrap();
+
+    let add = "workstreams.add_repository";
+    let remove = "workstreams.remove_repository";
+    assert_eq!(
+        repository_call(&api, add, &id, "p2", 1, "k3"),
+        Err(RpcError::Conflict),
+        "stale"
+    );
+    assert_eq!(
+        repository_call(&api, add, &id, "p1", 2, "k4"),
+        Err(RpcError::Conflict),
+        "already declared"
+    );
+    assert_eq!(
+        repository_call(&api, remove, &id, "p2", 2, "k5"),
+        Err(RpcError::Conflict),
+        "not declared"
+    );
+    assert_eq!(
+        repository_call(&api, add, &id, "nope", 2, "k6"),
+        Err(RpcError::NotFound),
+        "unknown project"
+    );
+    assert_eq!(
+        repository_call(&api, add, "missing", "p2", 1, "k7"),
+        Err(RpcError::NotFound),
+        "unknown workstream"
+    );
+    let got = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap();
+    assert_eq!(got["workstream"]["revision"], 2);
+
+    call(
+        &api,
+        "workstreams.update",
+        json!({"workstream_id": id, "expected_revision": 2, "state": "archived", "idempotency_key": "k8"}),
+    )
+    .unwrap();
+    assert_eq!(
+        repository_call(&api, add, &id, "p2", 3, "k9"),
+        Err(RpcError::Conflict),
+        "archived"
+    );
+    assert_eq!(
+        repository_call(&api, remove, &id, "p1", 3, "k10"),
+        Err(RpcError::Conflict),
+        "archived"
+    );
+}
+
+#[test]
+fn repository_change_replays_once_per_idempotency_key() {
+    let (_dir, api) = new_api();
+    register_project(&api, "p1");
+    register_project(&api, "p2");
+    let id = workstream_id(&create_workstream(&api, "k1"));
+    let first = repository_call(&api, "workstreams.add_repository", &id, "p1", 1, "same").unwrap();
+    let replay = repository_call(&api, "workstreams.add_repository", &id, "p1", 1, "same").unwrap();
+    assert_eq!(first, replay);
+    assert_eq!(replay["revision"], 2);
+    assert_eq!(
+        repository_call(&api, "workstreams.add_repository", &id, "p2", 1, "same"),
+        Err(RpcError::IdempotencyConflict)
+    );
+}
+
+#[test]
+fn a_create_without_repositories_keeps_its_stored_request_fingerprint() {
+    let request = CreateParams {
+        title: "Ship".into(),
+        summary: String::new(),
+        repositories: Vec::new(),
+        idempotency_key: "k".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        json!({"title": "Ship", "summary": "", "idempotency_key": "k"})
+    );
 }

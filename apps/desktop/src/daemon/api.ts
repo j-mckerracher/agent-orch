@@ -63,6 +63,7 @@ import type {
   WorkstreamDetailWire,
   WorkstreamPlanEditWire,
   WorkstreamRemoveTaskWire,
+  WorkstreamRepositoryRequest,
   WorkstreamReviseObjectiveRequest,
   WorkstreamSetGateRequest,
   WorkstreamStateWire,
@@ -613,10 +614,16 @@ export class DaemonApi {
     return this.session.request("workstreams.get", { workstream_id: realId(workstreamId) });
   }
 
-  workstreamsCreate(title: string, summary: string | undefined, idempotencyKey: string): Promise<WorkstreamWire> {
+  async workstreamsCreate(
+    title: string,
+    summary: string | undefined,
+    idempotencyKey: string,
+    repositories?: string[],
+  ): Promise<WorkstreamWire> {
     return this.session.request("workstreams.create", {
       title,
       ...(summary === undefined ? {} : { summary }),
+      ...(repositories === undefined ? {} : { repositories: repositories.map(realId) }),
       idempotency_key: idempotencyKey,
     });
   }
@@ -625,6 +632,24 @@ export class DaemonApi {
     return this.session.request("workstreams.update", {
       ...request,
       workstream_id: realId(request.workstream_id),
+      idempotency_key: idempotencyKey,
+    });
+  }
+
+  async workstreamsAddRepository(request: WorkstreamRepositoryRequest, idempotencyKey: string): Promise<WorkstreamWire> {
+    return this.session.request("workstreams.add_repository", {
+      workstream_id: realId(request.workstream_id),
+      project_id: realId(request.project_id),
+      expected_revision: request.expected_revision,
+      idempotency_key: idempotencyKey,
+    });
+  }
+
+  async workstreamsRemoveRepository(request: WorkstreamRepositoryRequest, idempotencyKey: string): Promise<WorkstreamWire> {
+    return this.session.request("workstreams.remove_repository", {
+      workstream_id: realId(request.workstream_id),
+      project_id: realId(request.project_id),
+      expected_revision: request.expected_revision,
       idempotency_key: idempotencyKey,
     });
   }

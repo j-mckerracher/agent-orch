@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { mkApproval, mkSession, mkTask } from "../../../test/fakeDaemon";
+import { DaemonError } from "../../../daemon/errors";
 import { layoutGraph, MAX_GRAPH_NODES, textDependencies } from "./graph";
 import { countStates, measured } from "../../../sources/surfaces/result";
 import type { Workstream, WorkstreamTask } from "../../../sources/surfaces/types";
-import { deriveLiveGroups, progressOf, requiredEvidence, workstreamStatus, type WsTask } from "./model";
+import { addableRepositories, declaredRepositories, deriveLiveGroups, isRegistered, progressOf, repositoryListState, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
 
 const A = "/work/alpha";
 const B = "/work/beta";
@@ -42,6 +43,7 @@ const stream = (id: string, tasks: WorkstreamTask[], extra: Partial<Workstream> 
   state: "active",
   revision: 1,
   projectIds: [...new Set(tasks.map((task) => task.projectId))],
+  repositories: [],
   tasks,
   counts: measured(countStates(tasks.map((task) => task.state)), { observedAt: "2026-01-01T00:00:00.000Z", ageMs: 0 }),
   objectives: { status: "ok", value: [], observedAt: "2026-01-01T00:00:00.000Z", ageMs: 0 },
@@ -233,5 +235,55 @@ describe("workstreamStatus", () => {
 
   it("reports Tasks unknown for an active workstream whose tasks could not be read", () => {
     expect(workstreamStatus(group("active", [], "tasks refresh failed"))).toEqual({ label: "Tasks unknown", tone: "neutral" });
+  });
+});
+
+describe("workstream repositories", () => {
+  const registered = [{ id: A }, { id: B }, { id: "/work/gone", archived: true as const }];
+
+  it("names each declared repository by its folder and marks it removed when the list no longer holds it", () => {
+    expect(declaredRepositories([A, "/work/old"], registered)).toEqual([
+      { id: A, name: "alpha", removed: false },
+      { id: "/work/old", name: "old", removed: true },
+    ]);
+  });
+
+  it("marks an archived repository removed, and marks nothing while the registered list is unread", () => {
+    expect(declaredRepositories(["/work/gone"], registered)).toEqual([{ id: "/work/gone", name: "gone", removed: true }]);
+    expect(declaredRepositories(["/work/gone", "/work/old"], null)).toEqual([
+      { id: "/work/gone", name: "gone", removed: false },
+      { id: "/work/old", name: "old", removed: false },
+    ]);
+  });
+
+  it("offers only registered repositories that are not archived and not declared yet", () => {
+    expect(addableRepositories([A], registered).map((row) => row.id)).toEqual([B]);
+    expect(addableRepositories([], registered).map((row) => row.id)).toEqual([A, B]);
+  });
+
+  it("lists the touched repositories the workstream does not declare", () => {
+    expect(touchedRepositories({ projectIds: [A, B], repositories: [A] })).toEqual([B]);
+    expect(touchedRepositories({ projectIds: [], repositories: [A] })).toEqual([]);
+  });
+
+  it("counts a repository as registered only while its row is listed and not archived", () => {
+    expect(isRegistered(A, registered)).toBe(true);
+    expect(isRegistered("/work/gone", registered)).toBe(false);
+    expect(isRegistered("/work/old", registered)).toBe(false);
+  });
+
+  it("reads the repository list as loading, failed, stale or ready", () => {
+    const failure = new DaemonError("disconnected", "connection lost");
+    expect(repositoryListState({ status: "idle", data: null, error: null })).toBe("loading");
+    expect(repositoryListState({ status: "loading", data: null, error: null })).toBe("loading");
+    expect(repositoryListState({ status: "error", data: null, error: failure })).toBe("failed");
+    expect(repositoryListState({ status: "error", data: registered, error: failure })).toBe("stale");
+    expect(repositoryListState({ status: "loading", data: registered, error: null })).toBe("ready");
+    expect(repositoryListState({ status: "ready", data: registered, error: null })).toBe("ready");
+  });
+
+  it("carries each workstream's declared repositories onto its group", () => {
+    const [group] = deriveLiveGroups([stream("w1", [link("t1", A)], { repositories: [A] })], [], null, null).groups;
+    expect(group!.repositories).toEqual([A]);
   });
 });

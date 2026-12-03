@@ -68,6 +68,7 @@ function workstreamOf(summary: WorkstreamWire, detail: WorkstreamDetailWire, tas
     state: detail.workstream.state,
     revision: detail.workstream.revision,
     projectIds: detail.project_ids,
+    repositories: detail.workstream.repositories ?? [],
     tasks: joined,
     counts: measured(countStates(joined.map((task) => task.state)), observed),
     objectives: measured(detail.objectives.map(objectiveOf), observed),
@@ -87,6 +88,7 @@ function unreadWorkstream(summary: WorkstreamWire, error: DaemonError): Workstre
     state: summary.state,
     revision: summary.revision,
     projectIds: [],
+    repositories: summary.repositories ?? [],
     tasks: [],
     counts: { status: "unknown", reason },
     objectives: { status: "unknown", reason },
@@ -111,6 +113,8 @@ export function createLiveWorkstreams(
   | "setGate"
   | "linkTask"
   | "unlinkTask"
+  | "addRepository"
+  | "removeRepository"
   | "addTask"
   | "splitTask"
   | "combineTasks"
@@ -173,9 +177,9 @@ export function createLiveWorkstreams(
         });
       }),
 
-    create: (title, summary) =>
-      mutate("ws:create", [title, summary], [], async (key) => {
-        const created = await connection.api().workstreamsCreate(title, summary, key);
+    create: (title, summary, repositories) =>
+      mutate("ws:create", [title, summary, repositories], [...(repositories ?? [])], async (key) => {
+        const created = await connection.api().workstreamsCreate(title, summary, key, repositories);
         return receipt(created.id, created.revision);
       }),
 
@@ -255,6 +259,24 @@ export function createLiveWorkstreams(
         // The daemon answers ok with removed=false when nothing was linked; that is not a removal.
         if (!unlinked.removed) throw new DaemonError("not-found", "The task is not linked to this workstream.");
         return receipt(taskId, null);
+      }),
+
+    addRepository: (target, projectId) =>
+      mutate(`ws:repository:add:${target.id}`, [target.revision, projectId], [target.id, projectId], async (key) => {
+        const updated = await connection.api().workstreamsAddRepository(
+          { workstream_id: target.id, project_id: projectId, expected_revision: target.revision },
+          key,
+        );
+        return receipt(updated.id, updated.revision);
+      }),
+
+    removeRepository: (target, projectId) =>
+      mutate(`ws:repository:remove:${target.id}`, [target.revision, projectId], [target.id, projectId], async (key) => {
+        const updated = await connection.api().workstreamsRemoveRepository(
+          { workstream_id: target.id, project_id: projectId, expected_revision: target.revision },
+          key,
+        );
+        return receipt(updated.id, updated.revision);
       }),
 
     addTask: (workstreamId, task) =>

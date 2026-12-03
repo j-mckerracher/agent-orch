@@ -168,7 +168,9 @@ fn grants_create_replays_by_key_and_list_shows_the_policy() {
             "objective.revise",
             "task.propose",
             "task.retry",
-            "workstream.link_task"
+            "workstream.link_task",
+            "workstream.add_repository",
+            "workstream.remove_repository"
         ])
     );
     assert_eq!(policy["default_expires_in_secs"], 28800);

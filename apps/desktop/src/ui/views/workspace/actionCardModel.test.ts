@@ -1043,3 +1043,52 @@ describe("briefOf", () => {
     expect(briefOf(propose).approve).toBeNull();
   });
 });
+
+describe("repository card copy", () => {
+  const addRepository = proposal({
+    id: "proposal-20",
+    kind: "workstream.add_repository",
+    params: { workstream_id: "ws-1", project: "p-3fa9c1d2", expected_revision: 3 },
+    target: { projectName: "alpha" },
+  });
+  const removeRepository = { ...addRepository, id: "proposal-21", kind: "workstream.remove_repository" };
+
+  it("names the add and remove repository cards and their done labels", () => {
+    expect(cardTitle("workstream.add_repository", {})).toBe("Proposed: Add repository to workstream");
+    expect(cardTitle("workstream.remove_repository", {})).toBe("Proposed: Remove repository from workstream");
+    expect(actionPhrase(addRepository, NAMES)).toBe("add repository to workstream alpha");
+    expect(actionPhrase({ ...addRepository, target: null }, NAMES)).toBe("add repository to workstream p-3fa9c1d2");
+    const done = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text;
+    expect([done(addRepository), done(removeRepository)]).toEqual(["Added", "Removed"]);
+  });
+
+  it("shows the workstream, the repository by folder name and code, and the revision it is based on", () => {
+    expect(fieldsOf(addRepository, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
+      { label: "Based on revision", value: "3" },
+    ]);
+    expect(fieldsOf({ ...removeRepository, target: null }, NAMES, null)[1]).toEqual({ label: "Repository", value: "p-3fa9c1d2" });
+  });
+
+  it("lists the repositories a new workstream declares by code, and leaves the row out when there are none", () => {
+    const withRepositories = proposal({ params: { title: "Post-MVP work", summary: "", repositories: ["p-3fa9c1d2", "p-0a1b2c3d"] } });
+    expect(fieldsOf(withRepositories, NAMES, null)).toContainEqual({ label: "Repositories", value: "p-3fa9c1d2, p-0a1b2c3d" });
+    expect(fieldsOf(create, NAMES, null).map((row) => row.label)).not.toContain("Repositories");
+  });
+
+  it("names each repository a new workstream declares by folder and code, and shows a code it cannot name bare", () => {
+    const named = proposal({
+      params: { title: "Post-MVP work", summary: "", repositories: ["p-3fa9c1d2", "p-0a1b2c3d", "p-9f8e7d6c"] },
+      target: { repositoryNames: ["alpha", "p-0a1b2c3d"] },
+    });
+    expect(fieldsOf(named, NAMES, null)).toContainEqual({ label: "Repositories", value: "alpha (p-3fa9c1d2), p-0a1b2c3d, p-9f8e7d6c" });
+  });
+
+  it("says a refused repository change changed nothing", () => {
+    expect(failureText(failedWith(addRepository, "conflict"))).toBe(
+      "The workstream changed or is archived, or it already declares this repository. Nothing was changed.",
+    );
+    expect(failureText(failedWith(removeRepository, "not_found"))).toBe("The workstream is gone. Nothing was changed.");
+  });
+});
