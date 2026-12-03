@@ -14,7 +14,7 @@
 //!   counts pull requests closed without a merge. Open pull requests are excluded, so no
 //!   rate is computed here.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
-//!   `pull_request_outcome_history` (migration 0121). A retried task replaces its closed row, and
+//!   `pull_request_outcome_history` (migration 0123). A retried task replaces its closed row, and
 //!   the history keeps that outcome by pull request, so the count does not drop. A row exists
 //!   only for a task MCAO recorded, either because MCAO opened the pull request for that task or
 //!   because it adopted the pull request a worker opened for it. Human-authored pull requests
