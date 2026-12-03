@@ -1097,7 +1097,8 @@ function Conversation({
               canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
             />
           )}
-          {target.kind === "project" && (
+          {/* A workstream shows the work routed to it too; only a repository coordinator has a scope sentence to edit. */}
+          {target.kind !== "global" && (
             <CoordinatorStrip
               key={option.key}
               snapshot={transcript.status === "ok" ? transcript.data : null}
@@ -1108,7 +1109,7 @@ function Conversation({
                 approver: gate.connection.approver,
               })}
               onSaveScope={
-                surfaces.conversation.setCoordinatorScope
+                target.kind === "project" && surfaces.conversation.setCoordinatorScope
                   ? (sentence) => surfaces.conversation.setCoordinatorScope!(target.projectId, sentence)
                   : undefined
               }

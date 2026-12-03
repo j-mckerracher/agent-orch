@@ -1598,6 +1598,27 @@ describe("workspace view, history actions", () => {
     expect(within(region).getByText(APPROVER_REQUIRED_NOTICE)).toBeInTheDocument();
   });
 
+  it("a_workstream_conversation_shows_the_work_routed_to_it_with_no_scope_editor", async () => {
+    const fake = populate(new FakeDaemon());
+    const conversation = stubConversation(fake, "completed");
+    conversation.coordinator = {
+      scope_sentence: "Harden sessions.",
+      open_tasks: 0,
+      open_requests: 1,
+      routed_requests: [{ id: "r-0123456789abcdef", work: "Write the troubleshooting page.", answered: false, created_at: "2026-11-16T21:04:11Z" }],
+      reports: [],
+    };
+    const services = track(build({ fake, storage: memoryStorage() }));
+    services.drafts.setWorkspaceTarget("workstream:ws-1");
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" });
+    await user.click(screen.getByRole("button", { name: /Conversation actions for/ }));
+    const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
+    expect(region.textContent).toContain("r-0123456789abcdef: Write the troubleshooting page.");
+    expect(within(region).queryByRole("textbox", { name: "Scope sentence" })).toBeNull();
+  });
+
   it("clearing a coordinator's history asks first, empties the transcript and keeps the unsent draft", async () => {
     const fake = liveDaemon();
     let cleared = false;

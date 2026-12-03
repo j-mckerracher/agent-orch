@@ -314,7 +314,13 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>): str
   const copy = copyOf(kind);
   if (copy === null) return null;
   if (kind === "memory.set") return lookup(MEMORY_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
+  if (isRepositoryRoute(kind, params)) return "Route work to a repository coordinator";
   return copy.heading;
+}
+
+/** A route stored before routing went to workstreams only: it names a repository, and the daemon refuses to run it. */
+function isRepositoryRoute(kind: string, params: Readonly<Record<string, unknown>>): boolean {
+  return kind === "coordinator.route" && text(params.project) !== "";
 }
 
 function text(value: unknown): string {
@@ -408,7 +414,9 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set") return shorten(text(p.params.key));
-  if (p.kind === "coordinator.route") return shorten(p.target?.workstreamTitle || text(p.params.workstream_id) || "new workstream");
+  if (p.kind === "coordinator.route") {
+    return shorten(p.target?.workstreamTitle || text(p.params.workstream_id) || text(p.params.project) || "new workstream");
+  }
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
   // The number and the commit name the merge in a button, so the title (remote text) stays out of it.
   if (p.kind === "delivery.merge") return `${text(p.params.pr_number)} at commit ${shortSha(text(p.params.head_sha))}`;
@@ -581,6 +589,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       ];
     }
     case "coordinator.route": {
+      if (isRepositoryRoute(p.kind, x)) return [field("Repository", text(x.project)), field("Work", linesOf(text(x.work)))];
       const active = p.target?.coordinatorActive;
       return [
         field("Workstream", routedWorkstreamText(p)),
@@ -894,7 +903,9 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
         ? `Recorded the learning “${subjectOf(p, names)}”.`
         : `Saved the preference “${subjectOf(p, names)}”.`;
     case "coordinator.route":
-      return `Routed to the “${subjectOf(p, names)}” workstream, which reports back in this conversation.`;
+      return isRepositoryRoute(p.kind, p.params)
+        ? `Routed to the “${subjectOf(p, names)}” repository coordinator, which reports back in this conversation.`
+        : `Routed to the “${subjectOf(p, names)}” workstream, which reports back in this conversation.`;
     case "coordinator.report":
       return "Reported to the global orchestrator.";
     case "delivery.merge":

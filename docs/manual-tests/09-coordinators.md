@@ -6,7 +6,7 @@ Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator a
 
 **Existing coordinators.** TC-C-04 to TC-C-08 and TC-C-10 need a repository coordinator that existed before DPES-1108, such as `manual-test-project coordinator` in the target picker. A current build cannot create one. If the picker lists none, mark those tests `BLOCKED` and say why. TC-C-01, TC-C-02, TC-C-03 and TC-C-09 run on any build.
 
-When `manual-test-project coordinator` is the chosen target, a panel "Coordinator scope and work" sits above the message box. It shows "Scope:" and the sentence (or "No scope set"), the line "Open tasks: N. Open routed requests: N.", up to three "Open routed requests" as `r-…: <work>`, up to three "Latest reports", and the field "Scope sentence" with **Save scope**.
+When `manual-test-project coordinator` is the chosen target, a panel "Coordinator scope and work" sits above the message box. It shows "Scope:" and the sentence (or "No scope set"), the line "Open tasks: N. Open routed requests: N.", up to three "Open routed requests" as `r-…: <work>`, up to three "Latest reports", and the field "Scope sentence" with **Save scope**. A workstream target shows the same panel with its summary as the scope and no **Save scope** field.
 
 Sources: `docs/chat.md` "Route work from Global" and "Work with a repository coordinator"; `docs/design/firstmate-behavior-decisions.md` "Phase 7" and "Integration" I3 to I8; `crates/orchestrator-daemon/src/wake_events.rs` for the notice texts.
 
@@ -56,12 +56,12 @@ Purpose: work that fits an active workstream goes to that workstream.
 
 1. In Global, send the route-to-workstream message, with `<workstream id>` replaced.
 2. Read the card. Wait up to 5 minutes.
-3. Choose `Route target orchestrator`. Read its conversation and the strip "Routed here by the global orchestrator" below the transcript.
+3. Choose `Route target orchestrator`. Open the conversation actions (**⋯**) and read the panel "Coordinator scope and work". Read the conversation.
 
 **Expected:**
 
 - Step 2: the card reads "Done on its own" and shows the work. With the switch on, no click was needed. With the switch off, the card waits for **Approve**.
-- Step 3: the strip lists the routed work, and a notice reads "The global orchestrator routed work to you as request r-…".
+- Step 3: the panel lists the routed work under "Open routed requests" as `r-…: Add a line to the README about the tests. Start no task until the user says so.`, and a notice in the conversation reads "The global orchestrator routed work to you as request r-…".
 - No coordinator is named anywhere in the route. The picker lists no entry for the repository.
 
 **Screenshot** after step 3.
@@ -79,7 +79,7 @@ Purpose: when no workstream fits, Global makes one and routes to it in the same 
 **Expected:**
 
 - Step 1: one reply with two cards, the workstream card first. Both read "Done on its own". You clicked nothing.
-- Step 2: the picker lists `Route stream orchestrator`. Its conversation shows the routed work.
+- Step 2: the picker lists `Route stream orchestrator`. Its "Coordinator scope and work" panel lists the routed work under "Open routed requests".
 - With the switch off, each card waits for **Approve**. Approve the workstream card first, then the route card. The result is the same.
 
 ## TC-C-04 A coordinator acts only inside its repository

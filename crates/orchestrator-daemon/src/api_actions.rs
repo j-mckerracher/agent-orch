@@ -1292,7 +1292,7 @@ fn authority_error(error: StoreError) -> ActionError {
 
 /// The id of the routed request an execution under `key` makes: `r-` and 16 hex digits, the
 /// correlation id the coordinator and its reports name.
-fn request_id(key: &str) -> String {
+pub(super) fn request_id(key: &str) -> String {
     let full = idempotency::stable_id("r", key);
     full.chars().take(18).collect()
 }
@@ -1704,11 +1704,31 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .unwrap_or_else(|| APPROVER.to_owned());
         // A route stored before routes went to workstreams names a repository and no longer parses.
-        // Refuse it before any check reads it as an action.
+        // Refuse it before any check reads it as an action, unless an earlier build already made
+        // its request and stopped before recording that: then it ran, and the record says so.
         if proposal.kind == orchestrator_core::orchestrator_action::ActionKind::CoordinatorRoute
             && serde_json::from_str::<Value>(&proposal.params_json)
                 .is_ok_and(|params| params.get("project").is_some())
         {
+            let key = idempotency::stable_id("action", &proposal.id);
+            if let Some(routed) = self
+                .store
+                .routed_request(&request_id(&key))
+                .map_err(map_store_error)?
+            {
+                let result_ref = format!("request:{}", routed.id);
+                return self
+                    .store
+                    .record_action_outcome(
+                        &proposal.id,
+                        ActionOutcome::Executed {
+                            result_ref: &result_ref,
+                        },
+                        &approver,
+                    )
+                    .map(|_| ())
+                    .map_err(map_resolve_error);
+            }
             return self.record_failed(
                 proposal,
                 REPOSITORY_ROUTE_REFUSED,

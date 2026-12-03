@@ -894,6 +894,18 @@ describe("coordinator route and report card copy", () => {
     );
   });
 
+  it("a_route_stored_before_workstream_routing_names_its_repository_not_a_new_workstream", () => {
+    const legacy = proposal({ id: "proposal-14", kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Fix the build." } });
+    expect(cardTitle("coordinator.route", legacy.params)).toBe("Proposed: Route work to a repository coordinator");
+    expect(fieldsOf(legacy, NAMES, null)).toEqual([
+      { label: "Repository", value: "p-3fa9c1d2" },
+      { label: "Work", value: ["Fix the build."] },
+    ]);
+    expect(viewOf({ ...legacy, state: "executed" }, null, LIVE).message.text).toBe(
+      "Routed to the “p-3fa9c1d2” repository coordinator, which reports back in this conversation.",
+    );
+  });
+
   it("phase7_report_card_shows_the_verb_the_note_and_the_routed_request", () => {
     expect(fieldsOf(report, NAMES, null)).toEqual([
       { label: "Report", value: "Answer" },

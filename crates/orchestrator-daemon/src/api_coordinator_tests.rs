@@ -899,6 +899,40 @@ fn a_stored_repository_route_is_refused_at_execution_and_runs_nothing() {
         .is_empty());
 }
 
+/// An earlier build made the route's request, then stopped before it recorded the outcome. The
+/// next start records the route as run, with that request, instead of refusing it.
+#[test]
+fn a_stored_repository_route_whose_request_was_made_is_recorded_as_run() {
+    let (directory, api) = new_api();
+    let code = with_coordinator(&api);
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let ids = global_user_turn_at(
+        &api,
+        "g1",
+        PermissionLevel::Restricted,
+        &route_block(&workstream),
+    );
+    api.store.approve_action_proposal(&ids[0], "user").unwrap();
+    let request = super::actions::request_id(&crate::idempotency::stable_id("action", &ids[0]));
+    api.store
+        .create_routed_request(&request, PROJECT, "Fix the nightly export.", &ids[0])
+        .unwrap();
+    store_params_before_e0(
+        directory.path(),
+        &ids[0],
+        &format!(
+            r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}"#
+        ),
+    );
+
+    api.reconcile_actions();
+
+    let ran = proposal(&api, &ids[0]);
+    assert_eq!(ran.state, ProposalState::Executed, "{ran:?}");
+    assert_eq!(ran.result_ref, Some(format!("request:{request}")));
+    assert_eq!(api.store.routed_requests(PROJECT, 10).unwrap().len(), 1);
+}
+
 #[test]
 fn coordinator_restore_is_refused_and_a_project_never_gains_a_coordinator() {
     let (_directory, api) = new_api();
