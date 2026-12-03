@@ -4,9 +4,12 @@
 //! each objective carries [`AcceptanceGate`]s. Tasks are *linked* to a
 //! workstream (and optionally to one objective) by the store; the task
 //! contract, `parent_id`, and `project_id` are unchanged, so existing task
-//! submit contracts keep their semantics. A workstream's project membership is
-//! derived from the projects of its linked tasks, never stored on the
-//! workstream. See
+//! submit contracts keep their semantics. A workstream's repository membership
+//! is declared: it is a stored list of registered projects, changed only
+//! through [`Workstream::apply_add_repository`] and
+//! [`Workstream::apply_remove_repository`]. Linked tasks may still touch
+//! projects outside the declared list, and the store never refuses a link for
+//! that reason; readers derive the undeclared ones from the task links. See
 //! `/Users/mckerracher.joshua/Code/agent-orch-worktrees/mckerracher-joshua-mclm-friendly-guide/docs/technical-implementation-plan.md`
 //! and the UI gap analysis decision D-4 for the project-versus-workstream
 //! rationale.
@@ -25,6 +28,10 @@
 //!   fact. Only a gate's state and evidence task change.
 //! * A task linked to a `Suspended` workstream does not start or resume: the scheduler holds it
 //!   queued or waiting until the workstream is active again. A running task is not stopped.
+//! * Declared repositories are a sorted list of unique project ids, at most
+//!   [`MAX_REPOSITORIES`]. Adding one already declared and removing one that
+//!   is not declared are rejected like any same-state change, so a retry never
+//!   silently bumps a revision. Each accepted change snapshots the list.
 //!
 //! Updated: 2026-11-10T19:30:00+00:00.
 
@@ -40,6 +47,10 @@ pub const MAX_TEXT_CHARS: usize = 4000;
 pub const MAX_GATES: usize = 50;
 /// Maximum characters in an identifier.
 pub const MAX_ID_CHARS: usize = 128;
+/// Maximum repositories one workstream declares.
+pub const MAX_REPOSITORIES: usize = 50;
+/// Maximum characters in a repository (project) id, which is a folder path.
+pub const MAX_REPOSITORY_ID_CHARS: usize = 4096;
 
 /// Lifecycle of a workstream.
 #[derive(
@@ -127,6 +138,10 @@ pub struct Workstream {
     pub summary: String,
     pub state: WorkstreamState,
     pub revision: i64,
+    /// Declared repositories (project ids), sorted and unique. Revision snapshots written before
+    /// this field existed read as empty.
+    #[serde(default)]
+    pub repositories: Vec<String>,
 }
 
 /// An outcome a workstream is working toward, with its acceptance gates.
@@ -166,6 +181,14 @@ pub enum WorkstreamRuleError {
     },
     /// Archived workstreams accept no further changes.
     WorkstreamArchived,
+    TooManyRepositories {
+        max: usize,
+    },
+    DuplicateRepository(String),
+    /// The repository is already declared on the workstream.
+    RepositoryAlreadyDeclared(String),
+    /// The repository is not declared on the workstream.
+    RepositoryNotDeclared(String),
 }
 
 impl std::fmt::Display for WorkstreamRuleError {
@@ -192,6 +215,14 @@ impl std::fmt::Display for WorkstreamRuleError {
                 write!(f, "gate cannot move from {} to {}", from.tag(), to.tag())
             }
             Self::WorkstreamArchived => write!(f, "workstream is archived"),
+            Self::TooManyRepositories { max } => {
+                write!(f, "a workstream declares at most {max} repositories")
+            }
+            Self::DuplicateRepository(id) => write!(f, "duplicate repository {id}"),
+            Self::RepositoryAlreadyDeclared(id) => {
+                write!(f, "repository {id} is already declared")
+            }
+            Self::RepositoryNotDeclared(id) => write!(f, "repository {id} is not declared"),
         }
     }
 }
@@ -275,6 +306,18 @@ pub fn validate_text(
     Ok(())
 }
 
+/// Validates a repository id, which is a folder path: non-empty, bounded, no control characters.
+/// Whether it names a registered project is the store's check.
+pub fn validate_repository_id(value: &str) -> Result<(), WorkstreamRuleError> {
+    if value.is_empty() {
+        return Err(WorkstreamRuleError::EmptyField("repository id"));
+    }
+    if value.chars().count() > MAX_REPOSITORY_ID_CHARS || value.chars().any(char::is_control) {
+        return Err(WorkstreamRuleError::InvalidId("repository id"));
+    }
+    Ok(())
+}
+
 impl Workstream {
     /// Builds a new active workstream at the initial revision.
     pub fn new(
@@ -288,16 +331,42 @@ impl Workstream {
             summary: summary.into(),
             state: WorkstreamState::Active,
             revision: INITIAL_REVISION,
+            repositories: Vec::new(),
         };
         workstream.validate()?;
         Ok(workstream)
+    }
+
+    /// Declares `repositories` on a new workstream. The list is sorted. Whether each id is a
+    /// registered project is the store's check.
+    pub fn with_repositories(
+        mut self,
+        mut repositories: Vec<String>,
+    ) -> Result<Self, WorkstreamRuleError> {
+        repositories.sort_unstable();
+        self.repositories = repositories;
+        self.validate()?;
+        Ok(self)
     }
 
     /// Checks every field rule.
     pub fn validate(&self) -> Result<(), WorkstreamRuleError> {
         validate_id("workstream id", &self.id)?;
         validate_title("title", &self.title)?;
-        validate_text("summary", &self.summary, false)
+        validate_text("summary", &self.summary, false)?;
+        if self.repositories.len() > MAX_REPOSITORIES {
+            return Err(WorkstreamRuleError::TooManyRepositories {
+                max: MAX_REPOSITORIES,
+            });
+        }
+        let mut seen = HashSet::new();
+        for repository in &self.repositories {
+            validate_repository_id(repository)?;
+            if !seen.insert(repository.as_str()) {
+                return Err(WorkstreamRuleError::DuplicateRepository(repository.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Applies an update and returns the next revision. The caller has already
@@ -322,6 +391,50 @@ impl Workstream {
             next.state = workstream_transition(self.state, state)?;
         }
         next.validate()?;
+        next.revision = self.revision + 1;
+        Ok(next)
+    }
+
+    /// Declares one more repository and returns the next revision. The caller has already
+    /// matched `expected_revision` against the stored value.
+    pub fn apply_add_repository(&self, project_id: &str) -> Result<Self, WorkstreamRuleError> {
+        if self.state == WorkstreamState::Archived {
+            return Err(WorkstreamRuleError::WorkstreamArchived);
+        }
+        if self
+            .repositories
+            .iter()
+            .any(|declared| declared == project_id)
+        {
+            return Err(WorkstreamRuleError::RepositoryAlreadyDeclared(
+                project_id.to_owned(),
+            ));
+        }
+        let mut next = self.clone();
+        next.repositories.push(project_id.to_owned());
+        next.repositories.sort_unstable();
+        next.validate()?;
+        next.revision = self.revision + 1;
+        Ok(next)
+    }
+
+    /// Stops declaring one repository and returns the next revision. The caller has already
+    /// matched `expected_revision` against the stored value.
+    pub fn apply_remove_repository(&self, project_id: &str) -> Result<Self, WorkstreamRuleError> {
+        if self.state == WorkstreamState::Archived {
+            return Err(WorkstreamRuleError::WorkstreamArchived);
+        }
+        if !self
+            .repositories
+            .iter()
+            .any(|declared| declared == project_id)
+        {
+            return Err(WorkstreamRuleError::RepositoryNotDeclared(
+                project_id.to_owned(),
+            ));
+        }
+        let mut next = self.clone();
+        next.repositories.retain(|declared| declared != project_id);
         next.revision = self.revision + 1;
         Ok(next)
     }
@@ -633,5 +746,113 @@ mod tests {
                 .evidence_task_id,
             None
         );
+    }
+
+    #[test]
+    fn add_repository_keeps_the_list_sorted_and_bumps_the_revision() {
+        let w = Workstream::new("w1", "Title", "").unwrap();
+        let w = w.apply_add_repository("/repos/zeta").unwrap();
+        let w = w.apply_add_repository("/repos/alpha").unwrap();
+        assert_eq!(w.repositories, ["/repos/alpha", "/repos/zeta"]);
+        assert_eq!(w.revision, 3);
+    }
+
+    #[test]
+    fn repeat_add_and_missing_remove_are_rejected_not_absorbed() {
+        let w = Workstream::new("w1", "Title", "")
+            .unwrap()
+            .apply_add_repository("/repos/a")
+            .unwrap();
+        assert_eq!(
+            w.apply_add_repository("/repos/a"),
+            Err(WorkstreamRuleError::RepositoryAlreadyDeclared(
+                "/repos/a".into()
+            ))
+        );
+        assert_eq!(
+            w.apply_remove_repository("/repos/b"),
+            Err(WorkstreamRuleError::RepositoryNotDeclared(
+                "/repos/b".into()
+            ))
+        );
+        let emptied = w.apply_remove_repository("/repos/a").unwrap();
+        assert!(emptied.repositories.is_empty());
+        assert_eq!(emptied.revision, 3);
+    }
+
+    #[test]
+    fn archived_workstream_refuses_repository_changes() {
+        let mut w = Workstream::new("w1", "Title", "")
+            .unwrap()
+            .apply_add_repository("/repos/a")
+            .unwrap();
+        w.state = WorkstreamState::Archived;
+        assert_eq!(
+            w.apply_add_repository("/repos/b"),
+            Err(WorkstreamRuleError::WorkstreamArchived)
+        );
+        assert_eq!(
+            w.apply_remove_repository("/repos/a"),
+            Err(WorkstreamRuleError::WorkstreamArchived)
+        );
+    }
+
+    #[test]
+    fn repository_list_is_bounded_and_unique() {
+        let ids: Vec<String> = (0..=MAX_REPOSITORIES)
+            .map(|i| format!("/repos/{i}"))
+            .collect();
+        assert_eq!(
+            Workstream::new("w1", "t", "")
+                .unwrap()
+                .with_repositories(ids.clone()),
+            Err(WorkstreamRuleError::TooManyRepositories {
+                max: MAX_REPOSITORIES
+            })
+        );
+        let full = Workstream::new("w1", "t", "")
+            .unwrap()
+            .with_repositories(ids[..MAX_REPOSITORIES].to_vec())
+            .unwrap();
+        assert_eq!(
+            full.apply_add_repository("/repos/extra"),
+            Err(WorkstreamRuleError::TooManyRepositories {
+                max: MAX_REPOSITORIES
+            })
+        );
+        assert_eq!(
+            Workstream::new("w1", "t", "")
+                .unwrap()
+                .with_repositories(vec!["/a".into(), "/a".into()]),
+            Err(WorkstreamRuleError::DuplicateRepository("/a".into()))
+        );
+    }
+
+    #[test]
+    fn repository_ids_are_checked_as_paths_not_identifiers() {
+        let with_space = Workstream::new("w1", "t", "")
+            .unwrap()
+            .with_repositories(vec!["/Users/me/My Repo".into()]);
+        assert!(with_space.is_ok());
+        let blank = Workstream::new("w1", "t", "")
+            .unwrap()
+            .with_repositories(vec![String::new()]);
+        assert_eq!(blank, Err(WorkstreamRuleError::EmptyField("repository id")));
+        let control = Workstream::new("w1", "t", "")
+            .unwrap()
+            .with_repositories(vec!["/a\nb".into()]);
+        assert_eq!(
+            control,
+            Err(WorkstreamRuleError::InvalidId("repository id"))
+        );
+    }
+
+    #[test]
+    fn snapshot_without_repositories_reads_as_empty() {
+        let old = r#"{"id":"w1","title":"t","summary":"","state":"active","revision":1}"#;
+        assert!(serde_json::from_str::<Workstream>(old)
+            .unwrap()
+            .repositories
+            .is_empty());
     }
 }

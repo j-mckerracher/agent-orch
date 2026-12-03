@@ -320,4 +320,8 @@ describe("mapProposal", () => {
     expect(cancel.target).toEqual({ taskTitle: "Add refresh-token expiry", taskState: "Running" });
     expect(mapProposal(proposal({ kind: "task.retry", target: null })).target).toBeNull();
   });
+
+  it("reads the folder names a new workstream's repositories are named by", () => {
+    expect(mapProposal(proposal({ target: { repository_names: ["alpha", "beta"] } })).target).toEqual({ repositoryNames: ["alpha", "beta"] });
+  });
 });

@@ -30,6 +30,10 @@ pub(super) struct CreateParams {
     pub(super) title: String,
     #[serde(default)]
     pub(super) summary: String,
+    /// Declared repositories (project ids). Left out of the serialized request when empty, so a
+    /// stored create without the field replays under the same idempotency fingerprint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) repositories: Vec<String>,
     pub(super) idempotency_key: String,
 }
 
@@ -123,6 +127,16 @@ struct UnlinkTaskParams {
     idempotency_key: String,
 }
 
+/// `workstreams.add_repository` and `workstreams.remove_repository`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RepositoryParams {
+    pub(super) workstream_id: String,
+    pub(super) project_id: String,
+    pub(super) expected_revision: i64,
+    pub(super) idempotency_key: String,
+}
+
 impl UpdateParams {
     /// Refused before the idempotency claim, so an empty patch is never cached.
     pub(super) fn is_empty_patch(&self) -> bool {
@@ -155,6 +169,7 @@ impl DaemonApi {
                 &CreateParams {
                     title: GLOBAL_TASKS_TITLE.to_owned(),
                     summary: GLOBAL_TASKS_SUMMARY.to_owned(),
+                    repositories: Vec::new(),
                     idempotency_key: GLOBAL_TASKS_KEY.to_owned(),
                 },
                 "daemon",
@@ -187,7 +202,8 @@ impl DaemonApi {
         actor: &str,
     ) -> Result<Workstream, WorkstreamStoreError> {
         let id = idempotency::stable_id("workstream", &request.idempotency_key);
-        let workstream = Workstream::new(id, &request.title, &request.summary)?;
+        let workstream = Workstream::new(id, &request.title, &request.summary)?
+            .with_repositories(request.repositories.clone())?;
         self.store.create_workstream(&workstream, actor)
     }
 
@@ -299,6 +315,68 @@ impl DaemonApi {
             request.title.as_deref(),
             request.summary.as_deref(),
             request.state,
+            actor,
+        )
+    }
+
+    pub(super) fn workstreams_add_repository(&self, params: Value) -> Result<Value, RpcError> {
+        let request: RepositoryParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "workstreams.add_repository",
+            &key,
+            &request,
+            || {
+                self.add_repository_inner(&request, LOCAL_USER)
+                    .map_err(map_workstream_error)
+                    .and_then(|updated| to_json(&updated))
+            },
+        )
+    }
+
+    /// The add-repository write, shared with action execution. Returns the typed store error.
+    pub(super) fn add_repository_inner(
+        &self,
+        request: &RepositoryParams,
+        actor: &str,
+    ) -> Result<Workstream, WorkstreamStoreError> {
+        self.store.add_workstream_repository(
+            &request.workstream_id,
+            request.expected_revision,
+            &request.project_id,
+            actor,
+        )
+    }
+
+    pub(super) fn workstreams_remove_repository(&self, params: Value) -> Result<Value, RpcError> {
+        let request: RepositoryParams = parse_params(params)?;
+        let key = request.idempotency_key.clone();
+        idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "workstreams.remove_repository",
+            &key,
+            &request,
+            || {
+                self.remove_repository_inner(&request, LOCAL_USER)
+                    .map_err(map_workstream_error)
+                    .and_then(|updated| to_json(&updated))
+            },
+        )
+    }
+
+    /// The remove-repository write, shared with action execution. Returns the typed store error.
+    pub(super) fn remove_repository_inner(
+        &self,
+        request: &RepositoryParams,
+        actor: &str,
+    ) -> Result<Workstream, WorkstreamStoreError> {
+        self.store.remove_workstream_repository(
+            &request.workstream_id,
+            request.expected_revision,
+            &request.project_id,
             actor,
         )
     }
@@ -489,6 +567,8 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
         WorkstreamStoreError::Rule(rule) => match rule {
             WorkstreamRuleError::IllegalWorkstreamTransition { .. }
             | WorkstreamRuleError::IllegalGateTransition { .. }
+            | WorkstreamRuleError::RepositoryAlreadyDeclared(_)
+            | WorkstreamRuleError::RepositoryNotDeclared(_)
             | WorkstreamRuleError::WorkstreamArchived => RpcError::Conflict,
             WorkstreamRuleError::UnknownGate(_) => RpcError::NotFound,
             _ => RpcError::InvalidParams,

@@ -729,6 +729,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "workstreams.set_gate"
         | "workstreams.link_task"
         | "workstreams.unlink_task"
+        | "workstreams.add_repository"
+        | "workstreams.remove_repository"
         | "workstreams.add_task"
         | "workstreams.split_task"
         | "workstreams.combine_tasks"

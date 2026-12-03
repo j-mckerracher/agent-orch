@@ -5,12 +5,14 @@
 //! present the revision they read; a different stored revision is a
 //! [`WorkstreamStoreError::Stale`] rejection and nothing is written.
 //!
-//! Linking a task never changes the task, its contract, or its state. Project
-//! membership of a workstream is derived from its linked tasks.
+//! Linking a task never changes the task, its contract, or its state. A workstream's declared
+//! repositories are stored apart from its task links, and each change to them is a workstream
+//! revision. A linked task may touch a project outside the declared list.
 //!
 //! No durable event is emitted for workstream changes: `durable_events` is
 //! task-scoped and this slice does not alter existing tables.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 
@@ -205,6 +207,10 @@ impl SqliteStore {
             .bind(workstream.revision)
             .execute(&mut *transaction)
             .await?;
+            for project_id in &workstream.repositories {
+                require_registered_project(&mut transaction, project_id).await?;
+                insert_repository(&mut transaction, &workstream.id, project_id).await?;
+            }
             record_revision(
                 &mut transaction,
                 "workstream",
@@ -219,12 +225,14 @@ impl SqliteStore {
         })
     }
 
-    /// Loads one workstream.
+    /// Loads one workstream. Its row and its repositories are read in one transaction, so they
+    /// come from one revision even while another writer commits.
     pub fn get_workstream(&self, id: &str) -> WResult<Workstream> {
         let id = id.to_owned();
         self.wcall(move |pool| async move {
-            let mut connection = pool.acquire().await?;
-            load_workstream(&mut connection, &id).await
+            let mut transaction = pool.begin().await?;
+            let workstream = load_workstream(&mut transaction, &id).await?;
+            Ok(workstream)
         })
     }
 
@@ -233,14 +241,22 @@ impl SqliteStore {
     /// moves one to the top.
     pub fn list_workstreams(&self, state: Option<WorkstreamState>) -> WResult<Vec<Workstream>> {
         self.wcall(move |pool| async move {
+            let mut transaction = pool.begin().await?;
             let rows = sqlx::query(
                 "SELECT id, title, summary, state, revision FROM workstreams \
                  WHERE (?1 IS NULL OR state = ?1) ORDER BY priority, sequence",
             )
             .bind(state.map(WorkstreamState::tag))
-            .fetch_all(&pool)
+            .fetch_all(&mut *transaction)
             .await?;
-            rows.iter().map(decode_workstream).collect()
+            let mut declared = declared_repositories(&mut transaction).await?;
+            rows.iter()
+                .map(|row| {
+                    let mut workstream = decode_workstream(row)?;
+                    workstream.repositories = declared.remove(&workstream.id).unwrap_or_default();
+                    Ok(workstream)
+                })
+                .collect()
         })
     }
 
@@ -285,6 +301,109 @@ impl SqliteStore {
             .bind(&next.title)
             .bind(&next.summary)
             .bind(next.state.tag())
+            .bind(next.revision)
+            .bind(&next.id)
+            .bind(current.revision)
+            .execute(&mut *transaction)
+            .await?;
+            record_revision(
+                &mut transaction,
+                "workstream",
+                &next.id,
+                next.revision,
+                &serde_json::to_string(&next)?,
+                &actor,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(next)
+        })
+    }
+
+    /// Declares `project_id` on an unarchived workstream. The project must be registered and not
+    /// removed. Declaring one already declared, or past [`MAX_REPOSITORIES`], is refused and
+    /// writes nothing, so a retry never bumps the revision. A stale `expected_revision` is
+    /// refused as for [`Self::update_workstream`].
+    ///
+    /// [`MAX_REPOSITORIES`]: orchestrator_core::workstream::MAX_REPOSITORIES
+    pub fn add_workstream_repository(
+        &self,
+        id: &str,
+        expected_revision: i64,
+        project_id: &str,
+        actor: &str,
+    ) -> WResult<Workstream> {
+        self.change_repository(
+            id,
+            expected_revision,
+            project_id,
+            RepositoryChange::Add,
+            actor,
+        )
+    }
+
+    /// Stops declaring `project_id` on an unarchived workstream. Removing one that is not
+    /// declared is refused and writes nothing. Linked tasks stay linked.
+    pub fn remove_workstream_repository(
+        &self,
+        id: &str,
+        expected_revision: i64,
+        project_id: &str,
+        actor: &str,
+    ) -> WResult<Workstream> {
+        self.change_repository(
+            id,
+            expected_revision,
+            project_id,
+            RepositoryChange::Remove,
+            actor,
+        )
+    }
+
+    fn change_repository(
+        &self,
+        id: &str,
+        expected_revision: i64,
+        project_id: &str,
+        change: RepositoryChange,
+        actor: &str,
+    ) -> WResult<Workstream> {
+        let (id, project_id, actor) = (id.to_owned(), project_id.to_owned(), actor.to_owned());
+        self.wcall(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let current = load_workstream(&mut transaction, &id).await?;
+            if current.revision != expected_revision {
+                return Err(WorkstreamStoreError::Stale {
+                    entity: "workstream",
+                    id,
+                    expected: expected_revision,
+                    actual: current.revision,
+                });
+            }
+            let next = match change {
+                RepositoryChange::Add => {
+                    let next = current.apply_add_repository(&project_id)?;
+                    require_registered_project(&mut transaction, &project_id).await?;
+                    insert_repository(&mut transaction, &id, &project_id).await?;
+                    next
+                }
+                RepositoryChange::Remove => {
+                    let next = current.apply_remove_repository(&project_id)?;
+                    sqlx::query(
+                        "DELETE FROM workstream_repositories \
+                         WHERE workstream_id = ? AND project_id = ?",
+                    )
+                    .bind(&id)
+                    .bind(&project_id)
+                    .execute(&mut *transaction)
+                    .await?;
+                    next
+                }
+            };
+            sqlx::query(
+                "UPDATE workstreams SET revision = ?, updated_at = CURRENT_TIMESTAMP \
+                 WHERE id = ? AND revision = ?",
+            )
             .bind(next.revision)
             .bind(&next.id)
             .bind(current.revision)
@@ -541,6 +660,32 @@ impl SqliteStore {
         })
     }
 
+    /// The distinct projects of the live (unarchived) tasks linked to each workstream, sorted.
+    /// One workstream's when `workstream` is given, every workstream's otherwise. A workstream
+    /// with no live linked task is absent.
+    pub fn workstream_touched_projects(
+        &self,
+        workstream: Option<&str>,
+    ) -> WResult<HashMap<String, Vec<String>>> {
+        let workstream = workstream.map(str::to_owned);
+        self.wcall(move |pool| async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT l.workstream_id, t.project_id FROM workstream_tasks l \
+                 JOIN tasks t ON t.id = l.task_id \
+                 WHERE t.archived_at IS NULL AND (?1 IS NULL OR l.workstream_id = ?1) \
+                 ORDER BY l.workstream_id, t.project_id",
+            )
+            .bind(workstream)
+            .fetch_all(&pool)
+            .await?;
+            let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+            for (workstream_id, project_id) in rows {
+                grouped.entry(workstream_id).or_default().push(project_id);
+            }
+            Ok(grouped)
+        })
+    }
+
     /// Counts a workstream's linked tasks by state and reads its `limit` newest tasks in
     /// any state, newest first. Terminal tasks are included, so a finished task still
     /// shows in its workstream. Archived tasks are left out. Reads task rows only; an unknown
@@ -789,13 +934,75 @@ async fn load_workstream(connection: &mut SqliteConnection, id: &str) -> WResult
     let row =
         sqlx::query("SELECT id, title, summary, state, revision FROM workstreams WHERE id = ?")
             .bind(id)
-            .fetch_optional(connection)
+            .fetch_optional(&mut *connection)
             .await?
             .ok_or_else(|| WorkstreamStoreError::NotFound {
                 entity: "workstream",
                 id: id.to_owned(),
             })?;
-    decode_workstream(&row)
+    let mut workstream = decode_workstream(&row)?;
+    workstream.repositories = sqlx::query_scalar(
+        "SELECT project_id FROM workstream_repositories WHERE workstream_id = ? \
+         ORDER BY project_id",
+    )
+    .bind(id)
+    .fetch_all(connection)
+    .await?;
+    Ok(workstream)
+}
+
+/// Every declared repository, grouped by workstream and sorted.
+async fn declared_repositories(
+    connection: &mut SqliteConnection,
+) -> WResult<HashMap<String, Vec<String>>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT workstream_id, project_id FROM workstream_repositories \
+         ORDER BY workstream_id, project_id",
+    )
+    .fetch_all(connection)
+    .await?;
+    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+    for (workstream_id, project_id) in rows {
+        grouped.entry(workstream_id).or_default().push(project_id);
+    }
+    Ok(grouped)
+}
+
+/// A declared repository must be a registered project that was not removed.
+async fn require_registered_project(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+) -> WResult<()> {
+    let registered: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL")
+            .bind(project_id)
+            .fetch_optional(connection)
+            .await?;
+    registered
+        .map(|_| ())
+        .ok_or_else(|| WorkstreamStoreError::NotFound {
+            entity: "project",
+            id: project_id.to_owned(),
+        })
+}
+
+async fn insert_repository(
+    connection: &mut SqliteConnection,
+    workstream_id: &str,
+    project_id: &str,
+) -> WResult<()> {
+    sqlx::query("INSERT INTO workstream_repositories (workstream_id, project_id) VALUES (?, ?)")
+        .bind(workstream_id)
+        .bind(project_id)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum RepositoryChange {
+    Add,
+    Remove,
 }
 
 async fn load_objective(connection: &mut SqliteConnection, id: &str) -> WResult<Objective> {
@@ -898,6 +1105,7 @@ fn decode_workstream(row: &SqliteRow) -> WResult<Workstream> {
         state: WorkstreamState::from_tag(&state)
             .ok_or_else(|| corrupt(format!("unknown workstream state {state:?}")))?,
         revision: row.try_get("revision")?,
+        repositories: Vec::new(),
     })
 }
 

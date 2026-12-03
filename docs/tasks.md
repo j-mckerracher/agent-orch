@@ -41,6 +41,18 @@ A task the global orchestrator proposes joins the "Global tasks" workstream, whi
 
 A task in a suspended workstream does not start. A queued task stays queued and a waiting task does not resume until you make the workstream active again. Suspending a workstream does not stop a task that is already running; cancel it if it should stop.
 
+## Workstream repositories
+
+A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
+
+- **Add.** Choose a registered repository under **Repository to add**, then click **Add repository**. The choice lists only registered repositories that the workstream does not declare yet. The **New workstream** dialog offers the same choice under **Repositories (optional)**.
+- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed.
+- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Click **Add to declared repositories** to declare it.
+- **Removed from this computer.** When you remove a repository from your registered repositories, each workstream that declared it keeps it listed, marked "(removed from this computer)". You can still remove it from the workstream.
+- **Archived workstreams.** An archived workstream cannot change its repositories. Its controls stay disabled with the reason "This workstream is archived, so its repositories cannot change."
+- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards.
+- **Limit.** A workstream declares at most 50 repositories.
+
 ## Task states
 
 A task moves through Created, Queued, Running, and Verifying. It ends as Succeeded, Failed, VerificationFailed, or Canceled. Verifying runs the checks on the candidate and settles to Succeeded or VerificationFailed. Canceling a Verifying task ends it as Canceled at once.

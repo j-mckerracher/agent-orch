@@ -122,3 +122,4 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Orchestrator saves a reference document on its own; instructions and removal wait for the user | `docs/security.md` section 6 | TC-K-08, TC-K-09, TC-K-10 |
 | Archived workstream knowledge is readable and refuses changes | `docs/chat.md` "Workstream knowledge" | TC-K-11 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
+| Workstream repositories: declare, remove, touched but not declared, archived refusal, choice at creation | `docs/tasks.md` "Workstream repositories" | TC-S-12 to TC-S-16 |

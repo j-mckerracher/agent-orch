@@ -45,6 +45,10 @@ const INLINE_MARKERS = ["trivy" + ":ignore", "trufflehog" + ":ignore"];
 const VERSION_RE = { trivy: /^Version: (\S+)/m, trufflehog: /^trufflehog (\S+)/m };
 // trivy fs reports "repository" for git worktrees and "filesystem" otherwise.
 const TRIVY_ARTIFACT_TYPES = new Set(["filesystem", "repository"]);
+// Trivy's vulnerability DB and checks bundle, fetched once by `install`. A download that falls back to another
+// mirror logs ERROR (trivy pkg/oci Artifacts.Download) after a complete fetch, and a scan must refuse every ERROR,
+// so scans never download.
+const TRIVY_CACHE = "trivy-cache";
 
 export class GateError extends Error {}
 
@@ -97,6 +101,28 @@ export const install = async (tool, dest) => {
   return { tool, version: checkVersion(tool, versionOf(bin)), archiveSha256: archive.sha256, binary: bin };
 };
 
+// The scan of an empty directory fetches the DB and the checks bundle into `<dest>/trivy-cache`.
+export const prefetchTrivyData = (bin, dest) => {
+  const cacheDir = join(dest, TRIVY_CACHE);
+  const work = mkdtempSync(join(tmpdir(), "dpes1100-prefetch-"));
+  try {
+    const target = join(work, "empty");
+    mkdirSync(target);
+    const r = spawnSync(bin, [
+      "fs", "--scanners", "vuln,misconfig", "--format", "json", "--output", join(work, "out.json"), "--config", "",
+      "--cache-dir", cacheDir, "--cache-backend", "memory", "--timeout", "15m", "--disable-telemetry",
+      "--skip-version-check", "--no-progress", target,
+    ], { encoding: "utf8", env: minimalEnv(), timeout: 900_000 });
+    if (r.error || r.status !== 0) throw new GateError("trivy DB and checks download failed");
+  } finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  }
+  if (!existsSync(join(cacheDir, "db", "trivy.db")) || !existsSync(join(cacheDir, "policy"))) {
+    throw new GateError("trivy DB or checks bundle missing after download");
+  }
+  return { tool: "trivy-data", cacheDir };
+};
+
 const scannerBin = (scanners, tool) => {
   const bin = join(scanners, tool, PINS[tool].bin + EXE);
   if (!existsSync(bin)) throw new GateError(`${tool} binary not installed`);
@@ -130,12 +156,14 @@ export const provenance = (repo, base, head) => {
   return { base: baseSha, head: headSha, mergeBase };
 };
 
-// Flags beyond the mandated command only harden (no repo config, ignore file, or secret config) or capture evidence.
+// Flags beyond the mandated command only harden (no repo config, ignore file, or secret config, no download, no
+// persisted analysis cache) or capture evidence.
 export const trivyArgs = (cacheDir, outFile) => [
   "fs", "--scanners", "vuln,secret,misconfig", "--severity", "HIGH,CRITICAL", "--exit-code", "1",
   "--format", "json", "--output", outFile,
   "--config", "", "--secret-config", "", "--ignorefile", "",
-  "--cache-dir", cacheDir, "--timeout", "15m", "--disable-telemetry", "--skip-version-check", "--no-progress",
+  "--cache-dir", cacheDir, "--cache-backend", "memory", "--skip-db-update", "--skip-check-update",
+  "--timeout", "15m", "--disable-telemetry", "--skip-version-check", "--no-progress",
   ".",
 ];
 
@@ -264,7 +292,7 @@ export const runScan = async ({ repo, base, head, scanners, evidenceDir, timeout
   try {
     if (refusals.length === 0) {
       const trivyOut = join(workDir, "trivy.json");
-      parts.push(await runChecked("trivy", trivyTool, trivyArgs(join(workDir, "trivy-cache"), trivyOut), top, workDir,
+      parts.push(await runChecked("trivy", trivyTool, trivyArgs(join(scanners, TRIVY_CACHE), trivyOut), top, workDir,
         timeouts.trivy, (run) => scanTrivy(run, trivyOut)));
       parts.push(await runChecked("trufflehog", truffleTool, truffleHogArgs(prov.mergeBase, prov.head), top, workDir,
         timeouts.trufflehog, scanTruffleHog));
@@ -368,6 +396,7 @@ export const main = async (argv) => {
     const dest = resolve(requireFlag(o, "dest"));
     mkdirSync(dest, { recursive: true });
     for (const tool of ["trivy", "trufflehog"]) console.log(JSON.stringify(await install(tool, dest)));
+    console.log(JSON.stringify(prefetchTrivyData(scannerBin(dest, "trivy").bin, dest)));
     return EXIT.PASS;
   }
   if (cmd !== "scan" && cmd !== "controls") throw new GateError("usage: install | scan | controls");

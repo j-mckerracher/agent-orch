@@ -445,6 +445,13 @@ impl DaemonApi {
                 }
                 found.workstreams.insert(update.workstream_id.clone());
             }
+            // A repository change writes the workstream's own list, not the repository.
+            Action::WorkstreamAddRepository(add) => {
+                found.workstreams.insert(add.workstream_id.clone());
+            }
+            Action::WorkstreamRemoveRepository(remove) => {
+                found.workstreams.insert(remove.workstream_id.clone());
+            }
             Action::ObjectiveAdd(add) => {
                 // An objective added to a workstream the same block creates has no scope yet.
                 let (None, Some(workstream_id)) = (&add.workstream_ref, &add.workstream_id) else {

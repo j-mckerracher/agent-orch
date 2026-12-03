@@ -16,8 +16,8 @@ async function mountTwoStreams() {
   const fake = new FakeDaemon();
   installFakeWorkstreams(fake, {
     workstreams: [
-      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1 },
-      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1 },
+      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1, repositories: [] },
+      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1, repositories: [] },
     ],
     objectives: [],
     links: [],

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ALL_CAPABILITIES } from "../../daemon/types";
 import { FakeDaemon } from "../../test/fakeDaemon";
-import { ALPHA, WORKSTREAM_STATE, connect, populate } from "./testkit";
+import { ALPHA, BETA, WORKSTREAM_STATE, connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -124,6 +124,48 @@ describe("live workstreams adapter", () => {
     for (const method of ["update", "add_objective", "revise_objective", "set_gate", "link_task", "unlink_task"]) {
       expect(paramsOf(fake, `workstreams.${method}`)[0]!.idempotency_key).toEqual(expect.any(String));
     }
+  });
+
+  it("declares and removes repositories with the revision the caller read", async () => {
+    const fake = populate(new FakeDaemon());
+    const source = await live(fake);
+    const added = await source.addRepository({ id: "ws-1", revision: 2 }, ALPHA);
+    expect(added).toMatchObject({ id: "ws-1", revision: 3 });
+    await source.removeRepository({ id: "ws-1", revision: 3 }, ALPHA);
+    const strip = ({ idempotency_key: _key, ...rest }: Record<string, unknown>) => rest;
+    expect(paramsOf(fake, "workstreams.add_repository").map(strip)).toEqual([{ workstream_id: "ws-1", project_id: ALPHA, expected_revision: 2 }]);
+    expect(paramsOf(fake, "workstreams.remove_repository").map(strip)).toEqual([{ workstream_id: "ws-1", project_id: ALPHA, expected_revision: 3 }]);
+    expect(WORKSTREAM_STATE.get(fake)!.workstreams[0]!.repositories).toEqual([]);
+  });
+
+  it("maps refused repository writes to conflict or not-found and leaves the declared list unchanged", async () => {
+    const fake = populate(new FakeDaemon());
+    const source = await live(fake);
+    await expect(source.addRepository({ id: "ws-1", revision: 1 }, ALPHA)).rejects.toMatchObject({ kind: "conflict" });
+    await expect(source.addRepository({ id: "ws-1", revision: 2 }, "/repos/gamma")).rejects.toMatchObject({ kind: "not-found" });
+    await source.addRepository({ id: "ws-1", revision: 2 }, ALPHA);
+    await expect(source.addRepository({ id: "ws-1", revision: 3 }, ALPHA)).rejects.toMatchObject({ kind: "conflict" });
+    await expect(source.removeRepository({ id: "ws-1", revision: 3 }, BETA)).rejects.toMatchObject({ kind: "conflict" });
+    expect(WORKSTREAM_STATE.get(fake)!.workstreams[0]!.repositories).toEqual([ALPHA]);
+  });
+
+  it("creates a workstream that declares the repositories it names, sorted by the daemon", async () => {
+    const fake = populate(new FakeDaemon());
+    const receipt = await (await live(fake)).create("Gamma", undefined, [BETA, ALPHA]);
+    expect(receipt).toMatchObject({ revision: 1 });
+    expect(paramsOf(fake, "workstreams.create")[0]).toMatchObject({ title: "Gamma", repositories: [BETA, ALPHA] });
+    expect(WORKSTREAM_STATE.get(fake)!.workstreams.at(-1)!.repositories).toEqual([ALPHA, BETA]);
+  });
+
+  it("maps each workstream's declared repositories and keeps them apart from the projects its tasks touch", async () => {
+    const fake = populate(new FakeDaemon());
+    WORKSTREAM_STATE.get(fake)!.workstreams[0]!.repositories = [ALPHA];
+    const result = await (await live(fake)).workstreams();
+    if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
+    expect(result.data.map((item) => [item.id, item.repositories, item.projectIds])).toEqual([
+      ["ws-1", [ALPHA], [ALPHA, BETA]],
+      ["ws-2", [], []],
+    ]);
   });
 
   it("maps each plan edit to its workstreams method, sending only the fields given", async () => {
@@ -256,7 +298,7 @@ describe("live workstreams adapter", () => {
   it("marks one workstream whose detail read failed as unknown and keeps the others", async () => {
     const fake = populate(new FakeDaemon());
     const state = WORKSTREAM_STATE.get(fake)!;
-    const ghost = { id: "ws-ghost", title: "Unreadable", summary: "listed only", state: "active" as const, revision: 7 };
+    const ghost = { id: "ws-ghost", title: "Unreadable", summary: "listed only", state: "active" as const, revision: 7, repositories: [] };
     fake.stub("workstreams.list", () => [...state.workstreams, ghost]);
     const result = await (await live(fake)).workstreams();
     if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);

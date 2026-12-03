@@ -12,6 +12,7 @@ import type {
   WorkstreamTaskLinkWire,
   WorkstreamWire,
 } from "../daemon/types";
+import { MAX_WORKSTREAM_REPOSITORIES } from "../daemon/types";
 import { StubRpcError, mkTask, type FakeDaemon } from "./fakeDaemon";
 
 const CONFLICT = -32011;
@@ -70,6 +71,21 @@ export function installFakeWorkstreams(
     if (ws.state === "archived") throw new StubRpcError(CONFLICT, "workstream is archived");
   };
 
+  /** A create's repositories, checked as the daemon checks them, and returned sorted. */
+  const repositoryList = (value: unknown): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every((id) => typeof id === "string")) {
+      throw new StubRpcError(INVALID, "repositories must be project ids");
+    }
+    if (value.length > MAX_WORKSTREAM_REPOSITORIES || new Set(value).size !== value.length) {
+      throw new StubRpcError(INVALID, "repositories must be distinct and at most 50");
+    }
+    for (const id of value) {
+      if (!fake.projects.some((row) => row.id === id && row.archived !== true)) throw new StubRpcError(NOT_FOUND, "project not found");
+    }
+    return [...value].sort();
+  };
+
   /** Applies a mutation once per idempotency key; a replay returns the first result. */
   const mutation = (method: string, apply: (params: Params) => unknown) => {
     fake.stub(method, (params: Params) => {
@@ -115,7 +131,14 @@ export function installFakeWorkstreams(
   mutation("workstreams.create", (params) => {
     const title = String(params.title ?? "").trim();
     if (title === "") throw new StubRpcError(INVALID, "title must not be empty");
-    const created: WorkstreamWire = { id: `ws-${counter++}`, title, summary: String(params.summary ?? ""), state: "active", revision: 1 };
+    const created: WorkstreamWire = {
+      id: `ws-${counter++}`,
+      title,
+      summary: String(params.summary ?? ""),
+      state: "active",
+      revision: 1,
+      repositories: repositoryList(params.repositories),
+    };
     state.workstreams.push(created);
     return created;
   });
@@ -130,6 +153,30 @@ export function installFakeWorkstreams(
     if (params.title !== undefined) ws.title = String(params.title);
     if (params.summary !== undefined) ws.summary = String(params.summary);
     if (params.state !== undefined) ws.state = params.state as WorkstreamStateWire;
+    ws.revision += 1;
+    return { ...ws };
+  });
+
+  mutation("workstreams.add_repository", (params) => {
+    const ws = workstream(params.workstream_id);
+    revision(ws, params.expected_revision);
+    writable(ws);
+    const projectId = String(params.project_id);
+    if (!fake.projects.some((row) => row.id === projectId && row.archived !== true)) throw new StubRpcError(NOT_FOUND, "project not found");
+    if (ws.repositories.includes(projectId)) throw new StubRpcError(CONFLICT, "repository is already declared");
+    if (ws.repositories.length >= MAX_WORKSTREAM_REPOSITORIES) throw new StubRpcError(INVALID, "a workstream declares at most 50 repositories");
+    ws.repositories = [...ws.repositories, projectId].sort();
+    ws.revision += 1;
+    return { ...ws };
+  });
+
+  mutation("workstreams.remove_repository", (params) => {
+    const ws = workstream(params.workstream_id);
+    revision(ws, params.expected_revision);
+    writable(ws);
+    const projectId = String(params.project_id);
+    if (!ws.repositories.includes(projectId)) throw new StubRpcError(CONFLICT, "repository is not declared on this workstream");
+    ws.repositories = ws.repositories.filter((id) => id !== projectId);
     ws.revision += 1;
     return { ...ws };
   });

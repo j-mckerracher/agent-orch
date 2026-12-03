@@ -1,4 +1,4 @@
-//! Workstream knowledge (DPES-1108, migration 0129): documents, the index, the instructions
+//! Workstream knowledge (DPES-1108, migration 0130): documents, the index, the instructions
 //! document, the archive, restores, archived workstreams, and the database's own refusals.
 //!
 //! The store's public API does the reads and writes. A second raw connection tries the writes the

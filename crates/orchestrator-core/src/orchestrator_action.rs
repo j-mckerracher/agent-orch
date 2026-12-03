@@ -24,7 +24,7 @@ use crate::task_envelope::{check_task, Denial};
 use crate::work_item::{Criterion, SourceKind, WorkItem, WorkSource};
 use crate::workstream::{
     validate_id, validate_text, validate_title, WorkstreamRuleError, WorkstreamState,
-    INITIAL_REVISION, MAX_GATES,
+    INITIAL_REVISION, MAX_GATES, MAX_REPOSITORIES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -258,11 +258,13 @@ pub enum ActionKind {
     KnowledgeRemove,
     CoordinatorRoute,
     CoordinatorReport,
+    WorkstreamAddRepository,
+    WorkstreamRemoveRepository,
 }
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -290,6 +292,8 @@ impl ActionKind {
         Self::KnowledgeRemove,
         Self::CoordinatorRoute,
         Self::CoordinatorReport,
+        Self::WorkstreamAddRepository,
+        Self::WorkstreamRemoveRepository,
     ];
 
     /// Wire name, such as `workstream.create`.
@@ -322,6 +326,8 @@ impl ActionKind {
             Self::KnowledgeRemove => "knowledge.remove",
             Self::CoordinatorRoute => "coordinator.route",
             Self::CoordinatorReport => "coordinator.report",
+            Self::WorkstreamAddRepository => "workstream.add_repository",
+            Self::WorkstreamRemoveRepository => "workstream.remove_repository",
         }
     }
 
@@ -372,6 +378,8 @@ impl ActionKind {
         match self {
             Self::WorkstreamCreate
             | Self::WorkstreamUpdate
+            | Self::WorkstreamAddRepository
+            | Self::WorkstreamRemoveRepository
             | Self::ObjectiveAdd
             | Self::ObjectiveRevise
             | Self::TaskPropose
@@ -466,6 +474,10 @@ pub enum Action {
     CoordinatorRoute(RouteWork),
     #[serde(rename = "coordinator.report")]
     CoordinatorReport(ReportToOrchestrator),
+    #[serde(rename = "workstream.add_repository")]
+    WorkstreamAddRepository(AddWorkstreamRepository),
+    #[serde(rename = "workstream.remove_repository")]
+    WorkstreamRemoveRepository(RemoveWorkstreamRepository),
 }
 
 /// `workstream.create`. `ref` names the workstream for later actions in the block.
@@ -477,6 +489,10 @@ pub struct CreateWorkstream {
     pub title: String,
     #[serde(default)]
     pub summary: String,
+    /// The `p-xxxxxxxx` codes of the repositories the workstream declares. Left out of the
+    /// canonical form when empty, so a stored digest stays valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
 }
 
 /// `workstream.update`. Only the fields present change.
@@ -491,6 +507,26 @@ pub struct UpdateWorkstream {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<WorkstreamState>,
+}
+
+/// `workstream.add_repository`. Declares one repository on a workstream. `project` is the
+/// repository's `p-xxxxxxxx` code, as in [`ProposeTask::project`].
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddWorkstreamRepository {
+    pub workstream_id: String,
+    pub project: String,
+    pub expected_revision: i64,
+}
+
+/// `workstream.remove_repository`. Stops declaring one repository on a workstream. Linked tasks
+/// stay linked.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveWorkstreamRepository {
+    pub workstream_id: String,
+    pub project: String,
+    pub expected_revision: i64,
 }
 
 /// `objective.add`. Exactly one of `workstream_id` or `workstream_ref` is set.
@@ -1381,7 +1417,8 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
     match action {
         Action::WorkstreamCreate(create) => {
             check(validate_title("title", &create.title), "title")?;
-            check(validate_text("summary", &create.summary, false), "summary")
+            check(validate_text("summary", &create.summary, false), "summary")?;
+            check_repositories(&create.repositories)
         }
         Action::WorkstreamUpdate(update) => {
             check_revision(update.expected_revision)?;
@@ -1610,6 +1647,14 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             }
             Ok(())
         }
+        Action::WorkstreamAddRepository(add) => {
+            check_repository_change(&add.workstream_id, add.expected_revision, &add.project)
+        }
+        Action::WorkstreamRemoveRepository(remove) => check_repository_change(
+            &remove.workstream_id,
+            remove.expected_revision,
+            &remove.project,
+        ),
     }
 }
 
@@ -1795,6 +1840,36 @@ fn check_gates(gates: &[String]) -> Result<(), BlockError> {
     Ok(())
 }
 
+/// The checks `workstream.add_repository` and `workstream.remove_repository` share.
+fn check_repository_change(
+    workstream_id: &str,
+    expected_revision: i64,
+    project: &str,
+) -> Result<(), BlockError> {
+    check_revision(expected_revision)?;
+    check(validate_id("workstream_id", workstream_id), "workstream_id")?;
+    if is_project_code(project) {
+        Ok(())
+    } else {
+        Err(BlockError::InvalidField("project"))
+    }
+}
+
+/// The repositories a `workstream.create` declares: project codes, none repeated, and at most
+/// [`MAX_REPOSITORIES`].
+fn check_repositories(codes: &[String]) -> Result<(), BlockError> {
+    if codes.len() > MAX_REPOSITORIES {
+        return Err(BlockError::InvalidField("repositories"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for code in codes {
+        if !is_project_code(code) || !seen.insert(code) {
+            return Err(BlockError::InvalidField("repositories"));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses an action outside the conversation's scope. Only the global conversation routes work,
 /// and only a coordinator reports to it or names a routed request.
 fn check_scope(action: &Action, scope: BlockScope<'_>) -> Result<(), BlockError> {
@@ -1862,6 +1937,8 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         Action::KnowledgeRemove(remove) => {
             remove.workstream_ref.is_none() && remove.workstream_id.as_deref() == Some(workstream)
         }
+        Action::WorkstreamAddRepository(add) => add.workstream_id == workstream,
+        Action::WorkstreamRemoveRepository(remove) => remove.workstream_id == workstream,
     }
 }
 
@@ -1894,6 +1971,8 @@ fn project_scope(action: &Action, project: &str) -> bool {
         Action::MemorySet(_) => true,
         Action::WorkstreamCreate(_)
         | Action::WorkstreamUpdate(_)
+        | Action::WorkstreamAddRepository(_)
+        | Action::WorkstreamRemoveRepository(_)
         | Action::ObjectiveAdd(_)
         | Action::ObjectiveRevise(_)
         | Action::WorkstreamLinkTask(_)
@@ -1946,6 +2025,8 @@ impl Action {
             Self::KnowledgeRemove(_) => ActionKind::KnowledgeRemove,
             Self::CoordinatorRoute(_) => ActionKind::CoordinatorRoute,
             Self::CoordinatorReport(_) => ActionKind::CoordinatorReport,
+            Self::WorkstreamAddRepository(_) => ActionKind::WorkstreamAddRepository,
+            Self::WorkstreamRemoveRepository(_) => ActionKind::WorkstreamRemoveRepository,
         }
     }
 
@@ -2118,6 +2199,18 @@ impl Action {
             }
             Self::WorkstreamPrioritize(prioritize) => {
                 format!("workstream.prioritize:{}", prioritize.workstream_id)
+            }
+            Self::WorkstreamAddRepository(add) => {
+                format!(
+                    "workstream.add_repository:{}/{}",
+                    add.workstream_id, add.project
+                )
+            }
+            Self::WorkstreamRemoveRepository(remove) => {
+                format!(
+                    "workstream.remove_repository:{}/{}",
+                    remove.workstream_id, remove.project
+                )
             }
             Self::DecisionHold(hold) => format!("decision.hold:{}", hold.task_id),
             // A keyed question is one decision whatever its wording; an unkeyed one is its text.
@@ -2456,6 +2549,8 @@ mod tests {
                 | "task.cancel"
                 | "task.retry"
                 | "workstream.link_task"
+                | "workstream.add_repository"
+                | "workstream.remove_repository"
                 | "decision.ask"
                 | "decision.answer"
                 | "decision.escalate"
@@ -3124,7 +3219,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_twenty_seven_kinds() {
+    fn the_action_kind_list_names_all_twenty_nine_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -3156,6 +3251,8 @@ mod tests {
                 "knowledge.remove",
                 "coordinator.route",
                 "coordinator.report",
+                "workstream.add_repository",
+                "workstream.remove_repository",
             ]
         );
         assert_eq!(
@@ -5240,6 +5337,177 @@ mod tests {
             assert_eq!(filter.push(&chunk), "");
         }
         assert_eq!(filter.finish().block, Some(HeldBlock::Overflow));
+    }
+
+    /// A `workstream.add_repository` or `workstream.remove_repository` action for `workstream`.
+    fn repository_change(kind: &str, workstream: &str) -> String {
+        json!({
+            "kind": kind,
+            "workstream_id": workstream,
+            "project": "p-3fa9c1d2",
+            "expected_revision": 1,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn the_repository_kinds_have_canonical_json_and_subjects() {
+        let add = action(
+            r#"{"kind":"workstream.add_repository","workstream_id":"ws-1","project":"p-3fa9c1d2","expected_revision":3}"#,
+        );
+        let remove = action(
+            r#"{"kind":"workstream.remove_repository","workstream_id":"ws-1","project":"p-3fa9c1d2","expected_revision":3}"#,
+        );
+        assert_eq!(add.kind(), ActionKind::WorkstreamAddRepository);
+        assert_eq!(remove.kind(), ActionKind::WorkstreamRemoveRepository);
+        assert_eq!(
+            add.canonical(None).json,
+            r#"{"expected_revision":3,"kind":"workstream.add_repository","project":"p-3fa9c1d2","workstream_id":"ws-1"}"#
+        );
+        assert_eq!(
+            remove.canonical(None).json,
+            r#"{"expected_revision":3,"kind":"workstream.remove_repository","project":"p-3fa9c1d2","workstream_id":"ws-1"}"#
+        );
+        assert_eq!(
+            add.canonical(None).subject,
+            "workstream.add_repository:ws-1/p-3fa9c1d2"
+        );
+        assert_eq!(
+            remove.canonical(None).subject,
+            "workstream.remove_repository:ws-1/p-3fa9c1d2"
+        );
+        assert_ne!(add.canonical(None).digest, remove.canonical(None).digest);
+    }
+
+    #[test]
+    fn a_create_names_repository_codes_and_keeps_its_form_without_them() {
+        let named = action(
+            r#"{"kind":"workstream.create","title":"Alpha","repositories":["p-3fa9c1d2","p-00000001"]}"#,
+        );
+        assert_eq!(
+            named.canonical(None).json,
+            r#"{"kind":"workstream.create","repositories":["p-3fa9c1d2","p-00000001"],"summary":"","title":"Alpha"}"#
+        );
+        let plain = action(r#"{"kind":"workstream.create","title":"Alpha"}"#);
+        assert_eq!(
+            plain.canonical(None).json,
+            r#"{"kind":"workstream.create","summary":"","title":"Alpha"}"#
+        );
+    }
+
+    #[test]
+    fn a_create_accepts_repository_codes_and_refuses_a_bad_repeated_or_oversize_list() {
+        let create = |repositories: &str| {
+            format!(
+                r#"{{"kind":"workstream.create","title":"Alpha","repositories":{repositories}}}"#
+            )
+        };
+        assert!(parse(&block(&create(r#"["p-3fa9c1d2","p-00000001"]"#))).is_ok());
+        for bad in [
+            r#"["/Users/me/repo"]"#,
+            r#"["p-3fa9c1d"]"#,
+            r#"["P-3FA9C1D2"]"#,
+            r#"["p-3fa9c1d2","p-3fa9c1d2"]"#,
+        ] {
+            assert_eq!(
+                parse(&block(&create(bad))),
+                Err(BlockError::InvalidField("repositories")),
+                "{bad}"
+            );
+        }
+        let list = |count: usize| {
+            let items: Vec<String> = (0..count).map(|n| format!("\"p-{n:08x}\"")).collect();
+            format!("[{}]", items.join(","))
+        };
+        assert!(parse(&block(&create(&list(MAX_REPOSITORIES)))).is_ok());
+        assert_eq!(
+            parse(&block(&create(&list(MAX_REPOSITORIES + 1)))),
+            Err(BlockError::InvalidField("repositories"))
+        );
+    }
+
+    #[test]
+    fn a_repository_change_needs_a_revision_a_workstream_id_and_a_project_code() {
+        for (field, text) in [
+            (
+                "expected_revision",
+                r#"{"kind":"workstream.add_repository","workstream_id":"ws-1","project":"p-3fa9c1d2","expected_revision":0}"#,
+            ),
+            (
+                "workstream_id",
+                r#"{"kind":"workstream.remove_repository","workstream_id":"ws 1","project":"p-3fa9c1d2","expected_revision":1}"#,
+            ),
+            (
+                "project",
+                r#"{"kind":"workstream.add_repository","workstream_id":"ws-1","project":"/Users/me/repo","expected_revision":1}"#,
+            ),
+            (
+                "project",
+                r#"{"kind":"workstream.remove_repository","workstream_id":"ws-1","project":"p-3fa9c1d","expected_revision":1}"#,
+            ),
+        ] {
+            assert_eq!(
+                sole_refusal(&block(text), BlockScope::Global),
+                Err(BlockError::InvalidField(field)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_repository_kinds_reject_unknown_and_missing_fields() {
+        for text in [
+            r#"{"kind":"workstream.add_repository","workstream_id":"ws-1","project":"p-3fa9c1d2","expected_revision":1,"force":true}"#,
+            r#"{"kind":"workstream.remove_repository","workstream_id":"ws-1","expected_revision":1}"#,
+            r#"{"kind":"workstream.add_repository","project":"p-3fa9c1d2","expected_revision":1}"#,
+            r#"{"kind":"workstream.add_repository","workstream_id":"ws-1","project":"p-3fa9c1d2"}"#,
+        ] {
+            assert_eq!(parse(&block(text)), Err(BlockError::Malformed), "{text}");
+        }
+    }
+
+    #[test]
+    fn repository_changes_are_scoped_to_their_own_workstream() {
+        let own = BlockScope::Workstream("ws-1");
+        for kind in ["workstream.add_repository", "workstream.remove_repository"] {
+            assert_eq!(
+                sole_refusal(&block(&repository_change(kind, "ws-1")), own),
+                Ok(()),
+                "{kind}"
+            );
+            assert_eq!(
+                sole_refusal(&block(&repository_change(kind, "ws-2")), own),
+                Err(BlockError::OutOfScope),
+                "{kind}"
+            );
+            assert_eq!(
+                sole_refusal(
+                    &block(&repository_change(kind, "ws-1")),
+                    BlockScope::Project("p-3fa9c1d2")
+                ),
+                Err(BlockError::OutOfScope),
+                "{kind}"
+            );
+            assert_eq!(
+                sole_refusal(&block(&repository_change(kind, "ws-2")), BlockScope::Global),
+                Ok(()),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repository_change_runs_on_its_own_only_from_a_user_turn() {
+        for kind in ["workstream.add_repository", "workstream.remove_repository"] {
+            let change = action(&repository_change(kind, "ws-1"));
+            assert_eq!(change.authority(), ActionAuthority::Autonomous, "{kind}");
+            assert_eq!(autonomy_check(&change, true, 0), Ok(()), "{kind}");
+            assert_eq!(
+                autonomy_check(&change, false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{kind}"
+            );
+        }
     }
 }
 

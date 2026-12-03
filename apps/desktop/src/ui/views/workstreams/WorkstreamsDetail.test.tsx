@@ -29,7 +29,7 @@ function daemon() {
     }),
   ];
   installFakeWorkstreams(fake, {
-    workstreams: [{ id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 2 }],
+    workstreams: [{ id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 2, repositories: [] }],
     objectives: [],
     links: [
       { task_id: "a1", workstream_id: "ws-a", objective_id: null },

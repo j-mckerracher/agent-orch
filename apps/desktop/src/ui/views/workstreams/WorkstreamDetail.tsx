@@ -22,6 +22,7 @@ import {
   type Controls,
   useGroupRunner,
 } from "./Manage";
+import { ARCHIVED_REPOSITORIES_REASON, RepositoriesPanel } from "./Repositories";
 import { taskLabelOf, taskListNotice, workstreamStatus, type WsGroup, type WsTask } from "./model";
 import { PlanEditing } from "./PlanEditing";
 import { KnowledgeSection } from "./KnowledgeSection";
@@ -496,6 +497,11 @@ export function WorkstreamDetail({
                   <Stat label="Running" value={stateCount("Running")} />
                 </dl>
                 <ObjectivesPanel group={group} locked={locked} fixture={fixture} detailed={false} marker={null} reasonId={`${reasonId}-add`} />
+                <RepositoriesPanel
+                  group={group}
+                  lockedReason={fixture ? FIXTURE_REASON : group.state === "archived" ? ARCHIVED_REPOSITORIES_REASON : locked}
+                  reasonId={`${reasonId}-repositories`}
+                />
                 <Panel title="Tasks" headingLevel={2} className="ws-overview-tasks">
                   <OverviewTasks group={group} />
                 </Panel>
