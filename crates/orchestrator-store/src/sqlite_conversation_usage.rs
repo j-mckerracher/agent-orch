@@ -5,7 +5,8 @@
 //! `usage_receipts` cannot hold a chat receipt (it references a task session), so chat turns
 //! have their own table. The rule for replacing a receipt is the one of
 //! [`SqliteStore::record_usage_receipt`]: a strictly newer observation of the same key
-//! replaces different figures.
+//! replaces different figures. A new receipt copies its turn's runtime name as its
+//! provider (migration 0128), so `usage.summary` can still attribute it after a history clear.
 
 use std::io;
 
@@ -141,8 +142,9 @@ impl SqliteStore {
                         "INSERT INTO conversation_usage_receipts \
                          (conversation_id, turn_id, trigger_kind, receipt_key, reported_at_ms, \
                           input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, \
-                          reasoning_tokens, cost_nanos, currency, model) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          reasoning_tokens, cost_nanos, currency, model, provider) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+                          (SELECT runtime_name FROM conversation_turns WHERE id = ?))",
                     )
                     .bind(&receipt.conversation_id)
                     .bind(&receipt.turn_id)
@@ -157,6 +159,7 @@ impl SqliteStore {
                     .bind(cost_nanos)
                     .bind(&currency)
                     .bind(&receipt.model)
+                    .bind(&receipt.turn_id)
                     .execute(&mut *transaction)
                     .await?;
                     ReceiptOutcome::Inserted
