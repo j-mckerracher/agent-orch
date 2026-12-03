@@ -80,27 +80,20 @@ fn route_block(workstream: &str) -> String {
     )
 }
 
-/// Routes the export to `workstream` from a Restricted user turn and approves the card, which runs
-/// it. Returns the card's id, the origin of the request it made.
-fn route_to(api: &DaemonApi, workstream: &str, turn: &str) -> String {
+/// Stores an open request for the project's coordinator. Routing to a repository is refused now, so
+/// the request is written directly. Its origin is a global route card approved but never run, since
+/// a run would have made its own request and an origin backs only one.
+fn open_request(api: &DaemonApi, turn: &str) -> String {
+    let workstream = create_workstream(api, "Exports", &format!("{turn}-exports"));
     let ids = global_user_turn_at(
         api,
         turn,
         PermissionLevel::Restricted,
-        &route_block(workstream),
+        &route_block(&workstream),
     );
-    let routed = approve(api, &ids[0], &format!("{turn}-approve"));
-    assert_eq!(routed.state, ProposalState::Executed, "{routed:?}");
-    ids[0].clone()
-}
-
-/// Stores an open request for the project's coordinator. Routing to a repository is refused now, so
-/// the request is written directly, with an executed route to a workstream as its origin.
-fn open_request(api: &DaemonApi, turn: &str) -> String {
-    let workstream = create_workstream(api, "Exports", &format!("{turn}-exports"));
-    let origin = route_to(api, &workstream, turn);
+    api.store.approve_action_proposal(&ids[0], "user").unwrap();
     api.store
-        .create_routed_request(REQUEST, PROJECT, "Fix the nightly export.", &origin)
+        .create_routed_request(REQUEST, PROJECT, "Fix the nightly export.", &ids[0])
         .unwrap();
     REQUEST.to_owned()
 }
