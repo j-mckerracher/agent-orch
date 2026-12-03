@@ -22,6 +22,8 @@ const MAX_CONCURRENT_FETCHES = 3;
 const MAX_CACHED_ATTACHMENTS = 24;
 /** How far outside the viewport an image still counts as near enough to fetch. */
 const NEAR_VIEWPORT_MARGIN = "200px";
+/** The transcript's scrolling element (`.ws-log` in chat.css). Outside one, the viewport is the root. */
+const TRANSCRIPT_SCROLLER = ".ws-log";
 
 // Module-level, so a remount or re-render never fetches the same bytes twice.
 /** Finished payloads, least recently used first. Fetches still queued or in flight are not here, so the limit never evicts one. */
@@ -134,7 +136,8 @@ function useNearViewport<T extends Element>(): [RefObject<T | null>, boolean] {
           observer.disconnect();
         }
       },
-      { rootMargin: NEAR_VIEWPORT_MARGIN },
+      // The margin grows the root's box, and an element inside a scrolling log is clipped by that log, so the log is the root.
+      { root: element.closest(TRANSCRIPT_SCROLLER), rootMargin: NEAR_VIEWPORT_MARGIN },
     );
     observer.observe(element);
     return () => observer.disconnect();

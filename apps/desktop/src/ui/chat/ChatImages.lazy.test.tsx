@@ -12,7 +12,10 @@ class FakeIntersectionObserver {
   readonly disconnect = vi.fn();
   readonly observe = vi.fn();
   readonly unobserve = vi.fn();
-  constructor(private readonly callback: IntersectionObserverCallback) {
+  constructor(
+    private readonly callback: IntersectionObserverCallback,
+    readonly options?: IntersectionObserverInit,
+  ) {
     FakeIntersectionObserver.instances.push(this);
   }
   takeRecords(): IntersectionObserverEntry[] {
@@ -149,5 +152,17 @@ describe("ChatImages loading", () => {
 
     expect(await screen.findByRole("img", { name: "Attached image 1" })).toBeInTheDocument();
     expect(fetchAttachment.mock.calls.filter(([id]) => id === "shared-slow")).toHaveLength(1);
+  });
+
+  it("observes against the transcript scroller, so the prefetch margin applies to the scrolling log", () => {
+    const fetchAttachment = vi.fn(async () => "YWJj");
+    const { container } = render(
+      <div className="ws-log">
+        <ChatImages attachments={[attachment("root-1")]} fetchAttachment={fetchAttachment} />
+      </div>,
+    );
+
+    expect(lastObserver().options?.root).toBe(container.querySelector(".ws-log"));
+    expect(lastObserver().options?.rootMargin).toBe("200px");
   });
 });
