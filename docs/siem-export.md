@@ -49,7 +49,7 @@ Each record in the spool carries the `signing_key_id` that was configured when t
 ## What happens when delivery fails
 
 - **Network error, timeout, or HTTP 5xx:** the records stay in the spool. MCAO retries after the `Retry-After` value, clamped to 1 to 120 seconds, or after 30 seconds when the receiver gives none. A 503 can therefore never hold a batch for more than 2 minutes.
-- **HTTP 4xx (including 429), a redirect, or a receipt MCAO refuses:** MCAO pauses export for 5 minutes, logs the reason, and then resends the same records. Redirects are never followed, so a receiver cannot move a batch to another host. A receipt is accepted only when it carries a valid checksum, names the batch, and reports `accepted` or `duplicate` for every record in order. Anything else, such as `retryable`, `quarantined`, or `rejected`, leaves the cursor where it was.
+- **HTTP 4xx (including 429), a redirect, or a receipt MCAO refuses:** MCAO pauses export for 5 minutes, logs the reason, and then resends the same records. Redirects are never followed, so a receiver cannot move a batch to another host. A receipt is accepted only when it carries a valid checksum, names the batch, and reports `accepted` or `duplicate` for every record in order, with no reason and no other member on those results. Anything else, such as `retryable`, `quarantined`, or `rejected`, leaves the cursor where it was.
 - **Idle:** with nothing to send, MCAO checks again every 5 seconds.
 
 Each attempt gets a new batch ID. The receiver recognises a resent record by its event ID.
@@ -60,6 +60,7 @@ Export fails closed and keeps strict order, so one bad item blocks everything af
 
 - A journal row that cannot be projected (for example, a stored task contract with an empty agent) or whose task row is missing stops projection at that row. Rows before it stay spooled and are still delivered and acknowledged, in order. Nothing at or after the refused row is spooled or sent. The refusal is logged and retried every 5 minutes until the row can be projected.
 - A record the receiver answers with `quarantined` or `rejected` is resent every 5 minutes.
+- A record larger than one signed batch body (4 MiB, the contract's limit) cannot be sent, and it is never split. Export pauses at it, logs `paused` with the record's `seq`, and retries every 5 minutes.
 
 ### Quarantine a poison row (opt in)
 

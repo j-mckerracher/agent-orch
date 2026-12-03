@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// The v2 strict boundary accepts at most this many body bytes.
-const MAX_BODY_BYTES: usize = 4 << 20;
+pub(crate) const MAX_BODY_BYTES: usize = 4 << 20;
 /// Deepest container nesting the v2 boundary accepts. The root object is the first container.
 const MAX_DEPTH: usize = 64;
 

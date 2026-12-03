@@ -67,6 +67,10 @@ pub struct AssumedKeyRows {
     pub signing_key_id: String,
 }
 
+/// Records read per query while a batch is filled. Reading stops at the byte budget, so the last
+/// query loads at most this many records past it.
+const SPOOL_READ_PAGE: i64 = 8;
+
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpooledEvent {
@@ -236,19 +240,47 @@ impl SqliteStore {
         })
     }
 
-    /// Unacknowledged records in seq order, at most `limit` of them.
-    pub(crate) fn siem_unacked(&self, limit: usize) -> Result<Vec<SpooledEvent>, StoreError> {
+    /// Unacknowledged records in seq order: at most `limit` of them, and at most `max_bytes` of
+    /// event JSON in total. The oldest record is returned even when it alone exceeds `max_bytes`,
+    /// so the caller can refuse it. Pages are read in order and reading stops at the budget, so a
+    /// size-limited batch never loads the records it will not send.
+    pub(crate) fn siem_unacked(
+        &self,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<SpooledEvent>, StoreError> {
         let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
         self.call(move |pool| async move {
-            let rows = sqlx::query(
-                "SELECT seq, event_id, event_json, signing_key_id FROM siem_spool \
-                 WHERE seq > (SELECT acked_seq FROM siem_export_state WHERE id = 1) \
-                 ORDER BY seq LIMIT ?",
-            )
-            .bind(limit)
-            .fetch_all(&pool)
-            .await?;
-            rows.into_iter().map(decode_spooled).collect()
+            let mut records = Vec::new();
+            let mut bytes = 0_usize;
+            let mut remaining = limit;
+            let mut after = i64::MIN;
+            while remaining > 0 {
+                let rows = sqlx::query(
+                    "SELECT seq, event_id, event_json, signing_key_id FROM siem_spool \
+                     WHERE seq > (SELECT acked_seq FROM siem_export_state WHERE id = 1) \
+                     AND seq > ? ORDER BY seq LIMIT ?",
+                )
+                .bind(after)
+                .bind(SPOOL_READ_PAGE.min(remaining))
+                .fetch_all(&pool)
+                .await?;
+                if rows.is_empty() {
+                    break;
+                }
+                for row in rows {
+                    let record = decode_spooled(row)?;
+                    let size = record.event_json.len();
+                    if !records.is_empty() && bytes.saturating_add(size) > max_bytes {
+                        return Ok(records);
+                    }
+                    bytes = bytes.saturating_add(size);
+                    after = record.seq;
+                    remaining -= 1;
+                    records.push(record);
+                }
+            }
+            Ok(records)
         })
     }
 
@@ -950,7 +982,9 @@ mod tests {
         store
             .siem_project_pending(&context(), KEY_ID)
             .expect("project every activity row");
-        let records = store.siem_unacked(1000).expect("read the spool");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         for record in &records {
             let members = decode_object(&record.event_json).expect("stored record decodes");
             assert_eq!(
@@ -987,7 +1021,9 @@ mod tests {
         store
             .siem_project_pending(&context(), KEY_ID)
             .expect("project before the restart");
-        let before = store.siem_unacked(1000).expect("read the spool");
+        let before = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         drop(store);
 
         let reopened = open(&database);
@@ -1005,7 +1041,9 @@ mod tests {
         reopened
             .siem_project_pending(&context(), KEY_ID)
             .expect("project after the restart");
-        let records = reopened.siem_unacked(1000).expect("read the spool");
+        let records = reopened
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert!(records.len() > before.len());
         assert!(records
             .iter()
@@ -1022,7 +1060,9 @@ mod tests {
         store
             .siem_project_pending(&context(), "ed25519-old")
             .expect("project under the old key");
-        let old = store.siem_unacked(1000).expect("read the spool");
+        let old = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert!(!old.is_empty());
         assert!(old
             .iter()
@@ -1045,7 +1085,9 @@ mod tests {
             .siem_project_pending(&context(), "ed25519-new")
             .expect("project under the new key");
 
-        let new = store.siem_unacked(1000).expect("read the spool");
+        let new = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert!(!new.is_empty());
         assert!(new
             .iter()
@@ -1062,7 +1104,10 @@ mod tests {
             store
                 .siem_project_pending(&context(), "ed25519-old")
                 .expect("project under the old key");
-            let old = store.siem_unacked(1000).expect("read the spool").len();
+            let old = store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool")
+                .len();
             assert!(old > 0);
             store
                 .add_session(
@@ -1087,7 +1132,13 @@ mod tests {
                     .expect("waiting is not a refusal")
             };
             assert_eq!(held, 0, "quarantining: {quarantining}");
-            assert_eq!(store.siem_unacked(1000).expect("read the spool").len(), old);
+            assert_eq!(
+                store
+                    .siem_unacked(1000, usize::MAX)
+                    .expect("read the spool")
+                    .len(),
+                old
+            );
 
             let resumed = if quarantining {
                 store
@@ -1100,7 +1151,9 @@ mod tests {
             };
             assert!(resumed > 0, "quarantining: {quarantining}");
 
-            let records = store.siem_unacked(1000).expect("read the spool");
+            let records = store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool");
             assert!(records
                 .iter()
                 .all(|record| record.signing_key_id.as_deref() == Some("ed25519-old")));
@@ -1135,7 +1188,10 @@ mod tests {
         store
             .siem_project_pending(&context(), "ed25519-old")
             .expect("project under the old key");
-        let spooled = store.siem_unacked(1000).expect("read the spool").len();
+        let spooled = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool")
+            .len();
         assert!(spooled >= 2);
         store
             .call(|pool| async move {
@@ -1168,7 +1224,7 @@ mod tests {
         );
 
         let stamps: Vec<Option<String>> = store
-            .siem_unacked(1000)
+            .siem_unacked(1000, usize::MAX)
             .expect("read the spool")
             .into_iter()
             .map(|record| record.signing_key_id)
@@ -1202,7 +1258,9 @@ mod tests {
             store.siem_project_pending(&context(), KEY_ID),
             Err(StoreError::SiemSpool(_))
         ));
-        let before_refusal = store.siem_unacked(1000).expect("read the spool");
+        let before_refusal = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert!(!before_refusal.is_empty());
         assert!(before_refusal
             .iter()
@@ -1212,7 +1270,9 @@ mod tests {
         store
             .siem_project_pending(&context(), KEY_ID)
             .expect("projection resumes at the refused row");
-        let records = store.siem_unacked(1000).expect("read the spool");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert!(records.len() > before_refusal.len());
         assert!(records
             .iter()
@@ -1253,7 +1313,9 @@ mod tests {
         assert_eq!(report.quarantined, reported.len());
         assert!(reported.iter().all(|row| row.task_id == POISON_TASK));
         assert_eq!(store.siem_quarantined().expect("read quarantine"), reported);
-        let records = store.siem_unacked(1000).expect("read the spool");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
         assert_eq!(records.len(), report.appended);
         assert!(records
             .iter()
@@ -1313,5 +1375,45 @@ mod tests {
             store.siem_spool_probe().is_err(),
             "probe must fail when populated spool has only one spare page"
         );
+    }
+
+    #[test]
+    fn unacked_read_stops_at_the_byte_budget_and_always_returns_the_oldest() {
+        const MIB: usize = 1_048_576;
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        store
+            .call(|pool| async move {
+                for seq in 0..5_i64 {
+                    sqlx::query(
+                        "INSERT INTO siem_spool (seq, event_id, event_json) \
+                         VALUES (?, ?, zeroblob(?))",
+                    )
+                    .bind(seq)
+                    .bind(format!("event-{seq}"))
+                    .bind(1_048_576_i64)
+                    .execute(&pool)
+                    .await?;
+                }
+                sqlx::query("UPDATE siem_export_state SET next_seq = 5 WHERE id = 1")
+                    .execute(&pool)
+                    .await?;
+                Ok::<(), StoreError>(())
+            })
+            .expect("seed the spool");
+        let seqs = |records: Vec<SpooledEvent>| -> Vec<i64> {
+            records.iter().map(|record| record.seq).collect()
+        };
+        let read = |limit: usize, max_bytes: usize| {
+            seqs(
+                store
+                    .siem_unacked(limit, max_bytes)
+                    .expect("read the spool"),
+            )
+        };
+        assert_eq!(read(1000, 3 * MIB), vec![0, 1, 2]);
+        assert_eq!(read(1000, 3 * MIB - 1), vec![0, 1]);
+        assert_eq!(read(1000, 0), vec![0]);
+        assert_eq!(read(2, usize::MAX), vec![0, 1]);
     }
 }

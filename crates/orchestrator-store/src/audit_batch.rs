@@ -109,8 +109,14 @@ pub(crate) fn sign_canonical_events(
         "signature".to_owned(),
         Json::String(STANDARD.encode(signature.to_bytes())),
     );
+    let frame = audit_canonical::canonical_members(&frame);
+    if frame.len() > audit_canonical::MAX_BODY_BYTES {
+        return Err(BatchError::Frame(
+            "signed batch body exceeds the 4 MiB limit",
+        ));
+    }
     Ok(SignedBatch {
-        frame: audit_canonical::canonical_members(&frame),
+        frame,
         batch_sha256: format!("{:x}", Sha256::digest(&unsigned)),
     })
 }
@@ -470,5 +476,33 @@ mod tests {
                 "{name} signature"
             );
         }
+    }
+
+    #[test]
+    fn signed_batch_over_the_four_mib_body_limit_is_refused_before_it_is_sent() {
+        let padding = "x".repeat(1 << 20);
+        let events: Vec<Json> = (0..5)
+            .map(|index| {
+                Json::Object(BTreeMap::from([
+                    ("schema".to_owned(), json_string(LEGACY_PROFILE)),
+                    (
+                        "event_id".to_owned(),
+                        json_string(&format!("event-{index}")),
+                    ),
+                    ("padding".to_owned(), json_string(&padding)),
+                ]))
+            })
+            .collect();
+        let header = BatchHeader {
+            batch_id: "01234567890123456789ABCDEF",
+            created_at_utc: "2026-12-02T00:00:00Z",
+            signing_principal_id: "recorder",
+            signing_key_id: "key-1",
+        };
+        let key = SigningKey::from_bytes(&[7; 32]);
+        assert!(matches!(
+            sign_canonical_events(&header, events, &key),
+            Err(BatchError::Frame(_))
+        ));
     }
 }
