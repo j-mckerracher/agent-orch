@@ -2,11 +2,11 @@
 //! short time, and the automatic pause it drives.
 //!
 //! Nothing samples between requests. While a threshold is set, the scheduler reads the
-//! battery when it decides, cached for `SAMPLE_TTL`. The settings request reads it at a
-//! slower rate, only to report whether the machine has a battery. The decision is
-//! `orchestrator_core::battery::next_paused`; this module supplies the reading, keeps the
-//! pause state, and journals each start and end. A read and the decision it feeds happen
-//! under one lock, so a reading is never paired with a pause state from another moment.
+//! battery when it decides, cached for `SAMPLE_TTL`. Reporting reads the same cache and
+//! predicts the decision without moving the pause, so it never waits on a launch. The
+//! decision is `orchestrator_core::battery::next_paused`; this module supplies the reading,
+//! keeps the pause state, and journals each start and end. A read and the decision it feeds
+//! happen under one lock, so a reading is never paired with a pause state from another moment.
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 const LOG: &str = "low_battery";
 /// How long one read serves the decisions that follow it while a threshold is set.
 pub(crate) const SAMPLE_TTL: Duration = Duration::from_secs(10);
-/// How long one read serves the settings request while no threshold is set.
+/// How long one read serves reports while no threshold is set.
 const PRESENCE_TTL: Duration = Duration::from_secs(600);
 /// The longest the macOS battery report may take. A report that runs longer reads as unknown.
 #[cfg(target_os = "macos")]
@@ -45,7 +45,7 @@ struct State {
     paused: bool,
 }
 
-/// Holds the automatic pause for one daemon. The scheduler observes it; the settings request reads it.
+/// Holds the automatic pause for one daemon. The scheduler's decisions observe it; reports read it.
 pub(crate) struct LowBatteryMonitor {
     source: BatterySource,
     diagnostics: Diagnostics,
@@ -64,28 +64,30 @@ impl LowBatteryMonitor {
         }
     }
 
-    /// Applies `threshold` to the battery at `now`: starts, holds or ends the automatic pause, and journals each
-    /// start and end. With no threshold nothing is read and any pause ends. Returns whether the pause holds.
+    /// Applies `threshold` to the battery at `now`: starts, holds or ends the automatic pause, and journals each start
+    /// and end. With no threshold nothing is read and any pause ends. Returns whether the pause holds. Only the
+    /// scheduler's decisions call this, under the work-pause gate.
     pub(crate) fn observe(&self, threshold: Option<LowBatteryThreshold>, now: Instant) -> bool {
         let mut state = lock(&self.state);
         self.decide(&mut state, threshold, now).1
     }
 
-    /// The reading the settings request reports, with the pause decision for that same reading. Both come from one
-    /// locked section, so a concurrent decision cannot pair a reading with a different pause state.
-    pub(crate) fn status(
+    /// The reading and whether the pause would hold for it, for reporting. It moves nothing: only `observe` changes the
+    /// pause. The prediction applies the same rule to the same reading, so it agrees with the next decision, and one
+    /// lock covers both.
+    pub(crate) fn readout(
         &self,
         threshold: Option<LowBatteryThreshold>,
         now: Instant,
     ) -> (BatteryReading, bool) {
         let mut state = lock(&self.state);
-        let (decided, paused) = self.decide(&mut state, threshold, now);
-        let reading = match threshold {
-            Some(_) => decided,
-            // Without a threshold the decision reads nothing; this read only reports whether a battery exists.
-            None => read(&mut state, &self.source, now, PRESENCE_TTL),
+        let ttl = if threshold.is_some() {
+            self.ttl
+        } else {
+            PRESENCE_TTL
         };
-        (reading, paused)
+        let reading = read(&mut state, &self.source, now, ttl);
+        (reading, next_paused(state.paused, reading, threshold))
     }
 
     /// Whether the automatic pause holds as of the last observation.
@@ -116,7 +118,7 @@ impl LowBatteryMonitor {
 }
 
 /// The reading at `now`: the sample while it is younger than `ttl`, else a new platform read. It runs under the state
-/// lock, so every decision applies the reading it was taken with, in order.
+/// lock, so every decision and report applies the reading it was taken with, in order.
 fn read(state: &mut State, source: &BatterySource, now: Instant, ttl: Duration) -> BatteryReading {
     if let Some((taken, reading)) = state.sample {
         if now.saturating_duration_since(taken) < ttl {
@@ -282,9 +284,8 @@ fn parse_pmset_batt(text: &str) -> BatteryReading {
     }
 }
 
-/// Maps `GetSystemPowerStatus` fields to a reading. A `BatteryFlag` of 255 means the status is unknown, so its 128 bit
-/// is not evidence of "no battery". The AC line status stands even when the charge is reported as unknown (255), so a
-/// plugged-in machine reads as mains power with no charge rather than as unknown.
+/// Maps `GetSystemPowerStatus` fields to a reading. A `BatteryFlag` of 255 means the flags are unknown: they are no
+/// evidence of "no battery", and the AC line status still stands. A charge above 100 is unknown.
 #[cfg(any(windows, test))]
 fn power_status_reading(
     battery_flag: u8,
@@ -293,10 +294,7 @@ fn power_status_reading(
 ) -> BatteryReading {
     const UNKNOWN: u8 = 0xFF;
     const NO_SYSTEM_BATTERY: u8 = 0x80;
-    if battery_flag == UNKNOWN {
-        return BatteryReading::Unknown;
-    }
-    if battery_flag & NO_SYSTEM_BATTERY != 0 {
+    if battery_flag != UNKNOWN && battery_flag & NO_SYSTEM_BATTERY != 0 {
         return BatteryReading::Unavailable;
     }
     let charge = (battery_life_percent <= 100).then_some(battery_life_percent);
@@ -440,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn power_status_with_unknown_flags_still_reads_the_ac_line() {
+        assert_eq!(
+            power_status_reading(255, 1, 255),
+            BatteryReading::AcPowerUnknownCharge
+        );
+        assert_eq!(
+            power_status_reading(255, 1, 80),
+            BatteryReading::Known {
+                percent: 80,
+                on_ac_power: true
+            }
+        );
+        assert_eq!(
+            power_status_reading(255, 0, 40),
+            BatteryReading::Known {
+                percent: 40,
+                on_ac_power: false
+            }
+        );
+        assert_eq!(power_status_reading(255, 0, 255), BatteryReading::Unknown);
+    }
+
+    #[test]
     fn power_status_with_an_unknown_ac_line_or_an_unknown_charge_on_battery_is_unknown() {
         assert_eq!(power_status_reading(1, 255, 50), BatteryReading::Unknown);
         assert_eq!(power_status_reading(1, 0, 255), BatteryReading::Unknown);
@@ -536,9 +557,14 @@ mod tests {
         assert!(monitor.observe(threshold(20), start));
         *lock_reading(&current) = BatteryReading::AcPowerUnknownCharge;
         assert_eq!(
-            monitor.status(threshold(20), start + SAMPLE_TTL),
+            monitor.readout(threshold(20), start + SAMPLE_TTL),
             (BatteryReading::AcPowerUnknownCharge, false)
         );
+        assert!(
+            monitor.holding(),
+            "a report leaves the pause to the scheduler"
+        );
+        assert!(!monitor.observe(threshold(20), start + SAMPLE_TTL));
         assert!(!monitor.holding());
     }
 
@@ -555,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn status_reports_the_reading_and_the_decision_for_that_reading() {
+    fn readout_reports_the_reading_and_the_decision_for_that_reading() {
         let current = Arc::new(Mutex::new(BatteryReading::Known {
             percent: 19,
             on_ac_power: false,
@@ -565,8 +591,9 @@ mod tests {
         let start = Instant::now();
         let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
 
+        assert!(monitor.observe(threshold(20), at(0)));
         assert_eq!(
-            monitor.status(threshold(20), at(0)),
+            monitor.readout(threshold(20), at(0)),
             (
                 BatteryReading::Known {
                     percent: 19,
@@ -580,7 +607,7 @@ mod tests {
             on_ac_power: false,
         };
         assert_eq!(
-            monitor.status(threshold(20), at(1)),
+            monitor.readout(threshold(20), at(1)),
             (
                 BatteryReading::Known {
                     percent: 24,
@@ -594,7 +621,7 @@ mod tests {
             on_ac_power: true,
         };
         assert_eq!(
-            monitor.status(threshold(20), at(2)),
+            monitor.readout(threshold(20), at(2)),
             (
                 BatteryReading::Known {
                     percent: 14,
@@ -606,17 +633,43 @@ mod tests {
     }
 
     #[test]
-    fn status_without_a_threshold_reads_the_battery_once_per_presence_interval() {
+    fn readout_predicts_the_decision_without_moving_the_pause() {
+        let (source, _) = counting(BatteryReading::Known {
+            percent: 19,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert_eq!(
+            monitor.readout(threshold(20), start),
+            (
+                BatteryReading::Known {
+                    percent: 19,
+                    on_ac_power: false
+                },
+                true
+            )
+        );
+        assert!(!monitor.holding(), "a report must not start the pause");
+        assert!(
+            monitor.observe(threshold(20), start),
+            "the decision then agrees with the report"
+        );
+        assert!(monitor.holding());
+    }
+
+    #[test]
+    fn readout_without_a_threshold_reads_the_battery_once_per_presence_interval() {
         let (source, reads) = counting(BatteryReading::Unavailable);
         let monitor = monitor(source);
         let start = Instant::now();
         assert_eq!(
-            monitor.status(None, start),
+            monitor.readout(None, start),
             (BatteryReading::Unavailable, false)
         );
-        monitor.status(None, start + Duration::from_secs(60));
+        monitor.readout(None, start + Duration::from_secs(60));
         assert_eq!(reads.load(Ordering::SeqCst), 1);
-        monitor.status(None, start + PRESENCE_TTL);
+        monitor.readout(None, start + PRESENCE_TTL);
         assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 

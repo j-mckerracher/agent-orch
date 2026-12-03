@@ -1034,12 +1034,19 @@ impl Executor {
         self.inner.dispatch_hold_for(settings)
     }
 
-    /// The battery reading and whether the automatic low-battery pause holds, as last observed for `threshold`.
-    pub(crate) fn low_battery_status(
+    /// The battery reading and whether the automatic low-battery pause would hold for `threshold`, for reporting. Takes
+    /// no work-pause gate and moves no pause (DPES-1273).
+    pub(crate) fn low_battery_readout(
         &self,
         threshold: Option<LowBatteryThreshold>,
     ) -> (BatteryReading, bool) {
-        self.inner.low_battery.status(threshold, Instant::now())
+        self.inner.low_battery.readout(threshold, Instant::now())
+    }
+
+    /// Why new dispatch is held, for reporting. Takes no work-pause gate and moves no pause, so a report never waits
+    /// behind a launch that holds the gate while provisioning (see `Inner::reported_dispatch_hold`).
+    pub(crate) fn reported_dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        self.inner.reported_dispatch_hold()
     }
 
     /// True while the automatic low-battery pause holds, as last observed.
@@ -1645,6 +1652,19 @@ impl Inner {
         } else {
             low_battery.then_some(DispatchHold::LowBattery)
         }
+    }
+
+    /// Why new dispatch is held, for reporting. Reads settings and the battery without the work-pause gate and without
+    /// moving the automatic pause, so a report never waits behind a launch that is provisioning under the gate.
+    fn reported_dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        let settings = self.store.orchestrator_settings()?;
+        if settings.work_paused {
+            return Ok(Some(DispatchHold::Manual));
+        }
+        let (_, low_battery) = self
+            .low_battery
+            .readout(settings.low_battery_threshold, Instant::now());
+        Ok(low_battery.then_some(DispatchHold::LowBattery))
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {

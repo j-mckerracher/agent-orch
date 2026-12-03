@@ -815,8 +815,8 @@ impl DaemonApi {
             .info(LOG, "settings_changed", &fields);
     }
 
-    /// The stored settings with the battery status for their threshold, read under the work-pause gate. Every settings
-    /// write takes that gate, so a concurrent change is never judged with a stale threshold (DPES-1273).
+    /// The stored settings with the battery status for their threshold. Reporting takes no gate, so it never waits behind
+    /// a launch that holds the work-pause gate while provisioning (DPES-1273).
     fn settings_and_battery(
         &self,
     ) -> Result<
@@ -827,11 +827,6 @@ impl DaemonApi {
         ),
         RpcError,
     > {
-        let _gate = self
-            .config
-            .work_pause_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         let settings = self
             .store
             .orchestrator_settings()
@@ -840,7 +835,7 @@ impl DaemonApi {
             .executor
             .as_ref()
             .map_or((BatteryReading::Unavailable, false), |executor| {
-                executor.low_battery_status(settings.low_battery_threshold)
+                executor.low_battery_readout(settings.low_battery_threshold)
             });
         Ok((settings, reading, paused))
     }

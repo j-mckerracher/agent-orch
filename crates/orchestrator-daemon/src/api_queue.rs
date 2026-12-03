@@ -149,7 +149,7 @@ impl DaemonApi {
         // Same rule as the executor: a task may start while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
         let hold = match self.executor.as_ref() {
-            Some(executor) => executor.dispatch_hold().map_err(map_store_error)?,
+            Some(executor) => executor.reported_dispatch_hold().map_err(map_store_error)?,
             None => self
                 .store
                 .orchestrator_settings()
