@@ -117,12 +117,33 @@ describe("Low-battery pause section", () => {
     expect(sent.some((params) => "low_battery_threshold_percent" in params)).toBe(false);
   });
 
-  it("says the battery could not be read while a threshold is set and no pause is running", async () => {
+  it("says the battery charge could not be read while a threshold is set and no pause is running", async () => {
     const { services } = await connected({
       ...ON_BATTERY,
       low_battery: { supported: true, paused: false, percent: null, on_ac_power: null },
     });
     renderSettingsPage(services, "limits");
-    expect(await screen.findByTestId("low-battery-unreadable")).toHaveTextContent("The battery could not be read.");
+    expect(await screen.findByTestId("low-battery-unreadable")).toHaveTextContent("could not be read");
+  });
+
+  it("shows a paused battery level as a recovery level, not as below the threshold", async () => {
+    const { services } = await connected({
+      ...ON_BATTERY,
+      low_battery: { supported: true, paused: true, percent: 24, on_ac_power: false },
+    });
+    renderSettingsPage(services, "limits");
+    const status = await screen.findByTestId("low-battery-status");
+    expect(status).toHaveTextContent("the battery is at 24%");
+    expect(status).toHaveTextContent("It resumes at 25%");
+    expect(status).not.toHaveTextContent("below");
+  });
+
+  it("says the pause keeps its decision when the charge cannot be read while paused", async () => {
+    const { services } = await connected({
+      ...ON_BATTERY,
+      low_battery: { supported: true, paused: true, percent: null, on_ac_power: false },
+    });
+    renderSettingsPage(services, "limits");
+    expect(await screen.findByTestId("low-battery-status")).toHaveTextContent("could not be read");
   });
 });

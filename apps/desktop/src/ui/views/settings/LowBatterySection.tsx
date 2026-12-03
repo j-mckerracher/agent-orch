@@ -21,7 +21,8 @@ const HINT = `Whole number from ${MIN} to ${MAX}. Leave it empty to turn the pau
 const RANGE_ERROR = `Enter a whole number from ${MIN} to ${MAX}, or leave it empty to turn the pause off.`;
 const UNSUPPORTED =
   "This machine has no battery the daemon can read, so the pause cannot run here. It reads batteries on macOS and Windows.";
-const UNREADABLE = "The battery could not be read. The pause keeps its last decision until a reading succeeds.";
+const UNREADABLE =
+  "The battery charge could not be read, so the pause cannot judge it. Dispatch is not held for the battery until a reading succeeds.";
 const SAVED_TEXT = "Saved. The pause applies from the next dispatch check.";
 
 /** Null for an empty field (pause off), the threshold for a whole number from 5 to 95, else undefined. */
@@ -68,6 +69,8 @@ function LowBatteryFields({
   const saved = current.lowBatteryThresholdPercent ?? null;
   const battery = current.lowBattery;
   const supported = battery?.supported !== false;
+  // A battery is present but its charge is not reported, and the machine is not on mains power.
+  const chargeUnknown = battery?.supported === true && battery.percent === null && battery.onAcPower !== true;
   // An untouched field follows the daemon on every refresh; a typed one is never overwritten.
   const shown = typed ?? (saved === null ? "" : String(saved));
   const parsed = thresholdOf(shown);
@@ -96,15 +99,16 @@ function LowBatteryFields({
       />
       {typed !== null && supported && <PendingThresholdSave reason={reason} run={save} />}
       {!supported && <p className="settings-hint">{UNSUPPORTED}</p>}
-      {battery?.supported === true && battery.percent === null && saved !== null && (
+      {chargeUnknown && battery?.paused !== true && saved !== null && (
         <p className="settings-hint" data-testid="low-battery-unreadable">
           {UNREADABLE}
         </p>
       )}
       {battery?.paused === true && saved !== null && (
         <p className="settings-hint" data-testid="low-battery-status">
-          Dispatch is paused: the battery is at {battery.percent ?? "an unknown"}%, below the {saved}% threshold. It resumes
-          at {saved + RESUME_MARGIN}% or when the machine is plugged in.
+          {battery.percent === null
+            ? `Dispatch is paused. The battery charge could not be read, so the pause keeps its last decision. It resumes at ${saved + RESUME_MARGIN}% or when the machine is plugged in.`
+            : `Dispatch is paused: the battery is at ${battery.percent}%. It resumes at ${saved + RESUME_MARGIN}% or when the machine is plugged in.`}
         </p>
       )}
     </Section>
