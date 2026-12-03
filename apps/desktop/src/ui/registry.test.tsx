@@ -16,7 +16,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-const VIEWS: GlobalView[] = ["workspace", "workstreams", "agents", "review", "settings"];
+const VIEWS: GlobalView[] = ["workspace", "workstreams", "agents", "review", "mcp", "settings"];
 // System Usage sits on the Limits page of Settings and in the Workspace activity column.
 const route = (view: GlobalView): Route => ({ name: "global", view, ...(view === "settings" ? { settingsPage: "limits" } : {}) });
 

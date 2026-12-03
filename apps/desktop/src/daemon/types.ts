@@ -1966,6 +1966,30 @@ export interface McpServersRemoveResultWire {
   server_id: string;
 }
 
+/** One MCP server another AI tool on this computer configures (`mcp_servers.discover`). Only names are returned. */
+export interface DiscoveredMcpServerWire {
+  name: string;
+  source: string;
+  source_label: string;
+  source_path: string;
+  transport: McpServerTransportWire;
+}
+
+/** One place `mcp_servers.discover` looked. `found` is false when the file is missing or unreadable. */
+export interface McpDiscoverySourceWire {
+  source: string;
+  label: string;
+  path: string;
+  found: boolean;
+  server_count: number;
+}
+
+/** `mcp_servers.discover` result (user-only). */
+export interface McpServersDiscoverResultWire {
+  servers: DiscoveredMcpServerWire[];
+  scanned_sources: McpDiscoverySourceWire[];
+}
+
 /**
  * DPES-881 `cloud.submit` params (user-only). The daemon derives every other submit value from the task and its
  * configuration, and refuses any present value that differs. The daemon owns the request id, so the app names none.

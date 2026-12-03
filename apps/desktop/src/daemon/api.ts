@@ -104,6 +104,7 @@ import type {
   CloudFetchWire,
   McpServersAddParams,
   McpServersAddResultWire,
+  McpServersDiscoverResultWire,
   McpServersListWire,
   McpServersRemoveResultWire,
   McpServersSetEnabledResultWire,
@@ -1127,6 +1128,11 @@ export class DaemonApi {
   /** Removes one MCP server and the secret values it holds. User-only. */
   async mcpServersRemove(serverId: string, idempotencyKey: string): Promise<McpServersRemoveResultWire> {
     return this.session.request("mcp_servers.remove", { server_id: realId(serverId), idempotency_key: idempotencyKey });
+  }
+
+  /** Lists the MCP servers other AI tools on this computer configure: names and transports only. User-only. */
+  async mcpServersDiscover(): Promise<McpServersDiscoverResultWire> {
+    return this.session.request("mcp_servers.discover");
   }
 
   /**

@@ -154,6 +154,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "mcp_servers.add": "mcp_servers",
   "mcp_servers.set_enabled": "mcp_servers",
   "mcp_servers.remove": "mcp_servers",
+  "mcp_servers.discover": "mcp_servers",
   "cloud.submit": "cloud",
   "cloud.status": "cloud",
   "cloud.logs": "cloud",
