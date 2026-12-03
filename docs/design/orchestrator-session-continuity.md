@@ -69,7 +69,7 @@ A session stops or rotates for these reasons. Each reason is stored on its hando
 
 | Reason | Trigger | Handoff |
 | --- | --- | --- |
-| `context` | Prompt tokens reach three quarters of the agent's reported window. With no window, 150,000 tokens. With no usage reported, 300 KiB exchanged. | Yes |
+| `context` | Prompt tokens reach three quarters of the agent's reported window, capped at 150,000 tokens. With no window, 150,000 tokens. With no usage reported, 300 KiB exchanged. | Yes |
 | `config` | The runtime identity, the model, the effort, the permission level, the actions flag, or the denied CLI list changes. A change of level is a rotation. | Yes |
 | `idle` | No turn for `session_idle_minutes` (default 30) | Yes |
 | `cap` | A new session would exceed `max_live_sessions` (default 4). The session idle longest is handed off and stopped. | Yes |
@@ -220,7 +220,7 @@ The numbers 0086 and 0087 follow 0085 on `main`, the latest migration when this 
 7. **Copilot writes CLI state outside the data directory.** Its session state lives under the Copilot home, which the daemon removes by session id on stop, rotation and startup (L6). The first plan wanted every byte inside the data directory, and that is not met for Copilot. Claude's project folder is swept the same way (L1).
 8. **A user-started session is not gated by load.** Wake turns wait for the machine load gate, and a session they start does too. A session started by a user turn does not, as one-shot user turns never did.
 9. **Untrusted text stays in a session's context.** A worker note, a scout report, or an update read into a session stays in its context until rotation. Each injected turn passes through the same sanitizer and data framing as a one-shot turn (`prompt_content`, `sanitize`). Nothing isolates it further.
-10. **Rotation constants.** Three quarters of the window, 150,000 tokens without a window, 300 KiB without usage, a 60-second handoff, 8 KiB of handoff text, and a handoff prompt that asks for under 2,000 characters. They sit in `api_conversation_session.rs`.
+10. **Rotation constants.** Three quarters of the window, capped at 150,000 tokens, 150,000 tokens without a window, 300 KiB without usage, a 60-second handoff, 8 KiB of handoff text, and a handoff prompt that asks for under 2,000 characters. They sit in `api_conversation_session.rs`.
 11. **Task audit rows are kept.** A pruned task keeps its `tasks` row, its events, its origin, and its attempt and session rows. Only activity, status lines, replies and the status folder are removed.
 12. **Open verification.** The `--no-session-persistence` equivalents for Codex app-server and Pi are unverified. The Claude stream adapter refuses Approve, so the build denies approvals in sessions. Per-kind sizes use `dbstat` when the build has it and page counts otherwise. The cost of `VACUUM` on a large store is not measured. It is not checked whether task status folders are read after a task finishes.
 13. **The live goal-retention check is not run.** Section 9 lists it. It needs signed-in CLIs and costs money.
