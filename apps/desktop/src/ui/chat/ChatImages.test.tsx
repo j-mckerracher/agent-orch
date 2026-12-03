@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatImages, MAX_CACHED_IMAGES, MAX_CONCURRENT_IMAGE_FETCHES } from "./ChatImages";
@@ -99,6 +99,48 @@ describe("ChatImages", () => {
 
     for (const gate of gates.values()) gate.resolve("YWJj");
     await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(ids.length));
+  });
+
+  it("does not fetch queued images once their view is gone", async () => {
+    const ids = Array.from({ length: MAX_CONCURRENT_IMAGE_FETCHES + 2 }, (_, index) => `abandon-${index}`);
+    const gates = new Map<string, ReturnType<typeof deferred>>();
+    const fetchAttachment = vi.fn((id: string) => {
+      const gate = deferred();
+      gates.set(id, gate);
+      return gate.promise;
+    });
+    const abandoned = render(<ChatImages attachments={ids.map(attachment)} fetchAttachment={fetchAttachment} />);
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(MAX_CONCURRENT_IMAGE_FETCHES));
+    abandoned.unmount();
+
+    for (const gate of gates.values()) gate.resolve("YWJj");
+    const next = vi.fn(async () => "YWJj");
+    render(<ChatImages attachments={[attachment("abandon-next")]} fetchAttachment={next} />);
+    await screen.findByRole("img", { name: "Attached image 1" });
+
+    expect(fetchAttachment).toHaveBeenCalledTimes(MAX_CONCURRENT_IMAGE_FETCHES);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a queued fetch while another mounted view still needs it", async () => {
+    const ids = Array.from({ length: MAX_CONCURRENT_IMAGE_FETCHES + 1 }, (_, index) => `shared-${index}`);
+    const queued = ids[MAX_CONCURRENT_IMAGE_FETCHES]!;
+    const gates = new Map<string, ReturnType<typeof deferred>>();
+    const fetchAttachment = vi.fn((id: string) => {
+      const gate = deferred();
+      gates.set(id, gate);
+      return gate.promise;
+    });
+    const first = render(<ChatImages attachments={ids.map(attachment)} fetchAttachment={fetchAttachment} />);
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(MAX_CONCURRENT_IMAGE_FETCHES));
+    const second = render(<ChatImages attachments={[attachment(queued)]} fetchAttachment={fetchAttachment} />);
+    first.unmount();
+
+    gates.get(ids[0]!)?.resolve("YWJj");
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledWith(queued));
+    gates.get(queued)?.resolve("YWJj");
+    expect(await within(second.container).findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
+    for (const gate of gates.values()) gate.resolve("YWJj");
   });
 
   it("drops the least recently used image once the cache is full", async () => {

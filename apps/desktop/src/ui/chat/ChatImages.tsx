@@ -22,27 +22,51 @@ export const MAX_CACHED_IMAGES = 24;
 // Only finished images are kept here, so the size limit never drops a fetch that is still queued or running.
 const cache = new Map<string, string>();
 // Fetches queued or running, by id. An entry leaves when its fetch settles, so a failed fetch is fetched again by a Retry.
-const pending = new Map<string, Promise<string>>();
+const pending = new Map<string, FetchJob>();
+
+interface FetchJob {
+  promise: Promise<string>;
+  /** Mounted images waiting on this fetch. A fetch nobody waits on is dropped from the queue before it starts. */
+  consumers: number;
+  running: boolean;
+  start: () => void;
+}
 
 let activeFetches = 0;
-const waitingFetches: Array<() => void> = [];
+const waitingJobs: FetchJob[] = [];
 
-function limited(task: () => Promise<string>): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const start = () => {
+function startWaitingJobs(): void {
+  while (activeFetches < MAX_CONCURRENT_IMAGE_FETCHES && waitingJobs.length > 0) waitingJobs.shift()?.start();
+}
+
+function createJob(id: string, fetchAttachment: (id: string) => Promise<string>): FetchJob {
+  const job = { consumers: 0, running: false } as FetchJob;
+  job.promise = new Promise<string>((resolve, reject) => {
+    const finish = () => {
+      pending.delete(id);
+      activeFetches -= 1;
+      startWaitingJobs();
+    };
+    job.start = () => {
+      job.running = true;
       activeFetches += 1;
       // Deferring the call through then turns a synchronous throw from the task into a rejection.
       Promise.resolve()
-        .then(task)
-        .then(resolve, reject)
-        .finally(() => {
-          activeFetches -= 1;
-          waitingFetches.shift()?.();
-        });
+        .then(() => fetchAttachment(id))
+        .then(
+          (base64) => {
+            remember(id, base64);
+            finish();
+            resolve(base64);
+          },
+          (error: unknown) => {
+            finish();
+            reject(error);
+          },
+        );
     };
-    if (activeFetches < MAX_CONCURRENT_IMAGE_FETCHES) start();
-    else waitingFetches.push(start);
   });
+  return job;
 }
 
 function remember(id: string, base64: string): void {
@@ -53,23 +77,40 @@ function remember(id: string, base64: string): void {
   }
 }
 
-function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): Promise<string> {
+interface AttachmentRequest {
+  result: Promise<string>;
+  /** Tells the queue this image no longer needs the bytes. Safe to call more than once. */
+  release: () => void;
+}
+
+function requestAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): AttachmentRequest {
   const cached = cache.get(id);
   if (cached !== undefined) {
     cache.delete(id);
     cache.set(id, cached);
-    return Promise.resolve(cached);
+    return { result: Promise.resolve(cached), release: () => {} };
   }
-  const inFlight = pending.get(id);
-  if (inFlight) return inFlight;
-  const loading = limited(() => fetchAttachment(id))
-    .then((base64) => {
-      remember(id, base64);
-      return base64;
-    })
-    .finally(() => pending.delete(id));
-  pending.set(id, loading);
-  return loading;
+  let job = pending.get(id);
+  if (!job) {
+    job = createJob(id, fetchAttachment);
+    pending.set(id, job);
+    waitingJobs.push(job);
+    startWaitingJobs();
+  }
+  const requested = job;
+  requested.consumers += 1;
+  let released = false;
+  return {
+    result: requested.promise,
+    release: () => {
+      if (released) return;
+      released = true;
+      requested.consumers -= 1;
+      if (requested.consumers > 0 || requested.running) return;
+      waitingJobs.splice(waitingJobs.indexOf(requested), 1);
+      if (pending.get(id) === requested) pending.delete(id);
+    },
+  };
 }
 
 /** True once the element has been on screen. Stays true, so scrolling away never unloads an image. Without IntersectionObserver the element counts as visible. */
@@ -122,7 +163,8 @@ function AttachedImage({
   useEffect(() => {
     if (!seen) return;
     let active = true;
-    loadAttachment(attachment.id, fetchAttachment).then(
+    const request = requestAttachment(attachment.id, fetchAttachment);
+    request.result.then(
       (base64) => {
         if (active) setLoad({ status: "loaded", base64 });
       },
@@ -132,6 +174,7 @@ function AttachedImage({
     );
     return () => {
       active = false;
+      request.release();
     };
   }, [seen, attachment.id, fetchAttachment, attempt]);
 
