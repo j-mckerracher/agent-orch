@@ -117,6 +117,10 @@ impl ApproverSecret {
 ///
 /// `agents.login` (DPES-1234) starts a provider's sign-in, which writes credentials into the
 /// user's OMP store, so only the user's app may start it. `agents.check_sign_in` only reads.
+///
+/// `mcp_servers.add`, `mcp_servers.set_enabled` and `mcp_servers.remove` change which external
+/// MCP servers every agent launch runs, so only the user's app may change them.
+/// All four `mcp_servers.*` methods are user-only so token-only sessions cannot read or mutate MCP configs.
 #[rustfmt::skip]
 pub const USER_ONLY_METHODS: &[&str] = &[
     "actions.resolve",
@@ -164,6 +168,10 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "storage.cleanup",
     "agents.login",
     "conversations.set_composer",
+    "mcp_servers.list",
+    "mcp_servers.add",
+    "mcp_servers.set_enabled",
+    "mcp_servers.remove",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

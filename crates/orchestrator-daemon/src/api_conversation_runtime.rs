@@ -388,6 +388,7 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// when the turn also carries files, which take the one-shot route.
     fn images_refusal(
         &self,
+        _target: &ConversationTarget,
         _choice: Option<&Choice>,
         _tier: PermissionLevel,
         _offers_tools: bool,
@@ -1382,6 +1383,7 @@ impl ConversationService {
     /// code; no agent runs in either case.
     pub(crate) fn check_attachments(
         &self,
+        target: &ConversationTarget,
         choice: Option<&Choice>,
         mode: &ModeRequest,
         images: bool,
@@ -1400,10 +1402,13 @@ impl ConversationService {
         if !images {
             return Ok(());
         }
-        match self
-            .runtime
-            .images_refusal(choice, tier, self.mcp_offered(false, false), files)
-        {
+        match self.runtime.images_refusal(
+            target,
+            choice,
+            tier,
+            self.mcp_offered(false, false),
+            files,
+        ) {
             None => Ok(()),
             Some(reason) => Err(ConversationError::ImagesUnsupported {
                 agent: self.runtime.identity(choice).name,
@@ -1731,7 +1736,7 @@ impl ConversationService {
         };
         // The support pre-check runs before anything is written, so a refused message leaves no turn.
         if !images.is_empty() || !files.is_empty() {
-            self.check_attachments(choice, &mode, !images.is_empty(), !files.is_empty())?;
+            self.check_attachments(target, choice, &mode, !images.is_empty(), !files.is_empty())?;
         }
         let begin = |attachments: Vec<NewAttachment>| {
             store.begin_conversation_turn_as(

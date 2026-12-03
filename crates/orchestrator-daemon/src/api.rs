@@ -17,8 +17,8 @@ use orchestrator_agents::omp::{
     LoginFlowState, LoginProgress, LoginResponse, OmpHandle, OmpRpcResponse,
 };
 use orchestrator_agents::{
-    AgentAdapter, AgentCapabilities, COPILOT_AGENT, ClaudeCodeAdapter, CodexAdapter,
-    CopilotAdapter, OMP_AGENT, SignInRecord,
+    AgentAdapter, AgentCapabilities, ClaudeCodeAdapter, CodexAdapter, CopilotAdapter, SignInRecord,
+    COPILOT_AGENT, OMP_AGENT,
 };
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
@@ -37,12 +37,12 @@ use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
-use orchestrator_git::Repository;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
     DeliveryRequest, DeliveryStep, VerificationCheck,
 };
 use orchestrator_git::github::GitHub;
+use orchestrator_git::Repository;
 use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
 use orchestrator_store::{
@@ -50,15 +50,15 @@ use orchestrator_store::{
     MergeState, MessageAuthor, SettingsPatch, SqliteStore, Store, StoreError, WaitError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use orchestrator_core::permission::PermissionLevel;
 
-use crate::base_resolver::{BASE_UNSELECTABLE, BaseResolver, GitBaseResolver};
+use crate::base_resolver::{BaseResolver, GitBaseResolver, BASE_UNSELECTABLE};
 use crate::executor::{
-    COPILOT_RUNS_DIR, ChannelSupport, Executor, ExecutorConfig, SlotGate, StopGate, agent_command,
-    log_safe, placeholder_status_dir, serving, submit_channel,
+    agent_command, log_safe, placeholder_status_dir, serving, submit_channel, ChannelSupport,
+    Executor, ExecutorConfig, SlotGate, StopGate, COPILOT_RUNS_DIR,
 };
 use crate::idempotency;
 use crate::retention::RetentionService;
@@ -73,8 +73,8 @@ const LOCAL_USER: &str = "local-user";
 
 /// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
 /// allowlist that admits it. No other identity may approve.
-pub(crate) fn local_approval_policy()
--> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
+pub(crate) fn local_approval_policy(
+) -> Result<(Actor, ApproverAllowlist), orchestrator_core::approval::ApprovalError> {
     Ok((
         Actor::User(LOCAL_USER.to_owned()),
         ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())?,
@@ -618,6 +618,7 @@ impl RpcHandler for DaemonApi {
             Capability::Landing,
             Capability::CliPermissions,
             Capability::Cloud,
+            Capability::McpServers,
         ]
     }
 
@@ -765,6 +766,10 @@ impl RpcHandler for DaemonApi {
             "cli_permissions.list" => self.cli_permissions_list(params),
             "cli_permissions.grant" => self.cli_permissions_grant(params),
             "cli_permissions.revoke" => self.cli_permissions_revoke(params),
+            "mcp_servers.list" => self.mcp_servers_list(params),
+            "mcp_servers.add" => self.mcp_servers_add(params),
+            "mcp_servers.set_enabled" => self.mcp_servers_set_enabled(params),
+            "mcp_servers.remove" => self.mcp_servers_remove(params),
             "memory.list" => self.memory_list(params),
             "memory.set" => self.memory_set(params),
             "memory.remove" => self.memory_remove(params),
@@ -1154,6 +1159,12 @@ impl DaemonApi {
             Some(level) => level,
             None => self.default_task_permission()?,
         };
+        let external = crate::executor::external_mcp_for_task_launch(
+            &self.store,
+            permission,
+            &submission.project_id,
+        )
+        .map_err(map_store_error)?;
         // An agent without a daemon launcher has no CLI to check, so it is accepted before its
         // executable is looked up or read.
         let status_dir = placeholder_status_dir(&self.config);
@@ -1167,6 +1178,7 @@ impl DaemonApi {
             submit_channel(&status_dir, ChannelSupport::ALL),
             &CliGuardProjection::default(),
             orchestrator_agents::task_session::TaskFlags::default(),
+            &external,
         )
         .is_none()
         {
@@ -1210,6 +1222,7 @@ impl DaemonApi {
                         submit_channel(&status_dir, support),
                         &CliGuardProjection::default(),
                         orchestrator_agents::task_session::TaskFlags::default(),
+                        &external,
                     ) else {
                         return Ok(());
                     };
@@ -2033,6 +2046,12 @@ impl DaemonApi {
     fn check_agent_command_line(&self, contract: &TaskContract) -> Result<(), RpcError> {
         let workflow_agent = (self.config.locate_workflow_agent)();
         let status_dir = placeholder_status_dir(&self.config);
+        let external = crate::executor::external_mcp_for_task_launch(
+            &self.store,
+            contract.permission,
+            &contract.project_id,
+        )
+        .map_err(map_store_error)?;
         let Some((program, args)) = agent_command(
             &self.config,
             &contract.agent,
@@ -2049,6 +2068,7 @@ impl DaemonApi {
                     &contract.agent,
                 ),
             },
+            &external,
         ) else {
             return Ok(());
         };
@@ -2200,9 +2220,10 @@ fn lock_omp_logins(logins: &OmpLogins) -> MutexGuard<'_, HashMap<String, Option<
 /// Whether a sign-in still needs the daemon: one is starting, or one waits on the browser. A
 /// failure that is only listed must not keep the daemon up.
 fn omp_logins_in_flight(logins: &OmpLogins) -> bool {
-    lock_omp_logins(logins)
-        .values()
-        .any(|slot| slot.as_ref().is_none_or(|login| login.state == LoginFlowState::Pending))
+    lock_omp_logins(logins).values().any(|slot| {
+        slot.as_ref()
+            .is_none_or(|login| login.state == LoginFlowState::Pending)
+    })
 }
 
 /// Ends a browser sign-in. A failure stays listed until the provider's next `agents.login`.
@@ -2340,11 +2361,9 @@ fn run_omp_login(
                 lock_omp_logins(logins).insert(provider.to_owned(), Some(pending.clone()));
                 let _ = answer.send(pending);
                 // The browser step finishes after this answer, so the child must outlive it.
-                let waited = tokio::time::timeout(
-                    OMP_LOGIN_FLOW_TIMEOUT,
-                    handle.wait_for_response(&id),
-                )
-                .await;
+                let waited =
+                    tokio::time::timeout(OMP_LOGIN_FLOW_TIMEOUT, handle.wait_for_response(&id))
+                        .await;
                 let outcome = match waited {
                     Ok(Ok(response)) => login_finished(provider, response),
                     Ok(Err(error)) => login_failure(provider, error.to_string()),
@@ -3655,10 +3674,10 @@ mod cloud;
 mod cloud_execution_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
-#[path = "conversation_images.rs"]
-pub(crate) mod conversation_images;
 #[path = "conversation_files.rs"]
 pub(crate) mod conversation_files;
+#[path = "conversation_images.rs"]
+pub(crate) mod conversation_images;
 #[path = "api_conversation_orphans.rs"]
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]
@@ -3695,6 +3714,8 @@ mod landing_feedback;
 pub(crate) mod load;
 #[path = "local_pr_create.rs"]
 mod local_pr_create;
+#[path = "api_mcp_servers.rs"]
+mod mcp_servers;
 #[path = "api_memory.rs"]
 mod memory;
 #[path = "api_models.rs"]
@@ -3828,6 +3849,9 @@ mod landing_tests;
 #[cfg(test)]
 #[path = "api_local_pr_create_tests.rs"]
 mod local_pr_create_tests;
+#[cfg(test)]
+#[path = "api_mcp_servers_tests.rs"]
+mod mcp_servers_tests;
 #[cfg(test)]
 #[path = "api_memory_tests.rs"]
 mod memory_tests;

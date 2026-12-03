@@ -113,6 +113,7 @@ impl ConversationRuntime for TestRuntime {
 
     fn images_refusal(
         &self,
+        _target: &ConversationTarget,
         _choice: Option<&Choice>,
         _tier: PermissionLevel,
         _offers_tools: bool,

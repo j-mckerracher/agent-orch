@@ -71,6 +71,7 @@ mod sqlite_handoff;
 mod sqlite_history;
 mod sqlite_holds;
 mod sqlite_lineage;
+mod sqlite_mcp_servers;
 mod sqlite_memory;
 mod sqlite_ops;
 mod sqlite_pr_feedback;
@@ -124,6 +125,7 @@ pub use sqlite_handoff::{
 pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, CoordinatorScope};
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
+pub use sqlite_mcp_servers::McpServerStoreError;
 pub use sqlite_memory::{
     ArchivedMemoryEntry, ConversationMemory, MemoryEntry, MemoryRestoreOutcome, MemoryWriteOutcome,
     MemoryWriter, MEMORY_ARCHIVE_LISTED,
@@ -177,9 +179,9 @@ mod daily_rollup;
 pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
-pub use siem_spool::SiemDisarm;
 pub use siem_spool::AssumedKeyRows;
 pub use siem_spool::QuarantinedEvent;
+pub use siem_spool::SiemDisarm;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod pr_outcomes;

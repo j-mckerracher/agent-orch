@@ -26,7 +26,7 @@ const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
 /// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 15] = [
+const NEGOTIATED: [Capability; 16] = [
     Capability::Health,
     Capability::Tasks,
     Capability::Agents,
@@ -42,6 +42,7 @@ const NEGOTIATED: [Capability; 15] = [
     Capability::ConversationHistory,
     Capability::Sessions,
     Capability::CliPermissions,
+    Capability::McpServers,
 ];
 
 /// Answers with the method name and records every call that reaches it, so a
@@ -657,6 +658,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "storage.cleanup",
             "agents.login",
             "conversations.set_composer",
+            "mcp_servers.list",
+            "mcp_servers.add",
+            "mcp_servers.set_enabled",
+            "mcp_servers.remove",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -674,6 +679,18 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         assert_eq!(
             method_capability(method),
             Some(Capability::CliPermissions),
+            "{method}"
+        );
+    }
+    for method in [
+        "mcp_servers.list",
+        "mcp_servers.add",
+        "mcp_servers.set_enabled",
+        "mcp_servers.remove",
+    ] {
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::McpServers),
             "{method}"
         );
     }
@@ -724,7 +741,11 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     }
     // Both share the agents capability; the pin above is what makes `agents.login` user-only.
     for method in ["agents.check_sign_in", "agents.login"] {
-        assert_eq!(method_capability(method), Some(Capability::Agents), "{method}");
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::Agents),
+            "{method}"
+        );
     }
     for &method in USER_ONLY_METHODS {
         assert!(

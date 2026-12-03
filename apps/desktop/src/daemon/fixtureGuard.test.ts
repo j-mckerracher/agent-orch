@@ -135,6 +135,14 @@ const ROWS: Row[] = [
     (a) => a.grantsCreate({ ...GRANT_PARAMS, scope: { kind: "workstream", id: "ws-1" } }, "k"),
   ),
   row("cliPermissionsRevoke", "cli_permissions.revoke", (a) => a.cliPermissionsRevoke(FX, "k"), (a) => a.cliPermissionsRevoke(REAL, "k")),
+  row("mcpServersSetEnabled", "mcp_servers.set_enabled", (a) => a.mcpServersSetEnabled(FX, true, "k"), (a) => a.mcpServersSetEnabled(REAL, true, "k")),
+  row("mcpServersRemove", "mcp_servers.remove", (a) => a.mcpServersRemove(FX, "k"), (a) => a.mcpServersRemove(REAL, "k")),
+  row(
+    "mcpServersAdd",
+    "mcp_servers.add",
+    (a) => a.mcpServersAdd({ idempotency_key: "k", name: "docs", transport: { kind: "http", url: "https://mcp.example.com/mcp" }, scope: { kind: "project", id: FX } }),
+    (a) => a.mcpServersAdd({ idempotency_key: "k", name: "docs", transport: { kind: "http", url: "https://mcp.example.com/mcp" }, scope: { kind: "project", id: REAL } }),
+  ),
   row(
     "cliPermissionsGrant",
     "cli_permissions.grant",
@@ -202,6 +210,7 @@ const NO_ID_METHODS = new Set<string>([
   "pullsFeedback",
   "grantsList",
   "cliPermissionsList",
+  "mcpServersList",
   // The archive id is a daemon row number; no placeholder string can stand in for it.
   "memoryRestore",
   "settingsWorkClassesGet",

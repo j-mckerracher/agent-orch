@@ -1613,6 +1613,70 @@ export interface CliPermissionsSurface {
   revoke(grantId: string): Promise<CliGrantReceipt>;
 }
 
+// MCP servers (capability `mcp_servers`): mcp_servers.list, add, set_enabled and remove.
+export type McpServerScope = { kind: "machine" } | { kind: "project"; id: string };
+
+export type McpServerTransport =
+  | { kind: "http"; url: string; headerNames: string[] }
+  | { kind: "sse"; url: string; headerNames: string[] }
+  | { kind: "stdio"; command: string; args: string[]; envNames: string[] };
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: McpServerTransport;
+  scope: McpServerScope;
+  enabled: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface McpServersSnapshot {
+  servers: McpServer[];
+}
+
+/** A header or variable. Its value is a secret: sent once on add, never read back. */
+export interface McpNameValue {
+  name: string;
+  value: string;
+}
+
+/** What a new server runs with. Secret values travel only in this input. */
+export type McpServerTransportInput =
+  | { kind: "http"; url: string; headers: McpNameValue[] }
+  | { kind: "sse"; url: string; headers: McpNameValue[] }
+  | { kind: "stdio"; command: string; args: string[]; env: McpNameValue[] };
+
+export interface McpServerInput {
+  name: string;
+  transport: McpServerTransportInput;
+  scope: McpServerScope;
+  enabled: boolean;
+}
+
+export interface McpServerReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  server: McpServer;
+}
+
+export interface McpServerRemovalReceipt {
+  simulated: boolean;
+  provenance: Provenance;
+  notice: string | null;
+  serverId: string;
+  removed: boolean;
+}
+
+export interface McpServersSurface {
+  readonly provenance: Provenance;
+  list(): Promise<SurfaceResult<McpServersSnapshot>>;
+  add(input: McpServerInput): Promise<McpServerReceipt>;
+  setEnabled(serverId: string, enabled: boolean): Promise<McpServerReceipt>;
+  remove(serverId: string): Promise<McpServerRemovalReceipt>;
+}
+
 // Preferences and learnings (DPES-1108 phase 6). Derived: memory.list / set / remove / restore (capability `standing_approvals`).
 export type MemoryKind = "preference" | "learning" | "brief" | "commitment";
 export type MemoryAuthor = "user" | "orchestrator";
@@ -1803,6 +1867,7 @@ export interface SurfaceSources {
   projectDefaults: ProjectDefaultsSource;
   grants: GrantsSource;
   cliPermissions: CliPermissionsSurface;
+  mcpServers: McpServersSurface;
   memory: MemorySource;
   storage: StorageSource;
 }

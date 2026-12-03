@@ -47,13 +47,15 @@ use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::omp::{build_argv as build_omp_argv, AUTO_V1_CONFIG_YAML};
 use orchestrator_agents::ImageInput;
 use orchestrator_agents::{
-    is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentHandle,
-    AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter, CodexAdapter,
-    CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn, InteractiveAgentHandle,
-    McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession, OmpSource, SelectionReason,
-    SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION, MCP_TOOLS,
+    codex_mcp_args, is_web_tool, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit,
+    AgentHandle, AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter,
+    CodexAdapter, CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn,
+    InteractiveAgentHandle, McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession,
+    OmpSource, SelectionReason, SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION,
+    MCP_TOOLS,
 };
 use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
+use orchestrator_core::mcp_server::McpServerRecord;
 use orchestrator_core::orchestrator_action::TASK_AGENTS;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_ipc::RpcError;
@@ -917,6 +919,7 @@ impl ConversationRuntime for AgentRuntime {
     /// Why a turn with images cannot run for `choice` at `tier`: the route `start_turn` takes for it.
     fn images_refusal(
         &self,
+        target: &ConversationTarget,
         choice: Option<&Choice>,
         tier: PermissionLevel,
         offers_tools: bool,
@@ -925,6 +928,9 @@ impl ConversationRuntime for AgentRuntime {
         let Some(Selection::Ready(selected)) = self.current(choice) else {
             return None;
         };
+        let has_external = self
+            .external_mcp_for_turn(target, tier, selected.agent)
+            .is_ok_and(|servers| !servers.is_empty());
         let facts = super::conversation_session::RouteFacts {
             offers_tools,
             wake: false,
@@ -932,13 +938,14 @@ impl ConversationRuntime for AgentRuntime {
             wake_routed: false,
             files,
         };
-        let session = super::conversation_session::session_route_allowed(
-            &self.session_agents(),
-            selected.agent,
-            selected.model.as_deref(),
-            tier,
-            facts,
-        );
+        let session = !has_external
+            && super::conversation_session::session_route_allowed(
+                &self.session_agents(),
+                selected.agent,
+                selected.model.as_deref(),
+                tier,
+                facts,
+            );
         super::conversation_session::image_refusal(selected.agent, session)
     }
 
@@ -1041,6 +1048,7 @@ impl ConversationRuntime for AgentRuntime {
             return Err(RuntimeFailure::RuntimeChanged);
         }
         let mode = request.mode.clone().ok_or(RuntimeFailure::Unavailable)?;
+        let external = self.external_mcp_for_turn(&request.target, mode.tier, selected.agent)?;
         let slot = Slot::take(&self.running).ok_or(RuntimeFailure::Busy)?;
         // Checked after the slot is taken: shutdown sets `closing`, then waits for slots to clear.
         // A turn either holds a slot that shutdown waits for, or sees `closing` and is refused.
@@ -1048,13 +1056,17 @@ impl ConversationRuntime for AgentRuntime {
             return Err(RuntimeFailure::Unavailable);
         }
         // A turn that may keep its agent alive runs in the conversation's session. Any other turn,
-        // or a session that cannot start, runs one-shot below.
+        // or a session that cannot start, runs one-shot below. A turn with external MCP servers
+        // runs one-shot too: its servers are part of one launch's command line.
         // A declined turn keeps its place and its request, and runs one-shot below.
-        let (slot, mut request, declined) =
+        let (slot, mut request, declined) = if external.is_empty() {
             match self.session_turn(request, &sink, &selected, &mode, slot) {
                 Ok(control) => return Ok(Box::new(control)),
                 Err(declined) => declined,
-            };
+            }
+        } else {
+            (slot, request, SessionDeclined::Route)
+        };
         // A turn that carries images runs one-shot only where its agent can carry them on that route.
         // The session declined this one, so it is refused here rather than sent without its images.
         if !request.images.is_empty()
@@ -1078,9 +1090,11 @@ impl ConversationRuntime for AgentRuntime {
         let budget = if selected.agent == OMP {
             usize::MAX
         } else {
-            let reserve = mcp
-                .as_ref()
-                .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
+            let reserve = mcp_argv_units(
+                selected.agent,
+                mcp.as_ref().map(|(_, wiring)| wiring),
+                &external,
+            );
             MAX_PROMPT_UNITS.saturating_sub(reserve)
         };
         // A Full turn in a repository writes its files into a directory of its own, so none lands in the repository.
@@ -1151,6 +1165,7 @@ impl ConversationRuntime for AgentRuntime {
                 &working_dir,
                 self.exec.copilot_credit_cap,
                 mcp.as_ref().map(|(_, wiring)| wiring),
+                &external,
                 &cli_guard,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
@@ -1198,6 +1213,7 @@ impl ConversationRuntime for AgentRuntime {
                 &request.images,
                 &image_files,
                 mcp.as_ref().map(|(_, wiring)| wiring),
+                &external,
                 &cli_guard,
             )
             .ok_or(RuntimeFailure::ModeUnsupported)?;
@@ -1403,6 +1419,28 @@ impl AgentRuntime {
         self.config.session_agents.clone()
     }
 
+    /// The external MCP servers a turn runs: each enabled one for its project, at Auto and Full
+    /// only. Only Claude Code, Codex and Copilot wire them; other agents run without.
+    fn external_mcp_for_turn(
+        &self,
+        target: &ConversationTarget,
+        tier: PermissionLevel,
+        agent: &str,
+    ) -> Result<Vec<McpServerRecord>, RuntimeFailure> {
+        if !matches!(tier, PermissionLevel::Auto | PermissionLevel::Full)
+            || !matches!(agent, CLAUDE | CODEX | GITHUB_COPILOT)
+        {
+            return Ok(Vec::new());
+        }
+        let project = match target {
+            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
+            ConversationTarget::Workstream(_) | ConversationTarget::Global => None,
+        };
+        self.store
+            .active_mcp_servers_for(project.as_deref())
+            .map_err(|_| RuntimeFailure::Failed)
+    }
+
     /// The per-turn read-only MCP server and how the agent reaches it. `None` means the turn
     /// runs without tools and is never refused: the request asked for none, the agent's help
     /// does not list the flags its wiring needs (or could not be read), the daemon's own path
@@ -1500,6 +1538,7 @@ pub(super) fn copilot_failure(sign_in: &CopilotSignIn) -> RuntimeFailure {
 /// The argv of one Copilot conversation turn: the level's flags, then the model and effort the
 /// user chose, then the MCP flags last. `--allow-tool` takes a list, so a flag placed after it
 /// would be read as a tool name.
+#[allow(clippy::too_many_arguments)]
 fn copilot_turn_args(
     selected: &Selected,
     mode: &ResolvedMode,
@@ -1508,6 +1547,7 @@ fn copilot_turn_args(
     cwd: &Path,
     credit_cap: bool,
     mcp: Option<&McpWiring>,
+    external: &[McpServerRecord],
     cli_guard: &CliGuardProjection,
 ) -> Option<Vec<String>> {
     let mut args =
@@ -1516,9 +1556,7 @@ fn copilot_turn_args(
         selected.model.as_deref(),
         selected.effort.as_deref(),
     ));
-    if let Some(wiring) = mcp {
-        args.extend(CopilotAdapter::mcp_args(wiring));
-    }
+    args.extend(CopilotAdapter::mcp_args(mcp, external));
     Some(args)
 }
 
@@ -1531,6 +1569,7 @@ fn conversation_args(
     images: &[ImageInput],
     image_files: &[String],
     mcp: Option<&McpWiring>,
+    external: &[McpServerRecord],
     cli_guard: &CliGuardProjection,
 ) -> Option<(Vec<String>, Option<String>)> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
@@ -1541,8 +1580,16 @@ fn conversation_args(
             return None;
         }
         let joined = with_denied_clis(prompt.joined(), mode.tier, cli_guard);
-        CodexAdapter::args_for_conversation_mcp(mode, &joined, model, effort, mcp, image_files)
-            .map(|args| (args, None))
+        CodexAdapter::args_for_conversation_mcp(
+            mode,
+            &joined,
+            model,
+            effort,
+            mcp,
+            external,
+            image_files,
+        )
+        .map(|args| (args, None))
     } else {
         ClaudeCodeAdapter::conversation_turn(
             mode,
@@ -1552,6 +1599,7 @@ fn conversation_args(
             model,
             effort,
             mcp,
+            external,
             cli_guard,
         )
         .map(|turn| (turn.args, turn.stdin))
@@ -2068,25 +2116,17 @@ fn mcp_offered(agent: &str, help: &CliHelp) -> bool {
 
 /// The argv the MCP server adds for `agent` on the turn's command line. Claude's config and
 /// allow list, Copilot's config and allow rules, or Codex's `-c` overrides.
-fn mcp_flags(agent: &str, wiring: &McpWiring) -> Vec<String> {
+fn mcp_flags(agent: &str, mcp: Option<&McpWiring>, external: &[McpServerRecord]) -> Vec<String> {
     match agent {
-        GITHUB_COPILOT => CopilotAdapter::mcp_args(wiring),
-        CODEX => CodexAdapter::mcp_args(wiring),
-        _ => {
-            let mut args = vec![
-                "--mcp-config".to_owned(),
-                wiring.claude_config_json(),
-                "--allowedTools".to_owned(),
-            ];
-            args.extend(McpWiring::claude_allowed_tools());
-            args
-        }
+        GITHUB_COPILOT => CopilotAdapter::mcp_args(mcp, external),
+        CODEX => codex_mcp_args(mcp, external),
+        _ => ClaudeCodeAdapter::mcp_args(mcp, external),
     }
 }
 
 /// UTF-16 units the MCP flags add to the agent's command line.
-fn mcp_argv_units(agent: &str, wiring: &McpWiring) -> usize {
-    windows_command_line_units(Path::new(""), &mcp_flags(agent, wiring))
+fn mcp_argv_units(agent: &str, mcp: Option<&McpWiring>, external: &[McpServerRecord]) -> usize {
+    windows_command_line_units(Path::new(""), &mcp_flags(agent, mcp, external))
         .saturating_sub(windows_command_line_units(Path::new(""), &[]))
 }
 
@@ -3370,13 +3410,13 @@ mod tests {
         for agent in [CLAUDE, GITHUB_COPILOT, CODEX] {
             let selected = claude_selected(dir.path(), agent, Some(listing(&MCP_HELP_FLAGS)));
             let (_server, wiring) = runtime.start_mcp(&asked, &selected).unwrap();
-            let reserve = mcp_argv_units(agent, &wiring);
+            let reserve = mcp_argv_units(agent, Some(&wiring), &[]);
             assert!(reserve > 0, "{agent}");
             let prompt = build_prompt_within(&asked, MAX_PROMPT_UNITS - reserve);
             assert!(prompt.content.contains("old 399"), "{agent}");
             assert!(!prompt.content.contains("Operator: old 0\n"), "{agent}");
             let mut args = vec![prompt.joined()];
-            args.extend(mcp_flags(agent, &wiring));
+            args.extend(mcp_flags(agent, Some(&wiring), &[]));
             let units = windows_command_line_units(Path::new(""), &args);
             assert!(units <= MAX_PROMPT_UNITS, "{agent}: {units}");
         }
@@ -3448,10 +3488,11 @@ mod tests {
             Path::new("cwd"),
             false,
             Some(&wiring),
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
-        let mcp = CopilotAdapter::mcp_args(&wiring);
+        let mcp = CopilotAdapter::mcp_args(Some(&wiring), &[]);
         assert!(args.ends_with(&mcp), "{args:?}");
         let model = args.iter().position(|arg| arg == "--model").unwrap();
         assert_eq!(args[model + 1], "claude-haiku-4.5", "{args:?}");
@@ -3464,6 +3505,7 @@ mod tests {
             Path::new("cwd"),
             false,
             None,
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3503,6 +3545,7 @@ mod tests {
             &[],
             &[],
             None,
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3519,6 +3562,7 @@ mod tests {
             &[],
             &[],
             Some(&wiring),
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3532,6 +3576,7 @@ mod tests {
             &[],
             &[],
             None,
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3542,6 +3587,7 @@ mod tests {
             &[],
             &[],
             Some(&wiring),
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3573,6 +3619,7 @@ mod tests {
             std::slice::from_ref(&image),
             &[],
             None,
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3602,6 +3649,7 @@ mod tests {
             std::slice::from_ref(&image),
             &files,
             None,
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3630,6 +3678,7 @@ mod tests {
             std::slice::from_ref(&image),
             &[],
             None,
+            &[],
             &CliGuardProjection::default(),
         );
         assert!(refused.is_none());

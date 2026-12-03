@@ -284,9 +284,15 @@ const FIXTURE_CODEX_INSTRUCTIONS: &str = "developer_instructions=\"Read the work
 #[test]
 fn fixture_workflow_agent_matches_the_argv_constants() {
     let agent = fixture_workflow_agent().expect("the fixture plugin loads");
-    let argv =
-        CodexAdapter::args_for_task(PermissionLevel::Restricted, "x", None, None, Some(&agent))
-            .unwrap();
+    let argv = CodexAdapter::args_for_task(
+        PermissionLevel::Restricted,
+        "x",
+        None,
+        None,
+        Some(&agent),
+        &[],
+    )
+    .unwrap();
     let instructions = argv
         .iter()
         .find(|arg| arg.starts_with("developer_instructions="))
@@ -2229,6 +2235,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             channel,
             &CliGuardProjection::default(),
             task_session::TaskFlags::default(),
+            &[],
         )
         .map(|(_, args)| args)
     };

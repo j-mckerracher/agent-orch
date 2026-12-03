@@ -102,6 +102,7 @@ fn task_at(level: PermissionLevel, objective: &str) -> Vec<String> {
         None,
         &CliGuardProjection::default(),
         orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
     )
 }
 
@@ -259,6 +260,7 @@ fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
             Some(&workflow_agent()),
             &CliGuardProjection::default(),
             orchestrator_agents::task_session::TaskFlags::default(),
+            &[],
         ),
         sign_in_check(),
     ] {
@@ -299,6 +301,7 @@ fn copilot_task_with_workflow_agent_appends_plugin_and_agent_at_every_level() {
             Some(&workflow_agent()),
             &CliGuardProjection::default(),
             orchestrator_agents::task_session::TaskFlags::default(),
+            &[],
         );
         let mut want = task_at(level, "do it");
         want.extend(["--plugin-dir", "/p", "--agent", AGENT_ID].map(str::to_owned));
@@ -338,6 +341,7 @@ fn credit_cap_is_off_by_default_and_exactly_thirty_when_on() {
         None,
         &CliGuardProjection::default(),
         orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
     );
     let check_on = CopilotAdapter::sign_in_check_args(&usage_path(), &cwd_path(), true);
     for args in [&chat_on, &task_on, &check_on] {
@@ -484,6 +488,7 @@ fn an_owner_of_its_pull_request_may_push_but_never_merges_or_force_pushes() {
         None,
         &guard,
         owner,
+        &[],
     );
     let auto_denies = values_of(&auto, "--deny-tool");
     assert!(!auto_denies.iter().any(|v| v == "shell(git push)"));
@@ -499,6 +504,7 @@ fn an_owner_of_its_pull_request_may_push_but_never_merges_or_force_pushes() {
         None,
         &guard,
         owner,
+        &[],
     );
     let full_denies = values_of(&full, "--deny-tool");
     assert!(full.iter().any(|v| v == "--allow-all"));
@@ -522,6 +528,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         None,
         &guard,
         orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
     );
     let task_denies = values_of(&task_auto, "--deny-tool");
     assert!(task_denies.iter().any(|v| v == "shell(git push)"));
@@ -537,6 +544,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         None,
         &CliGuardProjection::default(),
         orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
     );
     let task_empty_denies = values_of(&task_empty, "--deny-tool");
     assert!(task_empty_denies.iter().any(|v| v == "shell(git push)"));
@@ -551,6 +559,7 @@ fn copilot_denied_clis_apply_at_auto_and_are_ignored_at_full() {
         None,
         &guard,
         orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
     );
     let task_full_denies = values_of(&task_full, "--deny-tool");
     assert!(task_full_denies.iter().any(|v| v == "shell(gh:*)"));

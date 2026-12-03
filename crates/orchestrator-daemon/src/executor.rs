@@ -64,9 +64,8 @@ use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::assignment_profile::AgentSource;
 use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
-use orchestrator_core::contract::{
-    DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
-};
+use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind};
+use orchestrator_core::mcp_server::McpServerRecord;
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
@@ -2934,6 +2933,24 @@ pub(crate) fn cli_guard_for_launch(
     CliGuardPolicy::default().project_for_role(role, &grants, effective_project, now)
 }
 
+const MCP_SERVERS_UNREADABLE: &str =
+    "The MCP server settings could not be read, so the task did not start. Check the daemon log.";
+
+/// The external MCP servers a task launch runs: every enabled one for its project at Auto and Full,
+/// and none at Restricted or Extended, which run only the CLI's own servers.
+pub(crate) fn external_mcp_for_task_launch(
+    store: &SqliteStore,
+    permission: PermissionLevel,
+    project_id: &str,
+) -> Result<Vec<McpServerRecord>, StoreError> {
+    match permission {
+        PermissionLevel::Auto | PermissionLevel::Full => {
+            store.active_mcp_servers_for(Some(&crate::api::project_code(project_id)))
+        }
+        PermissionLevel::Restricted | PermissionLevel::Extended => Ok(Vec::new()),
+    }
+}
+
 /// Task launches (both `Implement` and `Investigate`/scout) run as `CliRole::Worker` so explicit
 /// user grants reach scouts; `CliRole::Reviewer` is reserved for independent verification reviews.
 fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjection {
@@ -2975,6 +2992,7 @@ pub(crate) fn agent_command(
     channel: RunChannel<'_>,
     cli_guard: &CliGuardProjection,
     task: task_session::TaskFlags,
+    external_mcp: &[McpServerRecord],
 ) -> Option<(PathBuf, Vec<String>)> {
     let model = selection.and_then(|s| s.model.as_deref());
     let effort = selection.and_then(|s| s.effort.as_deref());
@@ -2995,11 +3013,18 @@ pub(crate) fn agent_command(
                     workflow_agent,
                     &write_dirs,
                     channel.in_place,
+                    external_mcp,
                 )?;
                 return Some((program, args));
             }
-            let mut args =
-                CodexAdapter::args_for_task(permission, objective, model, effort, workflow_agent)?;
+            let mut args = CodexAdapter::args_for_task(
+                permission,
+                objective,
+                model,
+                effort,
+                workflow_agent,
+                external_mcp,
+            )?;
             if !write_dirs.is_empty() {
                 let separator = args.iter().rposition(|arg| arg == "--")?;
                 args.splice(
@@ -3022,6 +3047,7 @@ pub(crate) fn agent_command(
                 workflow_agent,
                 cli_guard,
                 task,
+                external_mcp,
             );
             args.extend(task_session::add_dir_args(&channel.write_dirs()));
             if let Some(session) = channel.session {
@@ -3048,6 +3074,7 @@ pub(crate) fn agent_command(
                 workflow_agent,
                 cli_guard,
                 task,
+                external_mcp,
             );
             args.extend(CopilotAdapter::selection_args(model, effort));
             extend_copilot_channel(&mut args, permission, channel);
@@ -3168,6 +3195,7 @@ async fn spawn_copilot(
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
     cli_guard: &CliGuardProjection,
+    external_mcp: &[McpServerRecord],
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     let mut adapter = CopilotAdapter::new();
     if let Some(program) = &config.copilot_program {
@@ -3196,6 +3224,7 @@ async fn spawn_copilot(
         workflow_agent.as_ref(),
         cli_guard,
         job.task_flags(),
+        external_mcp,
     );
     let selection = job.model_selection.as_ref();
     args.extend(CopilotAdapter::selection_args(
@@ -3265,9 +3294,10 @@ async fn spawn_agent(
     job: &Job,
     workflow_agent: Option<WorkflowAgent>,
     cli_guard: &CliGuardProjection,
+    external_mcp: &[McpServerRecord],
 ) -> Result<(Box<dyn AgentHandle>, ChannelSupport), LaunchFailure> {
     if job.agent == COPILOT_AGENT {
-        return spawn_copilot(config, job, workflow_agent, cli_guard).await;
+        return spawn_copilot(config, job, workflow_agent, cli_guard, external_mcp).await;
     }
     if job.agent == orchestrator_agents::OMP_AGENT {
         return spawn_omp(config, job, workflow_agent).await;
@@ -3294,6 +3324,7 @@ async fn spawn_agent(
         job.channel(support),
         cli_guard,
         job.task_flags(),
+        external_mcp,
     ) else {
         return Err(format!(
             "agent {:?} has no daemon launcher for this run at {} permission",
@@ -3366,7 +3397,7 @@ pub(crate) async fn launch_harness_check(
         diag: config.diagnostics.clone(),
         output: Arc::new(OutputStore::default()),
     };
-    match spawn_agent(config, &job, None, cli_guard).await {
+    match spawn_agent(config, &job, None, cli_guard, &[]).await {
         Ok((handle, _support)) => Ok(handle),
         Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
         Err(LaunchFailure::Other(detail)) => Err(detail),
@@ -3480,8 +3511,26 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         return Ok(());
     };
     let cli_guard = cli_guard_for_task_launch(store, job);
-    let (mut handle, support) = match spawn_agent(&inner.config, job, Some(workflow), &cli_guard)
-        .await
+    let external_mcp = match external_mcp_for_task_launch(store, job.permission, &job.project_id) {
+        Ok(servers) => servers,
+        Err(error) => {
+            job.diag.error(
+                LOG,
+                "mcp_servers_unreadable",
+                &job.event_fields(&[("error", &error.to_string())]),
+            );
+            fail_before_agent_exit(store, job, Some(MCP_SERVERS_UNREADABLE));
+            return Ok(());
+        }
+    };
+    let (mut handle, support) = match spawn_agent(
+        &inner.config,
+        job,
+        Some(workflow),
+        &cli_guard,
+        &external_mcp,
+    )
+    .await
     {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -4653,7 +4702,7 @@ fn agent_source(task: &orchestrator_store::TaskRecord) -> AgentSource {
 /// Whether `agent` can run a new task at `level`. Codex maps no Extended task level, so a Codex
 /// backup is never launched for an Extended task.
 fn launches_at(agent: &str, level: PermissionLevel) -> bool {
-    agent != CODEX_AGENT || CodexAdapter::args_for_task(level, "", None, None, None).is_some()
+    agent != CODEX_AGENT || CodexAdapter::args_for_task(level, "", None, None, None, &[]).is_some()
 }
 
 /// Records that the attempt's agent reported a provider limit. When the attempt ran its role's

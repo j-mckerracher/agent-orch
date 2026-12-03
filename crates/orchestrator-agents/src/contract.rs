@@ -344,14 +344,22 @@ pub trait InteractiveAgentHandle: AgentHandle {
     async fn steer_turn(&mut self, prompt: &str) -> Result<SteerOutcome>;
 }
 
-/// Whether a tool an agent started fetches or searches the web. Its content is untrusted input
-/// (it can carry instructions), so a turn that used one loses autonomous actions. The names are
-/// Claude's `WebFetch` and `WebSearch` and Codex's `web_search` item; any name containing `web`
-/// or `fetch`, or named exactly `url`, counts too, because Copilot's URL tool is not verified.
-/// A shell `curl` is not a tool name, so it is not seen here: the gap is in docs/security.md.
+/// Whether a tool an agent started fetches web or external MCP content. Its content is untrusted
+/// input (it can carry third-party instructions), so a turn that used one loses autonomous
+/// actions. Matches web/fetch/url tools as well as external MCP calls (`mcp__<server>__<tool>`
+/// from Claude/Copilot, `<server>.<tool>` from Codex) while excluding the internal `mcao` server.
 pub fn is_web_tool(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name == "url" || name.contains("web") || name.contains("fetch")
+    if name == "url" || name.contains("web") || name.contains("fetch") {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        return !rest.starts_with("mcao__");
+    }
+    if let Some((server, tool)) = name.split_once('.') {
+        return !server.is_empty() && !tool.is_empty() && server != "mcao";
+    }
+    false
 }
 
 #[cfg(test)]
@@ -368,6 +376,8 @@ mod web_tool_tests {
             "fetch",
             "url",
             "URL",
+            "mcp__atlassian__get_issue",
+            "jira.get_issue",
         ] {
             assert!(is_web_tool(name), "{name}");
         }
@@ -385,6 +395,8 @@ mod web_tool_tests {
             "shell",
             "curl",
             "TodoWrite",
+            "mcp__mcao__task_detail",
+            "mcao.task_detail",
             "",
         ] {
             assert!(!is_web_tool(name), "{name}");

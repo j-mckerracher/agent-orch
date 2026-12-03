@@ -24,6 +24,7 @@ import { mapLocalTools, parseLocalTools } from "./localToolsLive";
 import { createSearchSource } from "./search";
 import { createFixtureGrants } from "./grants";
 import { createFixtureCliPermissions } from "./cliPermissions";
+import { createFixtureMcpServers } from "./mcpServers";
 import { createFixtureMemory } from "./memory";
 import { createFixtureStorage, DEFAULT_RETENTION } from "./storage";
 import { createFixturePulls } from "./pulls";
@@ -789,6 +790,7 @@ export function createFixtureSurfaces(options: SurfaceFixtureOptions = {}): Surf
     projectDefaults: projectDefaultsSource(ctx),
     grants: createFixtureGrants(ctx.scenario, ctx.now),
     cliPermissions: createFixtureCliPermissions(ctx.scenario, ctx.now),
+    mcpServers: createFixtureMcpServers(ctx.scenario, ctx.now),
     memory: createFixtureMemory(ctx.scenario, ctx.now),
     storage: createFixtureStorage(ctx.scenario, ctx.now),
   };

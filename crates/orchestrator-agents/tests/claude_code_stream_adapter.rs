@@ -778,6 +778,7 @@ async fn one_shot_turn_with_images_writes_one_user_line_then_closes_stdin() {
         None,
         None,
         None,
+        &[],
         &CliGuardProjection::default(),
     )
     .expect("one-shot turn");

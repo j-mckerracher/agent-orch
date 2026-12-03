@@ -20,6 +20,7 @@
 //! the output; account identifiers in it are never retained.
 
 use orchestrator_core::cli_permission::CliGuardProjection;
+use orchestrator_core::mcp_server::McpServerRecord;
 use orchestrator_core::permission::PermissionLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,7 +42,9 @@ use crate::copilot_models::models as copilot_models;
 use crate::copilot_sign_in::{
     SignInRecord, SignInState, NOT_CHECKED_DETAIL, NOT_SIGNED_IN_DETAIL, NO_SEAT_DETAIL,
 };
-use crate::mcp_wiring::{McpWiring, MCP_SERVER_NAME};
+use crate::mcp_wiring::{
+    claude_mcp_allowed_tools, claude_mcp_config_json, codex_mcp_args, McpWiring,
+};
 use crate::modes::{self, ModeGroup, ResolvedMode};
 use crate::task_session::TaskFlags;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
@@ -908,7 +911,7 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, model, effort, None, &[])
+        Self::args_for_conversation_mcp(mode, prompt, model, effort, None, &[], &[])
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -920,6 +923,7 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
+        external: &[McpServerRecord],
         images: &[String],
     ) -> Option<Vec<String>> {
         let sandbox: &[&str] = match mode.tier {
@@ -939,9 +943,7 @@ impl CodexAdapter {
             .chain(mode.flags.iter().copied())
             .map(str::to_owned)
             .collect();
-        if let Some(mcp) = mcp {
-            args.extend(Self::mcp_args(mcp));
-        }
+        args.extend(codex_mcp_args(mcp, external));
         // Each image is a file this turn wrote, attached to the initial prompt with `-i` before `--`.
         for image in images {
             args.extend(["-i".to_owned(), image.clone()]);
@@ -950,35 +952,6 @@ impl CodexAdapter {
         args.extend(Self::REASONING_ARGS.map(str::to_owned));
         args.extend(["--".to_owned(), prompt.to_owned()]);
         Some(args)
-    }
-
-    /// The `-c` overrides that register the read-only MCP server for one run. Codex reads
-    /// `mcp_servers.<name>` from its config, and `-c` overrides any key, so the entry needs no
-    /// file. Each value is a TOML literal; `codex mcp list` shows the server these produce.
-    pub fn mcp_args(wiring: &McpWiring) -> Vec<String> {
-        let server = format!("mcp_servers.{MCP_SERVER_NAME}");
-        let args = wiring
-            .args
-            .iter()
-            .map(|arg| toml_basic_string(arg))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let env = wiring
-            .env
-            .iter()
-            .map(|(name, value)| {
-                format!("{} = {}", toml_basic_string(name), toml_basic_string(value))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        [
-            format!("{server}.command={}", toml_basic_string(&wiring.command)),
-            format!("{server}.args=[{args}]"),
-            format!("{server}.env={{{env}}}"),
-        ]
-        .into_iter()
-        .flat_map(|override_| ["-c".to_owned(), override_])
-        .collect()
     }
 
     /// Arguments for a task run at `level` in its worktree, or `None` when Codex
@@ -999,6 +972,7 @@ impl CodexAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         agent: Option<&WorkflowAgent>,
+        external: &[McpServerRecord],
     ) -> Option<Vec<String>> {
         let flags: &[&str] = match level {
             PermissionLevel::Restricted => {
@@ -1019,6 +993,7 @@ impl CodexAdapter {
             .chain(flags.iter().copied())
             .map(str::to_owned)
             .collect();
+        args.extend(codex_mcp_args(None, external));
         if let Some(agent) = agent {
             args.extend(codex_developer_instructions_arg(agent));
         }
@@ -1057,6 +1032,7 @@ impl CodexAdapter {
         agent: Option<&WorkflowAgent>,
         write_dirs: &[&Path],
         in_place: bool,
+        external: &[McpServerRecord],
     ) -> Option<Vec<String>> {
         let mut args: Vec<String> = ["exec", "resume", "--json"].map(str::to_owned).into();
         let flags: &[&str] = match level {
@@ -1085,6 +1061,7 @@ impl CodexAdapter {
         if in_place {
             args.push("--skip-git-repo-check".to_owned());
         }
+        args.extend(codex_mcp_args(None, external));
         if let Some(agent) = agent {
             args.extend(codex_developer_instructions_arg(agent));
         }
@@ -1108,7 +1085,7 @@ pub fn codex_developer_instructions_arg(agent: &WorkflowAgent) -> [String; 2] {
 
 /// Codex reads `-c` values as TOML. JSON string escaping covers what a TOML
 /// basic string needs, except DEL, which TOML also requires escaped.
-fn toml_basic_string(text: &str) -> String {
+pub(crate) fn toml_basic_string(text: &str) -> String {
     Value::String(text.to_owned())
         .to_string()
         .replace('\u{7f}', "\\u007F")
@@ -1176,6 +1153,7 @@ impl ClaudeCodeAdapter {
         agent: Option<&WorkflowAgent>,
         cli_guard: &CliGuardProjection,
         flags: TaskFlags,
+        external: &[McpServerRecord],
     ) -> Vec<String> {
         let mut args: Vec<String> = match level {
             PermissionLevel::Restricted => Self::args_for_prompt(objective),
@@ -1286,6 +1264,7 @@ impl ClaudeCodeAdapter {
                 args
             }
         };
+        args.extend(Self::mcp_args(None, external));
         if let Some(agent) = agent {
             args.push("--plugin-dir".into());
             args.push(agent.plugin_dir.to_string_lossy().into_owned());
@@ -1341,7 +1320,16 @@ impl ClaudeCodeAdapter {
         effort: Option<&str>,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        Self::args_for_conversation_mcp(mode, prompt, instructions, model, effort, None, cli_guard)
+        Self::args_for_conversation_mcp(
+            mode,
+            prompt,
+            instructions,
+            model,
+            effort,
+            None,
+            &[],
+            cli_guard,
+        )
     }
 
     /// [`Self::args_for_conversation`] plus, when `mcp` is given, the per-turn read-only MCP
@@ -1355,6 +1343,7 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
+        external: &[McpServerRecord],
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
         Self::conversation_turn(
@@ -1365,6 +1354,7 @@ impl ClaudeCodeAdapter {
             model,
             effort,
             mcp,
+            external,
             cli_guard,
         )
         .map(|turn| turn.args)
@@ -1382,6 +1372,7 @@ impl ClaudeCodeAdapter {
         model: Option<&str>,
         effort: Option<&str>,
         mcp: Option<&McpWiring>,
+        external: &[McpServerRecord],
         cli_guard: &CliGuardProjection,
     ) -> Option<ClaudeTurn> {
         let mut args: Vec<String> = if images.is_empty() {
@@ -1403,12 +1394,7 @@ impl ClaudeCodeAdapter {
             .map(str::to_owned),
         );
         args.extend(Self::conversation_level_flags(mode, cli_guard)?);
-        if let Some(mcp) = mcp {
-            args.push("--mcp-config".into());
-            args.push(mcp.claude_config_json());
-            args.push("--allowedTools".into());
-            args.extend(McpWiring::claude_allowed_tools());
-        }
+        args.extend(Self::mcp_args(mcp, external));
         Self::push_instructions_and_selection(&mut args, instructions, model, effort);
         let stdin = if images.is_empty() {
             None
@@ -1416,6 +1402,22 @@ impl ClaudeCodeAdapter {
             Some(user_message_frame(prompt, images).to_string())
         };
         Some(ClaudeTurn { args, stdin })
+    }
+
+    /// The flags that give a Claude run its MCP servers: the config that names them, and the allow
+    /// list for their tools, since a run with prompts off denies any tool the list does not name.
+    /// Empty when there are no servers.
+    pub fn mcp_args(internal: Option<&McpWiring>, external: &[McpServerRecord]) -> Vec<String> {
+        let Some(config) = claude_mcp_config_json(internal, external) else {
+            return Vec::new();
+        };
+        let mut args = vec![
+            "--mcp-config".to_owned(),
+            config,
+            "--allowedTools".to_owned(),
+        ];
+        args.extend(claude_mcp_allowed_tools(internal.is_some(), external));
+        args
     }
 
     /// Arguments for one long-lived stream-json session at `mode`'s level, or `None` for Full and
@@ -1629,6 +1631,7 @@ pub fn pi_catalog() -> AgentCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orchestrator_core::mcp_server::{McpKeyValue, McpServerScope, McpTransport};
 
     #[cfg(windows)]
     #[tokio::test]
@@ -1961,6 +1964,7 @@ mod tests {
             None,
             &dirs,
             true,
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -1997,6 +2001,7 @@ mod tests {
             None,
             &dirs,
             false,
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -2025,6 +2030,7 @@ mod tests {
             None,
             &[],
             false,
+            &[],
         )
         .unwrap();
         assert!(!no_dirs.iter().any(|arg| arg.contains("writable_roots")));
@@ -2041,7 +2047,17 @@ mod tests {
         // Auto stays refused until a live resume confirms the `-c` equivalent of --approve-for-me.
         for level in [PermissionLevel::Auto, PermissionLevel::Extended] {
             assert_eq!(
-                CodexAdapter::args_for_resume(level, "id", "p", None, None, None, &dirs, false),
+                CodexAdapter::args_for_resume(
+                    level,
+                    "id",
+                    "p",
+                    None,
+                    None,
+                    None,
+                    &dirs,
+                    false,
+                    &[],
+                ),
                 None,
                 "{level:?}"
             );
@@ -2309,7 +2325,7 @@ mod tests {
     fn codex_task_argv_with_and_without_workflow_agent() {
         let agent = fixture_agent();
         let task = |level, agent: Option<&WorkflowAgent>| {
-            CodexAdapter::args_for_task(level, "do it", Some("m"), Some("low"), agent).unwrap()
+            CodexAdapter::args_for_task(level, "do it", Some("m"), Some("low"), agent, &[]).unwrap()
         };
         assert_eq!(
             task(PermissionLevel::Restricted, None),
@@ -2395,7 +2411,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            CodexAdapter::args_for_task(PermissionLevel::Extended, "x", None, None, Some(&agent)),
+            CodexAdapter::args_for_task(
+                PermissionLevel::Extended,
+                "x",
+                None,
+                None,
+                Some(&agent),
+                &[],
+            ),
             None
         );
     }
@@ -2411,6 +2434,7 @@ mod tests {
             None,
             &CliGuardProjection::default(),
             TaskFlags::default(),
+            &[],
         );
         let at = argv
             .iter()
@@ -2446,6 +2470,7 @@ mod tests {
             TaskFlags {
                 owns_pull_request: true,
             },
+            &[],
         );
         let at = argv
             .iter()
@@ -2488,6 +2513,7 @@ mod tests {
             TaskFlags {
                 owns_pull_request: true,
             },
+            &[],
         );
         let at = argv
             .iter()
@@ -2525,6 +2551,7 @@ mod tests {
                 None,
                 &CliGuardProjection::default(),
                 TaskFlags::default(),
+                &[],
             )
         };
         let auto = plain(PermissionLevel::Auto);
@@ -2693,6 +2720,7 @@ mod tests {
             None,
             &guard,
             TaskFlags::default(),
+            &[],
         );
         assert!(task_auto.iter().any(|a| a == "Bash(git push *)"));
         assert!(task_auto.iter().any(|a| a == "Bash(gh *)"));
@@ -2706,6 +2734,7 @@ mod tests {
             None,
             &CliGuardProjection::default(),
             TaskFlags::default(),
+            &[],
         );
         assert!(task_empty.iter().any(|a| a == "Bash(git push *)"));
         assert!(!task_empty.iter().any(|a| a == "Bash(gh *)"));
@@ -2718,6 +2747,7 @@ mod tests {
             None,
             &guard,
             TaskFlags::default(),
+            &[],
         );
         assert!(task_full.iter().any(|a| a == "--disallowedTools"));
         assert!(task_full.iter().any(|a| a == "Bash(gh *)"));
@@ -2795,6 +2825,7 @@ mod tests {
                 None,
                 &CliGuardProjection::default(),
                 TaskFlags::default(),
+                &[],
             ),
             [
                 "-p",
@@ -2826,6 +2857,7 @@ mod tests {
                 None,
                 &CliGuardProjection::default(),
                 TaskFlags::default(),
+                &[],
             );
             let with = ClaudeCodeAdapter::args_for_task(
                 level,
@@ -2835,6 +2867,7 @@ mod tests {
                 Some(&agent),
                 &CliGuardProjection::default(),
                 TaskFlags::default(),
+                &[],
             );
             let at = plain.iter().position(|arg| arg == "--model").unwrap();
             let mut want = plain.clone();
@@ -2861,6 +2894,7 @@ mod tests {
                     Some("m"),
                     Some("low"),
                     None,
+                    &[],
                     &CliGuardProjection::default(),
                 ),
                 ClaudeCodeAdapter::args_for_conversation(
@@ -2891,6 +2925,7 @@ mod tests {
                 Some("m"),
                 Some("low"),
                 None,
+                &[],
                 &CliGuardProjection::default(),
             )
             .unwrap();
@@ -2929,6 +2964,7 @@ mod tests {
                     Some("m"),
                     Some("low"),
                     None,
+                    &[],
                     &CliGuardProjection::default(),
                 )
                 .unwrap()
@@ -2958,7 +2994,7 @@ mod tests {
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
         };
         assert_eq!(
-            CodexAdapter::mcp_args(&wiring),
+            codex_mcp_args(Some(&wiring), &[]),
             [
                 "-c",
                 r#"mcp_servers.mcao.command="/bin/daemon""#,
@@ -2992,6 +3028,7 @@ mod tests {
                 None,
                 Some(&wiring),
                 &[],
+                &[],
             )
             .unwrap();
             assert_eq!(
@@ -3001,13 +3038,14 @@ mod tests {
                     None,
                     None,
                     None,
-                    &[]
+                    &[],
+                    &[],
                 )
                 .unwrap(),
                 plain,
                 "{level:?}"
             );
-            let overrides = CodexAdapter::mcp_args(&wiring);
+            let overrides = codex_mcp_args(Some(&wiring), &[]);
             let start = with
                 .iter()
                 .position(|arg| arg.starts_with("mcp_servers."))
@@ -3046,6 +3084,7 @@ mod tests {
             None,
             None,
             Some(&wiring),
+            &[],
             &CliGuardProjection::default(),
         )
         .unwrap();
@@ -3055,7 +3094,10 @@ mod tests {
         let tools = with.iter().position(|arg| arg == "--tools").unwrap();
         assert_eq!(with[tools + 1], "");
         let config = with.iter().position(|arg| arg == "--mcp-config").unwrap();
-        assert_eq!(with[config + 1], wiring.claude_config_json());
+        assert_eq!(
+            with[config + 1],
+            claude_mcp_config_json(Some(&wiring), &[]).unwrap()
+        );
         let allowed = with.iter().position(|arg| arg == "--allowedTools").unwrap();
         assert_eq!(
             with[allowed + 1..allowed + 11],
@@ -3084,6 +3126,7 @@ mod tests {
                 None,
                 None,
                 Some(&wiring),
+                &[],
                 &CliGuardProjection::default(),
             )
             .unwrap();
@@ -3097,13 +3140,107 @@ mod tests {
             )
             .unwrap();
             let config = with.iter().position(|arg| arg == "--mcp-config").unwrap();
-            assert_eq!(with[config + 1], wiring.claude_config_json(), "{level:?}");
+            assert_eq!(
+                with[config + 1],
+                claude_mcp_config_json(Some(&wiring), &[]).unwrap(),
+                "{level:?}"
+            );
             assert_eq!(with[config + 2], "--allowedTools", "{level:?}");
             let mut stripped = with.clone();
             // The flag, its JSON, `--allowedTools` and the ten tool names.
             stripped.drain(config..config + 13);
             assert_eq!(stripped, plain, "{level:?}");
         }
+    }
+
+    fn external_http(name: &str) -> McpServerRecord {
+        McpServerRecord {
+            id: format!("id-{name}"),
+            name: name.to_owned(),
+            transport: McpTransport::Http {
+                url: "https://mcp.example.com/v1".to_owned(),
+                headers: vec![McpKeyValue {
+                    name: "Authorization".to_owned(),
+                    value: "Bearer t".to_owned(),
+                }],
+            },
+            scope: McpServerScope::Machine,
+            enabled: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn external_servers_run_in_claude_tasks_at_auto_and_full_only() {
+        let servers = [external_http("jira")];
+        let guard = CliGuardProjection::default();
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            let argv = ClaudeCodeAdapter::args_for_task(
+                level,
+                "do it",
+                None,
+                None,
+                None,
+                &guard,
+                TaskFlags::default(),
+                &servers,
+            );
+            let plain = ClaudeCodeAdapter::args_for_task(
+                level,
+                "do it",
+                None,
+                None,
+                None,
+                &guard,
+                TaskFlags::default(),
+                &[],
+            );
+            let config = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+            assert_eq!(
+                argv[config + 1],
+                claude_mcp_config_json(None, &servers).unwrap(),
+                "{level:?}"
+            );
+            assert_eq!(
+                argv[config + 2..config + 4],
+                ["--allowedTools", "mcp__jira__*"],
+                "{level:?}"
+            );
+            let mut stripped = argv.clone();
+            stripped.drain(config..config + 4);
+            assert_eq!(stripped, plain, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn external_servers_run_in_codex_tasks_and_resumes_as_config_overrides() {
+        let servers = [external_http("jira")];
+        let overrides = codex_mcp_args(None, &servers);
+        let carries = |argv: &[String]| {
+            argv.windows(overrides.len())
+                .any(|window| window == overrides.as_slice())
+        };
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            let argv =
+                CodexAdapter::args_for_task(level, "do it", None, None, None, &servers).unwrap();
+            let plain = CodexAdapter::args_for_task(level, "do it", None, None, None, &[]).unwrap();
+            assert!(carries(&argv), "{level:?}");
+            assert_eq!(argv.len(), plain.len() + overrides.len(), "{level:?}");
+        }
+        let resume = CodexAdapter::args_for_resume(
+            PermissionLevel::Full,
+            "id",
+            "p",
+            None,
+            None,
+            None,
+            &[],
+            false,
+            &servers,
+        )
+        .unwrap();
+        assert!(carries(&resume));
     }
 
     #[test]
