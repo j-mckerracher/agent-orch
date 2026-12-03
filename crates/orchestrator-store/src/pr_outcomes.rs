@@ -13,10 +13,12 @@
 //! - **Metrics.** `merged` counts pull requests GitHub reports as merged. `closed_unmerged`
 //!   counts pull requests closed without a merge. Open pull requests are excluded, so no
 //!   rate is computed here.
-//! - **Cohort.** Every row of `pull_requests`. A row exists only for a task MCAO recorded, either
-//!   because MCAO opened the pull request for that task or because it adopted the pull request a
-//!   worker opened for it. Human-authored pull requests have no task and no row, so they are
-//!   excluded by construction.
+//! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
+//!   `pull_request_outcome_history` (migration 0121). A retried task replaces its closed row, and
+//!   the history keeps that outcome by pull request, so the count does not drop. A row exists
+//!   only for a task MCAO recorded, either because MCAO opened the pull request for that task or
+//!   because it adopted the pull request a worker opened for it. Human-authored pull requests
+//!   have no task and no row, so they are excluded by construction.
 //! - **Period.** The UTC calendar day of the outcome time: `merged_at` for a merged pull request
 //!   and `closed_at` for a closed one. A week is the UTC Monday-to-Sunday span that contains that
 //!   day, named by its Monday as `YYYY-MM-DD`. Days and weeks come from the same rows, so each
@@ -143,8 +145,13 @@ impl SqliteStore {
         let project_id = project_id.map(str::to_owned);
         let rows = self.call(move |pool| async move {
             let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-                "SELECT state, merged_at, closed_at FROM pull_requests \
-                 WHERE state != 'open' AND (?1 IS NULL OR project_id = ?1)",
+                "SELECT state, merged_at, closed_at FROM pull_requests p \
+                 WHERE state != 'open' AND (?1 IS NULL OR project_id = ?1) \
+                   AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
+                                   WHERE h.project_id = p.project_id AND h.number = p.number) \
+                 UNION ALL \
+                 SELECT state, merged_at, closed_at FROM pull_request_outcome_history \
+                 WHERE ?1 IS NULL OR project_id = ?1",
             )
             .bind(&project_id)
             .fetch_all(&pool)
