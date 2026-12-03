@@ -1963,7 +1963,10 @@ impl ConversationService {
         ) else {
             return Vec::new();
         };
-        let images = self.history_images(user.iter().chain(&wake));
+        // Without the counts the replayed texts would claim no image existed, so the history is left out whole.
+        let Some(images) = self.history_images(user.iter().chain(&wake)) else {
+            return Vec::new();
+        };
         let mut turns = exchanges(&user, &images, false, current_turn, MAX_HISTORY_TURNS);
         turns.extend(exchanges(
             &wake,
@@ -1986,26 +1989,27 @@ impl ConversationService {
         turns.into_iter().map(|turn| turn.turn).collect()
     }
 
-    /// How many images each user message among `entries` carries, by entry id. A read that fails
-    /// counts none, as a history read that fails is empty.
+    /// How many images each user message among `entries` carries, by entry id. `None` when the read
+    /// fails: the caller treats that like an unreadable transcript, since a count of none would
+    /// hide that an earlier message had images.
     fn history_images<'a>(
         &self,
         entries: impl Iterator<Item = &'a ConversationEntry>,
-    ) -> HashMap<String, usize> {
+    ) -> Option<HashMap<String, usize>> {
         let ids: Vec<String> = entries
             .filter(|entry| entry.kind == "user_message")
             .map(|entry| entry.id.clone())
             .collect();
-        let mut counts = HashMap::new();
-        for image in self
+        let attachments = self
             .shared
             .store
             .conversation_attachments_for_entries(&ids)
-            .unwrap_or_default()
-        {
+            .ok()?;
+        let mut counts = HashMap::new();
+        for image in attachments {
             *counts.entry(image.entry_id).or_insert(0) += 1;
         }
-        counts
+        Some(counts)
     }
 
     /// Record the level of a turn whose agent has just started. A store error
