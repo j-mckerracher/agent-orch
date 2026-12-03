@@ -54,6 +54,12 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
       trailing: reviewCount,
     },
     {
+      label: "MCP",
+      icon: "◈",
+      to: { name: "global", view: "mcp" },
+      isCurrent: globalItem("mcp"),
+    },
+    {
       label: "Settings",
       icon: "⚙",
       to: { name: "global", view: "settings" },

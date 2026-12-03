@@ -1,5 +1,5 @@
 /**
- * Configured MCP servers (`mcp_servers.list`, `mcp_servers.add`, `mcp_servers.set_enabled`, `mcp_servers.remove`).
+ * Configured MCP servers (`mcp_servers.list`, `add`, `set_enabled`, `remove`) and the servers other AI tools configure (`mcp_servers.discover`).
  *
  * Live reads return `unsupported` when the daemon lacks `mcp_servers`; fixture data never calls a daemon or saves.
  * Header and environment values go to the daemon once, on add. The daemon returns only their names, so none is read back.
@@ -12,6 +12,8 @@ import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
 import type {
+  DiscoveredMcpServer,
+  McpDiscoverySnapshot,
   McpServer,
   McpServerInput,
   McpServerTransport,
@@ -26,6 +28,7 @@ export const MCP_SERVERS_METHODS = [
   "mcp_servers.add",
   "mcp_servers.set_enabled",
   "mcp_servers.remove",
+  "mcp_servers.discover",
 ] as const;
 
 export const FIXTURE_MCP_SERVER_NOTICE = "Fixture data: nothing was saved.";
@@ -84,6 +87,26 @@ export function createLiveMcpServers(
         const result = await connection.api().mcpServersList();
         return { servers: result.servers.map(mapMcpServer) };
       }),
+    discover: () =>
+      liveRead(provenance, now, async (): Promise<McpDiscoverySnapshot> => {
+        const result = await connection.api().mcpServersDiscover();
+        return {
+          servers: result.servers.map((server) => ({
+            name: server.name,
+            source: server.source,
+            sourceLabel: server.source_label,
+            sourcePath: server.source_path,
+            transport: mapTransport(server.transport),
+          })),
+          scannedSources: result.scanned_sources.map((source) => ({
+            source: source.source,
+            label: source.label,
+            path: source.path,
+            found: source.found,
+            serverCount: source.server_count,
+          })),
+        };
+      }),
     async add(input: McpServerInput) {
       const result = await write(`mcp_servers:add:${input.name}`, JSON.stringify(input), (key) =>
         connection.api().mcpServersAdd({
@@ -133,6 +156,36 @@ export function createFixtureMcpServers(scenario: SurfaceFixtureScenario, now: (
       }
       const servers = scenario === "empty" ? [] : [server];
       return Promise.resolve(okResult(provenance, { servers }, observation(now())));
+    },
+    discover() {
+      if (scenario === "loading") return new Promise(() => undefined);
+      if (scenario === "unavailable" || scenario === "unsupported" || scenario === "unknown") {
+        return Promise.resolve(notOk(provenance, scenario, `Fixture scenario: MCP servers are ${scenario}.`, observation(now())));
+      }
+      const servers: DiscoveredMcpServer[] =
+        scenario === "empty"
+          ? []
+          : [
+              {
+                name: "atlassian",
+                source: "claude-code",
+                sourceLabel: "Claude Code",
+                sourcePath: "~/.claude.json",
+                transport: { kind: "http", url: "https://mcp.atlassian.com/v1/mcp", headerNames: ["Authorization"] },
+              },
+              {
+                name: "github",
+                source: "codex",
+                sourceLabel: "Codex",
+                sourcePath: "~/.codex/config.toml",
+                transport: { kind: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], envNames: ["GITHUB_TOKEN"] },
+              },
+            ];
+      const scannedSources = [
+        { source: "claude-code", label: "Claude Code", path: "~/.claude.json" },
+        { source: "codex", label: "Codex", path: "~/.codex/config.toml" },
+      ].map((item) => ({ ...item, found: true, serverCount: servers.filter((server) => server.source === item.source).length }));
+      return Promise.resolve(okResult(provenance, { servers, scannedSources }, observation(now())));
     },
     add(input: McpServerInput) {
       const at = now();

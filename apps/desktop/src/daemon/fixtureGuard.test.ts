@@ -211,6 +211,7 @@ const NO_ID_METHODS = new Set<string>([
   "grantsList",
   "cliPermissionsList",
   "mcpServersList",
+  "mcpServersDiscover",
   // The archive id is a daemon row number; no placeholder string can stand in for it.
   "memoryRestore",
   "settingsWorkClassesGet",

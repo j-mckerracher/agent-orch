@@ -1,0 +1,55 @@
+.mcp-view {
+  display: grid;
+  gap: 12px;
+}
+
+.mcp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcp-head h1 {
+  margin: 0;
+}
+
+.mcp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mcp-tab {
+  margin-bottom: -1px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--subtle);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mcp-tab[aria-selected="true"] {
+  border-bottom-color: var(--green);
+  color: var(--ink);
+}
+
+.mcp-tab:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.mcp-count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.mcp-search {
+  max-width: 420px;
+}

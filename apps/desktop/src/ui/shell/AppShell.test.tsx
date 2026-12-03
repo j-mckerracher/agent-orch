@@ -58,6 +58,7 @@ const GLOBAL_ROUTES: Array<[string, Route, string, string]> = [
   ["workstreams", { name: "global", view: "workstreams" }, "Workstreams", "Workstreams"],
   ["agents", { name: "global", view: "agents" }, "Agents & Sessions", "Agents"],
   ["review", { name: "global", view: "review" }, "Review & Decisions", "Review"],
+  ["mcp", { name: "global", view: "mcp" }, "MCP", "MCP"],
   ["settings", { name: "global", view: "settings" }, "Settings", "Settings"],
 ];
 
@@ -238,6 +239,7 @@ describe("navigation", () => {
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
       expect.stringContaining("Review"),
+      expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
     ]);
     links[0].focus();
@@ -260,13 +262,14 @@ describe("navigation", () => {
     await mount(daemon());
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
+    expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
     expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("href", "#/agents");
     expect(within(nav).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "#/settings");
     expect(within(nav).getByRole("link", { name: /^Workstreams/ })).toHaveAttribute("href", "#/workstreams");
     expect(within(nav).getByRole("link", { name: /^Projects/ })).toHaveAttribute("href", "#/projects");
   });
 
-  it("has exactly six persistent destinations, with no workstream tree", async () => {
+  it("has exactly seven persistent destinations, with no workstream tree", async () => {
     await mount(daemon());
     const links = within(screen.getByRole("navigation", { name: "Primary views" })).getAllByRole("link");
     expect(links.map((link) => link.textContent?.trim())).toEqual([
@@ -275,6 +278,7 @@ describe("navigation", () => {
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
       expect.stringContaining("Review"),
+      expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
     ]);
     expect(screen.queryByRole("tree")).not.toBeInTheDocument();
