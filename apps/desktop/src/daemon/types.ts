@@ -96,6 +96,12 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "cloud",
 ];
 
+/**
+ * The optional capability added most recently. A daemon from just before it is asked again without this one alone,
+ * so it keeps every other optional feature, before the handshake gives up all of them.
+ */
+export const NEWEST_OPTIONAL_CAPABILITY: Capability = "conversation_images";
+
 export interface Welcome {
   version: number;
   capabilities: Capability[];
