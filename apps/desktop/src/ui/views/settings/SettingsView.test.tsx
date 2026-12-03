@@ -482,12 +482,12 @@ describe("Agent dispatch defaults", () => {
     page(services, "agents");
     const sub = within(await screen.findByRole("group", { name: "Sub-orchestrators" }));
     const optionsOf = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
+    await waitFor(() => expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
       "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
-    ]);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
+    ]));
+    await waitFor(() => expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
       "No backup", "codex", "Claude Code", "GitHub Copilot",
-    ]);
+    ]));
     const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
     expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
       "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
