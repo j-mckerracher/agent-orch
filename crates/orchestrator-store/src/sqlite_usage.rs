@@ -1480,7 +1480,7 @@ mod tests {
                 sqlx::query("DROP TABLE usage_receipts")
                     .execute(&pool)
                     .await?;
-                sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 20")
+                sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (20, 125)")
                     .execute(&pool)
                     .await?;
                 Ok(())
