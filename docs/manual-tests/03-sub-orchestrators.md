@@ -164,3 +164,68 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
    ```
 
 **Expected:** The card shows the "Failed" pill and the text "The workstream is not in a state that allows this change, for example it is archived. Nothing was changed." The title does not change. If the model declines to propose an update to an archived workstream, count a miss (RUNNER.md rule 8).
+
+## TC-S-12 Declare a repository on a workstream
+
+**Source:** `docs/tasks.md` "Workstream repositories" (Add).
+**Real agent:** none; the steps use the app's controls only, and no agent turn runs. Cost: low.
+**Preconditions:** Two repositories are registered under **Your repositories** in **Settings**. The workstream `Post-MVP work` exists and declares neither.
+
+1. Open **Workstreams**, then open `Post-MVP work`. On the Overview tab, find **Repositories**.
+2. Under **Repository to add**, choose the first registered repository. Click **Add repository**.
+
+**Expected:** The status line under the form ends with "recorded by the daemon." The repository is listed under **Repositories** by its folder name, with its full path beside it. It no longer appears under **Repository to add**.
+
+**Reset:** Remove that repository, as in TC-S-13.
+
+## TC-S-13 Remove a repository from a workstream
+
+**Source:** `docs/tasks.md` "Workstream repositories" (Remove, and Removed from this computer).
+**Real agent:** none; the steps use the app's controls only, and no agent turn runs. Cost: low.
+**Preconditions:** TC-S-12 done: `Post-MVP work` declares the first registered repository.
+
+1. Open **Settings**. Under **Your repositories**, click **Delete** on that repository's row, then click **Delete** in the **Delete repository?** dialog.
+2. Open **Workstreams**, then open `Post-MVP work`. On the Overview tab, find **Repositories**.
+3. Click **Remove** beside that repository.
+
+**Expected:** After step 2, the repository is still listed under **Repositories**, followed by "(removed from this computer)", and its **Remove** button is enabled. After step 3, the status line ends with "recorded by the daemon." and the repository is no longer listed.
+
+**Reset:** Register the folder again under **Your repositories** in **Settings**.
+
+## TC-S-14 An archived workstream refuses repository changes
+
+**Source:** `docs/tasks.md` "Workstream repositories" (Archived workstreams).
+**Real agent:** none; the steps use the app's controls only, and no agent turn runs. Cost: low.
+**Preconditions:** `Post-MVP work` is archived, as in TC-S-11.
+
+1. Open **Workstreams**, open the **Archived** group, then open `Post-MVP work`.
+2. On the Overview tab, look at **Repositories**.
+
+**Expected:** **Repository to add** and **Add repository** are disabled, and so is each **Remove** button. The reason "This workstream is archived, so its repositories cannot change." is shown beside them. Any repository the workstream declared is still listed.
+
+## TC-S-15 A touched repository is listed apart until it is declared
+
+**Source:** `docs/tasks.md` "Workstream repositories" (Touched but not declared).
+**Real agent:** none; the steps use the app's controls only, and no agent turn runs. Cost: low.
+**Preconditions:** A task in the second registered repository exists and is in no workstream. `Post-MVP work` declares only the first registered repository.
+
+1. Open `Post-MVP work`, then its **Tasks** tab. Under **Link task**, choose that task, then click **Link task**.
+2. Return to the Overview tab and find **Repositories**.
+3. Under **Touched by tasks but not declared**, click **Add to declared repositories** beside the second repository.
+
+**Expected:** Before step 3, the second repository is listed under **Touched by tasks but not declared**, and not under **Repositories**. After step 3, the status line ends with "recorded by the daemon." and the repository is listed under **Repositories**.
+
+**Reset:** Remove the second repository under **Repositories**.
+
+## TC-S-16 A new workstream takes repositories when it is created
+
+**Source:** `docs/tasks.md` "Workstream repositories" (Add).
+**Real agent:** none; the steps use the app's controls only, and no agent turn runs. Cost: low.
+**Preconditions:** At least one repository is registered.
+
+1. Open **Workstreams** and click **+ New workstream**.
+2. Enter `Repository check` as the workstream title. Under **Repositories (optional)**, tick the first registered repository. Click **Create workstream**.
+
+**Expected:** The new workstream opens. Its Overview shows **Repositories** with the ticked repository listed by its folder name. A workstream created with nothing ticked starts with no repositories.
+
+**Reset:** Archive `Repository check`: **Actions** > **Archive workstream** > **Confirm archive (cannot be undone)**.
