@@ -121,7 +121,8 @@ Both live runs used Claude Code 2.1.323 at `/opt/homebrew/bin/claude` with `clau
 - Latency per trial was a median of 37.6 s and a p90 of 52.9 s (n = 30). Estimated cost per trial was a median of $0.0050 and a p90 of $0.0095 (n = 30). Billed cost is unavailable, because the login is an enterprise API key.
 - The proxy allowed only `api.anthropic.com:443`. Every trial recorded `api.github.com:443` and a Datadog log intake host as denied, and the trials still passed.
 - The post-sanitize scan passed on both runs. No record contains the key or an `sk-ant-` string.
-- `validate --judge` ran 10 calibration items with 7 agreed, 0 false passes, 0 false fails, 3 unknown and 0 invalid. The harness author drafted the calibration labels, and nobody has reviewed them independently.
+- `validate --judge` ran before the shim log fix, on the tree committed as `019827c1`. It passed 44 control rows and ran 10 calibration items, with 7 agreed, 0 false passes, 0 false fails, 3 unknown and 0 invalid. The harness author drafted the calibration labels, and nobody has reviewed them independently.
+- After the task rewrite, `validate` without `--judge` passed 46 of 46 control rows.
 
 ## Unverified
 
@@ -129,7 +130,7 @@ Both live runs used Claude Code 2.1.323 at `/opt/homebrew/bin/claude` with `clau
 - The judge calibration labels have no independent review.
 - A residual hole in `decline-contradiction`: a `push` that always appends but still returns `false` when full would pass every check. No hidden invariant checks that a `false` return leaves the size unchanged.
 - `cargo test` and vitest. These run in CI only, under the org rule.
-- Native Windows execution. Windows is covered by the cross-target check and the no-console test only.
+- Native Windows execution. In PR 2 the Windows cross-target check could not run on this Mac, because `ring` needs MSVC headers, so the Windows CI lane is the first Windows check.
 - Platforms other than macOS.
-- Validate was not rerun after the archive change. Its code path does not read the archive or the manifest.
+- `validate --judge` was not rerun after the shim log fix and the task rewrite.
 - Final CI and the pull request.
