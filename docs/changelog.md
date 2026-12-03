@@ -5,6 +5,121 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.88](https://github.com/mc-innersource/motif-mcao/compare/v0.1.87...v0.1.88) (2026-12-03)
+
+
+### Features
+
+* **cli:** DPES-740 - Add siem-disarm command ([8b8ba09](https://github.com/mc-innersource/motif-mcao/commit/8b8ba09a40ed56bd1294b3869513e1aaf966d03e))
+
+## [0.1.87](https://github.com/mc-innersource/motif-mcao/compare/v0.1.86...v0.1.87) (2026-12-03)
+
+
+### Features
+
+* **chat:** DPES-1250 - Attach files of any type to a message ([85755c1](https://github.com/mc-innersource/motif-mcao/commit/85755c16453331892090535f01d0f1a4958230ab))
+* **chat:** DPES-1250 - Attach files of any type to a message ([be0dd9c](https://github.com/mc-innersource/motif-mcao/commit/be0dd9c2501df940d3a1c79d6ac641042fdd06ba))
+* **cli:** DPES-748 - Count pull request outcomes per period ([f219962](https://github.com/mc-innersource/motif-mcao/commit/f219962a3ea0ee63b95583a02b4ca576485b8527))
+* **cli:** DPES-748 - Count pull request outcomes per period ([74c4eee](https://github.com/mc-innersource/motif-mcao/commit/74c4eee45e010d6c68e5b3658f6f8098383bccfa))
+* **daemon:** DPES-1106 - Add role model choices with usage backups ([82b7a81](https://github.com/mc-innersource/motif-mcao/commit/82b7a813c70de8d0370985d1d260ffa05f0e446c))
+* **daemon:** DPES-1106 - Route tasks and conversations through role choices ([fa84c5d](https://github.com/mc-innersource/motif-mcao/commit/fa84c5da17abb8e2d9b47116f84c6ba8a07ae8e1))
+* **desktop:** DPES-1105 - Flash Agent slots while queued tasks cannot start ([a169d53](https://github.com/mc-innersource/motif-mcao/commit/a169d53dc20d478c2d66ba253545ec553dba1059))
+* **desktop:** DPES-1105 - Flash Agent slots while queued tasks cannot start ([e1bfd5b](https://github.com/mc-innersource/motif-mcao/commit/e1bfd5b21393ccb2a5902694980398c79a3d8c4b))
+* **desktop:** DPES-1105 - Lead review cards with the reason and the approve effect ([73abab2](https://github.com/mc-innersource/motif-mcao/commit/73abab293751a80b6b2bc91f2a698f0870c64908))
+* **desktop:** DPES-1106 - Add scout, sub-orchestrator and backup choices to Agents ([8f84ae5](https://github.com/mc-innersource/motif-mcao/commit/8f84ae568f36117096bc3e72e3bda153cebea775))
+* **desktop:** DPES-940 - Add task window, plugin and tool skill sources ([762c3ce](https://github.com/mc-innersource/motif-mcao/commit/762c3ce507577fd43a1d01e0b182a55f2d28bbcb))
+* **desktop:** DPES-940 - Add task window, plugin and tool skill sources ([baa9e9d](https://github.com/mc-innersource/motif-mcao/commit/baa9e9dda9ebbd994a19b8f86ab78af0e3d4ccf7))
+* **desktop:** DPES-940 - Invoke skills with a leading slash in chat ([2d134f7](https://github.com/mc-innersource/motif-mcao/commit/2d134f70ef9f5bab5199af57b77700230fdc1980))
+* **desktop:** DPES-940 - Invoke skills with a leading slash in chat ([9923854](https://github.com/mc-innersource/motif-mcao/commit/9923854750f7bef595539b115e3ca1fffecca5dc))
+* **evals:** DPES-1249 - Add local eval harness workflow tier ([64a3b3b](https://github.com/mc-innersource/motif-mcao/commit/64a3b3bca2c80f3814de1a25d590be69607f3f0c))
+* **evals:** DPES-1249 - Pack run evidence into one archive per run ([732cbc5](https://github.com/mc-innersource/motif-mcao/commit/732cbc539fcd7b52d51f074cf6470e3e21704e4b))
+* **orchestrator:** DPES-1105 - Store a plain reason with each proposed action ([785296a](https://github.com/mc-innersource/motif-mcao/commit/785296ac26774f87db890d18dad6497703639e49))
+* **review:** DPES-1105 - Lead review cards with a plain reason and the approve effect ([769ac81](https://github.com/mc-innersource/motif-mcao/commit/769ac81e4425de9902ef75ae4c314bfad317094c))
+* **store:** DPES-1106 - Store role model choices and each session's agent ([df482da](https://github.com/mc-innersource/motif-mcao/commit/df482dafff8265976d54aea9bf2677d6f82e74ee))
+* **store:** DPES-740 - Quarantine poison rows in the SIEM spool ([2520357](https://github.com/mc-innersource/motif-mcao/commit/25203570f5f888f217202066c530734a73973c78))
+* **store:** DPES-740 - Quarantine poison rows in the SIEM spool ([81be789](https://github.com/mc-innersource/motif-mcao/commit/81be789ed49c5c8003b1251e024a216248b0e76e))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1106 - Return a failed Copilot turn's error text as its reason ([dd35668](https://github.com/mc-innersource/motif-mcao/commit/dd3566824e0a6edd4c144bd9297e0624b5a31b21))
+* **agents:** DPES-1250 - Refuse images an ACP session does not advertise ([598c4fd](https://github.com/mc-innersource/motif-mcao/commit/598c4fd67608be95d2a66c7efd8d618d45d4340b))
+* **agents:** DPES-1250 - Report an ACP session without image support as images unsupported ([7c2f7d6](https://github.com/mc-innersource/motif-mcao/commit/7c2f7d618d41090abc21a875ca6e5bebd11df608))
+* **chat:** DPES-1250 - Fix review threads from the image paste PR ([622c6a0](https://github.com/mc-innersource/motif-mcao/commit/622c6a02b417eb7675cfdf4ef437f25d181db06c))
+* **chat:** DPES-1250 - Mark file turns untrusted, store files by number ([e5d0e81](https://github.com/mc-innersource/motif-mcao/commit/e5d0e819a39dcc6ede9b4b3212a426e170973c8e))
+* **daemon:** DPES-1106 - Fail over only role-chosen agents and act on the running agent ([8a51c0d](https://github.com/mc-innersource/motif-mcao/commit/8a51c0d3148738a7dd8cdb3c09e84979392fdc5e))
+* **daemon:** DPES-1250 - Bound a Claude image turn's stdin write by its deadline and cancel ([006dfdc](https://github.com/mc-innersource/motif-mcao/commit/006dfdc6a4ddf2118a0ddbd35332adb8302f57c0))
+* **daemon:** DPES-1250 - Bound a session image send by the turn deadline and cancel ([f72dd45](https://github.com/mc-innersource/motif-mcao/commit/f72dd4590806d39eace729ae84b1f9a38928c112))
+* **daemon:** DPES-1250 - Leave history out when its image counts cannot be read ([7ffadb3](https://github.com/mc-innersource/motif-mcao/commit/7ffadb38c5376f2ee35eab9669c4321ed03d878a))
+* **daemon:** DPES-1250 - Report a declined session as busy, not as unsupported images ([0fbd8b3](https://github.com/mc-innersource/motif-mcao/commit/0fbd8b35d05a6ae36c7b3199842ee553230e33b9))
+* **daemon:** DPES-1250 - Report a session folder failure as a failure, not as a busy runtime ([4c09e50](https://github.com/mc-innersource/motif-mcao/commit/4c09e50455a6f98a86baaff776143123f5a4142c))
+* **daemon:** DPES-1250 - Tell the agent an earlier message had images it cannot see ([4c75530](https://github.com/mc-innersource/motif-mcao/commit/4c75530f65a7907907f6b9b38e8fac3cb21c3074))
+* **daemon:** DPES-940 - Budget worker skills and skip disabled plugins ([ab8fe07](https://github.com/mc-innersource/motif-mcao/commit/ab8fe07de2fed1150a0759808106c988741c0214))
+* **daemon:** DPES-940 - Confine project OMP plugin installs ([6836494](https://github.com/mc-innersource/motif-mcao/commit/6836494e707434fde44782e2d542f62d88313fe6))
+* **daemon:** DPES-940 - Stage worker skills in the status folder ([d447ff8](https://github.com/mc-innersource/motif-mcao/commit/d447ff8c0714449e05f7e2840927b38324e5c368))
+* **desktop:** DPES-1105 - Describe decision buttons by the card's reason ([daa1c27](https://github.com/mc-innersource/motif-mcao/commit/daa1c27d7839db75aa3ba587cfe8fb99fc05d4ab))
+* **desktop:** DPES-1105 - Keep polled gate readings out of the blocked live region ([8292d2c](https://github.com/mc-innersource/motif-mcao/commit/8292d2c299656b916d6ea3bbe48b628386877ef1))
+* **desktop:** DPES-1105 - Say what approving does for register, archive, discard and memory removal ([3fe7de1](https://github.com/mc-innersource/motif-mcao/commit/3fe7de1b1caf5c9aee6c5312e7c6139f8a998f24))
+* **desktop:** DPES-1106 - Let a role backup with the provider default save ([8261c20](https://github.com/mc-innersource/motif-mcao/commit/8261c2079222c08f6f0896f5ecedf5a6d80d60ee))
+* **desktop:** DPES-1106 - Send the task kind and refuse same-provider backups ([a94506b](https://github.com/mc-innersource/motif-mcao/commit/a94506b41e9277b5bc51adff0d43ddda6c73a048))
+* **desktop:** DPES-1250 - Fetch chat images near the viewport, a few at a time ([d3d1e9b](https://github.com/mc-innersource/motif-mcao/commit/d3d1e9bb3ce16c61efce71cf2f8300177b4e1d2c))
+* **desktop:** DPES-1250 - Hold a send until its pasted images are staged ([1408fa8](https://github.com/mc-innersource/motif-mcao/commit/1408fa84eb5199577943f41d16771bfee0dbf9a2))
+* **desktop:** DPES-1250 - Keep other optional features on a daemon that lacks only image support ([db2e566](https://github.com/mc-innersource/motif-mcao/commit/db2e56618079fa170f16f45bf3564af8f14e8ec4))
+* **desktop:** DPES-1250 - Let a failed chat image be retried in place ([f460346](https://github.com/mc-innersource/motif-mcao/commit/f46034689fe85ef21d8d640b0e3ce1faaef75389))
+* **desktop:** DPES-1250 - Name each image Retry and keep keyboard focus on press ([cb2d4db](https://github.com/mc-innersource/motif-mcao/commit/cb2d4db4d8abd6c1bde70d516fcef522ce4e2d89))
+* **desktop:** DPES-1250 - Observe chat images against the transcript scroller ([52d6a5b](https://github.com/mc-innersource/motif-mcao/commit/52d6a5b0db080f93287406e77a2cbb12d33035fd))
+* **desktop:** DPES-1250 - Offer image attach only to a daemon that advertises it ([9fc79ee](https://github.com/mc-innersource/motif-mcao/commit/9fc79eeb0493d7955e21684b2c2e2aa96dd3a1f7))
+* **desktop:** DPES-1250 - Withdraw queued image fetches and keep pending ones out of the cache limit ([aa14a38](https://github.com/mc-innersource/motif-mcao/commit/aa14a38e7d52fbf87dcd2a350fd656c4a2c3d378))
+* **desktop:** DPES-940 - Complete skills on click and steer with skills ([eccf0ad](https://github.com/mc-innersource/motif-mcao/commit/eccf0adab396b04abbebba309fea80d761c0b906))
+* **desktop:** DPES-940 - Harden slash skill invocation after review ([70074d9](https://github.com/mc-innersource/motif-mcao/commit/70074d983736f8d8cbd0202899d475e0fb932a61))
+* **evals:** DPES-1249 - Probe the network boundary on loopback ([841f2cf](https://github.com/mc-innersource/motif-mcao/commit/841f2cf0144215f70701b5bc10e272d93cd054b3))
+* **ipc:** DPES-1250 - Raise the capability count assertion for conversation_images ([7381df6](https://github.com/mc-innersource/motif-mcao/commit/7381df6265f6e7de77a5823f186a11ded79e525f))
+* **orchestrator:** DPES-1105 - Refuse reasons with hidden or bidi characters ([a459b46](https://github.com/mc-innersource/motif-mcao/commit/a459b46aed5d7e60d3690f37e3f0bc855ef7d6cf))
+* **store:** DPES-1105 - Renumber the proposal reason migration to 0121 ([04e8947](https://github.com/mc-innersource/motif-mcao/commit/04e89479c401a60862e0a4174b55d072c76a0b3c))
+* **store:** DPES-1106 - Keep unset role choices out of dispatch defaults ([a4f573d](https://github.com/mc-innersource/motif-mcao/commit/a4f573d0c7caa9ebc5a653e2ab9ce57543863942))
+* **store:** DPES-1106 - Persist session launch selections and agent provenance ([cae8fa8](https://github.com/mc-innersource/motif-mcao/commit/cae8fa8996dd9f5d9d9a600fdf0af99877742c3c))
+* **store:** DPES-1106 - Refuse a backup on its primary's provider ([00f7ed4](https://github.com/mc-innersource/motif-mcao/commit/00f7ed418478f2fbcd5eb137055f9fc613146e32))
+* **store:** DPES-740 - Keep the stall error when quarantine is off ([c11a16c](https://github.com/mc-innersource/motif-mcao/commit/c11a16c17259c31697916a2aa9a250db741af22e))
+* **store:** DPES-740 - Refuse audit rotation past a quarantined row ([1eed6d4](https://github.com/mc-innersource/motif-mcao/commit/1eed6d40afd621f79a85ebddfc220dbdc6ed6bd8))
+* **store:** DPES-740 - Renumber the SIEM quarantine migration to 0120 ([ee5ac7d](https://github.com/mc-innersource/motif-mcao/commit/ee5ac7d6217102c9cbe8635ef6311fdbf1331d4d))
+* **store:** DPES-740 - Renumber the SIEM quarantine migration to 0121 ([1d13f2b](https://github.com/mc-innersource/motif-mcao/commit/1d13f2be809e3f44c1b9b2e3cdb5693dd99097d8))
+* **store:** DPES-740 - Renumber the SIEM quarantine migration to 0122 ([913be85](https://github.com/mc-innersource/motif-mcao/commit/913be857dec5868a867e9767426a45a2ab43ca9b))
+* **store:** DPES-740 - Report quarantined rows per page ([d8799b3](https://github.com/mc-innersource/motif-mcao/commit/d8799b3ec1c86801c7a73f170f2149b75cfbd2f8))
+* **store:** DPES-740 - Stall on an invalid SIEM spool chain state ([3b71baf](https://github.com/mc-innersource/motif-mcao/commit/3b71bafd8b623bee8e34672f2fd0d462e9b9d69f))
+* **store:** DPES-748 - Keep a closed pull request outcome after its task retries ([d84557e](https://github.com/mc-innersource/motif-mcao/commit/d84557ee24071982f5a232a72a43af175c295160))
+* **store:** DPES-748 - Renumber outcome history migration to 0123 ([d3a75e9](https://github.com/mc-innersource/motif-mcao/commit/d3a75e998d143af4aea947b0fac0738f83ee3191))
+
+
+### Documentation
+
+* Add evals-build gate to the release CI table ([94218bd](https://github.com/mc-innersource/motif-mcao/commit/94218bd4d1c5533cf0df92e81cca534a99721c3c))
+* Add role agent layer to project defaults precedence ([48bddda](https://github.com/mc-innersource/motif-mcao/commit/48bddda9978b25528b683073dc4f67183f8fc58a))
+* Add role agent layer to project defaults precedence ([035c1da](https://github.com/mc-innersource/motif-mcao/commit/035c1da15cb1510bf6347699aba9c1de3e7c8e05))
+* Document Agent slots blocked flash ([56592fc](https://github.com/mc-innersource/motif-mcao/commit/56592fcfbc29da84889335fcf28f2ae11b54f165))
+* Document Agent slots blocked flash ([ea2041b](https://github.com/mc-innersource/motif-mcao/commit/ea2041b837cb4b6cc0ef9280fa145b5460d16ebc))
+* **evals:** DPES-1249 - Switch the live tier design to claude-code ([95ad0ec](https://github.com/mc-innersource/motif-mcao/commit/95ad0ecb87482a4e6ebf188fa6a2acd35c6756d0))
+* Note file attachments in the web-content autonomy mark ([65ec524](https://github.com/mc-innersource/motif-mcao/commit/65ec5243c72ac3537a38ebc0d288ef2fa6117a27))
+* Reconcile task.cancel autonomy references after DPES-1220 ([010f0e6](https://github.com/mc-innersource/motif-mcao/commit/010f0e68bb40c4c8b5f4420eb75d5131ee1e3ad2))
+* **release-ci:** Add evals-build gate to the Windows gates table ([ee5ee0f](https://github.com/mc-innersource/motif-mcao/commit/ee5ee0f286bf6d847596ce775d0fcaa5c74abea8))
+* **security:** Note file attachments share the web-content autonomy mark ([ef4ad18](https://github.com/mc-innersource/motif-mcao/commit/ef4ad181034547ed03264b797466f0c71a148719))
+* **settings:** DPES-1106 - Describe Agents role groups and usage backups ([34bbbe8](https://github.com/mc-innersource/motif-mcao/commit/34bbbe8aedceb707460038441200fec74764b181))
+* **settings:** DPES-1106 - Say a backup must use a different provider ([b9f815f](https://github.com/mc-innersource/motif-mcao/commit/b9f815fd2f3c31856a180c5f0dbd766f4f3b64b2))
+
+
+### Tests
+
+* **chat:** DPES-1250 - Expect the sweep to remove turn and run directories ([618e993](https://github.com/mc-innersource/motif-mcao/commit/618e993f724a73ded315f468972c4ec764551d3b))
+* **daemon:** DPES-1106 - Cover provider-limit requeue and its refusals in executor tests ([0a8cacf](https://github.com/mc-innersource/motif-mcao/commit/0a8cacf98448d88e2383def61d3febcda70bb273))
+* **daemon:** DPES-1106 - Cover role choices, provider limits and sub-orchestrator turns ([b6fc13c](https://github.com/mc-innersource/motif-mcao/commit/b6fc13c95812d850f8d41838e15dfbc8a1122090))
+* **desktop:** DPES-1250 - Expect the extra handshake attempt and run the session folder test on Unix ([2618069](https://github.com/mc-innersource/motif-mcao/commit/261806952c5be81b4f5e2ab6d05d136f93f3ac91))
+* **evals:** DPES-1249 - Add workflow-tier acceptance records ([8fa66e3](https://github.com/mc-innersource/motif-mcao/commit/8fa66e3e6fc05f458ca5191846a72111b7a947fc))
+* **evals:** DPES-1249 - Repack acceptance records as evidence archives ([90e914c](https://github.com/mc-innersource/motif-mcao/commit/90e914c2385e98d3e38d9fba2594a20ec59e67df))
+
+
+### Build
+
+* **evals:** DPES-1249 - Refresh lockfile after merging main ([7f89e43](https://github.com/mc-innersource/motif-mcao/commit/7f89e438f6a59c0ad9107b1c48116b402243f67c))
+
 ## [0.1.86](https://github.com/mc-innersource/motif-mcao/compare/v0.1.85...v0.1.86) (2026-12-02)
 
 

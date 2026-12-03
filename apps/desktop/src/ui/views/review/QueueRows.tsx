@@ -9,6 +9,7 @@ import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
 import {
   approvedByText,
+  briefOf,
   discussDraft,
   fieldsOf,
   newerRecord,
@@ -141,6 +142,7 @@ const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"]): 
 
 function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "proposal" }>; env: RowEnv }) {
   const messageId = useId();
+  const briefId = useId();
   const { decisions } = env;
   const listed = item.proposal.proposal;
   const proposal = newerRecord(listed, decisions.confirmed.get(listed.id));
@@ -160,6 +162,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const error = decisions.errors.get(proposal.id) ?? null;
   const approvedBy = approvedByText(proposal);
   const pending = view.state === "pending";
+  const brief = briefOf(proposal);
   // Also on a decided row: the card is settled, but the conversation about it does not end.
   const askAbout = env.canOpen(item.proposal.scope) ? (
     <Button
@@ -184,7 +187,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
             <Button
               variant="approve"
               aria-label={`Approve: ${phrase}`}
-              aria-describedby={view.approve.enabled ? undefined : messageId}
+              aria-describedby={view.approve.enabled ? briefId : `${briefId} ${messageId}`}
               pending={sending === "approve"}
               disabled={!view.approve.enabled && sending !== "approve"}
               onClick={() => {
@@ -197,7 +200,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
             <Button
               variant="danger"
               aria-label={`Reject: ${phrase}`}
-              aria-describedby={view.reject.enabled ? undefined : messageId}
+              aria-describedby={view.reject.enabled ? briefId : `${briefId} ${messageId}`}
               pending={sending === "reject"}
               disabled={!view.reject.enabled && sending !== "reject"}
               onClick={() => {
@@ -218,6 +221,18 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
         )
       }
     >
+      <div id={briefId}>
+        {brief.why !== null && <p className="rq-detail">{brief.why}</p>}
+        {brief.approve !== null &&
+          (pending ? (
+            <>
+              <p className="rq-note">If you approve: {brief.approve}</p>
+              <p className="rq-note">If you reject: nothing runs.</p>
+            </>
+          ) : (
+            <p className="rq-note">What approving does: {brief.approve}</p>
+          ))}
+      </div>
       {(!pending || !view.approve.enabled) && (
         <Notice id={messageId} tone={view.message.tone}>
           {view.message.text}

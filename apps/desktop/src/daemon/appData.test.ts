@@ -90,20 +90,34 @@ describe("ConnectionManager", () => {
     }
   });
 
-  it("stays connected without the optional capabilities when an older daemon refuses them", async () => {
+  it("stays connected without the optional capabilities an older daemon refuses", async () => {
     const fake = new FakeDaemon();
     fake.unknownCapabilities = ["queue", "host", "workstreams"];
     const { connection } = setup(fake);
     connection.start();
     await until(() => status(connection) === "connected");
-    expect(fake.openRequests).toHaveLength(2);
-    for (const capability of OPTIONAL_CAPABILITIES) {
-      expect(fake.openRequests[0]).toContain(capability);
-      expect(fake.openRequests[1]).not.toContain(capability);
+    expect(fake.openRequests[0]).toEqual(expect.arrayContaining([...OPTIONAL_CAPABILITIES]));
+    const final = fake.openRequests[fake.openRequests.length - 1];
+    for (const capability of ["queue", "host", "workstreams"] as const) {
+      expect(final).not.toContain(capability);
       expect(connection.getSnapshot().capabilities).not.toContain(capability);
     }
-    expect(fake.openRequests[1]).toContain("tasks");
+    expect(final).toContain("tasks");
     expect(connection.getSnapshot().capabilities).toContain("tasks");
+  });
+
+  it("keeps the supported optional capabilities when the daemon refuses only conversation_images", async () => {
+    const fake = new FakeDaemon();
+    fake.unknownCapabilities = ["conversation_images"];
+    const { connection } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const { capabilities } = connection.getSnapshot();
+    expect(capabilities).not.toContain("conversation_images");
+    for (const capability of OPTIONAL_CAPABILITIES.filter((name) => name !== "conversation_images")) {
+      expect(capabilities).toContain(capability);
+    }
+    expect(fake.live).toHaveLength(1);
   });
 
   it("asks for the optional capabilities again on the next connection, so an upgraded daemon is used in full", async () => {

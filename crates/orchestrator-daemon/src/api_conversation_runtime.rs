@@ -41,7 +41,6 @@ use orchestrator_store::{
 };
 
 use super::actions::{task_denial, with_default_task_permission};
-use super::conversation_agent::sanitize;
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_snapshot_from;
@@ -50,7 +49,7 @@ use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
-use super::skills::{invocation, skill_roots};
+use super::skills::{invocation, skill_roots, with_skill};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
@@ -92,6 +91,9 @@ pub(crate) struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HistoryTurn {
     pub user: String,
+    /// How many images the user's message carried. Only the current message's images reach an agent,
+    /// so the prompt tells it these are not available.
+    pub images: usize,
     pub reply: String,
 }
 
@@ -1108,6 +1110,8 @@ struct PendingTurn {
     sequence: i64,
     turn_id: String,
     user: Option<String>,
+    /// The id of the turn's `user_message` entry, which owns the message's images.
+    user_entry: String,
     reply: String,
     completed: bool,
 }
@@ -1128,9 +1132,11 @@ impl Exchange {
 
 /// The newest `keep` completed exchanges among `entries`, which hold one trigger's turns oldest
 /// first. A turn still running, the current turn and a turn with no reply are not exchanges. A
-/// quiet wake turn is not one either, so the next turn is not shown it.
+/// quiet wake turn is not one either, so the next turn is not shown it. `images` counts the images
+/// of each message by its entry id.
 fn exchanges(
     entries: &[ConversationEntry],
+    images: &HashMap<String, usize>,
     wake: bool,
     current_turn: &str,
     keep: usize,
@@ -1151,7 +1157,10 @@ fn exchanges(
             continue;
         };
         match entry.kind.as_str() {
-            "user_message" => turn.user = Some(entry.body.clone()),
+            "user_message" => {
+                turn.user = Some(entry.body.clone());
+                turn.user_entry.clone_from(&entry.id);
+            }
             "reply_chunk" => turn.reply.push_str(&entry.body),
             "turn_completed" => turn.completed = true,
             _ => {}
@@ -1178,6 +1187,7 @@ fn exchanges(
                 wake,
                 turn: HistoryTurn {
                     user,
+                    images: images.get(&turn.user_entry).copied().unwrap_or(0),
                     reply: truncate_to(&turn.reply, MAX_HISTORY_REPLY_BYTES),
                 },
             })
@@ -1873,7 +1883,10 @@ impl ConversationService {
             // A wake turn's text is the app's, never the user's, so it invokes nothing.
             skill: wake
                 .is_none()
-                .then(|| invocation(&skill_roots(&self.shared.store, target), text))
+                .then(|| {
+                    let project = full_turn_working_dir(&self.shared.store, target);
+                    invocation(&skill_roots(project.as_deref()), text)
+                })
                 .flatten(),
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
@@ -1952,8 +1965,18 @@ impl ConversationService {
         ) else {
             return Vec::new();
         };
-        let mut turns = exchanges(&user, false, current_turn, MAX_HISTORY_TURNS);
-        turns.extend(exchanges(&wake, true, current_turn, MAX_WAKE_HISTORY_TURNS));
+        // Without the counts the replayed texts would claim no image existed, so the history is left out whole.
+        let Some(images) = self.history_images(user.iter().chain(&wake)) else {
+            return Vec::new();
+        };
+        let mut turns = exchanges(&user, &images, false, current_turn, MAX_HISTORY_TURNS);
+        turns.extend(exchanges(
+            &wake,
+            &images,
+            true,
+            current_turn,
+            MAX_WAKE_HISTORY_TURNS,
+        ));
         turns.sort_by_key(|turn| turn.sequence);
         let mut bytes: usize = turns.iter().map(Exchange::bytes).sum();
         while bytes > MAX_HISTORY_BYTES {
@@ -1966,6 +1989,29 @@ impl ConversationService {
             bytes -= turns.remove(0).bytes();
         }
         turns.into_iter().map(|turn| turn.turn).collect()
+    }
+
+    /// How many images each user message among `entries` carries, by entry id. `None` when the read
+    /// fails: the caller treats that like an unreadable transcript, since a count of none would
+    /// hide that an earlier message had images.
+    fn history_images<'a>(
+        &self,
+        entries: impl Iterator<Item = &'a ConversationEntry>,
+    ) -> Option<HashMap<String, usize>> {
+        let ids: Vec<String> = entries
+            .filter(|entry| entry.kind == "user_message")
+            .map(|entry| entry.id.clone())
+            .collect();
+        let attachments = self
+            .shared
+            .store
+            .conversation_attachments_for_entries(&ids)
+            .ok()?;
+        let mut counts = HashMap::new();
+        for image in attachments {
+            *counts.entry(image.entry_id).or_insert(0) += 1;
+        }
+        Some(counts)
     }
 
     /// Record the level of a turn whose agent has just started. A store error
@@ -2119,10 +2165,8 @@ impl ConversationService {
             return Err(ConversationError::TurnNotRunning(active.state));
         }
         // A native steer that invokes a skill carries the skill, as the restarted turn below does.
-        let steer_text = match invocation(&skill_roots(store, target), text) {
-            Some(skill) => format!("{}\n\n{text}", sanitize(&skill)),
-            None => text.to_owned(),
-        };
+        let project = full_turn_working_dir(store, target);
+        let steer_text = with_skill(&skill_roots(project.as_deref()), text);
         let native = self
             .shared
             .controls()
@@ -2301,5 +2345,43 @@ mod mcp_gate_tests {
             full_turn_working_dir(&store, &ConversationTarget::Workstream(ws.id)),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod history_image_tests {
+    use super::*;
+
+    fn entry(sequence: i64, id: &str, turn_id: &str, kind: &str, body: &str) -> ConversationEntry {
+        ConversationEntry {
+            sequence,
+            id: id.to_owned(),
+            conversation_id: "global".to_owned(),
+            turn_id: turn_id.to_owned(),
+            kind: kind.to_owned(),
+            author: "user".to_owned(),
+            body: body.to_owned(),
+            error_code: None,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_exchange_carries_the_count_of_images_its_user_message_had() {
+        let entries = [
+            entry(1, "m1", "t1", "user_message", "look"),
+            entry(2, "r1", "t1", "reply_chunk", "a cat"),
+            entry(3, "c1", "t1", "turn_completed", ""),
+            entry(4, "m2", "t2", "user_message", "again"),
+            entry(5, "r2", "t2", "reply_chunk", "still a cat"),
+            entry(6, "c2", "t2", "turn_completed", ""),
+        ];
+        let images = HashMap::from([("m1".to_owned(), 2)]);
+        let kept = exchanges(&entries, &images, false, "t3", 6);
+        let seen: Vec<(&str, usize)> = kept
+            .iter()
+            .map(|exchange| (exchange.turn.user.as_str(), exchange.turn.images))
+            .collect();
+        assert_eq!(seen, [("look", 2), ("again", 0)]);
     }
 }

@@ -177,6 +177,95 @@ fn audit_rotation_is_refused_until_the_spool_has_projected_the_journal() {
 }
 
 #[test]
+fn disarm_is_refused_while_journal_rows_are_unprojected_and_leaves_the_spool_armed() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let through = store.latest_event_sequence().expect("latest sequence");
+    let _exporter = site.exporter(Arc::clone(&store));
+
+    assert!(matches!(
+        store.siem_disarm(),
+        Err(StoreError::SiemSpool(_))
+    ));
+    assert!(matches!(
+        store.rotate_audit_chain(through),
+        Err(StoreError::SiemSpool(_))
+    ));
+}
+
+#[test]
+fn disarm_after_the_journal_is_projected_lets_rotation_proceed() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let through = store.latest_event_sequence().expect("latest sequence");
+    let exporter = site.exporter(Arc::clone(&store));
+    assert!(matches!(
+        store.siem_disarm(),
+        Err(StoreError::SiemSpool(_))
+    ));
+
+    assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
+    store.siem_disarm().expect("disarm once projected");
+
+    store
+        .rotate_audit_chain(through)
+        .expect("rotation allowed once disarmed");
+}
+
+#[test]
+fn disarm_after_projection_needs_no_acceptance_and_a_repeat_changes_nothing() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
+
+    let first = store.siem_disarm().expect("disarm a projected spool");
+    assert_eq!((first.was_armed, first.unexported_rows), (true, 0));
+    let repeat = store.siem_disarm().expect("repeat disarm");
+    assert!(!repeat.was_armed);
+}
+
+#[test]
+fn disarm_of_a_spool_that_never_armed_reports_it_and_never_refuses() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+
+    let outcome = store.siem_disarm().expect("disarm an unarmed spool");
+    assert!(!outcome.was_armed);
+    assert!(outcome.unexported_rows > 0);
+}
+
+#[test]
+fn a_disarmed_spool_arms_again_when_the_exporter_starts() {
+    let site = Site::new();
+    set_required(site.dir.path(), true);
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
+    store.siem_disarm().expect("disarm");
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Err(SinkUnavailable::NotArmed)
+    );
+
+    let _restarted = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        siem_export::delivery_sink_ready(&store, site.dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
 fn receiver_hint_of_a_very_long_wait_is_capped_at_two_minutes() {
     let site = Site::new();
     let store = site.open_store();
@@ -235,6 +324,90 @@ fn refused_journal_row_delivers_the_rows_before_it_and_sends_nothing_after_it() 
         store.rotate_audit_chain(refused),
         Err(StoreError::SiemSpool(_))
     ));
+}
+
+#[test]
+fn stalled_export_quarantines_nothing_unless_the_operator_opts_in() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+
+    assert!(matches!(
+        exporter.run_once(),
+        Err(ExportError::Store(StoreError::SiemSpool(_)))
+    ));
+    assert!(store
+        .siem_quarantined()
+        .expect("read quarantine")
+        .is_empty());
+}
+
+#[test]
+fn quarantined_row_is_recorded_and_export_continues_past_it_on_an_unbroken_chain() {
+    let site = Site::new();
+    set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    for index in 0..3 {
+        add_session(&store, &format!("session-{index}"));
+    }
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let refused = store.latest_event_sequence().expect("latest sequence");
+    add_session(&store, "session-after-refused-row");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+
+    assert!(matches!(exporter.run_once(), Ok(Step::Acked(_))));
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 1);
+    let delivered = events(&batches[0]);
+    let sessions: Vec<&str> = delivered
+        .iter()
+        .filter_map(|event| event["data"]["session_id"].as_str())
+        .collect();
+    assert!(sessions.contains(&"session-after-refused-row"));
+    assert!(!sessions.contains(&"session-poison"));
+    assert_eq!(
+        event_seqs(&batches[0]),
+        (0..delivered.len() as u64).collect::<Vec<u64>>()
+    );
+    let quarantined = store.siem_quarantined().expect("read quarantine");
+    assert!(!quarantined.is_empty());
+    assert!(quarantined.iter().all(|row| row.task_id == POISON_TASK));
+    assert!(quarantined
+        .iter()
+        .any(|row| row.journal_sequence == refused));
+    assert!(quarantined.iter().all(|row| !row.reason.is_empty()));
+}
+
+#[test]
+fn audit_rotation_refuses_to_drop_a_quarantined_row_from_the_verified_chain() {
+    let site = Site::new();
+    set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    seed_task_with_empty_agent(&store, &site.dir.path().join("store.sqlite"));
+    add_session_to(&store, POISON_TASK, "poison-attempt", "session-poison");
+    let refused = store.latest_event_sequence().expect("latest sequence");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export past the refused row");
+    let before = store.siem_quarantined().expect("read quarantine");
+
+    assert!(matches!(
+        store.rotate_audit_chain(refused),
+        Err(StoreError::SiemSpool(_))
+    ));
+
+    assert_eq!(store.siem_quarantined().expect("read quarantine"), before);
+    assert!(before.iter().any(|row| row.journal_sequence == refused));
+    store.verify_audit_chain().expect("chain still verifies");
 }
 
 #[cfg(unix)]

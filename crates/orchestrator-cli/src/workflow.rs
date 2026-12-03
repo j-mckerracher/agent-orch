@@ -1135,6 +1135,23 @@ pub fn show_timeline(data_dir: &Path, task_id: &str, json: bool) -> Result<(), S
     Ok(())
 }
 
+/// Prints merged and closed-unmerged pull request counts by UTC day and week (DPES-748). The
+/// definitions are in the `orchestrator_store` module docs for `pr_outcomes`. Writes nothing.
+pub fn show_pr_outcomes(data_dir: &Path, project: Option<&str>, json: bool) -> Result<(), String> {
+    let store = open_store(data_dir)?;
+    let outcomes = store
+        .pull_request_outcomes(project)
+        .map_err(|error| format!("cannot count pull request outcomes: {error}"))?;
+    if json {
+        let text = serde_json::to_string_pretty(&outcomes)
+            .map_err(|error| format!("cannot encode pull request outcomes: {error}"))?;
+        println!("{text}");
+    } else {
+        print!("{}", pr_outcomes_table(&outcomes));
+    }
+    Ok(())
+}
+
 /// One Markdown table cell: `key=value` pairs, with `|` and line breaks kept out of the table.
 fn timeline_detail_cell(detail: &serde_json::Map<String, serde_json::Value>) -> String {
     detail
@@ -1151,6 +1168,27 @@ fn timeline_detail_cell(detail: &serde_json::Map<String, serde_json::Value>) -> 
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The counts as a Markdown table: every day, every week, then the settled pull requests with
+/// no usable outcome time.
+fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> String {
+    let mut table =
+        String::from("| span | period | merged | closed_unmerged |\n| --- | --- | --- | --- |\n");
+    let spans = [("day", &outcomes.days), ("week", &outcomes.weeks)];
+    for (span, periods) in spans {
+        for entry in periods {
+            table.push_str(&format!(
+                "| {span} | {} | {} | {} |\n",
+                entry.period, entry.counts.merged, entry.counts.closed_unmerged
+            ));
+        }
+    }
+    table.push_str(&format!(
+        "| unknown_time | - | {} | {} |\n",
+        outcomes.unknown_time.merged, outcomes.unknown_time.closed_unmerged
+    ));
+    table
 }
 
 pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
@@ -1615,6 +1653,33 @@ pub fn show_diff(data_dir: &Path, task_id: &str) -> Result<(), String> {
             .write_all(&diff)
             .map_err(|error| format!("cannot write candidate diff for task {task_id}: {error}"))?;
     }
+    Ok(())
+}
+
+/// Clears the SIEM spool's armed flag so audit rotation may drop journal rows again.
+/// Holds the data-directory lock, so it refuses while a daemon or another command owns the store.
+pub fn siem_disarm(data_dir: &Path) -> Result<(), String> {
+    let _lock = acquire_data_directory_lock(data_dir)?;
+    let store_path = data_dir.join(STORE_FILE_NAME);
+    if !store_path.is_file() {
+        return Err(format!(
+            "cannot disarm SIEM export: no task store at {}; check --data-dir",
+            store_path.display()
+        ));
+    }
+    let store = open_store(data_dir)?;
+    let outcome = store
+        .siem_disarm()
+        .map_err(|error| format!("cannot disarm SIEM export: {error}"))?;
+    if !outcome.was_armed {
+        println!("SIEM export was not armed; nothing changed");
+        return Ok(());
+    }
+    println!("SIEM export disarmed; audit rotation may now drop journal rows");
+    println!(
+        "starting the daemon with siem-export.json enabled arms it again; \
+         set \"enabled\": false to keep it off"
+    );
     Ok(())
 }
 
@@ -2283,6 +2348,33 @@ fn capture_stream<R: Read, W: Write>(mut input: R, mut output: W, mut log: File)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pr_outcomes_table_lists_days_then_weeks_then_unknown_time() {
+        let counts = |merged, closed_unmerged| orchestrator_store::OutcomeCounts {
+            merged,
+            closed_unmerged,
+        };
+        let period = |period: &str, merged, closed_unmerged| orchestrator_store::PeriodOutcomes {
+            period: period.to_owned(),
+            counts: counts(merged, closed_unmerged),
+        };
+        let outcomes = orchestrator_store::PullRequestOutcomes {
+            days: vec![period("2026-11-28", 2, 1)],
+            weeks: vec![period("2026-11-23", 2, 1)],
+            unknown_time: counts(1, 0),
+        };
+        assert_eq!(
+            pr_outcomes_table(&outcomes),
+            "\
+| span | period | merged | closed_unmerged |
+| --- | --- | --- | --- |
+| day | 2026-11-28 | 2 | 1 |
+| week | 2026-11-23 | 2 | 1 |
+| unknown_time | - | 1 | 0 |
+"
+        );
+    }
 
     #[test]
     fn an_objective_over_the_os_command_line_limit_is_refused_with_the_limit_named() {

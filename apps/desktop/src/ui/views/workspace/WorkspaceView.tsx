@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
-import { PROJECT_CONVERSATIONS_REQUIRED, attachmentRefusalOf } from "../../../sources/surfaces/conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, PROJECT_CONVERSATIONS_REQUIRED, attachmentRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { ProjectRow, SkillSummary } from "../../../daemon/types";
 import type {
@@ -24,7 +24,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
-import { usePendingAttachments } from "../../chat/pendingAttachments";
+import { CHAT_IMAGE_TYPES, usePendingAttachments } from "../../chat/pendingAttachments";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -73,6 +73,8 @@ export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdca
 const POLL_MS = 1000;
 const FLASH_CLASS = "ws-action-card--flash";
 const FLASH_MS = 2000;
+const ATTACHMENTS_READING = "Attachments are still being read. Send once they appear under the message.";
+const isChatImage = (file: File) => CHAT_IMAGE_TYPES.some((type) => type === file.type);
 const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan…";
 // MAX_CONVERSATION_MESSAGE_BYTES in crates/orchestrator-store/src/sqlite_conversations.rs; the daemon refuses longer text
 // as invalid-params because the prompt must fit a Windows command line.
@@ -439,6 +441,8 @@ function Conversation({
   // Attachments are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
   // they must not reach another conversation. A daemon refusal of them shows under the composer until the next change.
   const pendingAttachments = usePendingAttachments();
+  const gate = useGate();
+  const imagesUnsupported = live && gate.connected && !gate.can("conversation_images");
   const [attachmentRefusal, setAttachmentRefusal] = useState<string | null>(null);
   // Runs on a target switch only: the hook's `clear` is a new function on every render, so it is not a dependency.
   useEffect(() => {
@@ -446,8 +450,11 @@ function Conversation({
     setAttachmentRefusal(null);
   }, [option.key]);
   const addAttachments = (files: File[]) => {
-    setAttachmentRefusal(null);
-    void pendingAttachments.addFiles(files);
+    // An older daemon rejects the `images` field, so no image is staged for it and the reason shows under the composer.
+    const images = imagesUnsupported ? files.filter(isChatImage) : [];
+    setAttachmentRefusal(images.length > 0 ? IMAGES_REQUIRE_NEWER_DAEMON : null);
+    const accepted = imagesUnsupported ? files.filter((file) => !isChatImage(file)) : files;
+    if (accepted.length > 0) void pendingAttachments.addFiles(accepted);
   };
   const removeAttachment = (id: string) => {
     setAttachmentRefusal(null);
@@ -455,7 +462,6 @@ function Conversation({
   };
   const fetchAttachment = useCallback((id: string) => surfaces.conversation.attachment(id), [surfaces]);
   const historyEntries = useStore(history).byTarget[option.key] ?? [];
-  const gate = useGate();
   const ids = useId();
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
@@ -490,13 +496,13 @@ function Conversation({
     `${option.key}#${nonce}`,
     surfaces.conversation.provenance,
   );
-  // The skills a message can invoke with `/name`, read each time a draft starts with `/`, so a daemon that connected
-  // late or a skill added since still shows up. An older daemon or a fixture target has none.
+  // The skills a message can invoke with `/name`, read each time a draft starts with `/` and again when the daemon
+  // connects, so a skill added since still shows up. An older daemon or a fixture target has none.
   const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
   const slashDraft = draft.startsWith("/");
   useEffect(() => setSkills([]), [option.key]);
   useEffect(() => {
-    if (!slashDraft) return;
+    if (!slashDraft || !gate.connected) return;
     const found = surfaces.conversation.skills?.(target);
     if (!found) return;
     let current = true;
@@ -510,7 +516,7 @@ function Conversation({
       current = false;
     };
     // `target` is derived from `option.key`; re-running on the key is the contract.
-  }, [option.key, surfaces, slashDraft]);
+  }, [option.key, surfaces, slashDraft, gate.connected]);
   const transcript = useRetained(loaded, option.key);
 
   // "Ask about this" lands here with a proposal id: scroll to its card, then focus the box. The route object is new on
@@ -764,6 +770,11 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
+    // A send now would leave out the attachments still being read, and they would stage for the next message.
+    else if (pendingAttachments.reading) blocked = ATTACHMENTS_READING;
+    // An older daemon rejects the `images` and `files` fields as invalid params, so a send that holds any stays blocked.
+    else if (staged.length > 0 && !gate.can("conversation_images"))
+      blocked = "This daemon cannot receive attachments. Remove them, or update the daemon.";
     // Attachments go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
     else if (staged.length > 0 && userRunning)
       blocked = staged.every((attachment) => attachment.kind === "image")
@@ -1226,7 +1237,7 @@ function Conversation({
         focusToken={focusToken}
         skills={skills}
         attachments={staged}
-        onAddAttachments={live ? addAttachments : undefined}
+        onAddAttachments={live && gate.can("conversation_images") ? addAttachments : undefined}
         onRemoveAttachment={removeAttachment}
         attachmentNotice={attachmentRefusal ?? pendingAttachments.notice}
         controls={

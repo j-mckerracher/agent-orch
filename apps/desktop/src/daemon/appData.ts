@@ -16,6 +16,7 @@ import type { HoldItem, QuestionItem } from "../sources/surfaces/types";
 import { IdempotencyTracker } from "./idempotency";
 import { Store } from "./store";
 import type {
+  SkillSummary,
   ActionsPendingWire,
   Approval,
   CloudLogsWire,
@@ -654,6 +655,11 @@ export class AppData extends Store<AppDataSnapshot> {
       if (failure.committed) this.tracker.settle(`cancel:${taskId}`, null);
       return { ok: false, error: failure };
     }
+  }
+
+  /** The skills a message to the task's worker can invoke with `/name`. */
+  async taskSkills(taskId: string): Promise<readonly SkillSummary[]> {
+    return (await this.connection.api().tasksSkills(taskId)).skills;
   }
 
   /** Interrupts a running worker task cleanly without cancelling it, parking it in Waiting (DPES-1133). */

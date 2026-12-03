@@ -560,6 +560,15 @@ fn the_daemon_advertises_the_selection_capability_the_desktop_waits_for() {
 }
 
 #[test]
+fn the_daemon_advertises_the_images_capability_the_desktop_waits_for() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = without_agents(directory.path());
+    assert!(api
+        .capabilities()
+        .contains(&orchestrator_ipc::Capability::ConversationImages));
+}
+
+#[test]
 fn the_daemon_advertises_the_permission_levels_capability() {
     let directory = tempfile::tempdir().unwrap();
     let api = without_agents(directory.path());
@@ -575,6 +584,15 @@ fn the_daemon_advertises_the_chat_modes_capability() {
     assert!(api
         .capabilities()
         .contains(&orchestrator_ipc::Capability::ChatModes));
+}
+
+#[test]
+fn the_daemon_advertises_the_conversation_images_capability() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = without_agents(directory.path());
+    assert!(api
+        .capabilities()
+        .contains(&orchestrator_ipc::Capability::ConversationImages));
 }
 
 #[test]

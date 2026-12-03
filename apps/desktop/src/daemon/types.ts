@@ -24,6 +24,7 @@ export type Capability =
   | "workstreams"
   | "conversation_history"
   | "conversation_selection"
+  | "conversation_images"
   | "project_conversations"
   | "permission_levels"
   | "chat_modes"
@@ -53,6 +54,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "workstreams",
   "conversation_history",
   "conversation_selection",
+  "conversation_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",
@@ -71,8 +73,8 @@ export const M5_03_CAPABILITIES: readonly Capability[] = ALL_CAPABILITIES;
 
 /**
  * Capabilities a daemon may lack without making the app unusable. The handshake asks for them, and
- * `ConnectionManager` repeats it once without them when the daemon refuses; the matching feature then
- * degrades to `unsupported`. Older daemons reject any capability name they do not know.
+ * `ConnectionManager` repeats it with only the ones the daemon offers when it refuses; each missing feature
+ * then degrades to `unsupported`. Older daemons reject any capability name they do not know.
  */
 export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "queue",
@@ -80,6 +82,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "workstreams",
   "conversation_history",
   "conversation_selection",
+  "conversation_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",
@@ -1161,6 +1164,8 @@ export interface ActionProposalWire {
   denial?: string | null;
   /** Bounded, redacted text that explains a failure. Absent from older daemons, and null when the daemon has none. */
   error_detail?: string | null;
+  /** The orchestrator's one-line reason for the person, shown on the card. Null when the agent gave none. Absent from older daemons. */
+  why?: string | null;
   /** Null for kinds that need no display facts. Absent from older daemons. */
   target?: ProposalTargetWire | null;
   /**

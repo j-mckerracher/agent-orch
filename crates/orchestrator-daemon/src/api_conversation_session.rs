@@ -30,7 +30,7 @@ use orchestrator_agents::modes::ResolvedMode;
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
-    CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn,
+    CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn, ImageInput,
     InteractiveAgentHandle, OmpAdapter, OmpHandle, TurnOutcome,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
@@ -43,8 +43,8 @@ use uuid::Uuid;
 
 use super::actions::decision_scope;
 use super::conversation_agent::{
-    fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, with_denied_clis,
-    Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
+    fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, wait_for_cancel,
+    with_denied_clis, Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
 use super::conversation_agent::{session_argv, TURN_DIR_PREFIX};
 use super::conversation_orphans::AgentRecord;
@@ -699,21 +699,53 @@ impl Session {
         let prompt = self.turn_prompt(request, history, handoff.as_deref());
         self.gauges.add_bytes(prompt.len());
         let sent = match self.child.as_mut() {
-            Some(child) => child
-                .interactive()
-                .send_turn(&prompt, &request.images)
+            Some(child) => {
+                send_within_turn(
+                    child,
+                    &prompt,
+                    &request.images,
+                    cancelled,
+                    commands,
+                    timeout,
+                )
                 .await
-                .map_err(|error| error.to_string()),
-            None => Err("no session process".to_owned()),
+            }
+            None => Sent::Refused("no session process".to_owned()),
         };
-        if let Err(error) = sent {
-            eprintln!(
-                "orchestrator-daemon: session turn not sent: {}",
-                log_safe(&error)
-            );
-            sink.fail(RuntimeFailure::Failed);
-            self.teardown().await;
-            return false;
+        match sent {
+            Sent::Delivered => {}
+            Sent::Refused(error) => {
+                eprintln!(
+                    "orchestrator-daemon: session turn not sent: {}",
+                    log_safe(&error)
+                );
+                sink.fail(RuntimeFailure::Failed);
+                self.teardown().await;
+                return false;
+            }
+            Sent::ImagesUnsupported(reason) => {
+                eprintln!(
+                    "orchestrator-daemon: session turn not sent: {}",
+                    log_safe(&reason)
+                );
+                // Nothing reached the process, so it keeps its context and takes the next text turn.
+                // The handoff this turn was to carry is kept for the turn that follows.
+                self.handoff = handoff;
+                self.gauges.busy.store(false, Ordering::Release);
+                self.gauges.touch();
+                sink.fail(RuntimeFailure::ImagesUnsupported);
+                return true;
+            }
+            Sent::TimedOut => {
+                sink.fail(RuntimeFailure::Timeout);
+                self.teardown().await;
+                return false;
+            }
+            Sent::Stopped => {
+                sink.fail(RuntimeFailure::Failed);
+                self.teardown().await;
+                return false;
+            }
         }
         self.fresh = false;
         let mut state = PumpState::new();
@@ -734,6 +766,7 @@ impl Session {
                 // at once sees this session idle and caught up.
                 self.last_seen = Some(HistoryTurn {
                     user: request.text.clone(),
+                    images: request.images.len(),
                     reply: state.reply.clone(),
                 });
                 self.gauges.busy.store(false, Ordering::Release);
@@ -1120,6 +1153,51 @@ enum Child {
     Omp(OmpHandle),
 }
 
+/// How sending a turn to a session's process ended.
+enum Sent {
+    Delivered,
+    Refused(String),
+    /// The agent refused the turn's images before anything was written, so its process is healthy.
+    ImagesUnsupported(String),
+    TimedOut,
+    /// The turn was cancelled or interrupted before the send finished.
+    Stopped,
+}
+
+/// Sends a turn's prompt and images within the turn's deadline. An image payload is megabytes, so a
+/// process that stops reading its stdin would hold the write, and the session's runtime slot with it,
+/// before `drive` watches the deadline or a cancel. The caller tears the process down when this
+/// returns anything but [`Sent::Delivered`].
+async fn send_within_turn(
+    child: &mut Child,
+    prompt: &str,
+    images: &[ImageInput],
+    cancelled: &AtomicBool,
+    commands: &mut tokio::sync::mpsc::Receiver<TurnCommand>,
+    timeout: Duration,
+) -> Sent {
+    let send = tokio::time::timeout(timeout, child.interactive().send_turn(prompt, images));
+    tokio::pin!(send);
+    let mut commands_open = true;
+    loop {
+        tokio::select! {
+            sent = &mut send => {
+                return match sent {
+                    Ok(Ok(())) => Sent::Delivered,
+                    Ok(Err(AgentError::ImagesUnsupported(reason))) => Sent::ImagesUnsupported(reason),
+                    Ok(Err(error)) => Sent::Refused(error.to_string()),
+                    Err(_) => Sent::TimedOut,
+                };
+            }
+            () = wait_for_cancel(cancelled) => return Sent::Stopped,
+            command = commands.recv(), if commands_open => match command {
+                Some(_) => return Sent::Stopped,
+                None => commands_open = false,
+            },
+        }
+    }
+}
+
 impl Child {
     fn agent(&mut self) -> &mut dyn AgentHandle {
         match self {
@@ -1322,6 +1400,7 @@ mod tests {
     fn turn(id: &str) -> HistoryTurn {
         HistoryTurn {
             user: format!("user {id}"),
+            images: 0,
             reply: format!("reply {id}"),
         }
     }

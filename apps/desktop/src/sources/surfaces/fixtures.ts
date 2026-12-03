@@ -281,7 +281,7 @@ type ConversationData = {
   coordinator?: CoordinatorState;
 };
 
-type TaskCardFields = Pick<ActionProposal, "kind" | "params" | "target"> & Partial<Pick<ActionProposal, "state" | "errorCode" | "denial">>;
+type TaskCardFields = Pick<ActionProposal, "kind" | "params" | "target"> & Partial<Pick<ActionProposal, "state" | "errorCode" | "denial" | "why">>;
 
 /** A Global card on the fixture reply's turn, after the two workstream cards. */
 function taskCard(index: number, fields: TaskCardFields): ActionProposal {
@@ -345,6 +345,7 @@ const TASK_CARDS: ActionProposal[] = [
   taskCard(7, {
     kind: "task.revise",
     params: { task_id: "fixture:task-auth-2", added_intent: "Also cover the refresh token that expires during a request." },
+    why: "Sign-in fails when a refresh token expires mid-request, so the retry has to cover that case.",
     target: { taskTitle: "Add refresh-token expiry", taskState: "Running" },
   }),
   taskCard(8, {

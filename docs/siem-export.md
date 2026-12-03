@@ -27,6 +27,7 @@ Create `siem-export.json` in the data directory. Without the file, or with `"ena
 | --- | --- |
 | `enabled` | `true` to export. Default `false`. |
 | `required` | `true` holds pull request delivery until the spool is armed and writable. Default `false`. See [Required sink](#required-sink). |
+| `quarantine_poison_rows` | `true` sets aside a journal row that cannot be projected and exports the rows after it. Default `false`. See [Stalls are deliberate](#stalls-are-deliberate). |
 | `endpoint` | Receiver URL. `https`, or `http` only to `127.0.0.1`, `localhost`, or `[::1]`. No user name or password in the URL. |
 | `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. |
 | `key_path` | File holding the base64 of a 32-byte Ed25519 seed. The file holds the key; the config never does. |
@@ -51,17 +52,42 @@ Export fails closed and keeps strict order, so one bad item blocks everything af
 - A journal row that cannot be projected (for example, a stored task contract with an empty agent) or whose task row is missing stops projection at that row. Rows before it stay spooled and are still delivered and acknowledged, in order. Nothing at or after the refused row is spooled or sent. The refusal is logged and retried every 5 minutes until the row can be projected.
 - A record the receiver answers with `quarantined` or `rejected` is resent every 5 minutes.
 
-There is no quarantine or skip policy yet. That is a follow-up.
+### Quarantine a poison row (opt in)
+
+Set `"quarantine_poison_rows": true` to stop one bad row from blocking export. A row MCAO refuses for its own content (a missing event ID or timestamp, a stored contract that does not project, a missing or unreadable task row) is copied into the `siem_quarantine` table with the refusal reason, and export carries on with the next row. MCAO logs an `siem_export` `row_quarantined` error with the journal sequence, the event kind, and the reason.
+
+- **The receiver never sees a quarantined row.** Spool `seq` and the hash chain stay contiguous, so the receiver cannot detect the gap. `siem_quarantine` is the only record that the row was skipped. Check it, and tell your SIEM team, when you turn this on.
+- **The row is kept.** The table holds the journal payload. A quarantined row is never retried or resent. Reading it back is `SqliteStore::siem_quarantined`.
+- **Rotation is blocked at a quarantined row.** Audit rotation refuses to drop a quarantined journal row, so the audit chain keeps covering it and an edit to it is detected. Rotating through that sequence or a later one fails, and a command to release a quarantined row is a follow-up. `siem_quarantine` itself is outside the audit chain.
+- **A store failure is not quarantined.** A failed read or write stops export at that row, because the same row may project on the next run.
+- **Off by default.** Without the setting the stall above applies, and nothing is skipped.
 
 ## Audit rotation and export
 
-Once export has started, audit rotation refuses to drop journal rows the spool has not yet projected. To prune the journal after export was turned off or paused, set `"enabled": true` again and let the exporter run until the journal is projected, then rotate. A command to disarm export or drop unexported rows is a follow-up.
+Once export has started, audit rotation refuses to drop journal rows the spool has not yet projected. To prune the journal after export was turned off or paused, either set `"enabled": true` again and let the exporter run until the journal is projected, then rotate, or disarm export.
+
+## Disarm export
+
+`agent-orch siem-disarm` clears the armed flag, so audit rotation may drop journal rows again. Records in the spool, the cursors, and the chain head are untouched, so arming again later resumes the same chain.
+
+```sh
+agent-orch siem-disarm
+```
+
+- **Rows not yet projected:** the command refuses and leaves export armed, and the error gives the row count. There is no override. Re-enable export with `"enabled": true` and let the exporter project the journal, then run the command again.
+- **Rows added after the disarm:** while the spool is disarmed, rotation may drop rows the exporter has not projected. Export them by starting the daemon with export enabled before you rotate.
+- **Already disarmed:** the command reports it and changes nothing, so it is safe to repeat.
+- **Daemon running:** the command takes the data-directory lock like the other commands, so it refuses while a daemon or another command owns the store. Stop the daemon first.
+- **Arms again on start:** the exporter arms the spool each time the daemon starts with `"enabled": true`. To keep export off, set `"enabled": false` in `siem-export.json`.
+- **Required sink:** with `"required": true` and `"enabled": true`, a disarmed spool holds pull requests (`NotArmed`) until the daemon starts again. See [Required sink](#required-sink).
+
+Dropping unexported rows is not supported. Recording an accepted loss, with its journal range visible to the receiver, is a follow-up.
 
 ## Required sink
 
 With `"enabled": true` and `"required": true`, MCAO refuses to open a pull request until the spool is armed and the store accepts a write. The refusal reason is `audit_sink_unavailable`, and MCAO tries again after 30 seconds. The check reads no remote, so a receiver outage never holds a pull request: records wait in the spool as they do now.
 
-- **Armed:** the exporter sets the flag when it starts. The daemon starts the exporter only at start-up, so turning export on in a running daemon holds pull requests (`NotArmed`) until the daemon restarts. Nothing clears the flag, so it shows that export has started on this home, not that the export thread is running now.
+- **Armed:** the exporter sets the flag when it starts. The daemon starts the exporter only at start-up, so turning export on in a running daemon holds pull requests (`NotArmed`) until the daemon restarts. Only `agent-orch siem-disarm` clears the flag, so it shows that export has started on this home, not that the export thread is running now.
 - **Unknown configuration:** a file that cannot be read or parsed holds pull requests, whatever `required` says. So does a file that repeats `enabled`, or has an `enabled` that is not a boolean, or, while `enabled` is `true`, a `required` that is repeated or not a boolean. The daemon refuses to start on those files, so this applies only to an edit made while it runs.
 - **Disabled file:** never holds a pull request. A disabled file with an invalid `required` still starts the daemon.
 - **Landing pass:** while a required sink is held, the pull request worker settles no receipt, reads no host, and refuses each eligible candidate with `audit_sink_unavailable` before any remote read. A granted pull request is refused at the gate before any push.

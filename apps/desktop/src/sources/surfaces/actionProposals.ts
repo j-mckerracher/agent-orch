@@ -50,9 +50,10 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
     errorDetail: wire.error_detail ?? null,
     // Left out when nobody approved yet, so a card read from an older daemon has the shape it always had.
     ...(approvedBy !== null && { approvedBy }),
-    // Both are left out when absent or empty, so an older daemon's card keeps its shape.
+    // These are left out when absent or empty, so an older daemon's card keeps its shape.
     ...(wire.autonomous === true && { autonomous: true }),
     ...(wire.after_web === true && { afterWeb: true }),
+    ...(typeof wire.why === "string" && wire.why !== "" && { why: wire.why }),
     ...(overrides.length > 0 && { overrides }),
     target: wire.target
       ? {

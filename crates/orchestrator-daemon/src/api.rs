@@ -606,6 +606,7 @@ impl RpcHandler for DaemonApi {
             Capability::Workstreams,
             Capability::ConversationHistory,
             Capability::ConversationSelection,
+            Capability::ConversationImages,
             Capability::ProjectConversations,
             Capability::PermissionLevels,
             Capability::ChatModes,
@@ -661,6 +662,7 @@ impl RpcHandler for DaemonApi {
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
             "tasks.message" => self.message_task(params),
+            "tasks.skills" => self.tasks_skills(params),
             "tasks.interrupt" => self.interrupt_task(params),
             "tasks.steer" => self.steer_task(params),
             "tasks.recover" => self.recover_task(params),
@@ -3713,7 +3715,7 @@ pub(crate) mod project_root;
 #[path = "api_settings.rs"]
 mod settings;
 #[path = "api_skills.rs"]
-mod skills;
+pub(crate) mod skills;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]

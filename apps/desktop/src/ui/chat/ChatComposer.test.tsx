@@ -285,6 +285,23 @@ describe("ChatComposer", () => {
     expect(fireEvent.paste(box, imagePaste)).toBe(true);
   });
 
+  it("keeps staged attachments listed and removable when adding is not offered", async () => {
+    const user = userEvent.setup();
+    const onRemoveAttachment = vi.fn();
+    render(
+      <Harness
+        attachments={[
+          { id: "img-1", kind: "image", name: "shot.png", mimeType: "image/png", byteSize: 3, previewUrl: "data:image/png;base64,YWJj", base64: "YWJj" },
+        ]}
+        onRemoveAttachment={onRemoveAttachment}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove shot.png" }));
+    expect(onRemoveAttachment).toHaveBeenCalledWith("img-1");
+  });
+
   it("lists attached images and files and removes one by its id", async () => {
     const user = userEvent.setup();
     const onRemoveAttachment = vi.fn();
@@ -366,6 +383,11 @@ describe("ChatComposer", () => {
 
       await user.type(box, "the fix");
       expect(box.value).toBe("/ship the fix");
+    });
+
+    it("offers no skills while the box is disabled", () => {
+      render(<Harness skills={skills} initial="/sh" disabled />);
+      expect(shown()).toEqual([]);
     });
 
     it("completes a skill picked with the mouse", async () => {

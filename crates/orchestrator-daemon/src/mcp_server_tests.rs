@@ -260,7 +260,7 @@ fn refuses_connections(port: u16) -> bool {
 /// Whether anything on `port` still serves this turn's secret. A freed port can be taken by a
 /// listener of a parallel test or answered by a loopback self-connect, so a bare connect says
 /// nothing about our server; only a valid `ping` reply does.
-fn still_serves_turn(port: u16, secret: &str) -> bool {
+pub(crate) fn still_serves_turn(port: u16, secret: &str) -> bool {
     let Ok(stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
         return false;
     };

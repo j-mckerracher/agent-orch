@@ -60,6 +60,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Count merged and closed-unmerged pull requests by UTC day and week.
+    PrOutcomes {
+        /// Count only this project's pull requests.
+        #[arg(long)]
+        project: Option<String>,
+        /// Print the counts as JSON instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Request owner-routed cancellation of a running task's agent.
     Cancel {
         /// Task identifier.
@@ -95,6 +104,8 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Clear the SIEM export armed flag so audit rotation may drop journal rows again.
+    SiemDisarm,
 }
 
 fn parse_profile(value: &str) -> Result<AssignmentProfile, String> {
@@ -137,6 +148,10 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::show_timeline(&data_dir, &task_id, json)?;
             Ok(0)
         }
+        Commands::PrOutcomes { project, json } => {
+            workflow::show_pr_outcomes(&data_dir, project.as_deref(), json)?;
+            Ok(0)
+        }
         Commands::Cancel { task_id } => {
             workflow::cancel_task(&data_dir, &task_id)?;
             Ok(0)
@@ -168,6 +183,10 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::cleanup_task(&data_dir, &task_id)?;
             Ok(0)
         }
+        Commands::SiemDisarm => {
+            workflow::siem_disarm(&data_dir)?;
+            Ok(0)
+        }
     }
 }
 
@@ -182,6 +201,8 @@ mod tests {
             vec!["tasks"],
             vec!["inspect", "task-1"],
             vec!["timeline", "task-1", "--json"],
+            vec!["pr-outcomes"],
+            vec!["pr-outcomes", "--project", "project-1", "--json"],
             vec!["cancel", "task-1"],
             vec![
                 "recover-owner",
@@ -198,6 +219,7 @@ mod tests {
             ],
             vec!["diff", "task-1"],
             vec!["cleanup", "task-1"],
+            vec!["siem-disarm"],
         ];
         for command in commands {
             let args = common.into_iter().chain(command).collect::<Vec<_>>();

@@ -6,8 +6,16 @@
 //! the refusal is returned, and nothing at or after that row is spooled, so no record is skipped
 //! or reordered. Every later run stops at the same row until it can be projected: a poison row, or
 //! a journal row whose task row is missing (`load_contract`), stalls the rows after it. The exporter
-//! still delivers the spooled rows before it. There is no quarantine or skip policy. Journal rows
-//! outside the released activity scope are walked past without a record.
+//! still delivers the spooled rows before it. Journal rows outside the released activity scope are
+//! walked past without a record.
+//!
+//! Stalling is the default. When the operator opts in, a refused row is quarantined instead: its
+//! journal payload and the refusal reason are copied into `siem_quarantine`, the cursor moves past
+//! it, and projection goes on. The receiver never sees a quarantined row, and its spool `seq` and
+//! chain stay contiguous, so `siem_quarantine` is the only record that the row was skipped. Audit
+//! rotation refuses to drop a quarantined row, so the chain keeps covering its source. Only a
+//! refusal of the row's own content is quarantined. A failure of the store itself still stops
+//! projection at that row, because the same row may project on the next run.
 
 use orchestrator_core::contract::TaskContract;
 use sha2::{Digest, Sha256};
@@ -16,7 +24,8 @@ use sqlx::Row;
 
 use crate::audit_batch::canonical_activity;
 use crate::audit_envelope::{
-    is_activity_row, project_session_activity, ActorType, TrustedContext, WriterFields,
+    is_activity_row, project_session_activity, ActorType, ProjectionError, TrustedContext,
+    WriterFields,
 };
 use crate::sqlite_events::{journal_rows_after, JournalRow};
 use crate::{SqliteStore, StoreError};
@@ -32,6 +41,16 @@ const MANUAL_RELEASE_KIND: &str = "cancellation.owner_manually_released";
 const PROBE_INLINE_BYTES: i64 = 1024;
 /// Size of a large writability probe's payload: forces an overflow page allocation as well.
 const PROBE_OVERFLOW_BYTES: i64 = 4096;
+/// What `siem_disarm` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiemDisarm {
+    /// The spool was armed before the call. `false` means nothing was changed.
+    pub was_armed: bool,
+    /// Journal rows past the projection cursor. Always `0` when `was_armed` is `true`, because an
+    /// armed spool with unprojected rows is never disarmed.
+    pub unexported_rows: u64,
+}
+
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpooledEvent {
@@ -40,6 +59,65 @@ pub(crate) struct SpooledEvent {
     pub(crate) event_id: String,
     /// Canonical JSON of the projected event. These are the bytes that are chained and signed.
     pub(crate) event_json: Vec<u8>,
+}
+
+/// A journal row the exporter set aside because it cannot be projected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuarantinedEvent {
+    pub journal_sequence: i64,
+    pub task_id: String,
+    pub kind: String,
+    pub event_id: Option<String>,
+    pub reason: String,
+    /// The journal payload, kept so the row survives audit rotation.
+    pub payload: serde_json::Value,
+    /// RFC 3339 UTC, milliseconds.
+    pub quarantined_at: String,
+}
+
+/// What one projection pass did. `failure` is set when the pass stopped early. Records and
+/// quarantined rows before the stop are committed and counted here. Each quarantined row is handed
+/// to the caller's callback once its page commits, so the pass never holds more than one page.
+#[derive(Debug, Default)]
+pub(crate) struct ProjectionReport {
+    pub(crate) appended: usize,
+    pub(crate) quarantined: usize,
+    pub(crate) failure: Option<StoreError>,
+}
+
+/// What projection does with a row it refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnRefusal {
+    Stall,
+    Quarantine,
+}
+
+/// Why one journal row did not project. Only `Refused` is about the row itself. A fault in the
+/// shared spool state (`next_seq`, `chain_head`) is `Store`, because quarantining rows cannot fix it.
+enum RowFailure {
+    /// `reason` is what quarantine records. `stall` is the error returned when quarantine is off.
+    Refused {
+        reason: String,
+        stall: StoreError,
+    },
+    Store(StoreError),
+}
+
+impl RowFailure {
+    fn refused(sequence: i64, reason: impl std::fmt::Display) -> Self {
+        let reason = reason.to_string();
+        Self::Refused {
+            stall: refused(sequence, &reason),
+            reason,
+        }
+    }
+}
+
+struct PageOutcome {
+    walked: usize,
+    appended: usize,
+    quarantined: Vec<QuarantinedEvent>,
+    failure: Option<StoreError>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,16 +135,76 @@ impl SqliteStore {
         &self,
         context: &TrustedContext,
     ) -> Result<usize, StoreError> {
-        let mut appended = 0;
+        let report = self.project_pending(context, OnRefusal::Stall, &mut |_| {});
+        match report.failure {
+            Some(failure) => Err(failure),
+            None => Ok(report.appended),
+        }
+    }
+
+    /// Like `siem_project_pending`, but a row refused for its own content is quarantined and
+    /// projection goes on past it, and `on_quarantine` sees each such row after its page commits.
+    /// Store failures still stop the pass and are in `failure`.
+    pub(crate) fn siem_project_pending_quarantining(
+        &self,
+        context: &TrustedContext,
+        on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
+    ) -> ProjectionReport {
+        self.project_pending(context, OnRefusal::Quarantine, on_quarantine)
+    }
+
+    fn project_pending(
+        &self,
+        context: &TrustedContext,
+        on_refusal: OnRefusal,
+        on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
+    ) -> ProjectionReport {
+        let mut report = ProjectionReport::default();
         loop {
             let context = context.clone();
-            let (walked, page_appended) =
-                self.call(move |pool| async move { project_page(&pool, &context).await })?;
-            appended += page_appended;
-            if walked == 0 {
-                return Ok(appended);
+            let page = self
+                .call(move |pool| async move { project_page(&pool, &context, on_refusal).await });
+            match page {
+                Ok(page) => {
+                    report.appended += page.appended;
+                    report.quarantined += page.quarantined.len();
+                    page.quarantined.iter().for_each(&mut *on_quarantine);
+                    report.failure = page.failure;
+                    if report.failure.is_some() || page.walked == 0 {
+                        return report;
+                    }
+                }
+                Err(failure) => {
+                    report.failure = Some(failure);
+                    return report;
+                }
             }
         }
+    }
+
+    /// Every quarantined journal row, oldest first.
+    pub fn siem_quarantined(&self) -> Result<Vec<QuarantinedEvent>, StoreError> {
+        self.call(|pool| async move {
+            let rows = sqlx::query(
+                "SELECT journal_sequence, task_id, kind, event_id, reason, payload, quarantined_at \
+                 FROM siem_quarantine ORDER BY journal_sequence",
+            )
+            .fetch_all(&pool)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok(QuarantinedEvent {
+                        journal_sequence: row.try_get("journal_sequence")?,
+                        task_id: row.try_get("task_id")?,
+                        kind: row.try_get("kind")?,
+                        event_id: row.try_get("event_id")?,
+                        reason: row.try_get("reason")?,
+                        payload: serde_json::from_str(&row.try_get::<String, _>("payload")?)?,
+                        quarantined_at: row.try_get("quarantined_at")?,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// Unacknowledged records in seq order, at most `limit` of them.
@@ -191,6 +329,46 @@ impl SqliteStore {
         })
     }
 
+    /// Clears the armed flag so audit rotation may drop journal rows again. Records, cursors and the
+    /// chain head stay as they are, so arming again later resumes the same chain.
+    ///
+    /// Journal rows the spool has not projected would be lost to the SIEM once rotation drops them.
+    /// While any exist, an armed spool is left armed and the call is refused. There is no override:
+    /// drain the journal by running the exporter first. A spool that is already disarmed is never
+    /// written.
+    pub fn siem_disarm(&self) -> Result<SiemDisarm, StoreError> {
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let (projected_through, armed): (i64, i64) = sqlx::query_as(
+                "SELECT projected_through, armed FROM siem_export_state WHERE id = 1",
+            )
+            .fetch_one(&mut *transaction)
+            .await?;
+            let unexported_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM durable_events WHERE sequence > ?")
+                    .bind(projected_through)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            let was_armed = armed == 1;
+            if was_armed && unexported_rows > 0 {
+                return Err(StoreError::SiemSpool(format!(
+                    "{unexported_rows} journal rows are not yet projected to the SIEM spool; \
+                     disarming lets audit rotation drop them, so let the exporter project them first"
+                )));
+            }
+            if was_armed {
+                sqlx::query("UPDATE siem_export_state SET armed = 0 WHERE id = 1")
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            transaction.commit().await?;
+            Ok(SiemDisarm {
+                was_armed,
+                unexported_rows: unexported_rows.unsigned_abs(),
+            })
+        })
+    }
+
     /// Whether the exporter has armed the spool. Reads only: nothing is written, so a waiting pass may call it.
     pub(crate) fn siem_armed(&self) -> Result<bool, StoreError> {
         self.call(|pool| async move {
@@ -204,10 +382,23 @@ impl SqliteStore {
 }
 
 /// Once export is armed, rotation may drop only journal rows the spool has already projected.
+/// Rotation never drops a quarantined row: the hash chain over `durable_events` is the only thing
+/// that detects an edit to it, and the `siem_quarantine` copy is outside that chain.
 pub(crate) async fn refuse_rotation_past_projection(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     through_sequence: i64,
 ) -> Result<(), StoreError> {
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(journal_sequence) FROM siem_quarantine WHERE journal_sequence <= ?",
+    )
+    .bind(through_sequence)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if let Some(sequence) = quarantined {
+        return Err(StoreError::SiemSpool(format!(
+            "rotation through {through_sequence} would drop quarantined journal row {sequence}"
+        )));
+    }
     let (projected_through, armed): (i64, i64) =
         sqlx::query_as("SELECT projected_through, armed FROM siem_export_state WHERE id = 1")
             .fetch_one(&mut **transaction)
@@ -220,50 +411,95 @@ pub(crate) async fn refuse_rotation_past_projection(
     Ok(())
 }
 
-/// One transaction: projects up to `PROJECT_PAGE` journal rows. Returns rows walked and records
-/// appended. When a row is refused, the rows before it in the page are committed and the refusal
-/// is returned, so progress is kept and the next run stops at the same row again.
+/// One transaction: projects up to `PROJECT_PAGE` journal rows. When a row is refused and the
+/// policy is `Stall`, or the store fails on it, the rows before it in the page are committed and
+/// the failure is returned in the outcome, so progress is kept and the next run stops at the same
+/// row again. Under `Quarantine`, a row refused for its own content is copied into
+/// `siem_quarantine` and the walk continues past it.
 async fn project_page(
     pool: &SqlitePool,
     context: &TrustedContext,
-) -> Result<(usize, usize), StoreError> {
+    on_refusal: OnRefusal,
+) -> Result<PageOutcome, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut state = load_state(&mut transaction).await?;
     let rows = journal_rows_after(&mut transaction, state.projected_through, PROJECT_PAGE).await?;
-    let mut appended = 0;
-    let mut refusal = None;
-    let mut walked = 0;
+    let mut outcome = PageOutcome {
+        walked: 0,
+        appended: 0,
+        quarantined: Vec::new(),
+        failure: None,
+    };
     for journal in &rows {
         if is_activity_row(&journal.event) {
-            let (event_id, event_json) =
-                match project_row(&mut transaction, context, journal, &state).await {
-                    Ok(projected) => projected,
-                    Err(error) => {
-                        refusal = Some(error);
-                        break;
-                    }
-                };
-            sqlx::query("INSERT INTO siem_spool (seq, event_id, event_json) VALUES (?, ?, ?)")
-                .bind(state.next_seq)
-                .bind(event_id.as_str())
-                .bind(event_json.as_slice())
-                .execute(&mut *transaction)
-                .await?;
-            state.chain_head = Some(sha256_ref(&event_json));
-            state.next_seq += 1;
-            appended += 1;
+            match project_row(&mut transaction, context, journal, &state).await {
+                Ok((event_id, event_json)) => {
+                    sqlx::query(
+                        "INSERT INTO siem_spool (seq, event_id, event_json) VALUES (?, ?, ?)",
+                    )
+                    .bind(state.next_seq)
+                    .bind(event_id.as_str())
+                    .bind(event_json.as_slice())
+                    .execute(&mut *transaction)
+                    .await?;
+                    state.chain_head = Some(sha256_ref(&event_json));
+                    state.next_seq += 1;
+                    outcome.appended += 1;
+                }
+                Err(RowFailure::Refused { reason, .. }) if on_refusal == OnRefusal::Quarantine => {
+                    outcome
+                        .quarantined
+                        .push(quarantine_row(&mut transaction, journal, reason).await?);
+                }
+                Err(RowFailure::Refused { stall, .. }) => {
+                    outcome.failure = Some(stall);
+                    break;
+                }
+                Err(RowFailure::Store(error)) => {
+                    outcome.failure = Some(error);
+                    break;
+                }
+            }
         }
         state.projected_through = journal.event.sequence;
-        walked += 1;
+        outcome.walked += 1;
     }
-    if walked > 0 {
+    if outcome.walked > 0 {
         store_state(&mut transaction, &state).await?;
     }
     transaction.commit().await?;
-    match refusal {
-        Some(error) => Err(error),
-        None => Ok((walked, appended)),
-    }
+    Ok(outcome)
+}
+
+async fn quarantine_row(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    journal: &JournalRow,
+    reason: String,
+) -> Result<QuarantinedEvent, StoreError> {
+    let quarantined = QuarantinedEvent {
+        journal_sequence: journal.event.sequence,
+        task_id: journal.event.task_id.clone(),
+        kind: journal.event.kind.clone(),
+        event_id: journal.event_id.clone(),
+        reason,
+        payload: journal.event.payload.clone(),
+        quarantined_at: crate::instant::observed_now(),
+    };
+    sqlx::query(
+        "INSERT INTO siem_quarantine \
+         (journal_sequence, task_id, kind, event_id, reason, payload, quarantined_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(quarantined.journal_sequence)
+    .bind(quarantined.task_id.as_str())
+    .bind(quarantined.kind.as_str())
+    .bind(quarantined.event_id.as_deref())
+    .bind(quarantined.reason.as_str())
+    .bind(serde_json::to_string(&quarantined.payload)?)
+    .bind(quarantined.quarantined_at.as_str())
+    .execute(&mut **transaction)
+    .await?;
+    Ok(quarantined)
 }
 
 async fn project_row(
@@ -271,18 +507,18 @@ async fn project_row(
     context: &TrustedContext,
     journal: &JournalRow,
     state: &SpoolState,
-) -> Result<(String, Vec<u8>), StoreError> {
+) -> Result<(String, Vec<u8>), RowFailure> {
     let sequence = journal.event.sequence;
+    let refuse = |reason: &str| RowFailure::refused(sequence, reason);
     let event_id = journal
         .event_id
         .clone()
-        .ok_or_else(|| refused(sequence, "journal row has no event_id"))?;
+        .ok_or_else(|| refuse("journal row has no event_id"))?;
     let ts = journal
         .observed_at
         .clone()
-        .ok_or_else(|| refused(sequence, "journal row has no observed_at"))?;
-    let seq =
-        u64::try_from(state.next_seq).map_err(|_| refused(sequence, "spool seq is negative"))?;
+        .ok_or_else(|| refuse("journal row has no observed_at"))?;
+    let seq = u64::try_from(state.next_seq).map_err(|_| refuse("spool seq is negative"))?;
     let (actor_type, actor_id) = actor_for(&journal.event.kind, context);
     let writer = WriterFields {
         event_id: event_id.clone(),
@@ -293,9 +529,16 @@ async fn project_row(
         actor_id,
     };
     let contract = load_contract(transaction, &journal.event.task_id).await?;
-    let activity = project_session_activity(&journal.event, &contract, context, &writer)
-        .map_err(|error| refused(sequence, error))?;
-    let event_json = canonical_activity(&activity).map_err(|error| refused(sequence, error))?;
+    let activity =
+        project_session_activity(&journal.event, &contract, context, &writer).map_err(|error| {
+            match error {
+                // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
+                ProjectionError::InvalidPrevHash(_) => RowFailure::Store(refused(sequence, error)),
+                other => RowFailure::refused(sequence, other),
+            }
+        })?;
+    let event_json =
+        canonical_activity(&activity).map_err(|error| RowFailure::refused(sequence, error))?;
     Ok((event_id, event_json))
 }
 
@@ -333,12 +576,20 @@ async fn store_state(
 async fn load_contract(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     task_id: &str,
-) -> Result<TaskContract, StoreError> {
-    let json: String = sqlx::query_scalar("SELECT contract_json FROM tasks WHERE id = ?")
+) -> Result<TaskContract, RowFailure> {
+    let json: Option<String> = sqlx::query_scalar("SELECT contract_json FROM tasks WHERE id = ?")
         .bind(task_id)
-        .fetch_one(&mut **transaction)
-        .await?;
-    Ok(serde_json::from_str(&json)?)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|error| RowFailure::Store(error.into()))?;
+    let json = json.ok_or_else(|| RowFailure::Refused {
+        reason: "task row is missing".to_owned(),
+        stall: sqlx::Error::RowNotFound.into(),
+    })?;
+    serde_json::from_str(&json).map_err(|error| RowFailure::Refused {
+        reason: "stored task contract is unreadable".to_owned(),
+        stall: error.into(),
+    })
 }
 
 /// The journal records no actor, so user-driven rows are attributed by kind: a manual release to
@@ -693,6 +944,53 @@ mod tests {
             .iter()
             .any(|record| session_of(record) == "session-c"));
         assert_chain(&records);
+    }
+
+    #[test]
+    fn quarantining_projection_sets_a_refused_row_aside_and_keeps_the_chain_contiguous() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        seed_running_session(&store, POISON_TASK, "session-poison");
+        set_stored_agent(&store, POISON_TASK, "");
+        store
+            .add_session(
+                "task-a",
+                &Session {
+                    id: "session-c".into(),
+                    attempt_id: "task-a-attempt-1".into(),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add third session");
+
+        let mut reported = Vec::new();
+        let report = store
+            .siem_project_pending_quarantining(&context(), &mut |row| reported.push(row.clone()));
+
+        assert!(report.failure.is_none());
+        assert!(!reported.is_empty());
+        assert_eq!(report.quarantined, reported.len());
+        assert!(reported.iter().all(|row| row.task_id == POISON_TASK));
+        assert_eq!(store.siem_quarantined().expect("read quarantine"), reported);
+        let records = store.siem_unacked(1000).expect("read the spool");
+        assert_eq!(records.len(), report.appended);
+        assert!(records
+            .iter()
+            .all(|record| session_of(record) != "session-poison"));
+        assert!(records
+            .iter()
+            .any(|record| session_of(record) == "session-c"));
+        assert_chain(&records);
+        assert_eq!(
+            store
+                .siem_project_pending_quarantining(&context(), &mut |_| {})
+                .quarantined,
+            0,
+            "a quarantined row is walked past once and never reprojected"
+        );
     }
 
     #[test]

@@ -54,6 +54,7 @@ const PLAN_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#
 // The spec records no set_config_option or set_mode result, so these are minimal acks.
 const SET_CONFIG_ACK: &str = r#"{"jsonrpc":"2.0","id":3,"result":{}}"#;
 const SET_MODE_ACK: &str = r#"{"jsonrpc":"2.0","id":4,"result":{}}"#;
+const INITIALIZE_IMAGES_OFF: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false}}}}"#;
 const SESSION_NEW_WITHOUT_PLAN: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"01a1b721-1f91-7393-ae1d-6aace8e4646a","modes":{"availableModes":[{"id":"https://agentclientprotocol.com/protocol/session-modes#agent"}]}}}"#;
 const INITIALIZE_WITHOUT_LOAD: &str =
     r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}"#;
@@ -722,4 +723,36 @@ async fn a_prompt_with_images_sends_the_image_block_after_the_text() {
             {"type": "image", "mimeType": "image/png", "data": "Zm9v"},
         ])
     );
+}
+
+#[tokio::test]
+async fn images_are_refused_before_any_write_when_the_session_does_not_advertise_them() {
+    for initialize in [INITIALIZE_WITHOUT_LOAD, INITIALIZE_IMAGES_OFF] {
+        let dir = workdir(&[initialize, SESSION_NEW, SET_CONFIG_ACK]);
+        let mut handle = spawn(&dir, None).await.expect("spawn");
+        started(&mut handle).await;
+        let image = ImageInput {
+            mime_type: "image/png".to_owned(),
+            data: b"foo".to_vec(),
+        };
+        let refused = handle.send_turn("look", &[image]).await;
+        assert!(
+            matches!(&refused, Err(AgentError::ImagesUnsupported(reason)) if reason.contains("image")),
+            "{refused:?}"
+        );
+        handle
+            .send_turn("plain", &[])
+            .await
+            .expect("a text prompt still goes");
+        let frames = finish(handle, &dir).await;
+        let prompts: Vec<&Value> = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/prompt")
+            .collect();
+        assert_eq!(prompts.len(), 1, "{frames:?}");
+        assert_eq!(
+            prompts[0]["params"]["prompt"],
+            json!([{"type": "text", "text": "plain"}])
+        );
+    }
 }

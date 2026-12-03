@@ -46,6 +46,7 @@ const ROWS: Row[] = [
   row("tasksDiscard", "tasks.discard", (a) => a.tasksDiscard(FX, "k"), (a) => a.tasksDiscard(REAL, "k")),
   row("tasksForceStart", "tasks.force_start", (a) => a.tasksForceStart(FX, "k"), (a) => a.tasksForceStart(REAL, "k")),
   row("tasksMessage", "tasks.message", (a) => a.tasksMessage(FX, "hi", "k"), (a) => a.tasksMessage(REAL, "hi", "k")),
+  row("tasksSkills", "tasks.skills", (a) => a.tasksSkills(FX), (a) => a.tasksSkills(REAL)),
   row("tasksInterrupt", "tasks.interrupt", (a) => a.tasksInterrupt(FX, "k"), (a) => a.tasksInterrupt(REAL, "k")),
   row("tasksSteer", "tasks.steer", (a) => a.tasksSteer(FX, "hi", "k"), (a) => a.tasksSteer(REAL, "hi", "k")),
   row("tasksRetry", "tasks.retry", (a) => a.tasksRetry(FX, "k"), (a) => a.tasksRetry(REAL, "k")),
