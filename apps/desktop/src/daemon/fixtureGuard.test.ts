@@ -177,6 +177,10 @@ const ROWS: Row[] = [
   row("cloudCancel", "cloud.cancel", (a) => a.cloudCancel(FX), (a) => a.cloudCancel(REAL)),
   row("cloudFetch", "cloud.fetch", (a) => a.cloudFetch(FX, "/out"), (a) => a.cloudFetch(REAL, "/out")),
   row("cloudResultImport", "cloud.result_import", (a) => a.cloudResultImport(FX, "/repo"), (a) => a.cloudResultImport(REAL, "/repo")),
+  row("skillsStage", "skills.stage", (a) => a.skillsStage({ kind: "folder", path: "/skill" }, [FX]), (a) => a.skillsStage({ kind: "folder", path: "/skill" }, [REAL])),
+  row("skillsInstall", "skills.install", (a) => a.skillsInstall(FX, false, "k"), (a) => a.skillsInstall(REAL, false, "k")),
+  row("skillsUninstall", "skills.uninstall", (a) => a.skillsUninstall(FX, "pdf-tools", "k"), (a) => a.skillsUninstall(REAL, "pdf-tools", "k")),
+  row("skillsDiscard", "skills.discard", (a) => a.skillsDiscard(FX), (a) => a.skillsDiscard(REAL)),
 ];
 
 /** Methods that take no id (or only free text / a path), so there is nothing to guard. */
@@ -223,6 +227,7 @@ const NO_ID_METHODS = new Set<string>([
   "storageUsageRefresh",
   "storagePreview",
   "storageCleanup",
+  "skillsList",
 ]);
 
 async function api(fake: FakeDaemon) {

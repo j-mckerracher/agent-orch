@@ -47,6 +47,12 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
       trailing: agentsCount,
     },
     {
+      label: "Skills",
+      icon: "✦",
+      to: { name: "global", view: "skills" },
+      isCurrent: globalItem("skills"),
+    },
+    {
       label: "Review",
       icon: "✓",
       to: { name: "global", view: "review" },

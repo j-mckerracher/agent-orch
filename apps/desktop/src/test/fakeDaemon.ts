@@ -18,8 +18,14 @@ import type {
   SessionEntry,
   TaskRecord,
   TaskState,
+  SkillHistoryWire,
+  SkillRootWire,
+  SkillSourceWire,
+  SkillStageWire,
+  SkillWire,
 } from "../daemon/types";
 import { isAssignmentProfile } from "../daemon/types";
+import { fakeSkillHistory, fakeSkillRoots, fakeSkills, fakeSkillStage } from "./fakeSkills";
 import { assignmentFixture } from "../review/testing";
 import { DEFAULT_QUEUE_SETTINGS, fakeQueueSnapshot, type FakeQueueSettings } from "./queueSnapshot";
 
@@ -195,6 +201,12 @@ export class FakeDaemon implements DaemonConnector {
   openFailures: DaemonError[] = [];
   openError: DaemonError | null = null;
   calls: Array<{ method: string; params: unknown }> = [];
+  /** The skill inventory `skills.list` reports. Install and uninstall change it as the daemon does. */
+  skillRoots: SkillRootWire[] = fakeSkillRoots();
+  skillEntries: SkillWire[] = fakeSkills();
+  skillHistory: SkillHistoryWire[] = fakeSkillHistory();
+  /** Fields merged into the next `skills.stage` result, such as `conflicts` or `warnings`. */
+  skillStageDefaults: Partial<SkillStageWire> = {};
   channels: FakeChannel[] = [];
   private stubs = new Map<string, (params: Record<string, unknown>) => unknown>();
   private failures = new Map<string, Failure[]>();
@@ -203,6 +215,8 @@ export class FakeDaemon implements DaemonConnector {
   private submitted = new Map<string, TaskRecord>();
   private nextSub = 1;
   private nextTask = 1;
+  private skillStages = new Map<string, { stage: SkillStageWire; roots: SkillRootWire[]; source: SkillSourceWire }>();
+  private nextSkillStage = 1;
 
   /** Answers a method with a fixed result or a computed one; use failNext for error replies. */
   stub(method: string, result: unknown | ((params: Record<string, unknown>) => unknown)): void {
@@ -281,6 +295,14 @@ export class FakeDaemon implements DaemonConnector {
 
   callsTo(method: string): Array<{ method: string; params: unknown }> {
     return this.calls.filter((call) => call.method === method);
+  }
+
+  private recountSkillRoots(): void {
+    for (const root of this.skillRoots) {
+      const mine = this.skillEntries.filter((skill) => skill.root_id === root.id);
+      root.skill_count = mine.length;
+      root.error_count = mine.filter((skill) => skill.errors.length > 0).length;
+    }
   }
 
   async open(requested: readonly Capability[]): Promise<OpenedChannel> {
@@ -573,6 +595,89 @@ export class FakeDaemon implements DaemonConnector {
           channel.deliver({ jsonrpc: "2.0", method: "events.event", params: { subscription_id: id, event } });
         }
         return;
+      }
+      case "skills.list":
+        return reply({ roots: this.skillRoots, skills: this.skillEntries, history: this.skillHistory });
+      case "skills.stage": {
+        if (!this.approver) return fail(-32012, "approver secret required");
+        const stageId = `stage-${this.nextSkillStage++}`;
+        const stage = fakeSkillStage(stageId, this.skillStageDefaults);
+        const targets = params.targets as string[];
+        const roots = this.skillRoots.filter((root) => targets.includes(root.id));
+        this.skillStages.set(stageId, { stage, roots, source: params.source as SkillSourceWire });
+        return reply(stage);
+      }
+      case "skills.install": {
+        if (!this.approver) return fail(-32012, "approver secret required");
+        const staged = this.skillStages.get(String(params.stage_id));
+        if (!staged) return fail(-32010, "stage not found");
+        const { stage, roots, source } = staged;
+        if (stage.conflicts.length > 0 && params.overwrite !== true) {
+          return fail(-32011, "a skill with this name already exists");
+        }
+        const name = stage.name ?? "";
+        const origin = source.kind === "folder" ? source.path : source.url;
+        const installed = roots.map((root) => {
+          const path = `${root.path}/${name}`;
+          const record: SkillHistoryWire = {
+            event: "install",
+            name,
+            root_id: root.id,
+            path,
+            source_kind: source.kind,
+            source: origin,
+            commit: stage.commit,
+            digest: stage.digest,
+            replaced: stage.conflicts.length > 0,
+            at_ms: Date.now(),
+          };
+          this.skillEntries = this.skillEntries.filter((skill) => !(skill.root_id === root.id && skill.name === name));
+          this.skillEntries.push({
+            name,
+            description: stage.description,
+            root_id: root.id,
+            path,
+            loaded_by: [],
+            shadowed_by: [],
+            description_tokens: 4,
+            errors: [],
+            warnings: [],
+            installed: record,
+          });
+          this.skillHistory.unshift(record);
+          return { root_id: root.id, path };
+        });
+        this.skillStages.delete(stage.stage_id);
+        this.recountSkillRoots();
+        return reply({ installed });
+      }
+      case "skills.uninstall": {
+        if (!this.approver) return fail(-32012, "approver secret required");
+        const root = this.skillRoots.find((candidate) => candidate.id === params.root_id);
+        if (!root) return fail(-32010, "root not found");
+        if (!root.install_target) return fail(-32012, "this root is not an install target");
+        const skill = this.skillEntries.find((candidate) => candidate.root_id === root.id && candidate.name === params.name);
+        if (!skill) return fail(-32010, "skill not found");
+        this.skillEntries = this.skillEntries.filter((candidate) => candidate !== skill);
+        this.skillHistory.unshift({
+          event: "uninstall",
+          name: skill.name,
+          root_id: root.id,
+          path: skill.path,
+          source_kind: "folder",
+          source: skill.path,
+          commit: null,
+          digest: "",
+          replaced: false,
+          at_ms: Date.now(),
+        });
+        this.recountSkillRoots();
+        return reply({ removed: { root_id: root.id, path: skill.path } });
+      }
+      case "skills.discard": {
+        if (!this.approver) return fail(-32012, "approver secret required");
+        if (!this.skillStages.delete(String(params.stage_id))) return fail(-32010, "stage not found");
+        return reply({});
       }
       default: {
         const stub = this.stubs.get(message.method);

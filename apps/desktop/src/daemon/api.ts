@@ -129,6 +129,11 @@ import type {
   PullsFeedbackWire,
   PullsRefreshWire,
   SkillSummary,
+  SkillInstallWire,
+  SkillSourceWire,
+  SkillStageWire,
+  SkillUninstallWire,
+  SkillsListWire,
 } from "./types";
 import type { HostMetricsWire } from "./hostMetrics";
 import type { LocalToolsSetEnabledRequest, LocalToolsWindowRequest, UsageSummaryRequest } from "./usageWire";
@@ -183,6 +188,9 @@ const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 
 /** Bounds `cloud.fetch` and `cloud.result_import`: the daemon downloads and verifies the result bundle before it answers. */
 const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
+
+/** Bounds `skills.stage`: the daemon fetches a git source before it answers. */
+const SKILLS_STAGE_TIMEOUT_MS = 2 * 60_000;
 
 /** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
 export interface SessionClaim {
@@ -1205,6 +1213,34 @@ export class DaemonApi {
    */
   async cloudResultImport(runId: string, repo: string): Promise<CloudResultImportWire> {
     return this.session.request("cloud.result_import", { run_id: realId(runId), repo }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
+  }
+
+  /** Skills on this machine: every skill root, the skills in each, and the install history. A read; needs `skills`. */
+  async skillsList(): Promise<SkillsListWire> {
+    return this.session.request("skills.list");
+  }
+
+  /**
+   * Stages a local folder or a git commit for review. User-only; needs `skills`. A git source is fetched before the
+   * daemon answers, so the request waits for it.
+   */
+  async skillsStage(source: SkillSourceWire, targets: string[]): Promise<SkillStageWire> {
+    return this.session.request("skills.stage", { source, targets: targets.map(realId) }, SKILLS_STAGE_TIMEOUT_MS);
+  }
+
+  /** Installs a staged copy. User-only; needs `skills`. `overwrite` replaces a same-named skill the stage conflicts with. */
+  async skillsInstall(stageId: string, overwrite: boolean, idempotencyKey: string): Promise<SkillInstallWire> {
+    return this.session.request("skills.install", { stage_id: realId(stageId), overwrite, idempotency_key: idempotencyKey });
+  }
+
+  /** Removes one skill folder from an install-target root. User-only; needs `skills`. */
+  async skillsUninstall(rootId: string, name: string, idempotencyKey: string): Promise<SkillUninstallWire> {
+    return this.session.request("skills.uninstall", { root_id: realId(rootId), name, idempotency_key: idempotencyKey });
+  }
+
+  /** Drops a staged copy without installing it. User-only; needs `skills`. */
+  async skillsDiscard(stageId: string): Promise<Record<string, never>> {
+    return this.session.request("skills.discard", { stage_id: realId(stageId) });
   }
 
   /** DPES-1108 phase 6. One memory document with its archive and limits. A read; needs `standing_approvals`. */

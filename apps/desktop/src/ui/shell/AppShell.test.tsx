@@ -11,6 +11,7 @@ import { chooseAction } from "../../test/workstreamsUi";
 import { createServices } from "../createServices";
 import { DEFAULT_ROUTE, syncRouterToHash, type Route } from "../router";
 import { workstreamsGlobalViews } from "../views/workstreams/register";
+import { skillsGlobalViews } from "../views/skills/register";
 
 /** Like the shared `mount`, but starts on the boot default route and accepts the shell props. */
 async function mount(
@@ -57,6 +58,7 @@ const GLOBAL_ROUTES: Array<[string, Route, string, string]> = [
   ["workspace", { name: "global", view: "workspace" }, "Orchestrator Workspace", "Workspace"],
   ["workstreams", { name: "global", view: "workstreams" }, "Workstreams", "Workstreams"],
   ["agents", { name: "global", view: "agents" }, "Agents & Sessions", "Agents"],
+  ["skills", { name: "global", view: "skills" }, "Skills", "Skills"],
   ["review", { name: "global", view: "review" }, "Review & Decisions", "Review"],
   ["mcp", { name: "global", view: "mcp" }, "MCP", "MCP"],
   ["settings", { name: "global", view: "settings" }, "Settings", "Settings"],
@@ -238,6 +240,7 @@ describe("navigation", () => {
       expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
+      expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
@@ -258,18 +261,26 @@ describe("navigation", () => {
     expect(await screen.findByText("repo")).toBeInTheDocument();
   });
 
+  it("reaches the Skills nav link and shows the skills view there", async () => {
+    const { user, services } = await mount(daemon(), { globalViews: skillsGlobalViews });
+    await user.click(within(screen.getByRole("navigation", { name: "Primary views" })).getByRole("link", { name: /^Skills/ }));
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "skills" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Skills" })).toBeInTheDocument();
+  });
+
   it("links carry the hash form so deep links and new-window opens work", async () => {
     await mount(daemon());
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
     expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
     expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("href", "#/agents");
+    expect(within(nav).getByRole("link", { name: /^Skills/ })).toHaveAttribute("href", "#/skills");
     expect(within(nav).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "#/settings");
     expect(within(nav).getByRole("link", { name: /^Workstreams/ })).toHaveAttribute("href", "#/workstreams");
     expect(within(nav).getByRole("link", { name: /^Repositories/ })).toHaveAttribute("href", "#/projects");
   });
 
-  it("has exactly seven persistent destinations, with no workstream tree", async () => {
+  it("has exactly eight persistent destinations, with no workstream tree", async () => {
     await mount(daemon());
     const links = within(screen.getByRole("navigation", { name: "Primary views" })).getAllByRole("link");
     expect(links.map((link) => link.textContent?.trim())).toEqual([
@@ -277,6 +288,7 @@ describe("navigation", () => {
       expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
+      expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
@@ -434,7 +446,7 @@ describe("responsive behavior", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(nav).toBeVisible();
     expect(screen.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
-    expect(within(nav).getAllByRole("link")).toHaveLength(7);
+    expect(within(nav).getAllByRole("link")).toHaveLength(8);
 
     const agents = within(nav).getByRole("link", { name: /^Agents/ });
     agents.focus();
