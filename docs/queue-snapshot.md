@@ -71,8 +71,13 @@ limits.
   - `other`: `waiting_detail` is `worktree_owned` (`waiting_on` is the owning
     task), `workstream_suspended` (the task serves a suspended workstream; it starts once the
     workstream is active again), `dispatch_pending` (scheduler-eligible, not proof of launch),
-    `dispatch_blocked` (the restart gate blocks all launches) or `not_queued`.
-  - Capacity reasons carry no `waiting_on`/`waiting_detail`.
+    `dispatch_blocked` (the restart gate blocks all launches), `work_paused` (a manual pause
+    holds new dispatch), `battery_low` (the [low-battery pause](settings.md#low-battery-pause)
+    holds new dispatch) or `not_queued`.
+  - Capacity reasons carry no `waiting_on`/`waiting_detail`, unless a manual or low-battery
+    pause also holds dispatch, in which case the category reports as `other` with
+    `waiting_detail` `work_paused` or `battery_low` instead of the capacity reason: the held
+    dispatch starts nothing, so the pause is the one worth reporting.
 - `position`: 1-based "up next" order. Tasks the next pass starts come first,
   then capacity-blocked tasks in the fair round-robin order (across projects,
   continuing from the executor's fairness cursor) a pass without limits would
