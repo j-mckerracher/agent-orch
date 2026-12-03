@@ -23,7 +23,8 @@ use sqlx::Row;
 
 use crate::audit_batch::canonical_activity;
 use crate::audit_envelope::{
-    is_activity_row, project_session_activity, ActorType, TrustedContext, WriterFields,
+    is_activity_row, project_session_activity, ActorType, ProjectionError, TrustedContext,
+    WriterFields,
 };
 use crate::sqlite_events::{journal_rows_after, JournalRow};
 use crate::{SqliteStore, StoreError};
@@ -79,7 +80,8 @@ enum OnRefusal {
     Quarantine,
 }
 
-/// Why one journal row did not project. Only `Refused` is about the row itself.
+/// Why one journal row did not project. Only `Refused` is about the row itself. A fault in the
+/// shared spool state (`next_seq`, `chain_head`) is `Store`, because quarantining rows cannot fix it.
 enum RowFailure {
     Refused(String),
     Store(StoreError),
@@ -440,8 +442,15 @@ async fn project_row(
         actor_id,
     };
     let contract = load_contract(transaction, &journal.event.task_id).await?;
-    let activity = project_session_activity(&journal.event, &contract, context, &writer)
-        .map_err(|error| RowFailure::Refused(error.to_string()))?;
+    let activity = project_session_activity(&journal.event, &contract, context, &writer).map_err(
+        |error| match error {
+            // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
+            ProjectionError::InvalidPrevHash(_) => {
+                RowFailure::Store(refused(journal.event.sequence, error))
+            }
+            other => RowFailure::Refused(other.to_string()),
+        },
+    )?;
     let event_json =
         canonical_activity(&activity).map_err(|error| RowFailure::Refused(error.to_string()))?;
     Ok((event_id, event_json))
