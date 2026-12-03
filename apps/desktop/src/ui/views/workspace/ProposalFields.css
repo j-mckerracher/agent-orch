@@ -1,0 +1,24 @@
+.pf-long > summary,
+.pf-routine > summary {
+  cursor: pointer;
+}
+
+.pf-long > :not(summary) {
+  margin-top: 6px;
+}
+
+.pf-show {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pf-routine {
+  margin-top: 8px;
+}
+
+.pf-routine > summary {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 6px;
+}

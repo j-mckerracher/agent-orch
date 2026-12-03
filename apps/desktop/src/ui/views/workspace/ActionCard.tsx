@@ -14,29 +14,16 @@ import {
   fieldsOf,
   openTaskId,
   openWorkstreamId,
+  glimpseOf,
   overrideLines,
   projectFolderField,
   requestErrorText,
   viewOf,
-  type Field,
   type ProjectFolders,
   type WorkstreamNames,
 } from "./actionCardModel";
+import { ProposalFields } from "./ProposalFields";
 import "./ActionCard.css";
-
-/** A field's value: text as it is, a body with its whitespace kept, or one item per line of a list. */
-export function FieldValue({ field }: { field: Field }) {
-  if (typeof field.value !== "string") {
-    return (
-      <ul>
-        {field.value.map((line, index) => (
-          <li key={index}>{line}</li>
-        ))}
-      </ul>
-    );
-  }
-  return field.preformatted ? <pre className="ui-preformatted">{field.value}</pre> : field.value;
-}
 
 export interface ActionCardProps {
   proposal: ActionProposal;
@@ -161,7 +148,7 @@ export function ActionCard({
         {fields.slice(0, FACT_COUNT).map((item) => (
           <div key={item.label} className="ws-action-field">
             <dt>{item.label}</dt>
-            <dd>{typeof item.value === "string" ? item.value : `${item.value[0]}${item.value.length > 1 ? " …" : ""}`}</dd>
+            <dd>{glimpseOf(item.value) ?? (typeof item.value === "string" ? item.value : `${item.value[0]}${item.value.length > 1 ? " …" : ""}`)}</dd>
           </div>
         ))}
       </dl>
@@ -212,16 +199,7 @@ export function ActionCard({
         </div>
       )}
       <Disclosure summary="Details" className="ws-action-details">
-        <dl className="ws-action-fields">
-          {detailFields.map((item) => (
-            <div key={item.label} className="ws-action-field">
-              <dt>{item.label}</dt>
-              <dd>
-                <FieldValue field={item} />
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <ProposalFields fields={detailFields} className="ws-action-fields" rowClassName="ws-action-field" />
         {restingMessage && messageNotice}
         {approvedBy !== null && <p className="ws-action-approver">{approvedBy}</p>}
         {onItsOwn !== null && <p className="ws-action-approver">{onItsOwn}</p>}

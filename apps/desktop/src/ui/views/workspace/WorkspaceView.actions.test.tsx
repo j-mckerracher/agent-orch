@@ -553,10 +553,10 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(Array.from(details.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
       "Repository",
       "Task",
-      "Agent",
       "Permission",
-      "Task kind",
       "Delivery",
+      "Agent",
+      "Task kind",
       "Autonomy",
       "Verification",
     ]);
