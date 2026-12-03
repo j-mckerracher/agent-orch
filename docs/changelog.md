@@ -5,6 +5,16 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.101](https://github.com/mc-innersource/motif-mcao/compare/v0.1.100...v0.1.101) (2026-12-03)
+
+
+### Documentation
+
+* Link the Skills inventory design record from the docs index ([7f3507d](https://github.com/mc-innersource/motif-mcao/commit/7f3507def3ff827a5a329ccf1b82a5f2a1b09592))
+* Link the Skills inventory design record from the docs index ([25980c1](https://github.com/mc-innersource/motif-mcao/commit/25980c16ac43f66dd94b966e56d644222a9a2400))
+* Update orchestrator autonomy description for workstream routing ([538bb1d](https://github.com/mc-innersource/motif-mcao/commit/538bb1ddeb8879326b64940c8f3d75be3a4ea05c))
+* Update orchestrator autonomy description for workstream routing ([263fc8a](https://github.com/mc-innersource/motif-mcao/commit/263fc8a4513e6adfec36dded7d84e029b4d4d44e))
+
 ## [0.1.100](https://github.com/mc-innersource/motif-mcao/compare/v0.1.99...v0.1.100) (2026-12-03)
 
 
