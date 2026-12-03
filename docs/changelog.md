@@ -5,6 +5,13 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.88](https://github.com/mc-innersource/motif-mcao/compare/v0.1.87...v0.1.88) (2026-12-03)
+
+
+### Features
+
+* **cli:** DPES-740 - Add siem-disarm command ([8b8ba09](https://github.com/mc-innersource/motif-mcao/commit/8b8ba09a40ed56bd1294b3869513e1aaf966d03e))
+
 ## [0.1.87](https://github.com/mc-innersource/motif-mcao/compare/v0.1.86...v0.1.87) (2026-12-03)
 
 
