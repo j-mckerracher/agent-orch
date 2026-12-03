@@ -107,6 +107,7 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Worker brief per task kind; workers never address the user | `firstmate-behavior-plan.md` 5.2 | TC-B-01, TC-B-02 |
 | Waiting for a decision or help; no spend, no slot; no stall notice | `docs/tasks.md` "Task states"; Phase 4 | TC-B-03, TC-B-06, TC-B-07 |
 | Answer and `task.message` resume the same session | Phase 4 items 13 to 20 | TC-B-04, TC-B-05, TC-B-08 |
+| Workers start with their workstream's instructions and a knowledge index; unchanged outside a workstream | `docs/tasks.md` "What a worker gets from its workstream" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13 |
 | Routing from Global to workstreams; no repository coordinator can be added | `docs/chat.md` "Route work from Global" | TC-C-01, TC-C-02, TC-C-03, TC-C-09 |
 | Existing coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-04, TC-C-05 |
 | Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-06 |

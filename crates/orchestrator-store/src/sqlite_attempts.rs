@@ -127,4 +127,69 @@ impl SqliteStore {
             }
         })
     }
+
+    /// Records the bytes a workstream's instructions and knowledge index added to the attempt's
+    /// first brief (DPES-1108), 0 for a task with no workstream text. Called once per attempt,
+    /// when it is prepared. Like the worker template, it moves the task version.
+    pub fn record_attempt_workstream_bytes(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+        bytes: u64,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            current_task_state(&mut transaction, &task_id).await?;
+            let updated = sqlx::query(
+                "UPDATE attempts SET workstream_context_bytes = ? WHERE task_id = ? AND id = ?",
+            )
+            .bind(bytes)
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            if updated != 1 {
+                return Err(StoreError::NoAttempt {
+                    attempt_id,
+                    task_id,
+                });
+            }
+            bump_task_version(&mut transaction, &task_id).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// The bytes a workstream added to each attempt's first brief, by attempt id. An attempt
+    /// recorded before this was measured has no entry, so unknown never reads as zero.
+    pub fn workstream_bytes_by_attempt(
+        &self,
+        task_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, u64>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT id, workstream_context_bytes FROM attempts \
+                 WHERE task_id = ? AND workstream_context_bytes IS NOT NULL",
+            )
+            .bind(&task_id)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter()
+                .map(|row| {
+                    let bytes = u64::try_from(row.try_get::<i64, _>("workstream_context_bytes")?)
+                        .map_err(|_| StoreError::Corrupt {
+                        task_id: task_id.clone(),
+                        detail: "workstream context bytes are negative".to_owned(),
+                    })?;
+                    Ok((row.try_get::<String, _>("id")?, bytes))
+                })
+                .collect()
+        })
+    }
 }

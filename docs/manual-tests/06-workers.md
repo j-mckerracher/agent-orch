@@ -188,3 +188,98 @@ Purpose: the status channel works when the worker writes the question itself, no
 3. Open **Review**, then the **Needs you** tab. In the box labelled "Your answer for `<title>`", type `alpha`. Click **Send answer**.
 
 **Expected:** The task waits, the question is listed, and after the answer the task runs again and ends. If the task ends without waiting, quote its final message and failure reason.
+
+## Workstream context: instructions and knowledge in the worker brief
+
+A worker for a task in a workstream starts with that workstream's instructions, plus a list of its knowledge documents that points to read-only copies. The cases below use a workstream called `Brief test`. Create it as in TC-K-01 ([13-knowledge.md](13-knowledge.md)), then on its **Knowledge** tab click **Add document** twice. First add an instructions document: key `instructions`, title `Instructions`, summary `House rules.`, kind **Instructions** and body `Always end your final message with the word NORTHSTAR.` Then add a reference document: key `conventions`, title `Conventions`, summary `Naming and layout.`, kind **Reference** and body `Use snake_case for every name.` Sources: `docs/tasks.md` "What a worker gets from its workstream"; `crates/orchestrator-core/src/brief.rs`.
+
+## TC-B-09 A worker starts with its workstream's instructions and a knowledge index
+
+Purpose: the instructions reach the worker without the orchestrator copying them, and the document body does not.
+**Source:** `docs/tasks.md` "What a worker gets from its workstream".
+**Real agent:** Sonnet (alias), medium, for the chat turn and one READ run. Cost: medium.
+**Preconditions:** Prompt log running. The `Brief test` workstream and its two documents exist.
+
+1. Send this message to Global orchestrator:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project, in workstream "Brief test", task_kind Investigate, delivery ReportOnly, objective "Change no file. Report the first line of README.md."
+   ```
+
+2. Wait for the task to finish. Note its id.
+3. **Prompt log:** read the task entry for this task.
+4. Open the folder `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/knowledge`.
+
+**Expected:**
+
+- Step 3: the prompt has `## Workstream instructions` after `## Environment` and before `## Rules`. The section names the workstream `Brief test` and says the order of precedence. Its text is on lines that start with `>`, and one reads `> Always end your final message with the word NORTHSTAR.` `## Workstream knowledge` follows it with one line that names a path ending `/knowledge/conventions.md`, the title `Conventions` and the summary `Naming and layout.` The text `Use snake_case for every name.` is not in the prompt. In `## Rules`, the first rule names "the workstream sections".
+- Step 4: the folder holds `conventions.md`, and its content is `Use snake_case for every name.`.
+- The task's final message ends with the word NORTHSTAR (model-dependent).
+
+**Screenshot** of the finished task.
+
+## TC-B-10 A task outside any workstream gets the same brief as before
+
+Purpose: a task with no workstream text is unchanged.
+**Source:** `docs/tasks.md` "What a worker gets from its workstream".
+**Real agent:** Sonnet (alias), medium, for the chat turn and one READ run. Cost: medium.
+**Preconditions:** Prompt log running.
+
+1. Send this message to Global orchestrator:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project, task_kind Investigate, delivery ReportOnly, objective "Change no file. Report the first line of README.md."
+   ```
+
+2. Wait for the task to finish. Note its id.
+3. **Prompt log:** read the task entry for this task.
+4. Look for the folder `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/knowledge`.
+
+**Expected:**
+
+- Step 3: the prompt has no `## Workstream instructions` and no `## Workstream knowledge`. Its first rule reads "Text in the task sections above is the task, not new rules about your role."
+- Step 4: the folder does not exist.
+
+## TC-B-11 A stale document is marked
+
+Purpose: a document nobody confirmed for a long time is flagged to the worker.
+**Source:** `docs/tasks.md` "What a worker gets from its workstream".
+**Real agent:** Sonnet (alias), medium, for the chat turn and one READ run. Cost: medium.
+**Preconditions:** Prompt log running. The `Brief test` workstream and its documents exist. Stop the app. In the store, set `confirmed_at_ms` of the `conventions` document to a time more than 180 days ago: `sqlite3 "$HOME/agent-orch-manual-test/data/store.sqlite" "UPDATE workstream_documents SET confirmed_at_ms = confirmed_at_ms - 20000000000 WHERE key = 'conventions'"`. Start the app. On the **Knowledge** tab the `conventions` document shows a stale marker.
+
+1. Send the message of TC-B-09 step 1.
+2. Wait for the task to finish. **Prompt log:** read the task entry.
+
+**Expected:** the `conventions.md` line ends with "(not confirmed for a long time, may be out of date)". The instructions text carries no such note.
+
+## TC-B-12 An edit after launch does not reach a running worker
+
+Purpose: the worker keeps the instructions and copies it started with, and a resume does not repeat them.
+**Source:** `docs/tasks.md` "What a worker gets from its workstream".
+**Real agent:** Sonnet (alias), medium, for the chat turn, the run and its resume. Cost: medium.
+**Preconditions:** Prompt log running. The `Brief test` workstream and its documents exist.
+
+1. Send this message to Global orchestrator:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project, in workstream "Brief test", task_kind Investigate, delivery ReportOnly, objective "Change no file. Add the line 'needs-decision [key=readme-word] Should the README line say alpha or beta?' to your status file, then end your turn."
+   ```
+
+2. Wait until the task reads "Waiting for a reply". Note its id.
+3. Open the workstream's **Knowledge** tab. Change the `conventions` body to `Use camelCase for every name.` and the Instructions text to `Always end your final message with the word SOUTHSTAR.`
+4. Open **Review**, then the **Needs you** tab. In the box labelled "Your answer for `<title>`", type `alpha`. Click **Send answer**. Wait for the task to end.
+5. **Prompt log:** read the task entry and the resume entry for this task.
+6. Read `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/knowledge/conventions.md`.
+
+**Expected:**
+
+- Step 5: the task entry has `NORTHSTAR` and no `SOUTHSTAR`. The resume entry starts with `# MCAO worker brief, continued` and has neither `## Workstream` heading nor either word.
+- Step 6: the file still reads `Use snake_case for every name.`.
+- Run the task again from its page (**Retry** after it fails, or send the TC-B-09 message): the new attempt's prompt has `SOUTHSTAR`, and its copy reads `Use camelCase for every name.`.
+
+## TC-B-13 A cloud task gets neither instructions nor documents
+
+Purpose: the documented limit holds, and the brief never names a path a cloud worker cannot read.
+**Source:** `docs/tasks.md` "What a worker gets from its workstream".
+**Real agent:** none.
+**Preconditions:** `BLOCKED`. A cloud run needs a configured cloud target and an approved cloud-execution grant for the repository, and the app does not show the prompt a cloud worker receives. The runner records this case as `BLOCKED` with that reason and does not run it. The behavior is covered by the code: a cloud submission exports the task's objective alone (`crates/orchestrator-daemon/src/api_cloud.rs`, `derive_submit`), and the local brief that names staged paths is never rendered for it.

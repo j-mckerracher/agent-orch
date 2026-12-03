@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 
 use orchestrator_agents::task_session;
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
-use orchestrator_core::brief::{ShellAccess, StagedInput};
+use orchestrator_core::brief::{
+    KnowledgeEntry, ShellAccess, StagedInput, WorkstreamContext, WorkstreamInstructions,
+};
 use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind};
+use orchestrator_core::knowledge::{check_key, is_stale, DocumentKind};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::work_item::WorkItem;
@@ -29,6 +32,9 @@ use crate::api::landing_api::{is_own_upstream, landing_of};
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
 const INPUTS_DIR: &str = "inputs";
+/// The staged knowledge documents of the task's workstream, under the attempt's status directory.
+/// Outside the worktree, so a document can never be committed.
+const KNOWLEDGE_DIR: &str = "knowledge";
 
 /// Implementation work at restricted permission, where the agent has no shell.
 pub(crate) const RESTRICTED_NO_SHELL: &str = "cannot_start: this task is set to restricted \
@@ -53,6 +59,10 @@ pub(crate) const STATUS_UNWRITABLE: &str =
     "cannot_start: the attempt's status directory is not writable";
 pub(crate) const SLOT_UNHEALTHY: &str =
     "cannot_start: the task's worktree is not a healthy Git checkout";
+pub(crate) const WORKSTREAM_UNREADABLE: &str =
+    "cannot_start: this task's workstream instructions or knowledge cannot be read";
+pub(crate) const KNOWLEDGE_UNSTAGEABLE: &str =
+    "cannot_start: the workstream's knowledge cannot be copied for this attempt";
 
 /// What a first launch staged and what its slot grants the agent.
 pub(crate) struct Launch {
@@ -307,6 +317,94 @@ fn stage_inputs(
             Ok(StagedInput { original, copy })
         })
         .collect()
+}
+
+/// The workstream text the first launch of a task hands its worker (DPES-1108): the person's
+/// instructions inline and the knowledge documents staged as files under `status_dir`. `None`
+/// for a task outside a workstream, and for a workstream with nothing to give.
+///
+/// Captured here, once per attempt: an edit made later does not reach a running worker, and a
+/// restarted attempt reads the current text. Any read or staging failure refuses the launch,
+/// like a missing input file, because a worker started without the person's standing
+/// instructions would read as if the workstream had none.
+pub(super) fn workstream_context(
+    store: &SqliteStore,
+    task_id: &str,
+    status_dir: &Path,
+    now_ms: u64,
+) -> Result<Option<WorkstreamContext>, &'static str> {
+    let Some(link) = store
+        .workstream_task_link(task_id)
+        .map_err(|_| WORKSTREAM_UNREADABLE)?
+    else {
+        return Ok(None);
+    };
+    let workstream = store
+        .get_workstream(&link.workstream_id)
+        .map_err(|_| WORKSTREAM_UNREADABLE)?;
+    let held = store
+        .workstream_knowledge(&link.workstream_id)
+        .map_err(|_| WORKSTREAM_UNREADABLE)?;
+    let instructions = held.instructions.map(|document| WorkstreamInstructions {
+        stale: is_stale(document.confirmed_at_ms, now_ms),
+        text: document.body,
+    });
+    let mut documents = Vec::new();
+    for item in held
+        .index
+        .iter()
+        .filter(|item| item.kind == DocumentKind::Reference)
+    {
+        check_key(&item.key).map_err(|_| WORKSTREAM_UNREADABLE)?;
+        // A document removed since the index was read is no longer the workstream's.
+        if let Some(document) = store
+            .workstream_document(&link.workstream_id, &item.key)
+            .map_err(|_| WORKSTREAM_UNREADABLE)?
+        {
+            documents.push(document);
+        }
+    }
+    let entries = documents
+        .iter()
+        .map(|document| KnowledgeEntry {
+            key: document.key.clone(),
+            title: document.title.clone(),
+            summary: document.summary.clone(),
+            stale: is_stale(document.confirmed_at_ms, now_ms),
+            path: status_dir
+                .join(KNOWLEDGE_DIR)
+                .join(format!("{}.md", document.key)),
+        })
+        .collect();
+    let context = WorkstreamContext::new(workstream.title, instructions, entries);
+    if context.is_empty() {
+        return Ok(None);
+    }
+    // `new` keeps a leading prefix of the entries, so the listed ones pair with their documents
+    // in order, and only a listed document is staged.
+    let files: Vec<(&Path, &str)> = context
+        .knowledge()
+        .iter()
+        .zip(&documents)
+        .map(|(entry, document)| (entry.path.as_path(), document.body.as_str()))
+        .collect();
+    stage_knowledge(status_dir, &files)?;
+    Ok(Some(context))
+}
+
+/// Writes each document body to its path under `status_dir/knowledge`, owner-only like the
+/// status directory. Nothing is written when there is no document.
+fn stage_knowledge(status_dir: &Path, files: &[(&Path, &str)]) -> Result<(), &'static str> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    orchestrator_store::create_private_dir(&status_dir.join(KNOWLEDGE_DIR))
+        .map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
+    for (path, body) in files {
+        orchestrator_store::create_private_file(path).map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
+        fs::write(path, body).map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
+    }
+    Ok(())
 }
 
 /// The absolute paths with a file extension that the work item's ask and criteria name, once

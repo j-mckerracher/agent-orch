@@ -2185,6 +2185,16 @@ impl DaemonApi {
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
         value["waiting_on"] = self.waiting_on(record)?;
+        let workstream_bytes = self
+            .store
+            .workstream_bytes_by_attempt(&record.contract.id)
+            .map_err(map_store_error)?;
+        for attempt in value["attempts"].as_array_mut().into_iter().flatten() {
+            let measured = attempt["id"]
+                .as_str()
+                .and_then(|id| workstream_bytes.get(id));
+            attempt["workstream_context_bytes"] = json!(measured);
+        }
         Ok(value)
     }
 
