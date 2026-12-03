@@ -5,6 +5,31 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.90](https://github.com/mc-innersource/motif-mcao/compare/v0.1.89...v0.1.90) (2026-12-03)
+
+
+### Features
+
+* **audit:** DPES-740 - Run v2.0.0 conformance against the exporter ([1c84132](https://github.com/mc-innersource/motif-mcao/commit/1c84132e16bba77cc28df379516754b9df97701c))
+* **evals:** DPES-1249 - Add live tier to the eval harness ([815fadf](https://github.com/mc-innersource/motif-mcao/commit/815fadfb59fbbbc252cc3cb8e6b86f1b5acb9442))
+* **store:** DPES-740 - Disarm SIEM export on a signing key ID mismatch ([5700171](https://github.com/mc-innersource/motif-mcao/commit/57001713f3e6ebe985a131941af919bd931b8706))
+
+
+### Documentation
+
+* **cli:** Add siem-disarm to the command-line client reference ([0c33cde](https://github.com/mc-innersource/motif-mcao/commit/0c33cde789726ab6bed9b12b2933a977ce3a9feb))
+* Document always-decide card refusal behavior ([90ac3d7](https://github.com/mc-innersource/motif-mcao/commit/90ac3d7a3463d3b1837026de48c4cf57d5ac3605))
+
+
+### Tests
+
+* **store:** DPES-740 - Replay SIEM events after an hour offline and a restart ([58909ca](https://github.com/mc-innersource/motif-mcao/commit/58909caaf0e41fdbd686c64c2bc255eb5840cd23))
+
+
+### CI
+
+* **audit:** DPES-1272 - Run audit on push to main only for audited paths ([d4175df](https://github.com/mc-innersource/motif-mcao/commit/d4175dfd6cd1e43109b52d8ac4014666e86e04f2))
+
 ## [0.1.89](https://github.com/mc-innersource/motif-mcao/compare/v0.1.88...v0.1.89) (2026-12-03)
 
 
