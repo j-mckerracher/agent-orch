@@ -1629,7 +1629,7 @@ fn an_image_send_is_stored_delivered_and_served_back() {
 
 #[test]
 fn an_agent_that_cannot_take_images_refuses_them_and_writes_nothing() {
-    let runtime = TestRuntime::refusing_images("Codex takes no images on any route.");
+    let runtime = TestRuntime::refusing_images("The test agent takes no images.");
     let (_directory, api) = pinned(runtime.clone());
     let refused = api
         .dispatch(
@@ -1640,7 +1640,7 @@ fn an_agent_that_cannot_take_images_refuses_them_and_writes_nothing() {
     assert_eq!(
         refused,
         RpcError::InvalidParamsDetail(
-            "images_unsupported: test-runtime cannot take images for this message. Codex takes no images on any route. Remove the images or choose another agent.".to_owned()
+            "images_unsupported: test-runtime cannot take images for this message. The test agent takes no images. Remove the images or choose another agent.".to_owned()
         )
     );
     // Nothing was written, and the agent never started.

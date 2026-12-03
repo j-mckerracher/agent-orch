@@ -292,6 +292,38 @@ fn an_image_never_changes_and_is_deleted_only_by_a_clear_or_retention() {
 }
 
 #[test]
+fn an_image_is_read_back_with_its_bytes_after_the_store_is_reopened() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = open(directory.path());
+    let begun = store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            "t1",
+            "Look.",
+            "runtime",
+            "1.0.0",
+            TurnTrigger::User,
+            vec![image("image/png", "kept")],
+        )
+        .unwrap();
+    let entry = begun.user_entry.id.clone();
+    drop(store);
+
+    // A restart: the same file, opened by a new store that holds nothing from the old one.
+    let reopened = SqliteStore::new(&path).unwrap();
+    let metas = reopened
+        .conversation_attachments_for_entries(std::slice::from_ref(&entry))
+        .unwrap();
+    assert_eq!(metas.len(), 1);
+    let stored = reopened
+        .conversation_attachment(&metas[0].id)
+        .unwrap()
+        .expect("the image survives the restart");
+    assert_eq!(stored.mime_type, "image/png");
+    assert_eq!(stored.bytes, b"kept");
+}
+
+#[test]
 fn an_image_only_message_can_start_a_task_and_its_origin_keeps_no_request_text() {
     let directory = tempfile::tempdir().unwrap();
     let (store, path) = open(directory.path());

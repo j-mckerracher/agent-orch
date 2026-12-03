@@ -87,6 +87,10 @@ struct DurableState {
     /// An enable notice of the pending count is owed until it is delivered. Turning notifications off drops it.
     #[serde(default)]
     enable_notice_owed: bool,
+    /// The first-run notifications question was answered. `None` marks a file written before this question existed;
+    /// `load_state` migrates it.
+    #[serde(default)]
+    onboarding_answered: Option<bool>,
 }
 
 impl Default for DurableState {
@@ -96,6 +100,7 @@ impl Default for DurableState {
             settings: Settings::default(),
             markers: BTreeMap::new(),
             enable_notice_owed: false,
+            onboarding_answered: Some(false),
         }
     }
 }
@@ -115,6 +120,8 @@ pub enum Permission {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Status {
     pub enabled: bool,
+    /// The first-run question is owed: macOS asks for permission and the person has not answered it.
+    pub onboarding: bool,
     pub reminder_interval_minutes: Option<u16>,
     pub permission: Permission,
     pub pending_count: Option<usize>,
@@ -150,6 +157,10 @@ struct SetRequest {
     request_permission: bool,
     /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
     order: Option<ToggleOrder>,
+    /// Records the first-run answer and changes nothing else, so a stale page cannot overwrite a Settings change made
+    /// meanwhile. It is sent with `enabled: null`, and it needs no `order`.
+    #[serde(default)]
+    answer_first_run: bool,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
     if input.get("enabled").is_none() {
@@ -176,7 +187,13 @@ fn apply_settings(
             .reminder_interval_minutes
             .unwrap_or(state.settings.reminder_interval_minutes),
     };
-    if state.settings == updated {
+    // An explicit turn-on or turn-off, or the first-run answer, records the answer even when it changes nothing.
+    let onboarding_answered = if request.enabled.is_some() || request.answer_first_run {
+        Some(true)
+    } else {
+        state.onboarding_answered
+    };
+    if state.settings == updated && state.onboarding_answered == onboarding_answered {
         return Ok(false);
     }
     let mut next = state.clone();
@@ -184,6 +201,7 @@ fn apply_settings(
     next.enable_notice_owed =
         updated.enabled && (state.enable_notice_owed || !state.settings.enabled);
     next.settings = updated;
+    next.onboarding_answered = onboarding_answered;
     save_state(path, &next).map_err(|_| "Unable to save notification settings.")?;
     *state = next;
     Ok(true)
@@ -319,6 +337,11 @@ struct Inner {
     path: PathBuf,
     data_dir: Option<PathBuf>,
     durable: Mutex<DurableState>,
+    /// Whether the saved state file was read at launch. An unreadable file shows no first-run step.
+    state_readable: bool,
+    /// Why the saved settings could not be used at launch, so defaults are in use. Set once in `Service::new`.
+    /// Nothing else writes it, so a connection error cannot replace it.
+    settings_error: Option<String>,
     runtime: Mutex<RuntimeState>,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -348,10 +371,11 @@ impl Service {
             .map_err(|_| "Unable to protect notification settings.".to_owned())?;
         let path = config_dir.join(SETTINGS_FILE);
         let (durable, load_error) = load_state(&path);
+        let state_readable = load_error.is_none();
         let runtime = RuntimeState {
             permission: Permission::Unavailable,
             pending_count: None,
-            error: load_error,
+            error: None,
             pending_ids: BTreeSet::new(),
             held_ids: None,
             permission_issued: 0,
@@ -363,6 +387,8 @@ impl Service {
             path,
             data_dir,
             durable: Mutex::new(durable),
+            state_readable,
+            settings_error: load_error,
             runtime: Mutex::new(runtime),
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
@@ -509,6 +535,7 @@ impl Service {
 fn unavailable_status(error: &str) -> Status {
     Status {
         enabled: false,
+        onboarding: false,
         reminder_interval_minutes: Some(DEFAULT_INTERVAL_MINUTES),
         permission: Permission::Unavailable,
         pending_count: None,
@@ -557,6 +584,20 @@ pub fn decision_notifications_notice(
     match service.inner() {
         Ok(service) => service.notice(notice),
         Err(error) => Ok(unavailable_status(error)),
+    }
+}
+
+/// Migrates a state file written before the onboarding question, in memory; the next save writes it. A person who had
+/// notifications on has answered, and one who had them off is asked once. The answer migrates on every platform, though
+/// only macOS shows the question. The old default interval of 15 minutes becomes the current default only where
+/// `interval_default_applies` is set, which `load_state` does on macOS. Elsewhere every saved interval is kept.
+fn migrate_legacy(state: &mut DurableState, interval_default_applies: bool) {
+    if state.onboarding_answered.is_some() {
+        return;
+    }
+    state.onboarding_answered = Some(state.settings.enabled);
+    if interval_default_applies && state.settings.reminder_interval_minutes == Some(15) {
+        state.settings.reminder_interval_minutes = Some(DEFAULT_INTERVAL_MINUTES);
     }
 }
 
@@ -625,12 +666,13 @@ fn load_state(path: &Path) -> (DurableState, Option<String>) {
     }
     let parsed = serde_json::from_slice::<DurableState>(&bytes).ok();
     match parsed {
-        Some(state)
+        Some(mut state)
             if state.version == 1
                 && state.markers.len() <= MAX_MARKERS
                 && state.markers.keys().all(|id| valid_id(id))
                 && valid_interval(state.settings.reminder_interval_minutes) =>
         {
+            migrate_legacy(&mut state, cfg!(target_os = "macos"));
             (state, None)
         }
         _ => (
@@ -680,15 +722,32 @@ fn valid_interval(interval: Option<u16>) -> bool {
     interval.is_none_or(|minutes| (MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&minutes))
 }
 
+/// The first-run question is owed where the platform asks for notification permission, until it is answered. A saved
+/// file that could not be read shows no step: its answer is unknown.
+fn onboarding_owed(state: &DurableState, platform_asks: bool, readable: bool) -> bool {
+    readable && platform_asks && state.onboarding_answered != Some(true)
+}
+
+/// The error the status shows. A settings-file failure comes first and a runtime failure follows, one space apart,
+/// so neither hides the other. The settings failure stays until a restart.
+fn shown_error(settings_error: Option<&str>, runtime_error: Option<&str>) -> Option<String> {
+    match (settings_error, runtime_error) {
+        (Some(settings), Some(runtime)) => Some(format!("{settings} {runtime}")),
+        (Some(message), None) | (None, Some(message)) => Some(message.to_owned()),
+        (None, None) => None,
+    }
+}
+
 fn status(inner: &Inner) -> Status {
     let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
     let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
     Status {
         enabled: durable.settings.enabled,
+        onboarding: onboarding_owed(&durable, cfg!(target_os = "macos"), inner.state_readable),
         reminder_interval_minutes: durable.settings.reminder_interval_minutes,
         permission: runtime.permission,
         pending_count: runtime.pending_count,
-        error: runtime.error.clone(),
+        error: shown_error(inner.settings_error.as_deref(), runtime.error.as_deref()),
     }
 }
 
@@ -1241,7 +1300,14 @@ fn run(inner: Arc<Inner>) {
         relay.close();
         if !inner.stop.load(Ordering::Acquire) {
             let current = status(&inner);
-            if current.pending_count.is_some() || current.error.is_none() {
+            // Runtime errors only: a settings error must not stop a lost connection from being recorded.
+            let no_runtime_error = inner
+                .runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .error
+                .is_none();
+            if current.pending_count.is_some() || no_runtime_error {
                 mark_unknown(
                     &inner,
                     "Daemon event connection lost; pending state unknown.",
@@ -1999,6 +2065,35 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_off_of_an_off_state_answers_onboarding_and_saves_but_an_interval_save_does_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let mut state = DurableState::default();
+        let interval = parse_set_request(json!({
+            "enabled": null,
+            "reminder_interval_minutes": 60,
+            "request_permission": false
+        }))
+        .unwrap();
+        // The interval changes and is saved, but the first-run question stays open.
+        assert!(apply_settings(&path, &mut state, &interval).unwrap());
+        assert_eq!(state.onboarding_answered, Some(false));
+        let off = parse_set_request(json!({
+            "enabled": false,
+            "reminder_interval_minutes": 60,
+            "request_permission": false
+        }))
+        .unwrap();
+        // Already off, but the answer is new, so the change is saved.
+        assert!(apply_settings(&path, &mut state, &off).unwrap());
+        let (saved, error) = load_state(&path);
+        assert_eq!(error, None);
+        assert_eq!(saved.onboarding_answered, Some(true));
+        // Nothing differs now, so nothing is saved.
+        assert!(!apply_settings(&path, &mut state, &off).unwrap());
+    }
+
+    #[test]
     fn delivery_requires_known_state_enabled_setting_and_a_granted_or_unreported_permission() {
         assert!(delivery_allowed(true, true, Permission::Granted));
         assert!(delivery_allowed(true, true, Permission::Unknown));
@@ -2336,6 +2431,147 @@ mod tests {
         assert!(!restored.silenced && restored.deferred_until.is_none());
     }
 
+    /// Writes a state file exactly as given, then loads it with the code the app runs at launch.
+    fn load_written_state(state: Value) -> DurableState {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        create_private_file(&path).unwrap();
+        fs::write(&path, state.to_string()).unwrap();
+        let (loaded, error) = load_state(&path);
+        assert_eq!(error, None);
+        loaded
+    }
+
+    /// Parses a state file as `load_state` reads it, without the disk, so migration tests run on every platform.
+    fn parse_written_state(state: Value) -> DurableState {
+        serde_json::from_value(state).unwrap()
+    }
+
+    #[test]
+    fn a_legacy_off_state_is_asked_and_its_fifteen_minute_interval_becomes_four_hours() {
+        let mut legacy = parse_written_state(json!({
+            "version": 1,
+            "settings": {"enabled": false, "reminder_interval_minutes": 15},
+            "markers": {},
+            "enable_notice_owed": false
+        }));
+        migrate_legacy(&mut legacy, true);
+        assert!(!legacy.settings.enabled);
+        assert_eq!(legacy.onboarding_answered, Some(false));
+        assert_eq!(legacy.settings.reminder_interval_minutes, Some(240));
+    }
+
+    #[test]
+    fn a_legacy_fifteen_minute_interval_is_kept_where_the_default_migration_does_not_apply() {
+        let mut legacy = parse_written_state(json!({
+            "version": 1,
+            "settings": {"enabled": false, "reminder_interval_minutes": 15},
+            "markers": {},
+            "enable_notice_owed": false
+        }));
+        migrate_legacy(&mut legacy, false);
+        // The answer still migrates everywhere; only the interval default depends on the platform.
+        assert_eq!(legacy.onboarding_answered, Some(false));
+        assert_eq!(legacy.settings.reminder_interval_minutes, Some(15));
+    }
+
+    #[test]
+    fn a_legacy_on_state_has_already_answered_the_question() {
+        let legacy = load_written_state(json!({
+            "version": 1,
+            "settings": {"enabled": true, "reminder_interval_minutes": 240},
+            "markers": {},
+            "enable_notice_owed": false
+        }));
+        assert_eq!(legacy.onboarding_answered, Some(true));
+    }
+
+    #[test]
+    fn a_legacy_state_keeps_any_other_chosen_interval() {
+        let legacy = load_written_state(json!({
+            "version": 1,
+            "settings": {"enabled": false, "reminder_interval_minutes": 60},
+            "markers": {},
+            "enable_notice_owed": false
+        }));
+        assert_eq!(legacy.onboarding_answered, Some(false));
+        assert_eq!(legacy.settings.reminder_interval_minutes, Some(60));
+    }
+
+    #[test]
+    fn a_migrated_state_keeps_its_answer_and_its_interval() {
+        for answered in [false, true] {
+            let migrated = load_written_state(json!({
+                "version": 1,
+                "settings": {"enabled": false, "reminder_interval_minutes": 15},
+                "markers": {},
+                "enable_notice_owed": false,
+                "onboarding_answered": answered
+            }));
+            assert_eq!(migrated.onboarding_answered, Some(answered));
+            // Fifteen minutes is a valid interval to choose after the migration, so a migrated state keeps it.
+            assert_eq!(migrated.settings.reminder_interval_minutes, Some(15));
+        }
+    }
+
+    #[test]
+    fn onboarding_is_owed_only_where_the_platform_asks_and_until_it_is_answered() {
+        let mut state = DurableState::default();
+        assert!(onboarding_owed(&state, true, true));
+        assert!(!onboarding_owed(&state, false, true));
+        state.onboarding_answered = Some(true);
+        assert!(!onboarding_owed(&state, true, true));
+        // A saved file that could not be read shows no step, even when its answer is not given.
+        state.onboarding_answered = Some(false);
+        assert!(!onboarding_owed(&state, true, false));
+    }
+
+    #[test]
+    fn answering_the_first_run_question_keeps_the_saved_on_or_off_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let answer = parse_set_request(json!({
+            "enabled": null,
+            "answer_first_run": true,
+            "request_permission": false
+        }))
+        .unwrap();
+        // Off stays off, and the answer is saved. Answering again changes nothing.
+        let mut off = DurableState::default();
+        assert!(apply_settings(&path, &mut off, &answer).unwrap());
+        assert!(!off.settings.enabled);
+        assert!(!off.enable_notice_owed);
+        assert_eq!(off.onboarding_answered, Some(true));
+        assert!(!apply_settings(&path, &mut off, &answer).unwrap());
+        let (saved, error) = load_state(&path);
+        assert_eq!(error, None);
+        assert!(!saved.settings.enabled);
+        assert_eq!(saved.onboarding_answered, Some(true));
+        // On stays on, and an enable notice that is owed stays owed. Only the answer changes.
+        let mut on = DurableState::default();
+        on.settings.enabled = true;
+        on.enable_notice_owed = true;
+        assert!(apply_settings(&path, &mut on, &answer).unwrap());
+        assert!(on.settings.enabled);
+        assert!(on.enable_notice_owed);
+        assert_eq!(on.onboarding_answered, Some(true));
+    }
+
+    #[test]
+    fn a_settings_load_failure_stays_visible_over_a_connection_error() {
+        // Both show, the settings failure first, so a later runtime failure cannot hide it.
+        let delivery = "Unable to deliver OS notification.";
+        let both = shown_error(Some("settings"), Some(delivery));
+        let expected = "settings Unable to deliver OS notification.";
+        assert_eq!(both.as_deref(), Some(expected));
+        // Either one alone shows as it is, and with no error at all none shows.
+        let settings = shown_error(Some("settings"), None);
+        assert_eq!(settings.as_deref(), Some("settings"));
+        let connection = shown_error(None, Some("offline"));
+        assert_eq!(connection.as_deref(), Some("offline"));
+        assert_eq!(shown_error(None, None), None);
+    }
+
     #[test]
     fn acknowledged_pending_decision_is_not_counted_notified_or_reminded() {
         let acknowledged = Marker {
@@ -2575,6 +2811,7 @@ mod tests {
         let serialized = serde_json::to_value(&status).unwrap();
 
         assert_eq!(serialized["enabled"], false);
+        assert_eq!(serialized["onboarding"], false);
         assert_eq!(serialized["permission"], "unavailable");
         assert!(serialized["pending_count"].is_null());
         assert!(serialized["error"]

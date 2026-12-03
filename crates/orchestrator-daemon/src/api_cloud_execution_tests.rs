@@ -541,7 +541,7 @@ fn a_queued_cloud_task_waits_while_a_dependency_has_not_succeeded() {
     api.submit_task(params).unwrap();
     let id = cloud_task_id(&api);
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|_work| {
         spawns.set(spawns.get() + 1);
         Err(std::io::Error::other("no worker may start"))
     });
@@ -567,7 +567,7 @@ fn a_queued_cloud_task_with_an_open_question_waits() {
         )
         .unwrap();
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|_work| {
         spawns.set(spawns.get() + 1);
         Err(std::io::Error::other("no worker may start"))
     });
@@ -609,7 +609,7 @@ fn a_queued_cloud_task_of_a_suspended_workstream_waits() {
     let id = cloud_task_id(&api);
     suspend_workstream_of(&api, &id);
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|_work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|_work| {
         spawns.set(spawns.get() + 1);
         Err(std::io::Error::other("no worker may start"))
     });
@@ -2263,7 +2263,7 @@ fn an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker() {
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = cloud_task_id(&api);
     let spawns = std::cell::Cell::new(0);
-    dispatch_cloud_queue(&api.store, &api.config, &|work| {
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|work| {
         spawns.set(spawns.get() + 1);
         // The worker is dropped unrun: this test checks the dispatch, not the submit.
         drop(work);
@@ -2556,4 +2556,20 @@ fn a_lost_answer_followed_by_a_permanent_refusal_waits_for_settlement() {
             .and_then(|attempt| attempt.failure_reason.as_deref()),
         Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
     );
+}
+
+#[test]
+fn a_dispatch_hold_keeps_a_queued_cloud_task_from_starting_a_worker() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let spawns = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_| true, &|work| {
+        spawns.set(spawns.get() + 1);
+        drop(work);
+        Ok(std::thread::spawn(|| {}))
+    });
+    assert_eq!(spawns.get(), 0);
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }

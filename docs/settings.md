@@ -39,6 +39,15 @@ Under **Limits**, two numbers cap how many tasks run at once:
 
 Each is a whole number from 1 to 64, and both save together. A task over either limit waits in the queue and starts when a slot opens; the Activity panel shows the slots in use. The machine load limits still apply on top of these.
 
+## Low-battery pause
+
+Under **Limits**, set **Pause new dispatch below this battery percent** to a whole number from 5 to 95 to hold new agent dispatch while this machine runs on battery power and its charge is below that number. Dispatch resumes once the charge reaches the threshold plus 5 points, or as soon as the machine is plugged in. The default is off; leave the field empty to turn the pause off.
+
+- Tasks already running continue. Only new starts wait, and the queue shows them as waiting for the low battery.
+- A manual pause (**Pause new dispatch** in the Activity panel) is separate. It stays until you resume dispatch, and lifting it does not lift a low-battery pause. The Activity panel shows which pause is in effect.
+- The daemon reads the battery with `pmset` on macOS and `GetSystemPowerStatus` on Windows. On a machine with no battery, or on another platform, the setting is read-only and the pause does not run.
+- Each pause start and end is written to the daemon's diagnostics log as `low_battery` `pause_started` and `pause_ended` lines.
+
 ## Pull request resume caps
 
 While a task waits for its pull request, MCAO resumes the agent when CI fails, a reviewer writes something new, or the head conflicts with its base. Two caps bound those resumes:
@@ -143,13 +152,38 @@ Saving and **Clean up now** need the app to be the approver, as described in "Wh
 
 ## Notifications
 
-**Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:
+**Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. Notifications are off by default, and the reminder interval defaults to 4 hours. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:
 
 - **Save reminder interval** shows "Saving…" while it runs, then "Saved. Reminders repeat every 2 hours.", "Saved. Reminders are off." or "Already set to every 4 hours." A line under the select reads "Saved: every 4 hours." or "Not saved yet. Saved: every 4 hours." A custom value shows its range, "Enter a whole number from 5 to 1440 minutes.", under the field and marks the field invalid before you click.
-- **Enable notifications**, **Retry permission** and **Disable notifications** say "Notifications enabled.", "Notifications disabled. Your reminder interval is kept.", or why the system did not allow notifications and what to do (allow them in System Settings > Notifications, then choose **Retry permission**). On macOS the permission shown is the one the system holds for MCAO. Windows and Linux do not report it, so the status line reads "Permission: not reported by this computer" and no permission is claimed.
-- Enabling notifications sends one notice with the count of decisions still waiting, such as "3 decisions are waiting for your review." It names no decision. The notice waits until the app has read the pending decisions and the system allows notifications, so it can arrive a moment after you click Enable. Decisions that arrived while notifications were off are in that count, and they are not alerted one by one.
-- **Acknowledge reminders** and **Defer reminders 60 minutes** say "Reminders silenced for the decisions pending now." and "Reminders deferred for 60 minutes."
+- **Enable notifications**, **Retry permission** and **Disable notifications** say "Notifications enabled.", "Notifications disabled. Your reminder interval is kept.", or why the system did not allow notifications and what to do. See [Permission](#permission).
 - A failure appears as an alert beside the control with the reason from the app and a **Retry** button. The value stays as you typed it. A live status update does not remove a confirmation or a failure. Editing the control clears it.
+
+### First-run dialog
+
+On macOS, a dialog opens over the main window and asks whether to turn notifications on. It comes back on each launch until you answer it. **Turn on notifications** turns them on and asks macOS for permission. The dialog then shows the result until you choose **Close**. **Not now** records the answer and leaves notifications as they were saved. It never switches them off, and it does not ask macOS. The dialog closes at once. Escape closes the dialog for this session, including while a turn-on is waiting for macOS. While a turn-on is waiting, the request still finishes in the background, and the dialog does not come back for that answer. Turning notifications on or off from **Settings** also answers it; saving only the reminder interval does not. If the saved notification settings file cannot be read, the dialog does not appear, and **Settings** shows the error. Windows and Linux never show the dialog.
+
+### Permission
+
+Settings shows the macOS permission as one of the states below. The status line begins with the state text, then shows the permission and the number of decisions needing attention, such as "Notifications: enabled · Permission: granted · Decisions needing attention: 2".
+
+- **granted**, macOS lets MCAO show alerts and reminders. The state text is "Notifications: enabled".
+- **denied**, alerts and reminders do not appear until you allow them in System Settings > Notifications > MCAO, then choose **Retry permission**. The state text is "Notifications: enabled, but blocked by macOS".
+- **not asked yet**, macOS has no answer for MCAO yet. Turning notifications on asks macOS. While notifications are on, the state text is "Notifications: enabled, but macOS has not allowed them yet", and its explanation reads "No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again." The explanation does not show while **Enable notifications** is waiting for macOS.
+- **not reported by this computer**, Windows and Linux do not report an app's notification permission, so none is claimed and no macOS prompt appears. A macOS build that runs outside an app bundle, such as a `tauri dev` run, reports the same and does not ask macOS. The state text is "Notifications: enabled".
+- **unavailable**, MCAO could not read the state, for example because macOS did not answer in time. The state text is "Notifications: unavailable".
+
+macOS is asked only when you click **Turn on notifications**, **Enable notifications** or **Retry permission**, never on its own.
+
+### Reminders and the badge
+
+- The first reminder comes when a decision has waited for the reminder interval, then one more every interval while it stays pending. Reminders are checked every 30 seconds, so a reminder can be up to 30 seconds late.
+- Turning notifications on sends one notice with the count of decisions still waiting, such as "3 decisions are waiting for your review." It names no decision. The notice waits until the app has read the pending decisions and the system allows notifications, so it can arrive a moment after you click **Enable notifications**. Decisions that arrived while notifications were off are in that count, and they are not alerted one by one.
+- **Acknowledge reminders** silences reminders for the decisions pending now, and **Defer reminders 60 minutes** postpones them. Each one confirms what it did, with "Reminders silenced for the decisions pending now." or "Reminders deferred for 60 minutes." Both are local only. They never approve or reject anything, and the decisions stay pending in **Review & Decisions**.
+- The Dock badge on macOS and the pending count on the Windows tray track pending decisions whether notifications are on or off. They are a count, not an alert.
+
+### Upgrade from the first builds
+
+On macOS, a reminder interval saved as 15 minutes, the default of the first builds, becomes 240 minutes once, and any other saved interval is kept. The change applies on macOS only, so on Windows and Linux every saved interval is kept, including 15 minutes. Notifications saved as on stay on, and the first-run dialog is not shown to them.
 
 ## Home directory
 

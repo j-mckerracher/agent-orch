@@ -360,7 +360,7 @@ impl DaemonApi {
     /// Executes an orchestrator's `decision.answer`: verifies the question is open and held by this
     /// conversation's tier, closes it with the orchestrator's answer and its decision-log row in one
     /// transaction, and wakes the scheduler so the waiting worker resumes.
-    pub(super) fn orchestrator_answer_question(
+    pub(crate) fn orchestrator_answer_question(
         &self,
         question_id: &str,
         answer: &str,

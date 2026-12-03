@@ -850,7 +850,8 @@ impl RpcHandler for DaemonApi {
             || self
                 .executor
                 .as_ref()
-                .is_some_and(|executor| executor.has_pending_pass() || executor.has_live_workers());
+                .is_some_and(|executor| executor.has_pending_pass() || executor.has_live_workers())
+            || self.battery_holds_queue();
         if busy {
             return false;
         }
@@ -866,6 +867,9 @@ impl RpcHandler for DaemonApi {
         {
             return true;
         }
+        if self.battery_holds_queue() {
+            return true;
+        }
         self.store
             .count_tasks_in_states(&[TaskState::Running, TaskState::Verifying])
             .map_or(true, |active| active > 0)
@@ -873,6 +877,17 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
+    /// True while the low-battery pause holds work the scheduler would start or resume. The pass records what a held pass
+    /// would start, and this answers from that record and the queue's counts, so the idle check (which runs under IPC's
+    /// activity lock) reads no battery and plans nothing. A queue that a manual pause, a failed dependency or a suspended
+    /// workstream holds back does not keep the daemon up (DPES-1273).
+    fn battery_holds_queue(&self) -> bool {
+        let Some(executor) = self.executor.as_ref() else {
+            return false;
+        };
+        executor.battery_may_hold() && executor.battery_held_work_pending()
+    }
+
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {
         let request: ProjectsListParams = if params.is_null() {
             ProjectsListParams::default()
@@ -1720,12 +1735,13 @@ impl DaemonApi {
                     return Err(RpcError::Conflict);
                 }
                 let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
-                let work_paused = self
-                    .store
-                    .orchestrator_settings()
+                // Read without the work-pause gate: a provisioning launch holds it for minutes. The pass still
+                // enforces the hold under the gate before any launch starts.
+                let held = executor
+                    .reported_dispatch_hold()
                     .map_err(map_store_error)?
-                    .work_paused;
-                if work_paused
+                    .is_some();
+                if held
                     || task.state != TaskState::Queued
                     || executor.dispatch_state().1
                     || !self.can_start_forced(&request.task_id)?

@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::conversation_files;
+use super::conversation_images;
 use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
@@ -1123,6 +1124,27 @@ impl ConversationRuntime for AgentRuntime {
             mode.tier,
             project_code.as_deref(),
         );
+        // Codex reads a turn's images as files it attaches with `-i`. They go in a directory of their own
+        // for this turn, which is removed when the turn ends (DPES-1250).
+        let images_turn = if selected.agent == CODEX && !request.images.is_empty() {
+            let scratch =
+                std::path::absolute(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
+            Some(TurnDir::create(&scratch).map_err(|_| RuntimeFailure::Failed)?)
+        } else {
+            None
+        };
+        let image_files: Vec<String> = match &images_turn {
+            Some(dir) => conversation_images::write_images(dir.path(), &request.images)
+                .map_err(|_| RuntimeFailure::Failed)?
+                .iter()
+                .map(|path| {
+                    path.to_str()
+                        .map(str::to_owned)
+                        .ok_or(RuntimeFailure::Failed)
+                })
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
         let (launch, run, turn_dir, stdin) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
@@ -1184,6 +1206,7 @@ impl ConversationRuntime for AgentRuntime {
                 &mode,
                 &prompt,
                 &request.images,
+                &image_files,
                 mcp.as_ref().map(|(_, wiring)| wiring),
                 &external,
                 &cli_guard,
@@ -1232,6 +1255,7 @@ impl ConversationRuntime for AgentRuntime {
             run,
             _turn_dir: turn_dir,
             _files: files_turn,
+            _images: images_turn,
             _mcp: mcp.map(|(server, _)| server),
             sign_in: self.exec.copilot_sign_in.clone(),
             message,
@@ -1538,15 +1562,28 @@ fn conversation_args(
     mode: &ResolvedMode,
     prompt: &Prompt,
     images: &[ImageInput],
+    image_files: &[String],
     mcp: Option<&McpWiring>,
     external: &[McpServerRecord],
     cli_guard: &CliGuardProjection,
 ) -> Option<(Vec<String>, Option<String>)> {
     let (model, effort) = (selected.model.as_deref(), selected.effort.as_deref());
     if selected.agent == CODEX {
-        // `start_turn` refuses a Codex turn with images before this runs, so none reach its argv.
+        // Codex reads each image from the file `start_turn` wrote for it, attached with `-i`. An image
+        // without its file would be dropped, so such a turn is refused instead.
+        if images.len() != image_files.len() {
+            return None;
+        }
         let joined = with_denied_clis(prompt.joined(), mode.tier, cli_guard);
-        CodexAdapter::args_for_conversation_mcp(mode, &joined, model, effort, mcp, external)
+        CodexAdapter::args_for_conversation_mcp(
+            mode,
+            &joined,
+            model,
+            effort,
+            mcp,
+            external,
+            image_files,
+        )
             .map(|args| (args, None))
     } else {
         ClaudeCodeAdapter::conversation_turn(
@@ -2237,6 +2274,8 @@ struct Turn {
     _turn_dir: Option<TurnDir>,
     /// Files written outside the working directory (a Full turn in a repository), held until the turn's handle drops.
     _files: Option<TurnDir>,
+    /// The images of a Codex turn, written as the files `-i` attaches, held until the turn's handle drops.
+    _images: Option<TurnDir>,
     /// The read-only MCP server of this turn. Dropping it closes the port and drops the
     /// secret, whether the turn ends, is cancelled, times out or panics.
     _mcp: Option<McpTurnServer>,
@@ -3499,6 +3538,7 @@ mod tests {
             &mode(CLAUDE),
             &prompt,
             &[],
+            &[],
             None,
             &[],
             &CliGuardProjection::default(),
@@ -3515,6 +3555,7 @@ mod tests {
             &mode(CLAUDE),
             &prompt,
             &[],
+            &[],
             Some(&wiring),
             &[],
             &CliGuardProjection::default(),
@@ -3528,6 +3569,7 @@ mod tests {
             &mode(CODEX),
             &prompt,
             &[],
+            &[],
             None,
             &[],
             &CliGuardProjection::default(),
@@ -3537,6 +3579,7 @@ mod tests {
             &codex,
             &mode(CODEX),
             &prompt,
+            &[],
             &[],
             Some(&wiring),
             &[],
@@ -3569,6 +3612,7 @@ mod tests {
             &mode,
             &prompt,
             std::slice::from_ref(&image),
+            &[],
             None,
             &[],
             &CliGuardProjection::default(),
@@ -3579,6 +3623,60 @@ mod tests {
         let line = stdin.expect("an image turn writes its message on stdin");
         assert!(line.contains("image/png"), "{line}");
         assert!(line.contains("look"), "{line}");
+    }
+
+    #[test]
+    fn codex_turn_with_images_attaches_each_file_with_dash_i_before_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = claude_selected(dir.path(), CODEX, None);
+        let prompt = build_prompt(&request("look", Vec::new()));
+        let mode =
+            modes::resolve(CODEX, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap();
+        let image = ImageInput {
+            mime_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        };
+        let files = ["/scratch/turn-1/attachments/image-1.png".to_owned()];
+        let (args, stdin) = conversation_args(
+            &selected,
+            &mode,
+            &prompt,
+            std::slice::from_ref(&image),
+            &files,
+            None,
+            &[],
+            &CliGuardProjection::default(),
+        )
+        .unwrap();
+        let end = args.iter().position(|arg| arg == "--").unwrap();
+        let flag = args.iter().position(|arg| arg == "-i").unwrap();
+        assert_eq!(args[flag + 1], files[0]);
+        assert!(flag < end, "{args:?}");
+        assert_eq!(stdin, None);
+    }
+
+    #[test]
+    fn codex_turn_refuses_images_that_were_not_written_as_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = claude_selected(dir.path(), CODEX, None);
+        let prompt = build_prompt(&request("look", Vec::new()));
+        let mode =
+            modes::resolve(CODEX, &ModeRequest::Legacy(PermissionLevel::Restricted)).unwrap();
+        let image = ImageInput {
+            mime_type: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G'],
+        };
+        let refused = conversation_args(
+            &selected,
+            &mode,
+            &prompt,
+            std::slice::from_ref(&image),
+            &[],
+            None,
+            &[],
+            &CliGuardProjection::default(),
+        );
+        assert!(refused.is_none());
     }
 
     #[test]
