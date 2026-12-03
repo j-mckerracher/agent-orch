@@ -17,6 +17,7 @@ use crate::authorization::Authorization;
 use crate::contract::{
     limits, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
 };
+use crate::knowledge::{DocumentKind, KnowledgeField, KnowledgeRefusal};
 use crate::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
@@ -253,13 +254,15 @@ pub enum ActionKind {
     DecisionEscalate,
     TaskMessage,
     MemorySet,
+    KnowledgeSet,
+    KnowledgeRemove,
     CoordinatorRoute,
     CoordinatorReport,
 }
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -283,6 +286,8 @@ impl ActionKind {
         Self::DecisionEscalate,
         Self::TaskMessage,
         Self::MemorySet,
+        Self::KnowledgeSet,
+        Self::KnowledgeRemove,
         Self::CoordinatorRoute,
         Self::CoordinatorReport,
     ];
@@ -313,6 +318,8 @@ impl ActionKind {
             Self::DecisionEscalate => "decision.escalate",
             Self::TaskMessage => "task.message",
             Self::MemorySet => "memory.set",
+            Self::KnowledgeSet => "knowledge.set",
+            Self::KnowledgeRemove => "knowledge.remove",
             Self::CoordinatorRoute => "coordinator.route",
             Self::CoordinatorReport => "coordinator.report",
         }
@@ -357,6 +364,10 @@ impl ActionKind {
     /// work for a coordinator, like `task.propose` creates a task: the parser lets only the global
     /// conversation route, and the daemon runs it on its own only to a registered project whose
     /// coordinator is active (DPES-1108 integration).
+    ///
+    /// `knowledge.set` is autonomous for a reference document; [`Action::authority`] makes an
+    /// instructions document the user's word, because every worker reads it. `knowledge.remove`
+    /// is the user's word, as `memory.remove` is.
     pub const fn authority(self) -> ActionAuthority {
         match self {
             Self::WorkstreamCreate
@@ -375,6 +386,7 @@ impl ActionKind {
             | Self::DecisionEscalate
             | Self::TaskMessage
             | Self::MemorySet
+            | Self::KnowledgeSet
             | Self::CoordinatorRoute
             | Self::CoordinatorReport => ActionAuthority::Autonomous,
             Self::TaskRevise
@@ -383,6 +395,7 @@ impl ActionKind {
             | Self::ProjectRegister
             | Self::TaskDiscard
             | Self::MemoryRemove
+            | Self::KnowledgeRemove
             | Self::DecisionHold => ActionAuthority::UserWord,
         }
     }
@@ -445,6 +458,10 @@ pub enum Action {
     TaskMessage(MessageTask),
     #[serde(rename = "memory.set")]
     MemorySet(SetMemory),
+    #[serde(rename = "knowledge.set")]
+    KnowledgeSet(SetKnowledge),
+    #[serde(rename = "knowledge.remove")]
+    KnowledgeRemove(RemoveKnowledge),
     #[serde(rename = "coordinator.route")]
     CoordinatorRoute(RouteWork),
     #[serde(rename = "coordinator.report")]
@@ -823,6 +840,36 @@ pub struct SetMemory {
     pub document: crate::memory::MemoryDocument,
     pub key: String,
     pub text: String,
+}
+
+/// `knowledge.set` (DPES-1108). Writes one document of the workstream it names, keyed, so the same
+/// key updates it in place. `document` is `reference` unless the block names `instructions`, which
+/// reaches every worker and so needs the user's word ([`Action::authority`]). Exactly one of
+/// `workstream_id` or `workstream_ref` is set.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetKnowledge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_ref: Option<String>,
+    pub key: String,
+    #[serde(default)]
+    pub document: DocumentKind,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+}
+
+/// `knowledge.remove` (DPES-1108). Archives one document of the workstream it names. UserWord.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveKnowledge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_ref: Option<String>,
+    pub key: String,
 }
 
 /// `coordinator.route` (DPES-1108 phase 7). The global orchestrator hands work to the coordinator
@@ -1257,11 +1304,24 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
                 return Err(refusal);
             }
             match action {
-                Action::ObjectiveAdd(add) => match (&add.workstream_id, &add.workstream_ref) {
-                    (Some(_), None) => Ok(None),
-                    (None, Some(reference)) => resolve(reference, index),
-                    _ => Err(BlockError::InvalidField("workstream")),
-                },
+                Action::ObjectiveAdd(add) => named_workstream(
+                    add.workstream_id.as_deref(),
+                    add.workstream_ref.as_deref(),
+                    index,
+                    &resolve,
+                ),
+                Action::KnowledgeSet(set) => named_workstream(
+                    set.workstream_id.as_deref(),
+                    set.workstream_ref.as_deref(),
+                    index,
+                    &resolve,
+                ),
+                Action::KnowledgeRemove(remove) => named_workstream(
+                    remove.workstream_id.as_deref(),
+                    remove.workstream_ref.as_deref(),
+                    index,
+                    &resolve,
+                ),
                 // A task names no workstream, an existing one, or one created earlier in the block.
                 Action::TaskPropose(task) => match (&task.workstream_id, &task.workstream_ref) {
                     (_, None) => Ok(None),
@@ -1272,6 +1332,26 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
             }
         })
         .collect()
+}
+
+/// The create that a `workstream_id` or a `workstream_ref` names. Exactly one of the two is set,
+/// and a ref resolves to a create earlier in the block.
+fn named_workstream(
+    workstream_id: Option<&str>,
+    workstream_ref: Option<&str>,
+    index: usize,
+    resolve: &impl Fn(&str, usize) -> Result<Option<usize>, BlockError>,
+) -> Result<Option<usize>, BlockError> {
+    match (workstream_id, workstream_ref) {
+        (Some(_), None) => Ok(None),
+        (None, Some(reference)) => resolve(reference, index),
+        _ => Err(BlockError::InvalidField("workstream")),
+    }
+}
+
+/// The field a knowledge refusal names. Every refusal `check_document` returns names one.
+fn knowledge_field(refusal: KnowledgeRefusal) -> &'static str {
+    refusal.field().map_or("body", KnowledgeField::as_str)
 }
 
 /// The longest `why` a card shows, in characters.
@@ -1462,6 +1542,25 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
         Action::MemorySet(set) => {
             crate::memory::check_key(&set.key).map_err(|_| BlockError::InvalidField("key"))?;
             crate::memory::check_text(&set.text).map_err(|_| BlockError::InvalidField("text"))
+        }
+        Action::KnowledgeSet(set) => {
+            if let Some(workstream_id) = &set.workstream_id {
+                check(validate_id("workstream_id", workstream_id), "workstream_id")?;
+            }
+            crate::knowledge::check_document(
+                &set.key,
+                set.document,
+                &set.title,
+                &set.summary,
+                &set.body,
+            )
+            .map_err(|refusal| BlockError::InvalidField(knowledge_field(refusal)))
+        }
+        Action::KnowledgeRemove(remove) => {
+            if let Some(workstream_id) = &remove.workstream_id {
+                check(validate_id("workstream_id", workstream_id), "workstream_id")?;
+            }
+            crate::knowledge::check_key(&remove.key).map_err(|_| BlockError::InvalidField("key"))
         }
         Action::CoordinatorRoute(route) => {
             match (&route.project, &route.workstream_id) {
@@ -1757,6 +1856,12 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         Action::TaskArchive(_) | Action::TaskDiscard(_) | Action::MemoryRemove(_) => true,
         Action::WorkstreamUnlinkTask(unlink) => unlink.workstream_id == workstream,
         Action::WorkstreamPrioritize(prioritize) => prioritize.workstream_id == workstream,
+        Action::KnowledgeSet(set) => {
+            set.workstream_ref.is_none() && set.workstream_id.as_deref() == Some(workstream)
+        }
+        Action::KnowledgeRemove(remove) => {
+            remove.workstream_ref.is_none() && remove.workstream_id.as_deref() == Some(workstream)
+        }
     }
 }
 
@@ -1796,7 +1901,9 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::ProjectRegister(_)
         | Action::WorkstreamUnlinkTask(_)
         | Action::WorkstreamPrioritize(_)
-        | Action::CoordinatorRoute(_) => false,
+        | Action::CoordinatorRoute(_)
+        | Action::KnowledgeSet(_)
+        | Action::KnowledgeRemove(_) => false,
     }
 }
 
@@ -1835,6 +1942,8 @@ impl Action {
             Self::DecisionEscalate(_) => ActionKind::DecisionEscalate,
             Self::TaskMessage(_) => ActionKind::TaskMessage,
             Self::MemorySet(_) => ActionKind::MemorySet,
+            Self::KnowledgeSet(_) => ActionKind::KnowledgeSet,
+            Self::KnowledgeRemove(_) => ActionKind::KnowledgeRemove,
             Self::CoordinatorRoute(_) => ActionKind::CoordinatorRoute,
             Self::CoordinatorReport(_) => ActionKind::CoordinatorReport,
         }
@@ -1848,6 +1957,8 @@ impl Action {
     ///   instructions, which later prompts follow, so the orchestrator may only propose them. A
     ///   learning, a standing brief or a commitment is the orchestrator's own record, framed as
     ///   data, so it runs on its own from a user turn.
+    /// - a `knowledge.set` of an instructions document. Every worker reads it, so it is a standing
+    ///   instruction, which only the user may write.
     pub fn authority(&self) -> ActionAuthority {
         match self {
             Self::WorkstreamUpdate(UpdateWorkstream {
@@ -1857,6 +1968,10 @@ impl Action {
             Self::MemorySet(SetMemory {
                 document:
                     crate::memory::MemoryDocument::Shared | crate::memory::MemoryDocument::Local,
+                ..
+            }) => ActionAuthority::UserWord,
+            Self::KnowledgeSet(SetKnowledge {
+                document: DocumentKind::Instructions,
                 ..
             }) => ActionAuthority::UserWord,
             _ => self.kind().authority(),
@@ -2024,6 +2139,23 @@ impl Action {
             Self::TaskMessage(message) => format!("task.message:{}", message.task_id),
             // A newer write to the same entry replaces one the user has not approved yet.
             Self::MemorySet(set) => format!("memory.set:{}:{}", set.document.as_str(), set.key),
+            // A newer write to the same document replaces one the user has not approved yet.
+            Self::KnowledgeSet(set) => {
+                let workstream = set.workstream_id.as_deref().or(parent).unwrap_or_default();
+                format!(
+                    "knowledge.set:{workstream}:{}:{}",
+                    set.document.as_str(),
+                    set.key
+                )
+            }
+            Self::KnowledgeRemove(remove) => {
+                let workstream = remove
+                    .workstream_id
+                    .as_deref()
+                    .or(parent)
+                    .unwrap_or_default();
+                format!("knowledge.remove:{workstream}:{}", remove.key)
+            }
             // The same work routed to the same project again is the same card.
             Self::CoordinatorRoute(route) => {
                 let digest = Sha256::digest(normalize(&route.work).as_bytes());
@@ -2330,13 +2462,16 @@ mod tests {
                 | "task.message"
                 // A preference narrows to the user's word in `Action::authority`.
                 | "memory.set"
+                // A reference document; an instructions one narrows to the user's word.
+                | "knowledge.set"
                 // Only the global conversation may route; the daemon adds the project bound.
                 | "coordinator.route"
                 | "coordinator.report"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.revise" | "delivery.merge" | "project.remove"
-                | "decision.hold" | "project.register" | "task.discard" | "memory.remove" => UserWord,
+                | "decision.hold" | "project.register" | "task.discard" | "memory.remove"
+                | "knowledge.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
             assert_eq!(kind.authority(), expected, "{}", kind.as_str());
@@ -2989,7 +3124,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_twenty_five_kinds() {
+    fn the_action_kind_list_names_all_twenty_seven_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -3017,6 +3152,8 @@ mod tests {
                 "decision.escalate",
                 "task.message",
                 "memory.set",
+                "knowledge.set",
+                "knowledge.remove",
                 "coordinator.route",
                 "coordinator.report",
             ]
@@ -4590,6 +4727,140 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn knowledge_set_names_one_workstream_and_defaults_to_a_reference_document() {
+        let text = json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": "pr-size",
+            "title": "PR size", "summary": "Keep pull requests small.",
+            "body": "Keep pull requests under 400 changed lines."})
+        .to_string();
+        let parsed = parse(&block(&text)).expect("valid block");
+        let set = &parsed.actions()[0];
+        assert_eq!(set.kind(), ActionKind::KnowledgeSet);
+        assert_eq!(set.authority(), ActionAuthority::Autonomous);
+        let canonical = set.canonical(None);
+        assert_eq!(canonical.subject, "knowledge.set:ws-1:reference:pr-size");
+        assert!(
+            canonical.json.contains(r#""document":"reference""#),
+            "{}",
+            canonical.json
+        );
+        assert!(parse_block(&block(&text), BlockScope::Workstream("ws-1")).is_ok());
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Workstream("ws-2")),
+            Err(BlockError::OutOfScope)
+        );
+        assert_eq!(
+            sole_refusal(&block(&text), BlockScope::Project("p-3fa9c1d2")),
+            Err(BlockError::OutOfScope)
+        );
+    }
+
+    #[test]
+    fn an_instructions_document_and_a_knowledge_remove_need_the_users_word() {
+        let instructions = json!({"kind": "knowledge.set", "workstream_id": "ws-1",
+            "document": "instructions", "key": "standing", "title": "Standing rules",
+            "summary": "How every worker runs.", "body": "Run the tests before a pull request."})
+        .to_string();
+        let parsed = parse(&block(&instructions)).expect("valid block");
+        let set = &parsed.actions()[0];
+        assert_eq!(set.authority(), ActionAuthority::UserWord);
+        assert_eq!(
+            set.canonical(None).subject,
+            "knowledge.set:ws-1:instructions:standing"
+        );
+        let remove = json!({"kind": "knowledge.remove", "workstream_id": "ws-1", "key": "pr-size"})
+            .to_string();
+        let parsed = parse(&block(&remove)).expect("valid block");
+        let removal = &parsed.actions()[0];
+        assert_eq!(removal.kind(), ActionKind::KnowledgeRemove);
+        assert_eq!(removal.authority(), ActionAuthority::UserWord);
+        assert_eq!(
+            removal.canonical(None).subject,
+            "knowledge.remove:ws-1:pr-size"
+        );
+    }
+
+    #[test]
+    fn a_reference_document_runs_on_its_own_only_from_a_user_turn() {
+        let reference = json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": "pr-size",
+            "title": "PR size", "summary": "Keep pull requests small.", "body": "Under 400 lines."})
+        .to_string();
+        let instructions = json!({"kind": "knowledge.set", "workstream_id": "ws-1",
+            "document": "instructions", "key": "standing", "title": "Standing rules",
+            "summary": "How every worker runs.", "body": "Run the tests."})
+        .to_string();
+        let reference = parse(&block(&reference)).expect("valid block").actions()[0].clone();
+        let instructions = parse(&block(&instructions)).expect("valid block").actions()[0].clone();
+        assert_eq!(autonomy_check(&reference, true, 0), Ok(()));
+        assert_eq!(
+            autonomy_check(&reference, false, 0),
+            Err(AutonomyRefusal::NoUserOrigin)
+        );
+        assert_eq!(
+            autonomy_check(&instructions, true, 0),
+            Err(AutonomyRefusal::UserWord)
+        );
+    }
+
+    #[test]
+    fn a_knowledge_document_refuses_a_bad_key_a_secret_and_a_hidden_character() {
+        let set = |key: &str, title: &str, body: &str| {
+            json!({"kind": "knowledge.set", "workstream_id": "ws-1", "key": key,
+                "title": title, "summary": "Summary.", "body": body})
+            .to_string()
+        };
+        for (text, field) in [
+            (set("Bad Key", "Title", "Body."), "key"),
+            (set("ok", "PR\u{200b}size", "Body."), "title"),
+            (set("ok", "token ghp_abcdefghijklmnop", "Body."), "title"),
+            (set("ok", "Title", "token ghp_abcdefghijklmnop"), "body"),
+            (set("ok", "Title", "Line one.\n\u{200b}hidden"), "body"),
+        ] {
+            assert_eq!(
+                sole_refusal(&block(&text), BlockScope::Global),
+                Err(BlockError::InvalidField(field)),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_knowledge_action_stays_in_its_own_workstream_and_out_of_a_project() {
+        let set = json!({"kind": "knowledge.set", "workstream_id": "ws-2", "key": "k",
+            "title": "t", "summary": "s", "body": "b"})
+        .to_string();
+        let remove =
+            json!({"kind": "knowledge.remove", "workstream_id": "ws-2", "key": "k"}).to_string();
+        for text in [&set, &remove] {
+            assert_eq!(
+                sole_refusal(&block(text), BlockScope::Workstream("ws-1")),
+                Err(BlockError::OutOfScope)
+            );
+            assert_eq!(
+                sole_refusal(&block(text), BlockScope::Project("p-3fa9c1d2")),
+                Err(BlockError::OutOfScope)
+            );
+            assert!(parse_block(&block(text), BlockScope::Global).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_knowledge_set_by_ref_joins_the_workstream_created_earlier_in_the_block() {
+        let create = json!({"kind": "workstream.create", "ref": "a", "title": "Docs"}).to_string();
+        let set = json!({"kind": "knowledge.set", "workstream_ref": "a", "key": "k",
+            "title": "t", "summary": "s", "body": "b"})
+        .to_string();
+        let parsed = parse(&block(&format!("{create},{set}"))).expect("valid block");
+        assert_eq!(parsed.parent(1), Some(0));
+        let orphan = json!({"kind": "knowledge.set", "workstream_ref": "missing", "key": "k",
+            "title": "t", "summary": "s", "body": "b"})
+        .to_string();
+        assert_eq!(
+            sole_refusal(&block(&orphan), BlockScope::Global),
+            Err(BlockError::BadReference)
+        );
     }
 
     #[test]

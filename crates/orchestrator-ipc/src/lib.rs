@@ -134,6 +134,9 @@ mod idle_subscription_tests;
 #[path = "integration_tests.rs"]
 mod integration_tests;
 #[cfg(all(test, any(unix, windows)))]
+#[path = "knowledge_tests.rs"]
+mod knowledge_tests;
+#[cfg(all(test, any(unix, windows)))]
 #[path = "landing_tests.rs"]
 mod landing_tests;
 #[cfg(all(test, unix))]

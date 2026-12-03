@@ -798,6 +798,10 @@ mod tests {
                 "mcao(pending_attention)".to_owned(),
                 "--allow-tool".to_owned(),
                 "mcao(recent_proposals)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(knowledge_list)".to_owned(),
+                "--allow-tool".to_owned(),
+                "mcao(knowledge_get)".to_owned(),
             ]
         );
     }

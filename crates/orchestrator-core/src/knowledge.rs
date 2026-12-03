@@ -19,6 +19,7 @@
 
 use crate::memory::{self, OverBudget};
 use crate::retention::DAY_MS;
+use serde::{Deserialize, Serialize};
 
 /// Longest title, in characters. The title is one line of the index.
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -36,9 +37,11 @@ pub const MAX_DOCUMENTS: usize = 50;
 pub const STALE_AFTER_DAYS: u64 = memory::LEARNING_STALE_AFTER_DAYS;
 
 /// What a document is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DocumentKind {
     /// Material the orchestrators and the user read.
+    #[default]
     Reference,
     /// The workstream's standing instructions to every worker. Writing it needs the user's word,
     /// which the action authority enforces.
