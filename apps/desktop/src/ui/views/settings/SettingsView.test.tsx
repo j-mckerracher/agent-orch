@@ -431,7 +431,7 @@ describe("Agent dispatch defaults", () => {
     const user = userEvent.setup();
     page(services, "agents");
     const backupProvider = await screen.findByLabelText("Sub-orchestrator backup provider");
-    await within(backupProvider).findByRole("option", { name: "Claude Code" });
+    await within(backupProvider).findByRole("option", { name: "claude-code" });
     await user.selectOptions(backupProvider, "claude-code");
     await user.click(screen.getByRole("button", { name: SAVE }));
     expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
