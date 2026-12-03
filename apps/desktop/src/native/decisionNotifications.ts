@@ -21,6 +21,8 @@ export interface DecisionNotificationSettings {
   /** Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. */
   reminder_interval_minutes?: number | null;
   request_permission: boolean;
+  /** Answers the first-run question. With `enabled: null` the host keeps its saved on or off state, so this cannot overwrite a choice. */
+  answer_first_run?: boolean;
 }
 
 /**
@@ -61,7 +63,8 @@ function validSettings(value: unknown): value is DecisionNotificationSettings {
     (value.enabled === null || typeof value.enabled === "boolean") &&
     (!("reminder_interval_minutes" in value) || validInterval(value.reminder_interval_minutes)) &&
     "request_permission" in value &&
-    typeof value.request_permission === "boolean"
+    typeof value.request_permission === "boolean" &&
+    (!("answer_first_run" in value) || typeof value.answer_first_run === "boolean")
   );
 }
 

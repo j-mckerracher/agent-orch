@@ -8,9 +8,10 @@ import { Notice } from "../widgets";
 import { enableOutcome } from "../views/settings/NotificationsSection";
 
 /**
- * `ask` while the host still owes the step. A turn-on keeps the dialog up while its request is pending, then shows the
- * outcome until Close. `hidden` is this session's close (Not now, Close, or Escape); the host still owes the step, so
- * the next launch shows the card again.
+ * `ask` while the host still owes the step. A turn-on keeps the dialog up while its request is pending, then shows its
+ * outcome until Close. `hidden` is this session's close: Not now, Close, or Escape, at any step. A dismissal does not
+ * cancel a request already sent; its answer is simply not shown. The next launch shows the card again while the host
+ * still owes the step.
  */
 type Step = { kind: "ask" } | { kind: "turningOn" } | { kind: "answered"; outcome: Outcome } | { kind: "hidden" };
 
@@ -36,6 +37,7 @@ export function NotificationsOnboarding() {
   const [snapshot, setSnapshot] = useState<DecisionNotificationSnapshot | null>(null);
   const [step, setStep] = useState<Step>({ kind: "ask" });
   const closeSlot = useRef<HTMLSpanElement>(null);
+  const turnOnSlot = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -82,23 +84,21 @@ export function NotificationsOnboarding() {
   }, [step.kind]);
 
   async function turnOn() {
+    // Turn on takes focus before the request starts. The button that had focus (Not now) is removed once the step changes,
+    // and some browsers do not focus a button on click.
+    turnOnSlot.current?.querySelector("button")?.focus();
     setStep({ kind: "turningOn" });
-    try {
-      setStep({ kind: "answered", outcome: cardOutcome(await client.set({ enabled: true, request_permission: true })) });
-    } catch (error) {
-      setStep({ kind: "answered", outcome: failure(error) });
-    }
+    const result = await client.set({ enabled: true, request_permission: true }).then(cardOutcome, failure);
+    // An Escape while the request was pending has hidden the dialog. The answer is then not shown, and the card stays hidden.
+    setStep((current) => (current.kind === "hidden" ? current : { kind: "answered", outcome: result }));
   }
 
   async function notNow() {
-    // Hidden at once. The host's state is read before anything is written: this card can hold a stale snapshot (its
-    // subscription may have failed), and a stale snapshot must not switch off a turn-on made in Settings. A read or a
-    // write that fails brings the card back with its reason.
+    // Hidden at once. The host answers the first-run question and keeps its saved on or off state, so this cannot
+    // overwrite a choice made in Settings. Only a failed save brings the card back, with its reason.
     setStep({ kind: "hidden" });
     try {
-      const current = await client.get();
-      if (current.enabled || !current.onboarding) return;
-      await client.set({ enabled: false, request_permission: false });
+      await client.set({ enabled: null, request_permission: false, answer_first_run: true });
     } catch (error) {
       setStep({ kind: "answered", outcome: failure(error) });
     }
@@ -108,11 +108,10 @@ export function NotificationsOnboarding() {
   if (!visible) return null;
 
   const outcome = step.kind === "answered" ? step.outcome : null;
-  // The dialog's close path (Escape). A turn-on still in flight keeps the card up until its answer.
   return (
     <Dialog
       title="Get alerts when a decision needs you?"
-      onClose={() => setStep((current) => (current.kind === "turningOn" ? current : { kind: "hidden" }))}
+      onClose={() => setStep({ kind: "hidden" })}
       footer={
         outcome ? (
           <span ref={closeSlot}>
@@ -121,9 +120,11 @@ export function NotificationsOnboarding() {
         ) : (
           <>
             {step.kind === "ask" && <Button onClick={() => void notNow()}>Not now</Button>}
-            <Button variant="primary" pending={step.kind === "turningOn"} onClick={() => void turnOn()}>
-              Turn on notifications
-            </Button>
+            <span ref={turnOnSlot}>
+              <Button variant="primary" pending={step.kind === "turningOn"} onClick={() => void turnOn()}>
+                Turn on notifications
+              </Button>
+            </span>
           </>
         )
       }

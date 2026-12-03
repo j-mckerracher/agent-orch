@@ -112,6 +112,18 @@ describe("notifications settings section", () => {
     expect(screen.queryByText(/No alert appears until macOS allows notifications/)).not.toBeInTheDocument();
   });
 
+  it("hides the prompt paragraph while the Enable request is pending", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "prompt", pending_count: 1 }));
+    vi.mocked(fake.client.set).mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    expect(await screen.findByText(/No alert appears until macOS allows notifications/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    expect(screen.queryByText(/No alert appears until macOS allows notifications/)).not.toBeInTheDocument();
+  });
+
   it.each(PERMISSION_LABELS)("labels a %s permission as %s", async (permission, label) => {
     render(<NotificationsSection client={clientFor(snapshot({ enabled: true, permission })).client} />);
 

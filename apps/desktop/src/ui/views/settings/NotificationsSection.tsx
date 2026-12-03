@@ -334,7 +334,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
           {retryPermission && !permission.pending && <p>No alerts or reminders appear while macOS blocks them. Allow them in System Settings → Notifications → MCAO, then choose Retry permission.</p>}
-          {snapshot.enabled && snapshot.permission === "prompt" && <p>No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.</p>}
+          {snapshot.enabled && snapshot.permission === "prompt" && !permission.pending && <p>No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.</p>}
           <div ref={controlsRef} className="settings-notification-controls">
             {!unavailable && (
               <>

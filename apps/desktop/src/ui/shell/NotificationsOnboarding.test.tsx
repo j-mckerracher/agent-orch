@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -22,13 +22,13 @@ const snapshot = (overrides: Partial<DecisionNotificationSnapshot> = {}): Decisi
   ...overrides,
 });
 
-/** Lets the promises already queued run, so a write that follows a read has happened by the time this returns. */
+/** Lets the promises already queued run before the next assertion. */
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 /**
- * A host stub that keeps its own state, as the desktop host does: `get` reads it, and `set` saves it and answers with
- * the saved state. `emit` delivers a status update and changes the state to match. `changeQuietly` changes the state
- * with no update, as a dropped subscription would.
+ * A host stub that keeps its own state, as the desktop host does: `get` reads it, and `set` saves it and answers with the
+ * saved state. A null `enabled` keeps the saved state. An explicit turn-on or turn-off, or `answer_first_run`, answers
+ * the first-run question. `emit` delivers a status update and changes the state to match.
  */
 function fakeHost(initial: DecisionNotificationSnapshot) {
   let host = initial;
@@ -38,7 +38,13 @@ function fakeHost(initial: DecisionNotificationSnapshot) {
     get: vi.fn(async () => host),
     set: vi.fn(async (settings) => {
       sets.push(settings);
-      host = snapshot({ enabled: settings.enabled === true, permission: settings.enabled ? "granted" : "prompt", onboarding: false });
+      const answers = settings.enabled !== null || settings.answer_first_run === true;
+      host = {
+        ...host,
+        enabled: settings.enabled ?? host.enabled,
+        permission: settings.enabled === true ? "granted" : host.permission,
+        onboarding: answers ? false : host.onboarding,
+      };
       return host;
     }),
     notice: vi.fn(async () => host),
@@ -56,9 +62,6 @@ function fakeHost(initial: DecisionNotificationSnapshot) {
       host = next;
       listener?.(next);
     },
-    changeQuietly: (next: DecisionNotificationSnapshot) => {
-      host = next;
-    },
   };
 }
 
@@ -71,12 +74,6 @@ function renderCard(client: DecisionNotificationsClient) {
 }
 
 const card = () => screen.queryByRole("dialog", { name: HEADING });
-
-/** Host states that a Settings change can leave while this card's snapshot still says the step is owed. */
-const SETTINGS_CHANGED: ReadonlyArray<readonly [string, Partial<DecisionNotificationSnapshot>]> = [
-  ["turned notifications on", { enabled: true, onboarding: true }],
-  ["answered the step", { enabled: false, onboarding: false }],
-];
 
 describe("first-run notifications card", () => {
   it("asks while the host still owes the step, with Turn on notifications and Not now", async () => {
@@ -138,18 +135,14 @@ describe("first-run notifications card", () => {
     await waitFor(() => expect(fake.sets).toEqual([{ enabled: true, request_permission: true }]));
   });
 
-  it("answers Not now with notifications off, and hides the card at once", async () => {
+  it("answers Not now without changing the saved notifications, and hides the card at once", async () => {
     const user = userEvent.setup();
     const fake = fakeHost(snapshot());
     renderCard(fake.client);
 
     await user.click(await screen.findByRole("button", { name: "Not now" }));
     expect(card()).not.toBeInTheDocument();
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, request_permission: false }]));
-    // The host's state is read first, and the write follows that read.
-    expect(vi.mocked(fake.client.get).mock.invocationCallOrder.at(-1)).toBeLessThan(
-      vi.mocked(fake.client.set).mock.invocationCallOrder[0],
-    );
+    await waitFor(() => expect(fake.sets).toEqual([{ enabled: null, request_permission: false, answer_first_run: true }]));
   });
 
   it("keeps the card up while the turn-on request is pending, even after the host has saved the choice", async () => {
@@ -254,32 +247,33 @@ describe("first-run notifications card", () => {
     expect(await screen.findByRole("dialog", { name: HEADING })).toBeInTheDocument();
   });
 
-  it.each(SETTINGS_CHANGED)("reads the host before Not now, and closes without writing when Settings %s", async (_change, current) => {
+  it("closes on Escape during a pending turn-on, and does not reopen when the answer arrives", async () => {
     const user = userEvent.setup();
     const fake = fakeHost(snapshot());
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
     renderCard(fake.client);
-    await screen.findByRole("dialog", { name: HEADING });
 
-    // Settings changed the state with no update reaching the card, so the card's own snapshot is stale.
-    fake.changeQuietly(snapshot(current));
-    await user.click(screen.getByRole("button", { name: "Not now" }));
-    await waitFor(() => expect(fake.client.get).toHaveBeenCalledTimes(2));
-    await settle();
-    expect(fake.client.set).not.toHaveBeenCalled();
+    // fireEvent moves no focus, so the turn-on must take focus itself: once Not now is removed, Escape reaches the dialog
+    // only if focus is still inside it.
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on notifications" }));
+    expect(await screen.findByText("Turning on…")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Turn on notifications" })).toHaveFocus());
+
+    await user.keyboard("{Escape}");
     expect(card()).not.toBeInTheDocument();
-  });
 
-  it("does not write Not now when the host's state cannot be read, and says why", async () => {
-    const user = userEvent.setup();
-    const fake = fakeHost(snapshot());
-    renderCard(fake.client);
-    await screen.findByRole("dialog", { name: HEADING });
-
-    vi.mocked(fake.client.get).mockRejectedValueOnce(new Error("Notification state could not be loaded."));
-    await user.click(screen.getByRole("button", { name: "Not now" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Notification state could not be loaded.");
-    expect(fake.client.set).not.toHaveBeenCalled();
+    // The request was sent and is answered now. The answer is not shown, and the dialog does not come back.
+    await act(async () => answer?.(snapshot({ enabled: true, permission: "granted", onboarding: false })));
+    await settle();
+    expect(card()).not.toBeInTheDocument();
+    expect(screen.queryByText("Notifications enabled.")).not.toBeInTheDocument();
+    expect(vi.mocked(fake.client.set)).toHaveBeenCalledWith({ enabled: true, request_permission: true });
   });
 
   it("subscribes to status updates before it reads the state", async () => {
