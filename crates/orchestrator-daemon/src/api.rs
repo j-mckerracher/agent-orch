@@ -123,6 +123,8 @@ pub(crate) struct DaemonApi {
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
+    /// The treehouse slots `projects.list` already read. Locked inside the idempotency gate.
+    treehouse_slots: Mutex<treehouse_projects::SettledSlots>,
     /// Recent verification readiness results per project (DPES-782).
     readiness_cache: Mutex<verification_readiness::ReadinessCache>,
     approval_actor: Actor,
@@ -416,8 +418,13 @@ impl DaemonApi {
         );
         home_directory::clear_stale_in_place_flags(&store)
             .map_err(|_| "cannot clear stale in-place flags".to_owned())?;
-        treehouse_projects::register_treehouse_projects(&store, &config.treehouse_pools)
-            .map_err(|_| "cannot register treehouse projects".to_owned())?;
+        let mut treehouse_slots = treehouse_projects::SettledSlots::new();
+        treehouse_projects::register_treehouse_projects(
+            &store,
+            &config.treehouse_pools,
+            &mut treehouse_slots,
+        )
+        .map_err(|_| "cannot register treehouse projects".to_owned())?;
         // The saved limits apply before anything can start a task.
         let settings = store
             .orchestrator_settings()
@@ -473,6 +480,7 @@ impl DaemonApi {
             config,
             executor: None,
             idempotency_gate: Mutex::new(()),
+            treehouse_slots: Mutex::new(treehouse_slots),
             pr_create: Mutex::new(pr_create::PrCreateState::default()),
             local_pr: Mutex::new(HashMap::new()),
             readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
@@ -911,6 +919,10 @@ impl DaemonApi {
             treehouse_projects::register_treehouse_projects(
                 &self.store,
                 &self.config.treehouse_pools,
+                &mut self
+                    .treehouse_slots
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
             )
             .map_err(map_store_error)?;
         }
