@@ -83,8 +83,19 @@ enum OnRefusal {
 /// Why one journal row did not project. Only `Refused` is about the row itself. A fault in the
 /// shared spool state (`next_seq`, `chain_head`) is `Store`, because quarantining rows cannot fix it.
 enum RowFailure {
-    Refused(String),
+    /// `reason` is what quarantine records. `stall` is the error returned when quarantine is off.
+    Refused { reason: String, stall: StoreError },
     Store(StoreError),
+}
+
+impl RowFailure {
+    fn refused(sequence: i64, reason: impl std::fmt::Display) -> Self {
+        let reason = reason.to_string();
+        Self::Refused {
+            stall: refused(sequence, &reason),
+            reason,
+        }
+    }
 }
 
 struct PageOutcome {
@@ -345,7 +356,6 @@ async fn project_page(
     };
     for journal in &rows {
         if is_activity_row(&journal.event) {
-            let sequence = journal.event.sequence;
             match project_row(&mut transaction, context, journal, &state).await {
                 Ok((event_id, event_json)) => {
                     sqlx::query(
@@ -360,13 +370,13 @@ async fn project_page(
                     state.next_seq += 1;
                     outcome.appended += 1;
                 }
-                Err(RowFailure::Refused(reason)) if on_refusal == OnRefusal::Quarantine => {
+                Err(RowFailure::Refused { reason, .. }) if on_refusal == OnRefusal::Quarantine => {
                     outcome
                         .quarantined
                         .push(quarantine_row(&mut transaction, journal, reason).await?);
                 }
-                Err(RowFailure::Refused(reason)) => {
-                    outcome.failure = Some(refused(sequence, reason));
+                Err(RowFailure::Refused { stall, .. }) => {
+                    outcome.failure = Some(stall);
                     break;
                 }
                 Err(RowFailure::Store(error)) => {
@@ -422,7 +432,8 @@ async fn project_row(
     journal: &JournalRow,
     state: &SpoolState,
 ) -> Result<(String, Vec<u8>), RowFailure> {
-    let refuse = |reason: &str| RowFailure::Refused(reason.to_owned());
+    let sequence = journal.event.sequence;
+    let refuse = |reason: &str| RowFailure::refused(sequence, reason);
     let event_id = journal
         .event_id
         .clone()
@@ -446,13 +457,13 @@ async fn project_row(
         |error| match error {
             // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
             ProjectionError::InvalidPrevHash(_) => {
-                RowFailure::Store(refused(journal.event.sequence, error))
+                RowFailure::Store(refused(sequence, error))
             }
-            other => RowFailure::Refused(other.to_string()),
+            other => RowFailure::refused(sequence, other),
         },
     )?;
     let event_json =
-        canonical_activity(&activity).map_err(|error| RowFailure::Refused(error.to_string()))?;
+        canonical_activity(&activity).map_err(|error| RowFailure::refused(sequence, error))?;
     Ok((event_id, event_json))
 }
 
@@ -496,9 +507,14 @@ async fn load_contract(
         .fetch_optional(&mut **transaction)
         .await
         .map_err(|error| RowFailure::Store(error.into()))?;
-    let json = json.ok_or_else(|| RowFailure::Refused("task row is missing".to_owned()))?;
-    serde_json::from_str(&json)
-        .map_err(|_| RowFailure::Refused("stored task contract is unreadable".to_owned()))
+    let json = json.ok_or_else(|| RowFailure::Refused {
+        reason: "task row is missing".to_owned(),
+        stall: sqlx::Error::RowNotFound.into(),
+    })?;
+    serde_json::from_str(&json).map_err(|error| RowFailure::Refused {
+        reason: "stored task contract is unreadable".to_owned(),
+        stall: error.into(),
+    })
 }
 
 /// The journal records no actor, so user-driven rows are attributed by kind: a manual release to
