@@ -6,11 +6,11 @@
 //! treehouse deletes on return. A slot is never a project (DPES-1106): the project is the
 //! primary checkout the slot was made from. The daemon scans the app's own pool and the user's
 //! `~/.treehouse` at startup and on every `projects.list`, so a slot treehouse creates later
-//! appears without a restart. A scan reads only the slot directories no earlier scan settled, so a
-//! `projects.list` over hundreds of slots costs a directory listing per pool, not a read and a
-//! canonicalize per slot plus a git call per broken one while it holds the idempotency gate. A
-//! checkout that is already a row, archived ones included, is left as it is, so `project.remove`
-//! stays removed.
+//! appears without a restart. A scan asks git only about a slot whose `.git` pointer changed since
+//! an earlier scan read it, so a `projects.list` over hundreds of slots costs a directory listing
+//! per pool and one small read per slot, not a canonicalize per slot and project plus a git call
+//! per broken slot while it holds the idempotency gate. A checkout that is already a row, archived
+//! ones included, is left as it is, so `project.remove` stays removed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,28 +20,27 @@ use orchestrator_git::Repository;
 use orchestrator_store::{SqliteStore, StoreError};
 use serde_json::json;
 
-/// A work tree git could not resolve to a primary checkout, with the `.git` pointer it had then.
-pub(super) struct Unresolved {
+/// A work tree a scan read, with the `.git` pointer it had before git was asked about it.
+pub(super) struct Seen {
     tree: PathBuf,
     pointer: Option<String>,
 }
 
-impl Unresolved {
+impl Seen {
     fn new(tree: PathBuf) -> Self {
         let pointer = git_pointer(&tree);
         Self { tree, pointer }
     }
 
-    /// Git is asked again only once treehouse rewrites the pointer, as it does when it rebuilds a slot.
+    /// A pool can hold slots made from different clones, so a slot treehouse rebuilds, which
+    /// rewrites the pointer, is read again.
     fn unchanged(&self) -> bool {
-        git_pointer(&self.tree) == self.pointer
+        self.tree.join(".git").exists() && git_pointer(&self.tree) == self.pointer
     }
 }
 
-/// Each slot directory a scan read, with the work trees in it that git could not resolve. A pool
-/// belongs to one repository, so a slot whose trees all resolved keeps that checkout however often
-/// treehouse hands it out again, and no later scan reads it.
-pub(super) type SettledSlots = HashMap<PathBuf, Vec<Unresolved>>;
+/// Each slot directory a scan read, with the work trees it found there.
+pub(super) type SettledSlots = HashMap<PathBuf, Vec<Seen>>;
 
 fn git_pointer(tree: &Path) -> Option<String> {
     std::fs::read_to_string(tree.join(".git")).ok()
@@ -61,10 +60,11 @@ fn slot_directories(bases: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|slot| slot.path())
 }
 
-fn work_trees(slot: &Path) -> Vec<PathBuf> {
+fn work_trees(slot: &Path) -> Vec<Seen> {
     children(slot.to_path_buf())
         .map(|tree| tree.path())
         .filter(|tree| tree.join(".git").exists())
+        .map(Seen::new)
         .collect()
 }
 
@@ -85,18 +85,21 @@ fn primary_checkout_hint(slot: &Path) -> Option<PathBuf> {
 
 /// Registers the primary checkout of each work tree in the pools of `bases`, once. A directory
 /// that is no longer a Git work tree is skipped, and so is a slot with no primary checkout to
-/// register, such as one of a bare repository. `settled` carries what earlier scans read, so each
-/// slot is read once. The caller holds the idempotency gate.
+/// register, such as one of a bare repository. `settled` carries what earlier scans read, so git
+/// is asked about each slot once per pointer. The caller holds the idempotency gate.
 pub(super) fn register_treehouse_projects(
     store: &SqliteStore,
     bases: &[PathBuf],
     settled: &mut SettledSlots,
 ) -> Result<(), StoreError> {
-    let fresh: Vec<(PathBuf, Vec<PathBuf>)> = slot_directories(bases)
+    let slots: HashSet<PathBuf> = slot_directories(bases).collect();
+    settled.retain(|slot, _| slots.contains(slot));
+    let fresh: Vec<(PathBuf, Vec<Seen>)> = slots
+        .into_iter()
         .filter(|slot| {
             !settled
                 .get(slot)
-                .is_some_and(|unresolved| unresolved.iter().all(Unresolved::unchanged))
+                .is_some_and(|trees| trees.iter().all(Seen::unchanged))
         })
         .map(|slot| {
             let trees = work_trees(&slot);
@@ -114,16 +117,15 @@ pub(super) fn register_treehouse_projects(
         .filter_map(|id| std::fs::canonicalize(id).ok())
         .collect();
     for (slot, trees) in fresh {
-        let mut unresolved = Vec::new();
-        for tree in trees {
-            if primary_checkout_hint(&tree).is_some_and(|main| known_canonical.contains(&main)) {
+        for seen in &trees {
+            let tree = &seen.tree;
+            if primary_checkout_hint(tree).is_some_and(|main| known_canonical.contains(&main)) {
                 continue;
             }
-            let Some(main) = Repository::new(&tree)
+            let Some(main) = Repository::new(tree)
                 .ok()
                 .and_then(|repository| repository.main_work_tree().ok())
             else {
-                unresolved.push(Unresolved::new(tree));
                 continue;
             };
             let root = main.display().to_string();
@@ -138,7 +140,7 @@ pub(super) fn register_treehouse_projects(
                 })?;
             }
         }
-        settled.insert(slot, unresolved);
+        settled.insert(slot, trees);
     }
     Ok(())
 }
