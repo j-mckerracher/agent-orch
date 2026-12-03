@@ -76,7 +76,7 @@ A session stops or rotates for these reasons. Each reason is stored on its hando
 | `shutdown` | The daemon shuts down | Yes |
 | None | A crash, a cancel, a timeout, a cleared conversation, or a removed coordinator | No |
 
-The rotation thresholds are code constants in `api_conversation_session.rs`. Section 8, item 10, lists them.
+The rotation thresholds are code constants in `api_conversation_session.rs`. Section 8, item 10, lists them. The token cap exists because each turn re-sends the full snapshot, so a session's prompt grows every turn. Without it, three quarters of a 1,000,000-token window would let one session reach 750,000 prompt tokens before it rotated.
 
 ### 2.5 Crash rebuild
 
