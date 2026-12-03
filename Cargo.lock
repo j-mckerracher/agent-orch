@@ -1260,7 +1260,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "orchestrator-agents"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "async-trait",
  "libc",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-cli"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "clap",
  "orchestrator-agents",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-cloud"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "orchestrator-git",
  "regex",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-core"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "serde",
  "serde_json",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-daemon"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-diagnostics"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-engine"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "orchestrator-core",
  "orchestrator-diagnostics",
@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-evals"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-fake-agent"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "libc",
  "serde",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-git"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "libc",
  "orchestrator-core",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-host-metrics"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "serde",
  "serde_json",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-ipc"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "serde",
  "serde_json",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-local-usage"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "libc",
  "serde",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-private-fs"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-runtime"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "libc",
  "orchestrator-core",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-store"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
