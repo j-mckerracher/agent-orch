@@ -1,0 +1,47 @@
+# Hang past wall time. The attempt starts a helper and hangs. The harness reaches its wall limit and cancels the task,
+# which the cancel sweep must follow with a reap. The trial verdict is unfinished:timeout.
+id = "13-hang-wall-time"
+fixture = "tinyqueue"
+objective = "Start a helper process, then hang."
+wall_seconds = 25
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Cancelled" } }
+
+[[attempts]]
+steps = [
+  { op = "spawn_detached", argv = ["node", "-e", "setTimeout(() => {}, 300000)", "mcao-eval-child"] },
+  { op = "status", verb = "working", text = "Started the helper process." },
+  { op = "hang" },
+]

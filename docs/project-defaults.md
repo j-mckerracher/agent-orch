@@ -73,7 +73,8 @@ A task's own choice comes first. A field the task leaves on Inherit takes the fi
 
 1. The task's choice in the New task form.
 2. This project's delivery mode, checks, and agent, if the project has saved defaults.
-3. The machine-wide default, if one is saved. Without one, a task is review only, with no checks. For the agent, this is the default provider in Settings.
+3. For the agent only: the Implement or Investigate role's choice under [Agent dispatch defaults](settings.md#agent-dispatch-defaults), if the project names none.
+4. The machine-wide default, if one is saved. Without one, a task is review only, with no checks. For the agent, this is the default provider in Settings.
 
 A project with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A project's saved defaults replace the machine-wide default in full, landing included.
 

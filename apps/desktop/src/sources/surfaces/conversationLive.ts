@@ -53,6 +53,7 @@ import type {
   PullRequestLink,
   QueuedConversationMessage,
   RoutedIn,
+  SendFile,
   SendImage,
   SendReceipt,
   WakeRecord,
@@ -94,13 +95,18 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
 export const PROJECT_CONVERSATIONS_REQUIRED =
   "Update the daemon to enable project coordinator replies. Your message has not been sent.";
 
-/** The prefixes of the daemon's picture refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
-const IMAGE_REFUSAL_PREFIXES = ["images_unsupported: ", "images_not_queueable: "];
+/** The prefixes of the daemon's attachment refusals: `invalid-params`, with the stable code and `: ` at the start of the message. */
+const ATTACHMENT_REFUSAL_PREFIXES = [
+  "images_unsupported: ",
+  "images_not_queueable: ",
+  "files_unsupported: ",
+  "files_not_queueable: ",
+];
 
-/** The text after the code when the daemon refused a message's pictures; null for any other error. Only the prefix is matched. */
-export function imageRefusalOf(error: DaemonError): string | null {
+/** The text after the code when the daemon refused a message's attachments; null for any other error. Only the prefix is matched. */
+export function attachmentRefusalOf(error: DaemonError): string | null {
   if (error.kind !== "invalid-params") return null;
-  const prefix = IMAGE_REFUSAL_PREFIXES.find((item) => error.message.startsWith(item));
+  const prefix = ATTACHMENT_REFUSAL_PREFIXES.find((item) => error.message.startsWith(item));
   return prefix === undefined ? null : error.message.slice(prefix.length);
 }
 
@@ -128,6 +134,7 @@ const FAILURE_TEXT: Record<string, string> = {
   runtime_timeout: "The orchestrator took too long to answer and was stopped. The reply is incomplete or missing.",
   runtime_busy: "The orchestrator is already answering other conversations. Try again in a moment.",
   reply_too_large: "The reply was larger than the daemon allows and was dropped.",
+  skill_too_large: "The invoked skill is too large to send to this agent. Use a smaller skill or choose OMP. No reply was produced.",
   interrupted_by_restart: "The daemon restarted before the reply finished. The reply is incomplete or missing.",
   // The daemon refused the model choice from the picker (DPES-1105). Each reason has its own code.
   selection_agent_unavailable: "The chosen agent cannot run: it is not installed, cannot be launched, or its account has no access to it. Choose another agent. No reply was produced.",
@@ -491,7 +498,7 @@ export function createLiveConversation(
   provenance: Provenance,
   keys: IdempotencyTracker,
   now: () => number,
-): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer">> & {
+): Required<Pick<ConversationSource, "cancel" | "interrupt" | "steer" | "clear" | "resolve" | "setComposer" | "skills">> & {
   transcript: ConversationSource["transcript"];
   send: (
     target: ConversationTarget,
@@ -501,6 +508,7 @@ export function createLiveConversation(
     mode?: ModeSelection,
     delivery?: ConversationDelivery,
     images?: readonly SendImage[],
+    files?: readonly SendFile[],
   ) => Promise<SendReceipt>;
   attachment: (id: string) => Promise<string>;
 } {
@@ -625,12 +633,12 @@ export function createLiveConversation(
       return liveRead(provenance, now, read, describeNotFound(target));
     },
 
-    async send(target, text, selection, permission, mode, delivery, images) {
+    async send(target, text, selection, permission, mode, delivery, images, files) {
       refuseFixture(target);
       requireSupported(target);
       const scope = `send:${scopeOf(target)}`;
       // A retry with another choice is another message: it must not reuse the key of the first. A request
-      // without a permission, mode, delivery, or image keeps the key it always had. Images are named by their ids.
+      // without a permission, mode, delivery, or attachment keeps the key it always had. Attachments are named by their ids.
       const fingerprint = [
         text,
         selection ?? null,
@@ -638,6 +646,7 @@ export function createLiveConversation(
         ...(mode === undefined ? [] : [mode]),
         ...(delivery === undefined ? [] : [delivery]),
         ...(images === undefined || images.length === 0 ? [] : [images.map((image) => image.id)]),
+        ...(files === undefined || files.length === 0 ? [] : [files.map((file) => file.id)]),
       ];
       const key = keys.keyFor(scope, JSON.stringify(fingerprint));
       try {
@@ -651,6 +660,7 @@ export function createLiveConversation(
             mode,
             delivery,
             images?.map((image) => ({ mime_type: image.mimeType, data: image.data })),
+            files?.map((file) => ({ name: file.name, data: file.data })),
           ),
         );
         keys.settle(scope, null);
@@ -739,6 +749,11 @@ export function createLiveConversation(
     async setComposer(target, selection, permission, mode) {
       refuseFixture(target);
       await connection.api().conversationsSetComposer(toWireTarget(target), selection, permission, mode);
+    },
+
+    async skills(target) {
+      refuseFixture(target);
+      return (await connection.api().conversationsSkills(toWireTarget(target))).skills;
     },
 
     async cancel(target, turnId) {

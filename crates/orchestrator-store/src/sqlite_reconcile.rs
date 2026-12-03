@@ -6,6 +6,7 @@
 //!
 //! Updated: 2026-11-08T08:14:55+00:00.
 
+use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::identity::{ProcessIdentity, ProcessPlatform};
 use orchestrator_core::records::Workspace;
 use sqlx::{sqlite::SqliteRow, Row};
@@ -35,6 +36,54 @@ impl SqliteStore {
                 .collect()
         })
     }
+
+    /// Records the model and effort a session launched with (DPES-1106). `None` is the adapter's own
+    /// default. The session must belong to the task.
+    pub fn record_session_launch(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        selection: &ModelSelection,
+    ) -> Result<(), StoreError> {
+        let task_id = task_id.to_owned();
+        let session_id = session_id.to_owned();
+        let model = selection.model.clone();
+        let effort = selection.effort.clone();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "UPDATE sessions SET launch_model = ?, launch_effort = ? WHERE task_id = ? AND id = ?",
+            )
+            .bind(model)
+            .bind(effort)
+            .bind(&task_id)
+            .bind(&session_id)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// The launch selection of each session of a task, by session id (DPES-1106). A session with no
+    /// recorded selection ran the adapter's own default.
+    pub fn session_launches(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<(String, ModelSelection)>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT id, launch_model, launch_effort FROM sessions WHERE task_id = ?",
+            )
+            .bind(&task_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(id, model, effort)| (id, ModelSelection { model, effort }))
+                .collect())
+        })
+    }
+
     /// Records a launch-time identity for an existing session.
     ///
     /// Unknown sessions fail with `StoreError::NoSession`. Repeating the same

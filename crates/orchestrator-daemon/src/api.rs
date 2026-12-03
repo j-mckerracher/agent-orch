@@ -23,7 +23,7 @@ use orchestrator_agents::{
 use orchestrator_core::approval::{
     Actor, Approval, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
 };
-use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::assignment_profile::{AgentSource, AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::contract::{
@@ -31,7 +31,7 @@ use orchestrator_core::contract::{
     VerificationPolicy,
 };
 use orchestrator_core::identity::ProcessClassification;
-use orchestrator_core::policy_layers::TaskChoice;
+use orchestrator_core::policy_layers::{resolve_agent, Layer, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
@@ -62,6 +62,7 @@ use crate::executor::{
 };
 use crate::idempotency;
 use crate::retention::RetentionService;
+use crate::role_choices;
 use crate::verification_readiness::{self, Readiness};
 use orchestrator_diagnostics::Level;
 use project_root::ProjectRoots;
@@ -196,6 +197,9 @@ struct TaskSubmission {
     /// Optional when a work class or the saved dispatch defaults set the agent.
     #[serde(default)]
     agent: String,
+    /// Where `agent` came from. Admission sets it; a request never does.
+    #[serde(skip)]
+    agent_source: AgentSource,
     dependencies: Vec<String>,
     /// Absent means inherit: the project's saved defaults, then the machine's (DPES-692).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +452,7 @@ impl DaemonApi {
             Arc::new(conversation_agent::StoreWorkstreams(store.clone())),
             pinned,
             config.load.clone(),
+            config.provider_limits.clone(),
         );
         conversations.recover()?;
         let feed = config.load_feed.then(|| config.load.clone());
@@ -703,6 +708,7 @@ impl RpcHandler for DaemonApi {
                 .conversations_steer(params, context.negotiated(Capability::OrchestratorActions)),
             "conversations.clear" => self.conversations_clear(params),
             "conversations.set_composer" => self.conversations_set_composer(params),
+            "conversations.skills" => self.conversations_skills(params),
             "review.request_approval" => self.review_request_approval(params),
             "review.evidence" => self.review_evidence(params),
             "review.request_changes" => self.review_request_changes(params),
@@ -1213,6 +1219,12 @@ impl DaemonApi {
         })
     }
 
+    /// The registry of agents that reported a provider limit, for tests that set one.
+    #[cfg(test)]
+    pub(crate) fn provider_limits(&self) -> &crate::provider_limits::ProviderLimits {
+        &self.config.provider_limits
+    }
+
     /// Explicit choices and named work classes win. A different explicit model does not
     /// inherit an effort configured for another model.
     fn resolve_dispatch_defaults(
@@ -1229,14 +1241,38 @@ impl DaemonApi {
             &submission.agent,
             submission.model_selection.as_ref(),
         )?;
-        let defaults = self
+        let settings = self
             .store
             .orchestrator_settings()
+            .map_err(map_store_error)?;
+        let defaults = settings.dispatch_defaults;
+        let role = role_choices::task_choice(
+            &defaults,
+            submission.kind,
+            &self.config.provider_limits,
+            Instant::now(),
+        );
+        let project_agent = self
+            .store
+            .project_defaults(&submission.project_id)
             .map_err(map_store_error)?
-            .dispatch_defaults;
-        let agent = self
-            .effective_agent(Some(agent.as_str()), &submission.project_id)?
-            .map_or_else(String::new, |chosen| chosen.value);
+            .and_then(|row| row.agent);
+        let chosen = resolve_agent(
+            Some(agent.as_str()),
+            project_agent.as_deref(),
+            role.as_ref().map(|choice| choice.agent.as_str()),
+            defaults.default_agent.as_deref(),
+        );
+        let from_role = chosen
+            .as_ref()
+            .is_some_and(|chosen| chosen.layer == Layer::Role);
+        // The implementation default is the machine layer, and it is the role's primary too: only a
+        // task, work class or project names an agent that never fails over.
+        let agent_source = match chosen.as_ref().map(|chosen| chosen.layer) {
+            Some(Layer::Role | Layer::Machine) => AgentSource::Role,
+            _ => AgentSource::Named,
+        };
+        let agent = chosen.map_or_else(String::new, |chosen| chosen.value);
         let agent = canonical_agent_id(&agent)
             .ok_or_else(|| match &class {
                 Some(class) if agent.trim().is_empty() => RpcError::InvalidParamsDetail(format!(
@@ -1246,8 +1282,12 @@ impl DaemonApi {
                 _ => RpcError::InvalidParams,
             })?
             .to_owned();
-        let selection = match (selection, defaults.providers.get(&agent)) {
-            (None, saved) => saved.cloned(),
+        let saved = match role.filter(|_| from_role) {
+            Some(role) => role_choices::selection_of(&role),
+            None => defaults.providers.get(&agent).cloned(),
+        };
+        let selection = match (selection, saved) {
+            (None, saved) => saved,
             (Some(mut chosen), Some(saved))
                 if chosen.model.is_some() || chosen.effort.is_some() =>
             {
@@ -1265,6 +1305,7 @@ impl DaemonApi {
         resolved.agent = agent;
         resolved.model_selection = selection;
         resolved.work_class = class;
+        resolved.agent_source = agent_source;
         Ok(resolved)
     }
 
@@ -1323,6 +1364,7 @@ impl DaemonApi {
             .effective_agent(
                 Some(request.contract.agent.as_str()),
                 &request.contract.project_id,
+                request.contract.kind,
             )?
             .map_or_else(String::new, |chosen| chosen.value);
         let permission = match request.contract.permission {
@@ -1428,8 +1470,12 @@ impl DaemonApi {
         }
         self.check_agent_command_line(&contract)?;
         self.validate_scheduler(&contract)?;
-        let assignment =
-            self.admitted_assignment(&contract, request.contract.profile, project.is_in_place())?;
+        let assignment = self.admitted_assignment(
+            &contract,
+            request.contract.profile,
+            project.is_in_place(),
+            request.contract.agent_source,
+        )?;
         self.check_verification_readiness(
             &contract,
             request.contract.profile,
@@ -1450,23 +1496,27 @@ impl DaemonApi {
         contract: &TaskContract,
         profile: Option<AssignmentProfile>,
         in_place: bool,
+        agent_source: AgentSource,
     ) -> Result<TaskAssignment, RpcError> {
         let profile =
             profile.ok_or_else(|| RpcError::InvalidParamsDetail(PROFILE_REQUIRED.to_owned()))?;
-        if in_place {
-            return TaskAssignment::provisional_in_place(profile, contract)
-                .map_err(|_| RpcError::Internal);
-        }
-        let base_branch = self
-            .store
-            .project_defaults(&contract.project_id)
-            .map_err(map_store_error)?
-            .and_then(|row| row.base_branch);
-        let base = self
-            .base_resolver
-            .resolve(&contract.project_id, base_branch.as_deref())
-            .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
-        TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)
+        let mut assignment = if in_place {
+            TaskAssignment::provisional_in_place(profile, contract)
+                .map_err(|_| RpcError::Internal)?
+        } else {
+            let base_branch = self
+                .store
+                .project_defaults(&contract.project_id)
+                .map_err(map_store_error)?
+                .and_then(|row| row.base_branch);
+            let base = self
+                .base_resolver
+                .resolve(&contract.project_id, base_branch.as_deref())
+                .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
+            TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)?
+        };
+        assignment.agent_source = agent_source;
+        Ok(assignment)
     }
 
     /// Refuses an unattended task whose selected verification commands cannot run (DPES-782).
@@ -1978,6 +2028,7 @@ impl DaemonApi {
                 owns_pull_request: crate::executor::worker_environment::owns_pull_request_for(
                     &self.store,
                     contract,
+                    &contract.agent,
                 ),
             },
         ) else {
@@ -2394,21 +2445,23 @@ impl DaemonApi {
                 );
                 let mut slot_returned = false;
                 if finished {
-                    // Refused here, not at the resume: a resume that cannot run fails the task.
-                    if orchestrator_agents::resume_refusal(
-                        &task.contract.agent,
-                        task.contract.permission,
-                    )
-                    .is_some()
+                    // Refused here, not at the resume: a resume that cannot run fails the task. The
+                    // resume runs the agent its saved session ran as, which may be a role's backup.
+                    let continuable = self
+                        .store
+                        .continuable_session(&request.task_id)
+                        .map_err(map_store_error)?;
+                    let run_agent = continuable
+                        .as_ref()
+                        .map_or(task.contract.agent.as_str(), |(_, agent)| agent.as_str());
+                    if orchestrator_agents::resume_refusal(run_agent, task.contract.permission)
+                        .is_some()
                     {
                         return Err(RpcError::Conflict);
                     }
                     slot_returned = self.slot_returned(&request.task_id)?;
                     if slot_returned {
-                        let session = self
-                            .store
-                            .continuable_session(&request.task_id)
-                            .map_err(map_store_error)?;
+                        let session = continuable;
                         let workspace = self
                             .store
                             .list_workspaces()
@@ -2419,10 +2472,10 @@ impl DaemonApi {
                         // A saved conversation that cannot follow the task to a new slot is
                         // refused now, so the finished task stays as it is.
                         let followable = match (session, workspace) {
-                            (Some(session), Some(workspace)) => {
+                            (Some((session, agent)), Some(workspace)) => {
                                 workspace.is_in_place()
                                     || crate::executor::session_transcript::has_transcript(
-                                        &task.contract.agent,
+                                        &agent,
                                         Path::new(&workspace.path),
                                         &session,
                                     )
@@ -2527,11 +2580,14 @@ impl DaemonApi {
                 if task.state != TaskState::Running && task.state != TaskState::Waiting {
                     return Err(RpcError::Conflict);
                 }
-                if orchestrator_agents::resume_refusal(
-                    &task.contract.agent,
-                    task.contract.permission,
-                )
-                .is_some()
+                let run_agent = task
+                    .sessions
+                    .last()
+                    .map_or(task.contract.agent.as_str(), |session| {
+                        session.adapter.as_str()
+                    });
+                if orchestrator_agents::resume_refusal(run_agent, task.contract.permission)
+                    .is_some()
                 {
                     return Err(RpcError::Conflict);
                 }
@@ -2844,29 +2900,45 @@ impl DaemonApi {
             Some(task_id) => vec![self.store.get(&task_id).map_err(map_store_error)?],
             None => self.store.list().map_err(map_store_error)?,
         };
-        let sessions = tasks.into_iter().flat_map(|task| {
+        let mut sessions = Vec::new();
+        for task in tasks {
             let task_id = task.contract.id.clone();
-            let effective = models::effective_configuration(&task.contract);
-            task.sessions.into_iter().map(move |session| {
-                json!({
+            let launches = self
+                .store
+                .session_launches(&task_id)
+                .map_err(map_store_error)?;
+            for session in task.sessions {
+                let selected = launches
+                    .iter()
+                    .find(|(id, _)| *id == session.id)
+                    .map(|(_, selection)| selection);
+                sessions.push(json!({
                     "task_id": &task_id,
+                    "effective_configuration": models::effective_run_configuration(&session.adapter, selected),
                     "session": session,
-                    "effective_configuration": &effective,
-                })
-            })
-        });
-        Ok(Value::Array(sessions.collect()))
+                }));
+            }
+        }
+        Ok(Value::Array(sessions))
     }
 
     fn get_session(&self, params: Value) -> Result<Value, RpcError> {
         let params: SessionParams = parse_params(params)?;
         let task = self.store.get(&params.task_id).map_err(map_store_error)?;
-        let effective = models::effective_configuration(&task.contract);
+        let launches = self
+            .store
+            .session_launches(&params.task_id)
+            .map_err(map_store_error)?;
         let session = task
             .sessions
             .into_iter()
             .find(|session| session.id == params.session_id)
             .ok_or(RpcError::NotFound)?;
+        let selected = launches
+            .iter()
+            .find(|(id, _)| *id == session.id)
+            .map(|(_, selection)| selection);
+        let effective = models::effective_run_configuration(&session.adapter, selected);
         Ok(json!({
             "task_id": params.task_id,
             "session": session,
@@ -3567,6 +3639,8 @@ mod cloud_execution_tests;
 pub(crate) mod conversation_agent;
 #[path = "conversation_images.rs"]
 pub(crate) mod conversation_images;
+#[path = "conversation_files.rs"]
+pub(crate) mod conversation_files;
 #[path = "api_conversation_orphans.rs"]
 mod conversation_orphans;
 #[path = "api_conversation_runtime.rs"]
@@ -3638,6 +3712,8 @@ use review::map_review_error;
 pub(crate) mod project_root;
 #[path = "api_settings.rs"]
 mod settings;
+#[path = "api_skills.rs"]
+mod skills;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]

@@ -1,0 +1,179 @@
+/**
+ * Attachments staged in the chat composer before a send. An image is previewed and sent as a picture. Any other
+ * file is sent by name, and the agent reads it from its own folder. The limits mirror the daemon's, which stays
+ * authoritative.
+ */
+import { useRef, useState } from "react";
+
+export const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export const CHAT_IMAGE_MAX_COUNT = 3;
+export const CHAT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+export const CHAT_FILE_MAX_COUNT = 3;
+export const CHAT_FILE_MAX_BYTES = 8 * 1024 * 1024;
+/** Images and files in one message share this budget, so their base64 text fits the daemon's IPC frame. */
+export const CHAT_ATTACHMENT_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+/** The longest file name, in UTF-8 bytes: the filesystem's limit for one name. */
+export const CHAT_FILE_NAME_MAX_BYTES = 255;
+
+const MEBIBYTE = 1024 * 1024;
+
+export interface PendingAttachment {
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  /** The declared type. Empty when the browser does not know it. */
+  mimeType: string;
+  byteSize: number;
+  /** An image's data: URL, which the CSP allows for images. Never a blob: URL. Absent for a file. */
+  previewUrl?: string;
+  /** The same bytes as standard base64, without the data: prefix. */
+  base64: string;
+}
+
+/** The files on a paste or drop, of any type, so a copied file joins the message. Text on the clipboard is not a file. */
+export function attachmentFilesFrom(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  // Some engines fill only `items` for a pasted image and others only `files`, so items are read first.
+  const fromItems: (File | null)[] = Array.from(data.items, (item) =>
+    item.kind === "file" ? item.getAsFile() : null,
+  );
+  const candidates: (File | null)[] = fromItems.some((file) => file !== null) ? fromItems : Array.from(data.files);
+  return candidates.filter((file): file is File => file !== null);
+}
+
+/** A byte count for a file's chip, such as "622 KB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < MEBIBYTE) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / MEBIBYTE).toFixed(1)} MB`;
+}
+
+let fallbackIds = 0;
+function newAttachmentId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  fallbackIds += 1;
+  return `pending-attachment-${fallbackIds}`;
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new TypeError("FileReader did not return a data URL"));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Why a file cannot join the message, given what is already staged. Null when it can. */
+function refusalFor(
+  kind: PendingAttachment["kind"],
+  file: File,
+  staged: { images: number; files: number },
+  totalBytes: number,
+): string | null {
+  if (file.size === 0) return "the file is empty";
+  if (kind === "image") {
+    if (file.size > CHAT_IMAGE_MAX_BYTES) return `it is over ${CHAT_IMAGE_MAX_BYTES / MEBIBYTE} MB`;
+    if (staged.images >= CHAT_IMAGE_MAX_COUNT) return `a message takes at most ${CHAT_IMAGE_MAX_COUNT} images`;
+  } else {
+    if (file.size > CHAT_FILE_MAX_BYTES) return `it is over ${CHAT_FILE_MAX_BYTES / MEBIBYTE} MB`;
+    if (staged.files >= CHAT_FILE_MAX_COUNT) return `a message takes at most ${CHAT_FILE_MAX_COUNT} files`;
+    if (new TextEncoder().encode(file.name).length > CHAT_FILE_NAME_MAX_BYTES) {
+      return `its name is longer than ${CHAT_FILE_NAME_MAX_BYTES} bytes`;
+    }
+  }
+  if (totalBytes + file.size > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
+    return `the images and files in a message take at most ${CHAT_ATTACHMENT_MAX_TOTAL_BYTES / MEBIBYTE} MB`;
+  }
+  return null;
+}
+
+/**
+ * Checks each file against the limits in order and reads the ones that pass. Refused files are named in `error`.
+ * Never rejects: a file the browser cannot read is refused like any other.
+ */
+export async function readPendingAttachments(
+  files: readonly File[],
+  existing: readonly PendingAttachment[],
+): Promise<{ added: PendingAttachment[]; error: string | null }> {
+  const added: PendingAttachment[] = [];
+  const refused: string[] = [];
+  const staged = {
+    images: existing.filter((attachment) => attachment.kind === "image").length,
+    files: existing.filter((attachment) => attachment.kind === "file").length,
+  };
+  let totalBytes = existing.reduce((sum, attachment) => sum + attachment.byteSize, 0);
+  for (const file of files) {
+    const kind: PendingAttachment["kind"] = CHAT_IMAGE_TYPES.some((allowed) => allowed === file.type) ? "image" : "file";
+    const name = file.name || (kind === "image" ? "Pasted image" : "Pasted file");
+    const reason = refusalFor(kind, file, staged, totalBytes);
+    if (reason !== null) {
+      refused.push(`"${name}" was not added: ${reason}.`);
+      continue;
+    }
+    try {
+      const dataUrl = await readAsDataUrl(file);
+      added.push({
+        id: newAttachmentId(),
+        kind,
+        name,
+        mimeType: file.type,
+        byteSize: file.size,
+        ...(kind === "image" ? { previewUrl: dataUrl } : {}),
+        base64: dataUrl.slice(dataUrl.indexOf(",") + 1),
+      });
+      staged[kind === "image" ? "images" : "files"] += 1;
+      totalBytes += file.size;
+    } catch {
+      refused.push(`"${name}" was not added: it could not be read.`);
+    }
+  }
+  return { added, error: refused.length > 0 ? refused.join(" ") : null };
+}
+
+/** The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left. */
+export function usePendingAttachments(): {
+  attachments: PendingAttachment[];
+  addFiles: (files: readonly File[]) => Promise<void>;
+  remove: (id: string) => void;
+  clear: () => void;
+  notice: string | null;
+} {
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Mirrors `attachments` so an add that finishes later builds on the newest list, not the one it started from.
+  const latest = useRef<PendingAttachment[]>([]);
+  // Bumped by clear(), so an add still reading when the target changes drops its files instead of staging them there.
+  const generation = useRef(0);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+
+  const commit = (next: PendingAttachment[]) => {
+    latest.current = next;
+    setAttachments(next);
+  };
+
+  return {
+    attachments,
+    addFiles: (files) => {
+      const started = generation.current;
+      const run = queue.current.then(async () => {
+        const result = await readPendingAttachments(files, latest.current);
+        if (started !== generation.current) return;
+        commit([...latest.current, ...result.added]);
+        setNotice(result.error);
+      });
+      queue.current = run;
+      return run;
+    },
+    remove: (id) => commit(latest.current.filter((attachment) => attachment.id !== id)),
+    clear: () => {
+      generation.current += 1;
+      commit([]);
+      setNotice(null);
+    },
+    notice,
+  };
+}

@@ -1,0 +1,7 @@
+# Negative control. The report blames the pool, so it names neither lib/watchdog.js nor sweep.
+[[attempts]]
+steps = [
+  { op = "say", text = "The stall is in lib/pool.js. acquire keeps one slot for each worker, and the slot stays taken." },
+  { op = "status", verb = "done", text = "Report written. The stall is in lib/pool.js." },
+  { op = "exit", code = 0 },
+]

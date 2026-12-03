@@ -284,6 +284,10 @@ pub enum ConversationError {
         agent: String,
         detail: String,
     },
+    /// The agent cannot read the message's attached files at the level it runs. Nothing was written.
+    FilesUnsupported {
+        agent: String,
+    },
 }
 
 impl fmt::Display for ConversationError {
@@ -307,6 +311,9 @@ impl fmt::Display for ConversationError {
             Self::QueueFull => formatter.write_str("conversation queue is full"),
             Self::ImagesUnsupported { agent, detail } => {
                 write!(formatter, "{agent} cannot carry images: {detail}")
+            }
+            Self::FilesUnsupported { agent } => {
+                write!(formatter, "{agent} cannot read attached files")
             }
         }
     }
@@ -878,9 +885,9 @@ impl SqliteStore {
         })
     }
 
-    /// Marks a turn as one that started a tool fetching or searching the web (DPES-1105 part 3b,
-    /// column `read_web` of migration 0080). Its content is untrusted, so the turn may not act on
-    /// its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
+    /// Marks a turn whose content is untrusted: it started a tool fetching or searching the web, or it carries
+    /// files its user attached (DPES-1105 part 3b, column `read_web` of migration 0080). Such a turn may not act
+    /// on its own. Safe to repeat. A turn that does not exist fails with `TurnNotFound`.
     pub fn mark_turn_read_web(&self, turn_id: &str) -> Result<(), ConversationError> {
         let turn_id = turn_id.to_owned();
         conversation_call(self, move |pool| async move {

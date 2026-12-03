@@ -752,8 +752,8 @@ export interface TaskSubmission extends TaskPolicyChoice {
   work_item?: WorkItemWire;
 }
 
-/** DPES-692. Which layer decided a policy: the task's own choice, the project's saved defaults, or the machine-wide default. */
-export type PolicyLayer = "task" | "project" | "machine";
+/** DPES-692. Which layer decided a policy: the task's own choice, the project's saved defaults, the machine-wide default, or a role default in Settings. */
+export type PolicyLayer = "task" | "project" | "machine" | "role";
 
 /** DPES-692. What a task explicitly chose for delivery and verification. An absent field inherits: the project's saved defaults, then the machine's. */
 export interface TaskPolicyChoice {
@@ -761,10 +761,11 @@ export interface TaskPolicyChoice {
   verification?: VerificationPolicy;
 }
 
-/** DPES-692. What a task asks for: each field left out inherits. `agent` and `work_class` are the task's own choices. */
+/** DPES-692. What a task asks for: `agent`, `work_class` and `kind` are the task's own choices; a field left out inherits, and a `kind` left out is Implement. */
 export interface EffectivePolicyChoice extends TaskPolicyChoice {
   agent?: string;
   work_class?: string;
+  kind?: TaskKind;
 }
 
 /** DPES-692. Params of `projects.effective_policy`: the project and the task's own choices, if it made any. */
@@ -1061,6 +1062,12 @@ export interface ConversationSelectionWire {
   effort?: string;
 }
 
+/** A skill a message can invoke by starting with `/name` (`conversations.skills`). */
+export interface SkillSummary {
+  name: string;
+  description: string;
+}
+
 /** `conversations.send` delivery mode (DPES-1133). Default is `"send"`. */
 export type SendDelivery = "send" | "queue" | "steer";
 
@@ -1280,6 +1287,24 @@ export interface WorkerLimitsWire {
 export interface DispatchDefaultsWire {
   default_agent: string | null;
   providers: Record<string, ModelSelectionWire>;
+  /** The backup for implementation tasks; `null` while none is set. Absent from an older daemon. */
+  implementation_backup?: AgentChoiceWire | null;
+  /** The scout task roles. Absent from an older daemon. */
+  scout?: RoleChoiceWire;
+  /** The sub-orchestrator roles. Absent from an older daemon. */
+  sub_orchestrator?: RoleChoiceWire;
+}
+
+/** A provider and the model and effort it runs with. A missing `selection` means the provider's own defaults. */
+export interface AgentChoiceWire {
+  agent: string;
+  selection?: ModelSelectionWire;
+}
+
+/** A role's primary and backup. A `null` primary means the role's fallback; a `null` backup means none. */
+export interface RoleChoiceWire {
+  primary: AgentChoiceWire | null;
+  backup: AgentChoiceWire | null;
 }
 
 /** `settings.get` mcp group: whether the read-only task tools are on. On by default for every install. */

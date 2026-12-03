@@ -158,14 +158,20 @@ describe("live mode", () => {
 
     // Pause new dispatch toggles work_paused via settings.set and updates the status pill.
     expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
+    expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
     const pauseBtn = within(panel).getByRole("button", { name: "Pause new dispatch" });
     expect(pauseBtn).toBeEnabled();
     await user.click(pauseBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
+    expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting");
+    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
+    expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch below to let agents start.");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
     const resumeBtn = within(panel).getByRole("button", { name: "Resume dispatch" });
     await user.click(resumeBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
+    expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
+    expect(within(panel).queryByTestId("activity-blocked")).toBeNull();
     expect(fake.callsTo("settings.set")[1]?.params).toMatchObject({ work_paused: false });
 
     // Stop menu cancels running tasks after confirmation.
@@ -177,6 +183,30 @@ describe("live mode", () => {
     // Queue settings opens Settings > Limits.
     await user.click(within(panel).getByRole("button", { name: "Queue settings" }));
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
+  });
+
+  it("flashes Agent slots and names the meter holding the closed load gate", async () => {
+    const fake = liveDaemon();
+    fake.stub("settings.get", {
+      load: { cpu_percent: 90, memory_percent: 85, disk_percent: 90 },
+      gate: {
+        state: "closed",
+        hold: { meter: "disk", mean_percent: 80, limit_percent: 90, reopen_percent: 80 },
+        meters: [{ meter: "disk", state: "mean", mean_percent: 80 }],
+      },
+      feed: "sampler",
+      work_paused: false,
+    });
+    const { panel, user } = await mountPanel(fake);
+    await waitFor(() => expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting"));
+    expect(within(panel).getByTestId("activity-slots")).toHaveTextContent("1 / 2 · blocked");
+    await expandSection(user, panel, "Agent slots");
+    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
+    expect(within(panel).getByTestId("activity-blocked-load")).toHaveTextContent(
+      "The machine load gate is closed. Average disk use is just over 80% over the last minute. " +
+        "Once closed, the gate opens only when disk use averages 80% or lower, 10 points under its 90% limit. " +
+        "Free disk space on this machine, or raise the disk limit in Queue settings.",
+    );
   });
 
   it("keeps the badge, Review nav count and top-bar count equal", async () => {

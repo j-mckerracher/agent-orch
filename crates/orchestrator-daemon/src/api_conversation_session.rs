@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use orchestrator_agents::modes::ResolvedMode;
 use orchestrator_agents::{
-    AgentError, AgentEvent, AgentHandle, AgentLaunchRequest, ApprovalDecision,
+    AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
     CodexSessionProfile, CopilotAcpAdapter, CopilotAcpHandle, CopilotSignIn,
     InteractiveAgentHandle, OmpAdapter, OmpHandle, TurnOutcome,
@@ -42,11 +42,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use super::actions::decision_scope;
-use super::conversation_agent::session_argv;
 use super::conversation_agent::{
     fail_agent_turn, fail_turn, prompt_content, pump, sanitize, stage_omp_dir, with_denied_clis,
     Ended, Prompt, PumpState, Run, Slot, CLAUDE, CODEX, GITHUB_COPILOT, OMP,
 };
+use super::conversation_agent::{session_argv, TURN_DIR_PREFIX};
 use super::conversation_orphans::AgentRecord;
 use super::conversation_runtime::{
     HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity, TurnControl, TurnRequest,
@@ -54,6 +54,7 @@ use super::conversation_runtime::{
 use super::wake::scope_of;
 use crate::executor::{log_safe, unix_now_ms};
 use crate::turn_command::TurnCommand;
+use orchestrator_agents::copilot_adapter::RUN_DIR_PREFIX;
 
 /// Starts the name of every session directory. The startup sweep removes directories with it.
 const SESSION_DIR_PREFIX: &str = "session-";
@@ -67,6 +68,8 @@ const DEFAULT_CONTEXT_TOKENS: u64 = 150_000;
 const ESTIMATE_BYTES: u64 = 300 * 1024;
 /// How long a handoff turn may run before the session stops without one.
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a session process gets to end once its input closes, so its exit reason can be read.
+const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
 /// The most handoff text a session keeps. The store refuses more.
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 /// Session model names the store accepts: 1 to 128 bytes.
@@ -527,12 +530,15 @@ pub(super) struct RouteFacts {
     pub(super) reads_report: bool,
     /// The wake pipeline routed this wake turn into its session (`TurnRequest::wake_routed`).
     pub(super) wake_routed: bool,
+    /// The turn carries files (`TurnRequest::files`). A session has no directory for them, so the turn runs one-shot.
+    pub(super) files: bool,
 }
 
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
 /// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
 /// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
-/// route here. Copilot and Codex start a session only with a model to pin.
+/// route here, or it carries files, which a session does not take. Copilot and Codex start a session only with
+/// a model to pin.
 pub(super) fn session_route_allowed(
     enabled: &[&str],
     agent: &str,
@@ -546,6 +552,7 @@ pub(super) fn session_route_allowed(
         && !read_only_tools
         && !facts.reads_report
         && (!facts.wake || facts.wake_routed)
+        && !facts.files
 }
 
 /// Why a turn with images cannot run on `agent` on the route it takes, or `None` when that route
@@ -734,10 +741,10 @@ impl Session {
                 sink.complete();
                 return true;
             }
-            Ended::Turn(TurnOutcome::Failure | TurnOutcome::Interrupted) => {
-                self.fail_for_agent(sink, None);
+            Ended::Turn(TurnOutcome::Failure | TurnOutcome::Interrupted) | Ended::Exited => {
+                let reason = self.exit_reason().await;
+                self.fail_for_agent(sink, reason.as_deref());
             }
-            Ended::Exited => self.fail_for_agent(sink, None),
             Ended::Stopped | Ended::Approval(_) => {}
         }
         // The process is not reused after a turn that did not complete. Its record and its state
@@ -986,6 +993,17 @@ impl Session {
         }
     }
 
+    /// The reason the process gives for ending, read as a one-shot turn reads its exit. Closing
+    /// its input ends a process that is still running. `None` when it gives none, or it does not
+    /// end in time.
+    async fn exit_reason(&mut self) -> Option<String> {
+        let child = self.child.as_mut()?;
+        match tokio::time::timeout(EXIT_REASON_GRACE, child.agent().wait()).await {
+            Ok(Ok(AgentExit::Failed { reason, .. })) => reason,
+            _ => None,
+        }
+    }
+
     fn fail_for_agent(&self, sink: &ReplySink, reason: Option<&str>) {
         fail_agent_turn(self.spec.agent, sink, &self.spec.sign_in, reason);
     }
@@ -1214,11 +1232,13 @@ pub(super) fn sweep(scratch: &Path, claude_home: Option<&Path>, copilot_home: Op
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(SESSION_DIR_PREFIX)
-        {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Turn and Copilot run directories hold the files a turn was sent. No turn is live when the daemon starts.
+        if name.starts_with(TURN_DIR_PREFIX) || name.starts_with(RUN_DIR_PREFIX) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        if !name.starts_with(SESSION_DIR_PREFIX) {
             continue;
         }
         if let (Some(home), Ok(session)) = (
@@ -1364,8 +1384,12 @@ mod tests {
         std::fs::create_dir_all(copilot.join("session-state").join(session)).unwrap();
         let folder = claude.join("projects").join(encode_project_dir(&left));
         std::fs::create_dir_all(&folder).unwrap();
-        let one_shot = scratch.join("turn-keep");
-        std::fs::create_dir_all(&one_shot).unwrap();
+        let turn = scratch.join("turn-left");
+        std::fs::create_dir_all(&turn).unwrap();
+        let run = scratch.join("run-left");
+        std::fs::create_dir_all(run.join("cwd")).unwrap();
+        let unrelated = scratch.join("notes");
+        std::fs::create_dir_all(&unrelated).unwrap();
 
         sweep(&scratch, Some(&claude), Some(&copilot));
 
@@ -1373,8 +1397,13 @@ mod tests {
         assert!(!folder.exists(), "Claude's folder for it is removed");
         assert!(!copilot.join("session-state").join(session).exists());
         assert!(
-            one_shot.is_dir(),
-            "a one-shot turn directory is not a session's"
+            !turn.exists(),
+            "a leftover turn directory, and the files it carried, is removed"
+        );
+        assert!(!run.exists(), "a leftover Copilot run directory is removed");
+        assert!(
+            unrelated.is_dir(),
+            "an entry the sweep does not own is kept"
         );
     }
 

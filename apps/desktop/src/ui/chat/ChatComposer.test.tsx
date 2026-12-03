@@ -214,25 +214,35 @@ describe("ChatComposer", () => {
     expect(box.selectionStart).toBe(2);
   });
 
-  it("hands pasted image files to onAddImages and leaves text paste alone", () => {
-    const onAddImages = vi.fn();
-    render(<Harness onAddImages={onAddImages} />);
+  it("hands pasted files to onAddAttachments and leaves text paste alone", () => {
+    const onAddAttachments = vi.fn();
+    render(<Harness onAddAttachments={onAddAttachments} />);
     const box = screen.getByRole("textbox", { name: "Message" });
     const image = new File(["abc"], "shot.png", { type: "image/png" });
+    const board = new File(["{}"], "board.json", { type: "" });
 
     // fireEvent returns false when the paste handler called preventDefault.
-    const imagePaste = { clipboardData: { files: [image], items: [{ kind: "file", getAsFile: () => image }], getData: () => "" } };
-    expect(fireEvent.paste(box, imagePaste)).toBe(false);
-    expect(onAddImages).toHaveBeenCalledWith([image]);
+    const filePaste = {
+      clipboardData: {
+        files: [image, board],
+        items: [
+          { kind: "file", getAsFile: () => image },
+          { kind: "file", getAsFile: () => board },
+        ],
+        getData: () => "",
+      },
+    };
+    expect(fireEvent.paste(box, filePaste)).toBe(false);
+    expect(onAddAttachments).toHaveBeenCalledWith([image, board]);
 
     const textPaste = { clipboardData: { files: [], items: [{ kind: "string", getAsFile: () => null }] } };
     expect(fireEvent.paste(box, textPaste)).toBe(true);
-    expect(onAddImages).toHaveBeenCalledTimes(1);
+    expect(onAddAttachments).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the text of a paste that also carries an image", () => {
-    const onAddImages = vi.fn();
-    render(<Harness onAddImages={onAddImages} />);
+  it("keeps the text of a paste that also carries a file", () => {
+    const onAddAttachments = vi.fn();
+    render(<Harness onAddAttachments={onAddAttachments} />);
     const box = screen.getByRole("textbox", { name: "Message" });
     const image = new File(["abc"], "shot.png", { type: "image/png" });
     const clipboardData = {
@@ -243,71 +253,173 @@ describe("ChatComposer", () => {
 
     // Text on the clipboard is left to the browser, so the paste is not prevented.
     expect(fireEvent.paste(box, { clipboardData })).toBe(true);
-    expect(onAddImages).toHaveBeenCalledWith([image]);
+    expect(onAddAttachments).toHaveBeenCalledWith([image]);
   });
 
-  it("opens the file picker from the attach button and passes the chosen files on", async () => {
+  it("opens the file picker from the attach button and passes any chosen file on", async () => {
     const user = userEvent.setup();
-    const onAddImages = vi.fn();
-    const { container } = render(<Harness onAddImages={onAddImages} />);
+    const onAddAttachments = vi.fn();
+    const { container } = render(<Harness onAddAttachments={onAddAttachments} />);
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    expect(input).toHaveAttribute("accept", "image/png,image/jpeg,image/gif,image/webp");
+    // Any file type is accepted, so the picker carries no type filter.
+    expect(input).not.toHaveAttribute("accept");
     expect(input).toHaveAttribute("multiple");
     const openPicker = vi.spyOn(input, "click").mockImplementation(() => {});
 
-    await user.click(screen.getByRole("button", { name: "Attach images" }));
+    await user.click(screen.getByRole("button", { name: "Attach files" }));
     expect(openPicker).toHaveBeenCalledTimes(1);
 
-    const image = new File(["abc"], "shot.png", { type: "image/png" });
-    fireEvent.change(input, { target: { files: [image] } });
-    expect(onAddImages).toHaveBeenCalledWith([image]);
+    const board = new File(["{}"], "board.json", { type: "" });
+    fireEvent.change(input, { target: { files: [board] } });
+    expect(onAddAttachments).toHaveBeenCalledWith([board]);
   });
 
-  it("renders no image controls and leaves image paste alone without onAddImages", () => {
+  it("renders no attachment controls and leaves paste alone without onAddAttachments", () => {
     const { container } = render(<Harness />);
     const box = screen.getByRole("textbox", { name: "Message" });
     const image = new File(["abc"], "shot.png", { type: "image/png" });
 
-    expect(screen.queryByRole("button", { name: "Attach images" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Attach files" })).not.toBeInTheDocument();
     expect(container.querySelector('input[type="file"]')).toBeNull();
     const imagePaste = { clipboardData: { files: [image], items: [{ kind: "file", getAsFile: () => image }] } };
     expect(fireEvent.paste(box, imagePaste)).toBe(true);
   });
 
-  it("lists attached images and removes one by its id", async () => {
+  it("lists attached images and files and removes one by its id", async () => {
     const user = userEvent.setup();
-    const onRemoveImage = vi.fn();
+    const onRemoveAttachment = vi.fn();
     render(
       <Harness
-        images={[
+        attachments={[
           {
             id: "img-1",
+            kind: "image",
             name: "shot.png",
             mimeType: "image/png",
             byteSize: 3,
             previewUrl: "data:image/png;base64,YWJj",
             base64: "YWJj",
           },
+          { id: "file-1", kind: "file", name: "board.json", mimeType: "", byteSize: 622 * 1024, base64: "e30=" },
         ]}
-        onAddImages={vi.fn()}
-        onRemoveImage={onRemoveImage}
+        onAddAttachments={vi.fn()}
+        onRemoveAttachment={onRemoveAttachment}
       />,
     );
 
-    const thumbnails = screen.getByRole("list", { name: "Attached images" });
-    expect(within(thumbnails).getByRole("img", { name: "shot.png" })).toHaveAttribute(
-      "src",
-      "data:image/png;base64,YWJj",
-    );
+    const list = screen.getByRole("list", { name: "Attached files and images" });
+    expect(within(list).getByRole("img", { name: "shot.png" })).toHaveAttribute("src", "data:image/png;base64,YWJj");
+    expect(within(list).getByText("board.json")).toBeInTheDocument();
+    expect(within(list).getByText("622 KB")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Remove shot.png" }));
-    expect(onRemoveImage).toHaveBeenCalledWith("img-1");
+    expect(onRemoveAttachment).toHaveBeenCalledWith("img-1");
+    await user.click(screen.getByRole("button", { name: "Remove board.json" }));
+    expect(onRemoveAttachment).toHaveBeenCalledWith("file-1");
   });
 
-  it("announces the image notice in a polite live region", () => {
+  it("announces the attachment notice in a polite live region", () => {
     const notice = '"big.png" was not added: it is over 4 MB.';
-    render(<Harness onAddImages={vi.fn()} imageNotice={notice} />);
+    render(<Harness onAddAttachments={vi.fn()} attachmentNotice={notice} />);
 
     expect(screen.getByText(notice)).toHaveAttribute("aria-live", "polite");
+  });
+
+  describe("skill completion", () => {
+    const skills = [
+      { name: "shell", description: "Run a shell step." },
+      { name: "ship", description: "Ship it." },
+      { name: "review", description: "" },
+    ];
+    const shown = () =>
+      screen.queryByRole("listbox", { name: "Skills" })
+        ? within(screen.getByRole("listbox", { name: "Skills" }))
+            .getAllByRole("option")
+            .map((option) => [option.querySelector(".ws-skill-name")?.textContent, option.getAttribute("aria-selected")])
+        : [];
+
+    it("offers matching skills for a leading slash word and completes the highlighted one with Tab", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} history={["older message"]} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "/SH");
+      expect(shown()).toEqual([
+        ["/shell", "true"],
+        ["/ship", "false"],
+      ]);
+
+      await user.keyboard("{ArrowDown}");
+      expect(shown()).toEqual([
+        ["/shell", "false"],
+        ["/ship", "true"],
+      ]);
+      await user.keyboard("{ArrowDown}");
+      expect(shown()[0]).toEqual(["/shell", "true"]);
+      await user.keyboard("{ArrowUp}");
+      expect(shown()[1]).toEqual(["/ship", "true"]);
+
+      await user.keyboard("{Tab}");
+      expect(box.value).toBe("/ship ");
+      expect(box).toHaveFocus();
+      expect(shown()).toEqual([]);
+
+      await user.type(box, "the fix");
+      expect(box.value).toBe("/ship the fix");
+    });
+
+    it("completes a skill picked with the mouse", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "/");
+      expect(shown().map(([name]) => name)).toEqual(["/shell", "/ship", "/review"]);
+      await user.click(screen.getByRole("option", { name: /\/review/ }));
+      expect(box.value).toBe("/review ");
+    });
+
+    it("offers nothing past the first word or mid-message, and Esc closes the list until the draft changes", async () => {
+      const user = userEvent.setup();
+      const onInterrupt = vi.fn();
+      render(<Harness skills={skills} running onInterrupt={onInterrupt} />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+
+      await user.type(box, "see /sh");
+      expect(shown()).toEqual([]);
+      await user.clear(box);
+      await user.type(box, "/zz");
+      expect(shown()).toEqual([]);
+
+      await user.clear(box);
+      await user.type(box, "/sh");
+      await user.keyboard("{Escape}");
+      expect(shown()).toEqual([]);
+      expect(onInterrupt).not.toHaveBeenCalled();
+      await user.keyboard("{Tab}");
+      expect(box.value).toBe("/sh");
+      expect(box).not.toHaveFocus();
+
+      box.focus();
+      await user.type(box, "i");
+      expect(shown()).toEqual([["/ship", "true"]]);
+    });
+
+    it("walks history through a recalled skill message without opening the list", async () => {
+      const user = userEvent.setup();
+      render(<Harness skills={skills} history={["first", "/ship"]} initial="draft" />);
+      const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+      box.focus();
+      box.setSelectionRange(0, 0);
+
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("/ship");
+      expect(shown()).toEqual([]);
+      await user.keyboard("{ArrowUp}");
+      expect(box.value).toBe("first");
+      box.setSelectionRange(box.value.length, box.value.length);
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(box.value).toBe("draft");
+    });
   });
 });

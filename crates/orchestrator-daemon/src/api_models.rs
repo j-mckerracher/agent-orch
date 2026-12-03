@@ -585,19 +585,16 @@ pub(super) fn check(
     catalog.validate(selection.model.as_deref(), selection.effort.as_deref())
 }
 
-/// The configuration a task's agent runs with, derived only from the
-/// immutable contract. A value the task did not select is reported as `null`
-/// from the `adapter_default` source: the adapter chooses it at run time and
-/// the engine does not know it.
-pub(super) fn effective_configuration(contract: &TaskContract) -> Value {
-    let selected = contract.model_selection.as_ref();
+/// The configuration a run launched with. A backup run reports the backup's agent and selection, not
+/// the admitted contract's (DPES-1106).
+pub(super) fn effective_run_configuration(agent: &str, selected: Option<&ModelSelection>) -> Value {
     let field = |value: Option<&String>| match value {
         Some(value) => json!({"value": value, "source": "task_selection"}),
         None => json!({"value": null, "source": "adapter_default"}),
     };
     json!({
-        "agent": contract.agent,
-        "provider": provider_of(&contract.agent),
+        "agent": agent,
+        "provider": provider_of(agent),
         "model": field(selected.and_then(|s| s.model.as_ref())),
         "effort": field(selected.and_then(|s| s.effort.as_ref())),
     })

@@ -1,0 +1,52 @@
+# Verification fails after attempt 0. The repair relaunch runs attempt 1, which fixes the test, so the task succeeds on attempt 2.
+id = "03-verify-fail-repair"
+fixture = "tinyqueue"
+objective = "Add a repair test, then repair it when verification fails."
+wall_seconds = 240
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "test/repair.test.js", content = "const test = require('node:test');\n\ntest('fails on the first attempt', () => {\n  throw new Error('first attempt fails verification');\n});\n" },
+  { op = "status", verb = "done", text = "Added the repair test." },
+  { op = "exit", code = 0 },
+]
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "test/repair.test.js", content = "const test = require('node:test');\n\ntest('passes after the repair', () => {});\n" },
+  { op = "status", verb = "done", text = "Repaired the test." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { state = "VerificationFailed" }
+do = "retry"

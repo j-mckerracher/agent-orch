@@ -114,6 +114,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "conversations.attachment": "coordinator",
   "conversations.cancel": "coordinator",
   "conversations.set_composer": "coordinator",
+  "conversations.skills": "coordinator",
   "actions.resolve": "orchestrator_actions",
   "actions.pending": "orchestrator_actions",
   "settings.get": "settings",

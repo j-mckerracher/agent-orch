@@ -1,0 +1,17 @@
+diff --git a/crates/orchestrator-engine/src/reconcile.rs b/crates/orchestrator-engine/src/reconcile.rs
+index 9db18b22..c297f4d7 100644
+--- a/crates/orchestrator-engine/src/reconcile.rs
++++ b/crates/orchestrator-engine/src/reconcile.rs
+@@ -135,11 +135,7 @@ pub fn reconcile_before_scheduling_with(
+             == Some(&AuditEvent::VerificationCancelled)
+             || matches!(
+                 task.events.iter().rev().nth(1),
+-                Some(
+-                    AuditEvent::WorkerNeedsDecision
+-                        | AuditEvent::WorkerBlocked
+-                        | AuditEvent::WorkerAwaitingPullRequest
+-                )
++                Some(AuditEvent::WorkerBlocked | AuditEvent::WorkerAwaitingPullRequest)
+             );
+         if task.state == TaskState::Cancelled
+             && unfinished.is_empty()

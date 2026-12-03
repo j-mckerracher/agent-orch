@@ -12,14 +12,28 @@
 import type { ConnectionManager } from "../../daemon/connection";
 import { asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { LoadLimitsWire, LoadMeterWire, SettingsPatchWire, SettingsWire, WorkClassesWire, WorkClassInput } from "../../daemon/types";
+import type {
+  AgentChoiceWire,
+  DispatchDefaultsWire,
+  LoadLimitsWire,
+  LoadMeterWire,
+  RoleChoiceWire,
+  SettingsPatchWire,
+  SettingsWire,
+  WorkClassesWire,
+  WorkClassInput,
+} from "../../daemon/types";
 import { liveRead } from "./liveSupport";
 import { mapRetention, retentionWireOf } from "./storage";
 import type {
+  AgentChoice,
+  DispatchDefaults,
+  DispatchDefaultsPatch,
   GroupsPatch,
   LoadLimits,
   LoadReading,
   Provenance,
+  RoleChoices,
   SettingsSource,
   SettingsSnapshot,
   WorkClass,
@@ -34,6 +48,25 @@ function readingOf(wire: LoadMeterWire | undefined): LoadReading {
   if (wire?.state === "off") return { state: "off" };
   // A meter the daemon did not list, or could not read, is unknown.
   return { state: "unknown", reason: wire?.state === "unknown" && wire.reason === "warming_up" ? "warming_up" : "unavailable" };
+}
+
+function choiceOf(wire: AgentChoiceWire | null | undefined): AgentChoice | null {
+  return wire ? { agent: wire.agent, selection: wire.selection ?? {} } : null;
+}
+
+/** An older daemon sends no role keys, so an absent role reads as no primary and no backup. */
+function rolesOf(wire: RoleChoiceWire | undefined): RoleChoices {
+  return { primary: choiceOf(wire?.primary), backup: choiceOf(wire?.backup) };
+}
+
+function dispatchDefaultsOf(wire: DispatchDefaultsWire): DispatchDefaults {
+  return {
+    defaultAgent: wire.default_agent,
+    providers: wire.providers,
+    implementationBackup: choiceOf(wire.implementation_backup),
+    scout: rolesOf(wire.scout),
+    subOrchestrator: rolesOf(wire.sub_orchestrator),
+  };
 }
 
 export function mapSettings(wire: SettingsWire): SettingsSnapshot {
@@ -78,9 +111,7 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
     ...(wire.autonomous_actions === undefined ? {} : { autonomousActions: wire.autonomous_actions }),
     ...(wire.mcp === undefined ? {} : { mcpEnabled: wire.mcp.enabled }),
     ...(wire.home_directory === undefined ? {} : { homeDirectory: wire.home_directory }),
-    ...(wire.dispatch_defaults === undefined ? {} : {
-      dispatchDefaults: { defaultAgent: wire.dispatch_defaults.default_agent, providers: wire.dispatch_defaults.providers },
-    }),
+    ...(wire.dispatch_defaults === undefined ? {} : { dispatchDefaults: dispatchDefaultsOf(wire.dispatch_defaults) }),
     ...(wire.orchestrator_rules === undefined ? {} : { orchestratorRules: wire.orchestrator_rules }),
     ...(wire.retention === undefined ? {} : { retention: mapRetention(wire.retention) }),
     ...(wire.question_stance === undefined ? {} : { questionStance: wire.question_stance }),
@@ -97,6 +128,34 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
         }),
     ...(wire.auto_create_pull_requests === undefined ? {} : { autoCreatePullRequests: wire.auto_create_pull_requests }),
     ...(wire.work_paused === undefined ? {} : { workPaused: wire.work_paused }),
+  };
+}
+
+function choiceWireOf(choice: AgentChoice | null): AgentChoiceWire | null {
+  return choice === null ? null : { agent: choice.agent, selection: choice.selection };
+}
+
+function roleWireOf(roles: RoleChoices): RoleChoiceWire {
+  return { primary: choiceWireOf(roles.primary), backup: choiceWireOf(roles.backup) };
+}
+
+const roleSet = (roles: RoleChoices) => roles.primary !== null || roles.backup !== null;
+
+/**
+ * An older daemon refuses keys it does not know, so a role key goes out only when the typed or last-read value uses it.
+ * A backup cleared since the last read goes out as null so the daemon forgets it.
+ */
+function dispatchDefaultsWireOf({ value, lastRead }: DispatchDefaultsPatch): DispatchDefaultsWire {
+  return {
+    default_agent: value.defaultAgent,
+    providers: value.providers,
+    ...(value.implementationBackup !== null || lastRead.implementationBackup !== null
+      ? { implementation_backup: choiceWireOf(value.implementationBackup) }
+      : {}),
+    ...(roleSet(value.scout) || roleSet(lastRead.scout) ? { scout: roleWireOf(value.scout) } : {}),
+    ...(roleSet(value.subOrchestrator) || roleSet(lastRead.subOrchestrator)
+      ? { sub_orchestrator: roleWireOf(value.subOrchestrator) }
+      : {}),
   };
 }
 
@@ -134,9 +193,7 @@ export function groupsPatchOf(
     ...(patch.mcpEnabled === undefined ? {} : { mcp: { enabled: patch.mcpEnabled } }),
     // `null` is kept: it clears the folder.
     ...(patch.homeDirectory === undefined ? {} : { home_directory: patch.homeDirectory }),
-    ...(patch.dispatchDefaults === undefined ? {} : {
-      dispatch_defaults: { default_agent: patch.dispatchDefaults.defaultAgent, providers: patch.dispatchDefaults.providers },
-    }),
+    ...(patch.dispatchDefaults === undefined ? {} : { dispatch_defaults: dispatchDefaultsWireOf(patch.dispatchDefaults) }),
     // `null` is kept: it clears the rules.
     ...(patch.orchestratorRules === undefined ? {} : { orchestrator_rules: patch.orchestratorRules }),
     ...(patch.retention === undefined ? {} : { retention: retentionWireOf(patch.retention) }),
