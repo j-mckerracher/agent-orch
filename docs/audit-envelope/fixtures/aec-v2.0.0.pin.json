@@ -1,0 +1,9 @@
+{
+  "repository": "mc-innersource/motif-audit-event-contracts",
+  "tag": "v2.0.0",
+  "source_commit": "93705c18140168b73a983dc1bd4e898091c25377",
+  "archive": "motif-audit-contracts-v2.0.0-merged.tar.gz",
+  "archive_sha256": "06c01da1b1059ff11bd4eeaef190d147bef124e85f37d5055191c255fc753811",
+  "checksums": "aec-v2.0.0.SHA256SUMS",
+  "tree": "aec-v2.0.0"
+}

@@ -1124,7 +1124,7 @@ fn empty_source_task_id_projects_to_null_that_the_released_schema_accepts() {
     .expect("session row with an empty task id projects");
     let event = to_json(activity);
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../docs/audit-envelope/fixtures/aec-v1.0.0/schemas/v1/event.schema.json"
+        "../../../docs/audit-envelope/fixtures/aec-v2.0.0/schemas/v1/event.schema.json"
     ))
     .expect("released event schema parses");
     let validator = jsonschema::options()

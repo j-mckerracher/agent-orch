@@ -23,7 +23,7 @@ Each home owns one `siem_spool` table and one cursor row, `siem_export_state`. O
 
 ### 2. Signed batch v2, receipt required
 
-Batches use `motif.audit.signed-batch/v2`. v2 preserves v1 and the receiver accepts both, so the amendment adds nothing a v1 receiver rejects. The vendored v2 schemas are under `docs/audit-envelope/fixtures/aec-v1.0.0/schemas/batch/v2/`.
+Batches use `motif.audit.signed-batch/v2`. v2 preserves v1 and the receiver accepts both, so the amendment adds nothing a v1 receiver rejects. The vendored v2 schemas are under `docs/audit-envelope/fixtures/aec-v2.0.0/schemas/batch/v2/`.
 
 The cursor moves only after a 200 with a checksummed receipt that names this batch and reports `accepted` or `duplicate` for every record in order. Any other answer leaves the records in place.
 

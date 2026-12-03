@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "file": "valid/session-scope.json",
+      "valid": true
+    },
+    {
+      "file": "valid/session-scope-null-task-id.json",
+      "valid": true
+    },
+    {
+      "file": "valid/task-approval.json",
+      "valid": true
+    },
+    {
+      "file": "valid/task-stalled.json",
+      "valid": true
+    },
+    {
+      "file": "valid/policy-changed.json",
+      "valid": true
+    },
+    {
+      "file": "invalid/session-missing-session-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/session-missing-task-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/task-missing-task-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/task-null-task-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/task-empty-session-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/task-placeholder-session-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/policy-missing-policy-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/policy-with-task-id.json",
+      "valid": false,
+      "reason": "schema"
+    },
+    {
+      "file": "invalid/unknown-scope.json",
+      "valid": false,
+      "reason": "schema"
+    }
+  ]
+}

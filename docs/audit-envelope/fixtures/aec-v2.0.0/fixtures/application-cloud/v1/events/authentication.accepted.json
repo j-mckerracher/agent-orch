@@ -1,0 +1,43 @@
+{
+  "profile_version": "motif.audit.application-cloud/v1",
+  "event_type": "authentication.accepted",
+  "category": "identity",
+  "event_id": "019a0000-0000-7000-8000-000000000001",
+  "stream_id": "019a0000-0000-7000-8000-000000000010",
+  "sequence": 0,
+  "previous_event_hash": null,
+  "operation_id": null,
+  "supersedes_event_id": null,
+  "occurred_at_utc": "2026-11-11T12:00:00Z",
+  "source_day": "2026-11-11",
+  "requester": {
+    "kind": "application-principal",
+    "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "actor": {
+    "kind": "service",
+    "id": "service:synthetic-gateway"
+  },
+  "producer": {
+    "kind": "service",
+    "id": "service:synthetic-recorder"
+  },
+  "correlation": {
+    "task_id": null,
+    "run_id": null,
+    "root_run_id": null,
+    "attempt_id": null,
+    "fence_id": null,
+    "execution_id": null,
+    "parent_run_id": null,
+    "child_run_id": null,
+    "tool_invocation_id": null,
+    "checkpoint_id": null,
+    "control_command_id": null,
+    "publication_id": null
+  },
+  "outcome": "success",
+  "detail": {
+    "reason_code": "identity_verified"
+  }
+}

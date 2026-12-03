@@ -3,3 +3,6 @@ apps/desktop/src-tauri/resources/pstack/**
 # Fixture repositories and generated run records under evals/.
 evals/tasks/*/repo/**
 evals/runs/**
+
+# Vendored AEC release bundle; its spec files are byte-exact copies and are linted upstream.
+docs/audit-envelope/fixtures/aec-v2.0.0/**

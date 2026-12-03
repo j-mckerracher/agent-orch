@@ -76,6 +76,13 @@
               "profile_version": {"const": "motif.audit.application-cloud/v1"}
             },
             "not": {"required": ["schema"]}
+          },
+          {
+            "required": ["schema"],
+            "properties": {
+              "schema": {"const": "mcao.siem.event/v2"}
+            },
+            "not": {"required": ["profile_version"]}
           }
         ],
         "allOf": [
@@ -88,6 +95,17 @@
             },
             "then": {
               "$ref": "urn:motif:audit-event-contracts:siem-event:v1"
+            }
+          },
+          {
+            "if": {
+              "required": ["schema"],
+              "properties": {
+                "schema": {"const": "mcao.siem.event/v2"}
+              }
+            },
+            "then": {
+              "$ref": "urn:motif:audit-event-contracts:siem-event:v2"
             }
           },
           {

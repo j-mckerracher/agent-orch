@@ -1,0 +1,31 @@
+{
+  "batch_id": "01J00000000000000000000000",
+  "batch_sha256": "53efc3833ff16043a7e254b3924788a5627e2cad62b7c24694cff6085aa080d9",
+  "receipt_sha256": "65617a78510b4ec1f7b012c3b794991bb5cc2ae92a7d865aa3bb1f12dd7ac171",
+  "results": [
+    {
+      "event_id": "audit.finding:a1",
+      "result": "accepted"
+    },
+    {
+      "event_id": "audit.overview:a1",
+      "result": "duplicate"
+    },
+    {
+      "event_id": "audit.recommendation:a1#2",
+      "reason": "policy_quarantine",
+      "result": "quarantined"
+    },
+    {
+      "event_id": "audit.selection:sel-1",
+      "reason": "event_id_conflict",
+      "result": "rejected"
+    },
+    {
+      "event_id": "019a0000-0000-7000-8000-000000000001",
+      "reason": "dependency_unavailable",
+      "result": "retryable"
+    }
+  ],
+  "schema": "motif.audit.signed-batch-receipt/v2"
+}
