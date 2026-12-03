@@ -655,7 +655,7 @@ Purpose: a repository is registered only from an absolute path to a Git reposito
 **Preconditions:** Setup section 5 done, so `manual-test-project` is listed. `other-project` is not registered yet. Run `mkdir -p "$HOME/agent-orch-manual-test/not-a-repo"` to make an empty folder that is not a Git repository. The field needs a full path. Replace `$HOME` with your home folder, for example `/Users/<you>`. The field does not expand `~` or `$HOME`.
 
 1. Click **Settings**, then **Repositories**. In **Your repositories**, click **Add repository**.
-2. In the dialog **Add a repository**, read the form. Type `repo` in **Repository path**. Click **Register repository**.
+2. In the dialog **Add a repository**, read the form. Type `repo` in **Repository folder on this computer**. Click **Register repository**.
 3. Clear the field. Type `~/repo`. Click **Register repository**.
 4. Clear the field. Type `C:\repo`. Click **Register repository**.
 5. Clear the field. Type the full path of `not-a-repo` from the Preconditions. Click **Register repository**.
@@ -665,8 +665,8 @@ Purpose: a repository is registered only from an absolute path to a Git reposito
 
 **Expected:**
 
-- Step 1: the dialog title is "Add a repository". The field **Repository path** has the placeholder `/path/to/repository`. Its hint reads "Enter the full path of a Git repository on this machine." **Register repository** is disabled while the field is empty.
-- Step 2: the alert "Enter an absolute repository path." shows. The dialog stays open. Nothing is registered.
+- Step 1: the dialog title is "Add a repository". The field **Repository folder on this computer** has the placeholder `/Users/you/code/my-repo`. Its hint reads "Enter the path to the repository's folder on this computer, such as /Users/you/code/my-repo or C:\Users\you\code\my-repo. This is not a web address (URL). Nothing is cloned or downloaded." **Register repository** is disabled while the field is empty.
+- Step 2: the alert "Enter the full path to the repository's folder on this computer. It starts with / or a drive letter such as C:\." shows. The dialog stays open. Nothing is registered.
 - Step 3: the same alert shows.
 - Step 4: the dialog shows an error with the title "Registering the repository failed." Then it shows "The daemon rejected the request as invalid. Check the entered values and try again." Then a detail in brackets that starts with "(invalid-params". The dialog stays open.
 - Step 5: the same error shows as in step 4.

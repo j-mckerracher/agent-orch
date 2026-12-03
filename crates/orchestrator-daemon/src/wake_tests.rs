@@ -172,6 +172,9 @@ impl ConversationRuntime for Probe {
                         reasoning_tokens: None,
                         cost: None,
                         occurred_at_ms: None,
+                        api_calls: None,
+                        first_prompt_tokens: None,
+                        peak_prompt_tokens: None,
                     }]);
                 }
                 sink.complete();

@@ -31,7 +31,7 @@ use crate::contract::{
 };
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::{input_summary, result_summary};
-use crate::usage::{claude_context_window, claude_result_usage, UsageReport};
+use crate::usage::{claude_context_window, claude_prompt_tokens, claude_result_usage, UsageReport};
 use orchestrator_runtime::process_tree::RunMarker;
 
 const ALLOWED_TOOLS: &str = "Read,Edit,Write";
@@ -296,10 +296,53 @@ pub struct StreamParser {
     usage: Vec<UsageReport>,
     /// Context window the latest `result` named, if it named one.
     context_window: Option<u64>,
+    /// API calls the turn has made so far; the terminal `result` reports and resets them.
+    turn_calls: TurnCalls,
     /// Events from a line that carried more than one tool block.
     pending: VecDeque<AgentEvent>,
     started_tools: HashSet<String>,
     finished_tools: HashSet<String>,
+}
+
+/// The model Claude Code names on the notices it writes itself. No API call produced them.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// API calls one turn has made, counted from its top-level assistant messages.
+#[derive(Debug, Clone, Default)]
+struct TurnCalls {
+    /// Id of the latest counted message. The CLI repeats one id across partial events.
+    last_message_id: Option<String>,
+    count: u64,
+    first_prompt_tokens: Option<u64>,
+    peak_prompt_tokens: Option<u64>,
+}
+
+impl TurnCalls {
+    fn record(&mut self, message_id: &str, prompt_tokens: Option<u64>) {
+        if self.last_message_id.as_deref() == Some(message_id) {
+            return;
+        }
+        self.last_message_id = Some(message_id.to_owned());
+        if self.count == 0 {
+            self.first_prompt_tokens = prompt_tokens;
+            self.peak_prompt_tokens = prompt_tokens;
+        } else {
+            self.peak_prompt_tokens = self
+                .peak_prompt_tokens
+                .zip(prompt_tokens)
+                .map(|(peak, prompt)| peak.max(prompt));
+        }
+        self.count += 1;
+    }
+
+    /// Sets the call fields on a turn's report. A turn with no call leaves them unknown.
+    fn apply_to(&self, report: &mut UsageReport) {
+        if self.count > 0 {
+            report.api_calls = Some(self.count);
+            report.first_prompt_tokens = self.first_prompt_tokens;
+            report.peak_prompt_tokens = self.peak_prompt_tokens;
+        }
+    }
 }
 
 impl StreamParser {
@@ -318,12 +361,14 @@ impl StreamParser {
         self.context_window
     }
 
-    /// Clears protocol state after a violation so the next line parses. Usage and the context
-    /// window survive: the session goes on, and the caller has not drained them yet.
+    /// Clears protocol state after a violation so the next line parses. Usage, the context
+    /// window and the turn's calls survive: the session goes on, and the caller has not
+    /// drained them yet.
     pub(crate) fn recover(&mut self) {
         *self = Self {
             usage: std::mem::take(&mut self.usage),
             context_window: self.context_window,
+            turn_calls: std::mem::take(&mut self.turn_calls),
             ..Self::default()
         };
     }
@@ -396,7 +441,10 @@ impl StreamParser {
         match event_type {
             "system" => self.translate_system(object),
             "stream_event" => self.translate_stream_event(object),
-            "assistant" => Ok(self.translate_tool_blocks(object, true)),
+            "assistant" => {
+                self.count_api_call(object);
+                Ok(self.translate_tool_blocks(object, true))
+            }
             "user" => Ok(self.translate_tool_blocks(object, false)),
             "result" => self.translate_result(object),
             _ => Ok(None),
@@ -416,6 +464,30 @@ impl StreamParser {
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or(ProtocolViolation::BadField("session_id"))?;
         Ok(Some(AgentEvent::SessionStarted { session_id }))
+    }
+
+    /// Counts a top-level assistant message that carries usage as one API call. A subagent's
+    /// message names its parent tool use, and a notice Claude Code wrote itself made no call.
+    fn count_api_call(&mut self, object: &serde_json::Map<String, Value>) {
+        if object
+            .get("parent_tool_use_id")
+            .is_some_and(|parent| !parent.is_null())
+        {
+            return;
+        }
+        let Some(message) = object.get("message").and_then(Value::as_object) else {
+            return;
+        };
+        if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL) {
+            return;
+        }
+        let Some(id) = message.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(usage) = message.get("usage").and_then(Value::as_object) else {
+            return;
+        };
+        self.turn_calls.record(id, claude_prompt_tokens(usage));
     }
 
     /// Tool calls arrive whole, input included, in `assistant` messages (one block per message
@@ -520,6 +592,8 @@ impl StreamParser {
         &mut self,
         object: &serde_json::Map<String, Value>,
     ) -> Result<Option<AgentEvent>, ProtocolViolation> {
+        // A result closes the turn: it reports the turn's calls and leaves the next at zero.
+        let turn_calls = std::mem::take(&mut self.turn_calls);
         let subtype = object
             .get("subtype")
             .and_then(Value::as_str)
@@ -536,7 +610,8 @@ impl StreamParser {
         if let Some(window) = claude_context_window(&record) {
             self.context_window = Some(window);
         }
-        if let Some(report) = claude_result_usage(&record) {
+        if let Some(mut report) = claude_result_usage(&record) {
+            turn_calls.apply_to(&mut report);
             self.usage.push(report);
         }
         // Only a successful result completes the turn; an error result stays
@@ -711,5 +786,123 @@ mod tests {
                 other => panic!("expected failed turn with reason, got {other:?}"),
             }
         }
+    }
+
+    const TURN_RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":3,"output_tokens":1}}"#;
+
+    fn usage_json(input: u64, cache_read: u64, cache_creation: u64) -> String {
+        format!(
+            r#"{{"input_tokens":{input},"cache_read_input_tokens":{cache_read},"cache_creation_input_tokens":{cache_creation},"output_tokens":1}}"#
+        )
+    }
+
+    fn assistant_line(parent_tool_use_id: Option<&str>, message_id: &str, usage: &str) -> String {
+        let parent = parent_tool_use_id.map_or_else(|| "null".to_owned(), |id| format!("\"{id}\""));
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"id":"{message_id}","role":"assistant","content":[],"usage":{usage}}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_turn_reports_its_api_calls_and_their_prompt_sizes() {
+        let mut parser = StreamParser::new();
+        for line in [
+            assistant_line(None, "msg_a", &usage_json(1000, 0, 500)),
+            assistant_line(None, "msg_a", &usage_json(1000, 0, 500)),
+            assistant_line(None, "msg_b", &usage_json(0, 1500, 200)),
+            TURN_RESULT.to_owned(),
+        ] {
+            parser.feed(&line);
+        }
+        let reports = parser.take_usage();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].api_calls, Some(2));
+        assert_eq!(reports[0].first_prompt_tokens, Some(1500));
+        assert_eq!(reports[0].peak_prompt_tokens, Some(1700));
+    }
+
+    #[test]
+    fn a_turn_without_assistant_usage_reports_no_call_detail() {
+        let mut parser = StreamParser::new();
+        parser.feed(r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_a","role":"assistant","content":[]}}"#);
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].api_calls, None);
+        assert_eq!(reports[0].first_prompt_tokens, None);
+        assert_eq!(reports[0].peak_prompt_tokens, None);
+    }
+
+    #[test]
+    fn each_turn_reports_only_the_calls_it_made() {
+        let mut parser = StreamParser::new();
+        parser.feed(&assistant_line(None, "msg_a", &usage_json(900, 0, 0)));
+        parser.feed(TURN_RESULT);
+        parser.feed(&assistant_line(None, "msg_b", &usage_json(300, 0, 0)));
+        parser.feed(&assistant_line(None, "msg_c", &usage_json(200, 0, 0)));
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].api_calls, Some(1));
+        assert_eq!(reports[0].peak_prompt_tokens, Some(900));
+        assert_eq!(reports[1].api_calls, Some(2));
+        assert_eq!(reports[1].first_prompt_tokens, Some(300));
+        assert_eq!(reports[1].peak_prompt_tokens, Some(300));
+    }
+
+    #[test]
+    fn a_subagent_call_is_not_counted_as_a_call_of_the_turn() {
+        let mut parser = StreamParser::new();
+        parser.feed(&assistant_line(None, "msg_a", &usage_json(1000, 0, 0)));
+        parser.feed(&assistant_line(
+            Some("toolu_1"),
+            "msg_sub",
+            &usage_json(9000, 0, 0),
+        ));
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, Some(1));
+        assert_eq!(reports[0].peak_prompt_tokens, Some(1000));
+    }
+
+    #[test]
+    fn a_call_with_a_missing_cache_count_leaves_the_peak_unknown() {
+        let mut parser = StreamParser::new();
+        parser.feed(&assistant_line(None, "msg_a", &usage_json(1000, 0, 500)));
+        parser.feed(&assistant_line(
+            None,
+            "msg_b",
+            r#"{"input_tokens":1,"output_tokens":1}"#,
+        ));
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, Some(2));
+        assert_eq!(reports[0].first_prompt_tokens, Some(1500));
+        assert_eq!(reports[0].peak_prompt_tokens, None);
+    }
+
+    const SYNTHETIC_NOTICE: &str = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_notice","model":"<synthetic>","role":"assistant","content":[],"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}"#;
+
+    #[test]
+    fn a_synthetic_notice_is_not_an_api_call() {
+        let mut parser = StreamParser::new();
+        parser.feed(&assistant_line(None, "msg_a", &usage_json(1000, 0, 0)));
+        parser.feed(SYNTHETIC_NOTICE);
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, Some(1));
+        assert_eq!(reports[0].first_prompt_tokens, Some(1000));
+        assert_eq!(reports[0].peak_prompt_tokens, Some(1000));
+    }
+
+    #[test]
+    fn a_turn_with_only_a_synthetic_notice_reports_no_call_detail() {
+        let mut parser = StreamParser::new();
+        parser.feed(SYNTHETIC_NOTICE);
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, None);
+        assert_eq!(reports[0].first_prompt_tokens, None);
+        assert_eq!(reports[0].peak_prompt_tokens, None);
     }
 }

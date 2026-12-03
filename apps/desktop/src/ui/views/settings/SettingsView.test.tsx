@@ -430,7 +430,9 @@ describe("Agent dispatch defaults", () => {
     const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
     const user = userEvent.setup();
     page(services, "agents");
-    await user.selectOptions(await screen.findByLabelText("Sub-orchestrator backup provider"), "claude-code");
+    const backupProvider = await screen.findByLabelText("Sub-orchestrator backup provider");
+    await within(backupProvider).findByRole("option", { name: "claude-code" });
+    await user.selectOptions(backupProvider, "claude-code");
     await user.click(screen.getByRole("button", { name: SAVE }));
     expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({
@@ -482,16 +484,18 @@ describe("Agent dispatch defaults", () => {
     page(services, "agents");
     const sub = within(await screen.findByRole("group", { name: "Sub-orchestrators" }));
     const optionsOf = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
-      "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
-    ]);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
-      "No backup", "codex", "Claude Code", "GitHub Copilot",
-    ]);
-    const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
-    expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
-      "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
-    ]);
+    await waitFor(() => {
+      expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
+        "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
+      ]);
+      expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
+        "No backup", "codex", "Claude Code", "GitHub Copilot",
+      ]);
+      const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
+      expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
+        "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
+      ]);
+    });
   });
 
   it("disables a backup's primary provider in its provider list", async () => {
@@ -533,7 +537,7 @@ describe("Settings page, live", () => {
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await user.click(within(region).getByRole("button", { name: "Add repository" }));
-    await user.type(screen.getByLabelText("Repository path"), "/work/new-repo");
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "/work/new-repo");
     await user.click(screen.getByRole("button", { name: "Register repository" }));
 
     expect(await within(region).findByText("Repository registered.")).toBeInTheDocument();
@@ -547,7 +551,7 @@ describe("Settings page, live", () => {
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await user.click(within(region).getByRole("button", { name: "Add repository" }));
-    await user.type(screen.getByLabelText("Repository path"), "/work/pending-repo");
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "/work/pending-repo");
     await user.click(screen.getByRole("button", { name: "Register repository" }));
     expect(screen.getByRole("button", { name: "Register repository" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("Registering…")).toBeInTheDocument();
@@ -560,7 +564,7 @@ describe("Settings page, live", () => {
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await user.click(within(region).getByRole("button", { name: "Add repository" }));
-    await user.type(screen.getByLabelText("Repository path"), "/work/retry-repo");
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "/work/retry-repo");
     await user.click(screen.getByRole("button", { name: "Register repository" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("The repository was not registered.");
@@ -594,10 +598,23 @@ describe("Settings page, live", () => {
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await user.click(within(region).getByRole("button", { name: "Add repository" }));
-    await user.type(screen.getByLabelText("Repository path"), "relative/repo");
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "relative/repo");
     await user.click(screen.getByRole("button", { name: "Register repository" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Enter an absolute repository path.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Enter the full path to the repository's folder on this computer\./);
+    expect(fake.callsTo("projects.register")).toHaveLength(0);
+  });
+
+  it("tells a person who typed the repository's web address in Settings to give the local folder", async () => {
+    const { fake, services } = await connected();
+    const user = userEvent.setup();
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    await user.click(within(region).getByRole("button", { name: "Add repository" }));
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "git@github.com:acme/repo.git");
+    await user.click(screen.getByRole("button", { name: "Register repository" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^That is a web address\./);
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
@@ -809,7 +826,7 @@ describe("Settings page, live", () => {
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await user.click(within(region).getByRole("button", { name: "Add repository" }));
-    await user.type(screen.getByLabelText("Repository path"), "/work/bare.git");
+    await user.type(screen.getByLabelText("Repository folder on this computer"), "/work/bare.git");
     await user.click(screen.getByRole("button", { name: "Register repository" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("A bare repository cannot be a project. Register its working tree instead.");

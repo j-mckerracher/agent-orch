@@ -33,10 +33,10 @@ function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   return { data, getItem: (key) => data.get(key) ?? null, setItem: (key, value) => void data.set(key, value) };
 }
 
-function build(options: { fake?: FakeDaemon; storage?: DraftStorage } = {}): Services {
+function build(options: { fake?: FakeDaemon; storage?: DraftStorage; requestTimeoutMs?: number } = {}): Services {
   return createServices({
     connector: options.fake,
-    connection: { backoffMs: [5], requestTimeoutMs: 250 },
+    connection: { backoffMs: [5], requestTimeoutMs: options.requestTimeoutMs ?? 250 },
     data: { coalesceMs: 10 },
     sources: createFixtureSources(),
     draftStorage: options.storage,
@@ -374,7 +374,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
 
   it("records a chat message while an agent probe still blocks its connection", async () => {
     const fake = liveDaemon();
-    const services = track(build({ fake }));
+    const services = track(build({ fake, requestTimeoutMs: 10_000 }));
     const { user } = await mountView(services);
     const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
     await user.type(box, "send while probing");

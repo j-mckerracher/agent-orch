@@ -24,9 +24,26 @@ currency. A report with no tokens and no cost is dropped. A zero cost or an
 all-zero token count is treated as unknown, because a runtime that has no price
 or no figures cannot be told apart from a free call.
 
+Claude Code reports `total_cost_usd` as the session's running total on every
+`result`, so a long-lived chat session stores each turn's cost as its rise over
+the previous total. A total below the previous one means the CLI restarted its
+count, so the whole total is that turn's cost. Receipts written before this
+change are not rewritten and keep the running total they stored.
+
 No price table exists in the agents crate. Estimated cost is derived in the
 store crate at summary time (see "Estimated cost" below); `estimated` receipts
 written by something else are still supported by the schema and summary.
+
+Claude Code also reports call telemetry for each turn on its `UsageReport`.
+`api_calls` counts the turn's API calls: its top-level assistant messages that carry
+usage, each counted once by message id. `first_prompt_tokens` is the prompt size of
+the first call, which holds the startup context (hooks, skill listing, instructions).
+`peak_prompt_tokens` is the largest prompt size of any call, which shows growth. A
+prompt size is input plus cache reads plus cache writes of one call. A call missing
+one of those counts leaves its size unknown, and so does the peak. No other adapter
+reports these fields. Like the cost, they arrive with the `result` event, so a run that
+ends before its result has none. A result with no usage figures writes no receipt, so
+its calls stay unknown too. Claude Code's own notices (model `<synthetic>`) are not calls.
 
 ## Persistence
 
@@ -36,6 +53,13 @@ observation is a no-op; a revision replaces it only when its `reported_at_ms`
 is strictly newer. A receipt is attributed to the day of its `window_end_ms`, so
 a receipt that arrives late lands in the day it belongs to. The migration only
 adds a table, so existing data directories upgrade in place.
+
+Migration `0125_usage_receipt_call_telemetry.sql` adds nullable `api_calls`,
+`first_prompt_tokens` and `peak_prompt_tokens` columns to `usage_receipts`, each
+checked to be `NULL` or non-negative. They hold the call telemetry above and are
+`NULL` on every other receipt, including receipts written before the migration.
+The record and read paths carry them. `usage.summary` does not sum them yet, and
+chat receipts (`conversation_usage_receipts`) do not store them.
 
 The daemon executor records receipts while it supervises the agent: after every
 event, at session exit, when the event stream ends or fails, and after a

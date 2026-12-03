@@ -37,6 +37,8 @@ const RULES: &str = "\
 irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
 - Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
+- Stay on the branch your working copy starts on. Never create, switch or rename a branch. \
+MCAO reads your work from that branch.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one \
@@ -191,7 +193,10 @@ fn owned_definition_of_done(checks: &str, base: Option<&str>) -> String {
         "## Definition of done\n\
          Make your changes in the working directory and commit them. Push the branch and open a \
          pull request with {create_cmd}, following the repository's rules for commit messages, \
-         branch names and pull request titles. {checks} Then add a `pr-opened` line to the status \
+         branch names and pull request titles. If the repository's branch name rules need a \
+         different name, push with `git push origin HEAD:<name>`, use that name with `--head \
+         <name>` when you open the pull request, and name that branch in the `pr-opened` line. \
+         {checks} Then add a `pr-opened` line to the status \
          file (see Status), report the pull request URL and the head branch name in your final \
          message, and end your turn. MCAO watches the pull request and resumes you with its \
          events. Never merge a pull request, never force-push or rewrite pushed history, and never \
@@ -458,12 +463,15 @@ fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str
             "## Current ownership and publication rules\n\
              Keep the rest of your original brief (role, rules, checks, and summary), but these \
              publication rules supersede the original brief's push/PR instructions for this turn: \
-             you own this task's pull request. Commit your changes and push your branch. If no \
-             pull request is open yet, open one with {create_cmd}; if a pull request is already \
-             open for this task, update it by pushing to its existing head branch (do not run \
-             `gh pr create` again). Then add a `pr-opened <url> <head-branch>` line to the status \
-             file and end your turn. Never merge a pull request, never force-push or rewrite \
-             pushed history, and never poll, sleep or run pr-watch.\n"
+             you own this task's pull request. Commit your changes. If no pull request \
+             is open yet, push your branch and open one with {create_cmd}; if a pull request \
+             is already open for this task, update it with `git push origin HEAD:<name>`, where \
+             <name> is its head branch (do not run `gh pr create` again). If the repository's \
+             branch name rules need a different name, push with `git push origin HEAD:<name>`, \
+             pass `--head <name>` to `gh pr create` only when you open a new pull request, and \
+             name that branch in the `pr-opened` line. Then add a `pr-opened <url> <head-branch>` \
+             line to the status file and end your turn. Never merge a pull request, never \
+             force-push or rewrite pushed history, and never poll, sleep or run pr-watch.\n"
         )
     } else {
         "## Current ownership and publication rules\n\
@@ -1193,6 +1201,31 @@ mod tests {
     }
 
     #[test]
+    fn every_brief_keeps_the_worker_on_the_branch_its_working_copy_starts_on() {
+        let rule =
+            "Stay on the branch your working copy starts on. Never create, switch or rename \
+            a branch. MCAO reads your work from that branch.";
+        let cases = [
+            (
+                contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+                checked(Some(Path::new("/wt/slot-1"))),
+            ),
+            (
+                contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
+                checked(None),
+            ),
+            (
+                contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+                owned_checked(Some(Path::new("/wt/slot-1"))),
+            ),
+        ];
+        for (task, env) in &cases {
+            let brief = render(task, env, Path::new("/s"), WorkerTemplate::Full);
+            assert!(brief.contains(rule), "{:?}", task.kind);
+        }
+    }
+
+    #[test]
     fn a_resume_names_who_wrote_each_reply_and_is_bounded() {
         let replies = [
             Reply {
@@ -1362,6 +1395,7 @@ mod tests {
         );
         assert!(brief.contains("open a pull request with `gh pr create --base main`"));
         assert!(brief.contains("`pr-opened <url> <head-branch>`"));
+        assert!(brief.contains("`git push origin HEAD:<name>`"));
         assert!(brief.contains("`git push` works. Never force-push or merge."));
         assert!(brief.contains("Never merge a pull request, never force-push"));
         assert!(!brief.contains("Never push, open a pull request or merge"));
@@ -1439,8 +1473,16 @@ mod tests {
         assert!(owned.contains("Keep the rest of your original brief"));
         assert!(owned.contains("supersede the original brief's push/PR instructions"));
         assert!(owned.contains("`gh pr create --base release`"));
-        assert!(owned.contains("update it by pushing to its existing head branch"));
+        assert!(owned.contains(
+            "update it with `git push origin HEAD:<name>`, where <name> is its head branch"
+        ));
         assert!(owned.contains("`pr-opened <url> <head-branch>`"));
+        assert!(owned.contains("`git push origin HEAD:<name>`"));
+        assert!(!owned.contains("Commit your changes and push your branch."));
+        assert!(owned.contains(
+            "If no pull request is open yet, push your branch and open one with \
+             `gh pr create --base release`"
+        ));
 
         let local = render_follow_up(&reply, false, None).unwrap();
         assert!(local.contains("Keep the rest of your original brief"));

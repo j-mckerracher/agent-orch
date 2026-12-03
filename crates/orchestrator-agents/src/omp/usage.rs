@@ -64,6 +64,9 @@ pub fn omp_message_end_usage(record: &Map<String, Value>) -> Option<UsageReport>
         reasoning_tokens: count(usage, "reasoning"),
         cost,
         occurred_at_ms: timestamp,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     };
     if report.input_tokens.is_some()
         || report.cache_read_tokens.is_some()
@@ -113,6 +116,9 @@ pub fn omp_session_stats_usage(
         reasoning_tokens: reasoning,
         cost,
         occurred_at_ms: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     })
 }
 
