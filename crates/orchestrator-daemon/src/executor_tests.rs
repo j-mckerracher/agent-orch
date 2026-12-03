@@ -6525,3 +6525,38 @@ fn update_idle_is_refused_while_a_battery_hold_keeps_a_task_ready_to_resume() {
     assert!(!api.try_begin_idle_shutdown());
     api.shutdown();
 }
+
+#[test]
+fn force_start_is_refused_while_the_battery_pause_holds_the_task() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-force",
+            "low_battery_threshold_percent": 50,
+        }),
+    )
+    .unwrap();
+    let task_id = fixture.submit(&api, "battery-force-task", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &task_id)["state"], "Queued");
+    assert!(matches!(
+        api.dispatch(
+            "tasks.force_start",
+            json!({"task_id": task_id, "idempotency_key": "force-battery"}),
+        ),
+        Err(RpcError::Conflict)
+    ));
+    api.shutdown();
+}

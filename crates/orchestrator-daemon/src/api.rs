@@ -1733,7 +1733,12 @@ impl DaemonApi {
                     return Err(RpcError::Conflict);
                 }
                 let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
-                let held = executor.dispatch_hold().map_err(map_store_error)?.is_some();
+                // Read without the work-pause gate: a provisioning launch holds it for minutes. The pass still
+                // enforces the hold under the gate before any launch starts.
+                let held = executor
+                    .reported_dispatch_hold()
+                    .map_err(map_store_error)?
+                    .is_some();
                 if held
                     || task.state != TaskState::Queued
                     || executor.dispatch_state().1
