@@ -1368,6 +1368,7 @@
    "notifications::tests::a_legacy_on_state_has_already_answered_the_question",
    "notifications::tests::a_legacy_state_keeps_any_other_chosen_interval",
    "notifications::tests::a_migrated_state_keeps_its_answer_and_its_interval",
+   "notifications::tests::a_settings_load_failure_stays_visible_over_a_connection_error",
    "notifications::tests::a_turn_off_of_an_off_state_answers_onboarding_and_saves_but_an_interval_save_does_not",
    "notifications::tests::acknowledge_and_defer_are_local_and_leave_the_decision_pending",
    "notifications::tests::acknowledged_pending_decision_is_not_counted_notified_or_reminded",

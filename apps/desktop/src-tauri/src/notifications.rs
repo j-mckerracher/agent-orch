@@ -339,6 +339,9 @@ struct Inner {
     durable: Mutex<DurableState>,
     /// Whether the saved state file was read at launch. An unreadable file shows no first-run step.
     state_readable: bool,
+    /// Why the saved settings could not be used at launch, so defaults are in use. Set once in `Service::new`.
+    /// Nothing else writes it, so a connection error cannot replace it.
+    settings_error: Option<String>,
     runtime: Mutex<RuntimeState>,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -372,7 +375,7 @@ impl Service {
         let runtime = RuntimeState {
             permission: Permission::Unavailable,
             pending_count: None,
-            error: load_error,
+            error: None,
             pending_ids: BTreeSet::new(),
             held_ids: None,
             permission_issued: 0,
@@ -385,6 +388,7 @@ impl Service {
             data_dir,
             durable: Mutex::new(durable),
             state_readable,
+            settings_error: load_error,
             runtime: Mutex::new(runtime),
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
@@ -724,6 +728,12 @@ fn onboarding_owed(state: &DurableState, platform_asks: bool, readable: bool) ->
     readable && platform_asks && state.onboarding_answered != Some(true)
 }
 
+/// The error the status shows. A settings-file failure comes first, because defaults are in use; a connection error
+/// that comes and goes must not hide it.
+fn shown_error(settings_error: Option<&str>, runtime_error: Option<&str>) -> Option<String> {
+    settings_error.or(runtime_error).map(str::to_owned)
+}
+
 fn status(inner: &Inner) -> Status {
     let durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
     let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -733,7 +743,7 @@ fn status(inner: &Inner) -> Status {
         reminder_interval_minutes: durable.settings.reminder_interval_minutes,
         permission: runtime.permission,
         pending_count: runtime.pending_count,
-        error: runtime.error.clone(),
+        error: shown_error(inner.settings_error.as_deref(), runtime.error.as_deref()),
     }
 }
 
@@ -1286,7 +1296,14 @@ fn run(inner: Arc<Inner>) {
         relay.close();
         if !inner.stop.load(Ordering::Acquire) {
             let current = status(&inner);
-            if current.pending_count.is_some() || current.error.is_none() {
+            // Runtime errors only: a settings error must not stop a lost connection from being recorded.
+            let no_runtime_error = inner
+                .runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .error
+                .is_none();
+            if current.pending_count.is_some() || no_runtime_error {
                 mark_unknown(
                     &inner,
                     "Daemon event connection lost; pending state unknown.",
@@ -2534,6 +2551,17 @@ mod tests {
         assert!(on.settings.enabled);
         assert!(on.enable_notice_owed);
         assert_eq!(on.onboarding_answered, Some(true));
+    }
+
+    #[test]
+    fn a_settings_load_failure_stays_visible_over_a_connection_error() {
+        // The settings error wins over a connection error, because defaults are in use.
+        let shown = shown_error(Some("settings"), Some("offline"));
+        assert_eq!(shown.as_deref(), Some("settings"));
+        // No settings error: a connection error shows. No error at all: none shows.
+        let connection = shown_error(None, Some("offline"));
+        assert_eq!(connection.as_deref(), Some("offline"));
+        assert_eq!(shown_error(None, None), None);
     }
 
     #[test]
