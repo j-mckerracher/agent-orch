@@ -176,6 +176,8 @@ pub(crate) struct ExecutorConfig {
     pub(crate) admission: AdmissionConfig,
     /// The battery the low-battery pause reads. `None` reads this machine's battery (see `battery`).
     pub(crate) battery_source: Option<BatterySource>,
+    /// How long one battery reading serves the scheduler's decisions. Tests set it to zero to read on every decision.
+    pub(crate) battery_sample_ttl: Duration,
     pub(crate) poll: Duration,
     #[cfg(test)]
     pub(crate) wait_for_exit_before_identity: bool,
@@ -665,6 +667,7 @@ impl ExecutorConfig {
             // The daemon sets this from the validated environment at startup (main.rs).
             admission: AdmissionConfig::default(),
             battery_source: None,
+            battery_sample_ttl: battery::SAMPLE_TTL,
             poll: Duration::from_millis(500),
             compatibility: Arc::default(),
             #[cfg(test)]
@@ -867,6 +870,7 @@ impl Executor {
                 .clone()
                 .unwrap_or_else(battery::platform_source),
             config.diagnostics.clone(),
+            config.battery_sample_ttl,
         );
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;

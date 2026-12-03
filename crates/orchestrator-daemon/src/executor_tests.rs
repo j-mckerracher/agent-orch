@@ -135,7 +135,8 @@ impl Fixture {
             treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
-            battery_source: None,
+            battery_source: Some(Arc::new(|| BatteryReading::Unavailable)),
+            battery_sample_ttl: crate::battery::SAMPLE_TTL,
             wait_for_exit_before_identity: false,
             probe_timeout: Duration::from_secs(5),
             harness_check_timeout: super::HARNESS_CHECK_TIMEOUT,
@@ -6261,6 +6262,7 @@ fn a_low_battery_holds_new_dispatch_and_lifts_when_the_machine_is_plugged_in() {
     let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
         config.poll = Duration::from_millis(25);
         config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
     });
     api.dispatch(
         "settings.set",

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 const LOG: &str = "low_battery";
 /// How long one platform read serves the decisions that follow it.
-const SAMPLE_TTL: Duration = Duration::from_secs(10);
+pub(crate) const SAMPLE_TTL: Duration = Duration::from_secs(10);
 
 /// Supplies one battery reading: the platform read in production, a fixed one in tests.
 pub(crate) type BatterySource = Arc<dyn Fn() -> BatteryReading + Send + Sync>;
@@ -37,14 +37,16 @@ struct State {
 pub(crate) struct LowBatteryMonitor {
     source: BatterySource,
     diagnostics: Diagnostics,
+    ttl: Duration,
     state: Mutex<State>,
 }
 
 impl LowBatteryMonitor {
-    pub(crate) fn new(source: BatterySource, diagnostics: Diagnostics) -> Self {
+    pub(crate) fn new(source: BatterySource, diagnostics: Diagnostics, ttl: Duration) -> Self {
         Self {
             source,
             diagnostics,
+            ttl,
             state: Mutex::default(),
         }
     }
@@ -53,7 +55,7 @@ impl LowBatteryMonitor {
     pub(crate) fn reading(&self, now: Instant) -> BatteryReading {
         let mut state = lock(&self.state);
         if let Some((taken, reading)) = state.sample {
-            if now.saturating_duration_since(taken) < SAMPLE_TTL {
+            if now.saturating_duration_since(taken) < self.ttl {
                 return reading;
             }
         }
@@ -355,7 +357,7 @@ mod tests {
     }
 
     fn monitor(source: BatterySource) -> LowBatteryMonitor {
-        LowBatteryMonitor::new(source, Diagnostics::memory())
+        LowBatteryMonitor::new(source, Diagnostics::memory(), SAMPLE_TTL)
     }
 
     fn threshold(percent: u8) -> Option<LowBatteryThreshold> {
