@@ -39,7 +39,7 @@ In a local-only repository, `ReportOnly` is below the repository's default deliv
 
 1. Open Workspace. Choose **Global orchestrator** in the target picker.
 2. Type the standard task message in the message box and click **Send message to Global orchestrator**.
-3. Wait for the approval card. Read its **Agent** field.
+3. Wait for the approval card. Open **Details**, then **More fields**, and read the **Agent** field.
 4. Click **Approve**.
 5. Open **Agents**, open the task, and open **Technical details**.
 
@@ -62,9 +62,9 @@ In a local-only repository, `ReportOnly` is below the repository's default deliv
    Propose exactly one action and nothing else: task.propose for project manual-test-project, task_kind Implement, delivery ReportOnly, agent codex, objective "Read README.md. Do not create, change or delete any file."
    ```
 
-2. Read the approval card.
+2. Open **Details**, then **More fields**, and read the card's **Agent** field.
 
-**Expected:** The card's **Agent** field reads `codex`. It does not read `claude-code`. If Codex is not installed, the card or a failure message says so and nothing is run with Claude Code. Mark `BLOCKED` only if neither case can be seen.
+**Expected:** The **Agent** field reads `codex`. It does not read `claude-code`. If Codex is not installed, the card or a failure message says so and nothing is run with Claude Code. Mark `BLOCKED` only if neither case can be seen.
 
 **Reset:** click **Reject**.
 
