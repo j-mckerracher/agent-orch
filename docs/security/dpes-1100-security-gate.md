@@ -13,7 +13,7 @@ node scripts/security/gate.mjs scan --repo . --base <sha> --head <sha> --scanner
 node --test scripts/security/gate.test.mjs
 ```
 
-`install` downloads each pinned release archive, checks its SHA-256 against the pin in `scripts/security/gate.mjs`, extracts it, and checks `--version` against the pin.
+`install` downloads each pinned release archive, checks its SHA-256 against the pin in `scripts/security/gate.mjs`, extracts it, and checks `--version` against the pin. It then fetches Trivy's vulnerability DB and checks bundle once into `<scanners-dir>/trivy-cache`. When a mirror fails and Trivy falls back to another one, Trivy logs an ERROR line even though the fetch completes. A scan refuses every ERROR, so scans never download.
 
 ## Pins
 
@@ -28,7 +28,7 @@ Hashes come from the upstream `*_checksums.txt` release manifests for v0.76.2 (T
 
 ## Scan semantics
 
-- Trivy: `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --format json --output <work>/trivy.json --config "" --secret-config "" --ignorefile "" --cache-dir <work>/trivy-cache --timeout 15m --disable-telemetry --skip-version-check --no-progress .`, run from the repository root. The mandated options are `--scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1` and `.`. The rest is runner hardening: private JSON output, no repository-supplied config, secret config, or ignore file is read, the cache is task-local, and there is no telemetry or version check.
+- Trivy: `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --format json --output <work>/trivy.json --config "" --secret-config "" --ignorefile "" --cache-dir <scanners-dir>/trivy-cache --cache-backend memory --skip-db-update --skip-check-update --timeout 15m --disable-telemetry --skip-version-check --no-progress .`, run from the repository root. The mandated options are `--scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1` and `.`. The rest is runner hardening: private JSON output, no repository-supplied config, secret config, or ignore file is read, the DB and checks come from the cache `install` filled, analysis results are never persisted between scans, and there is no telemetry or version check.
 - TruffleHog: `trufflehog git file://. --since-commit <merge-base> --branch <head> --results=verified,unverified,unknown --no-verification --no-update --no-ignore-tag --fail --fail-on-scan-errors --json`. `<merge-base>` is the merge base of the base and head SHAs, `<head>` is the pull request head SHA, and the range is the pull request change set. `--no-verification` means no online credential verification.
 - Exit codes: Trivy 0 (clean) or 1 (findings); TruffleHog 0 (clean) or 183 (findings). Any other exit, signal, timeout, abandoned pipe, malformed or mismatched evidence, version mismatch, dirty working tree, HEAD not equal to `--head`, or unresolvable merge base is ERROR. An ERROR/FATAL diagnostic also refuses the scan even when its exit is zero; JSON error/fatal/panic severity is checked without retaining the diagnostic message.
 - Runner exit codes: 0 PASS, 1 FAIL (findings or a refused configuration), 2 ERROR. ERROR never becomes PASS.
