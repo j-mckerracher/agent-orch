@@ -114,11 +114,19 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
         }
     }
     if let Some(homes) = homes {
-        // OMP installs a project-scope plugin in the project's own registry.
-        let indexes = [
-            Some(homes.omp.join("plugins")),
-            project.map(|project| project.join(".omp").join("plugins")),
-        ];
+        // OMP installs a project-scope plugin in the project's own registry. That file comes
+        // from the repository, so its plugins must live in the project or in OMP's plugin folder.
+        let mut indexes = vec![(homes.omp.join("plugins"), Vec::new())];
+        if let Some(project) = project {
+            let allowed: Vec<PathBuf> = [project.to_path_buf(), homes.omp.join("plugins")]
+                .iter()
+                .filter_map(|dir| fs::canonicalize(dir).ok())
+                .collect();
+            // An empty list would allow every folder, so such a registry is not read at all.
+            if !allowed.is_empty() {
+                indexes.push((project.join(".omp").join("plugins"), allowed));
+            }
+        }
         let settings = read_json(&homes.claude.join("settings.json"));
         let blocked = read_json(&homes.claude.join("plugins").join("blocklist.json"));
         let claude_off = |key: &str| {
@@ -135,6 +143,7 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
             &homes.claude.join("plugins").join("installed_plugins.json"),
             project,
             &claude_off,
+            &[],
             &mut roots,
         );
         let omp_plugins = homes.omp.join("plugins");
@@ -150,11 +159,12 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
                 .and_then(|l| l.get("plugins")?.get(name)?.get("enabled"))
                 == Some(&Value::Bool(false))
         };
-        for index in indexes.into_iter().flatten() {
+        for (index, allowed) in indexes {
             installed_plugins(
                 &index.join("installed_plugins.json"),
                 project,
                 &omp_off,
+                &allowed,
                 &mut roots,
             );
         }
@@ -165,11 +175,13 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
 
 /// The skill folders of each plugin an `installed_plugins.json` lists (Claude Code and OMP share
 /// the format): the plugin's `skills` folder and whatever its manifest names. A plugin the user
-/// turned off, or installed for another project, is skipped.
+/// turned off, or installed for another project, is skipped. A non-empty `allowed` lists the only
+/// canonical folders a plugin may be installed in.
 fn installed_plugins(
     index: &Path,
     project: Option<&Path>,
     off: &dyn Fn(&str) -> bool,
+    allowed: &[PathBuf],
     roots: &mut Vec<SkillRoot>,
 ) {
     let Some(index) = read_json(index) else {
@@ -195,7 +207,10 @@ fn installed_plugins(
             let Some(root) = install.get("installPath").and_then(Value::as_str) else {
                 continue;
             };
-            if elsewhere {
+            let outside = !allowed.is_empty()
+                && !fs::canonicalize(root)
+                    .is_ok_and(|root| allowed.iter().any(|dir| root.starts_with(dir)));
+            if elsewhere || outside {
                 continue;
             }
             let root = Path::new(root);
@@ -536,14 +551,18 @@ mod tests {
         );
         skill("here-plugin/skills", "here-skill", "This project's plugin.");
         skill(
-            "project-omp-plugin/skills",
+            "omp/plugins/cache/project-omp-plugin/skills",
             "project-plugin",
             "OMP project scope.",
         );
+        skill("escape/skills", "escaped", "Outside the project and OMP.");
+        let scoped = |path: &str| json!([{"scope": "project", "projectPath": &project, "installPath": at(path)}]);
         write_json(
             &at("project/.omp/plugins/installed_plugins.json"),
-            json!({"plugins": {"p@m": [{"scope": "project", "projectPath": &project,
-                                        "installPath": at("project-omp-plugin")}]}}),
+            json!({"plugins": {
+                "p@m": scoped("omp/plugins/cache/project-omp-plugin"),
+                "e@m": scoped("escape"),
+            }}),
         );
         skill("off-plugin/skills", "off-skill", "Turned off.");
         skill("blocked-plugin/skills", "blocked-skill", "Blocked.");
