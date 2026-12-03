@@ -264,12 +264,12 @@ impl Exporter {
 
     fn run_once_reporting(
         &self,
-        on_quarantine: impl FnMut(&QuarantinedEvent),
+        mut on_quarantine: impl FnMut(&QuarantinedEvent),
     ) -> Result<Step, ExportError> {
         let failure = if self.quarantine_poison_rows {
-            let report = self.store.siem_project_pending_quarantining(&self.context);
-            report.quarantined.iter().for_each(on_quarantine);
-            report.failure
+            self.store
+                .siem_project_pending_quarantining(&self.context, &mut on_quarantine)
+                .failure
         } else {
             self.store.siem_project_pending(&self.context).err()
         };

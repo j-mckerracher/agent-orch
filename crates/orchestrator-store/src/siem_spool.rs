@@ -65,11 +65,12 @@ pub struct QuarantinedEvent {
 }
 
 /// What one projection pass did. `failure` is set when the pass stopped early. Records and
-/// quarantined rows before the stop are committed and listed here.
+/// quarantined rows before the stop are committed and counted here. Each quarantined row is handed
+/// to the caller's callback once its page commits, so the pass never holds more than one page.
 #[derive(Debug, Default)]
 pub(crate) struct ProjectionReport {
     pub(crate) appended: usize,
-    pub(crate) quarantined: Vec<QuarantinedEvent>,
+    pub(crate) quarantined: usize,
     pub(crate) failure: Option<StoreError>,
 }
 
@@ -84,7 +85,10 @@ enum OnRefusal {
 /// shared spool state (`next_seq`, `chain_head`) is `Store`, because quarantining rows cannot fix it.
 enum RowFailure {
     /// `reason` is what quarantine records. `stall` is the error returned when quarantine is off.
-    Refused { reason: String, stall: StoreError },
+    Refused {
+        reason: String,
+        stall: StoreError,
+    },
     Store(StoreError),
 }
 
@@ -120,7 +124,7 @@ impl SqliteStore {
         &self,
         context: &TrustedContext,
     ) -> Result<usize, StoreError> {
-        let report = self.project_pending(context, OnRefusal::Stall);
+        let report = self.project_pending(context, OnRefusal::Stall, &mut |_| {});
         match report.failure {
             Some(failure) => Err(failure),
             None => Ok(report.appended),
@@ -128,15 +132,22 @@ impl SqliteStore {
     }
 
     /// Like `siem_project_pending`, but a row refused for its own content is quarantined and
-    /// projection goes on past it. Store failures still stop the pass and are in `failure`.
+    /// projection goes on past it, and `on_quarantine` sees each such row after its page commits.
+    /// Store failures still stop the pass and are in `failure`.
     pub(crate) fn siem_project_pending_quarantining(
         &self,
         context: &TrustedContext,
+        on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
     ) -> ProjectionReport {
-        self.project_pending(context, OnRefusal::Quarantine)
+        self.project_pending(context, OnRefusal::Quarantine, on_quarantine)
     }
 
-    fn project_pending(&self, context: &TrustedContext, on_refusal: OnRefusal) -> ProjectionReport {
+    fn project_pending(
+        &self,
+        context: &TrustedContext,
+        on_refusal: OnRefusal,
+        on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
+    ) -> ProjectionReport {
         let mut report = ProjectionReport::default();
         loop {
             let context = context.clone();
@@ -145,7 +156,8 @@ impl SqliteStore {
             match page {
                 Ok(page) => {
                     report.appended += page.appended;
-                    report.quarantined.extend(page.quarantined);
+                    report.quarantined += page.quarantined.len();
+                    page.quarantined.iter().for_each(&mut *on_quarantine);
                     report.failure = page.failure;
                     if report.failure.is_some() || page.walked == 0 {
                         return report;
@@ -453,15 +465,14 @@ async fn project_row(
         actor_id,
     };
     let contract = load_contract(transaction, &journal.event.task_id).await?;
-    let activity = project_session_activity(&journal.event, &contract, context, &writer).map_err(
-        |error| match error {
-            // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
-            ProjectionError::InvalidPrevHash(_) => {
-                RowFailure::Store(refused(sequence, error))
+    let activity =
+        project_session_activity(&journal.event, &contract, context, &writer).map_err(|error| {
+            match error {
+                // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
+                ProjectionError::InvalidPrevHash(_) => RowFailure::Store(refused(sequence, error)),
+                other => RowFailure::refused(sequence, other),
             }
-            other => RowFailure::refused(sequence, other),
-        },
-    )?;
+        })?;
     let event_json =
         canonical_activity(&activity).map_err(|error| RowFailure::refused(sequence, error))?;
     Ok((event_id, event_json))
@@ -891,18 +902,15 @@ mod tests {
             )
             .expect("add third session");
 
-        let report = store.siem_project_pending_quarantining(&context());
+        let mut reported = Vec::new();
+        let report = store
+            .siem_project_pending_quarantining(&context(), &mut |row| reported.push(row.clone()));
 
         assert!(report.failure.is_none());
-        assert!(!report.quarantined.is_empty());
-        assert!(report
-            .quarantined
-            .iter()
-            .all(|row| row.task_id == POISON_TASK));
-        assert_eq!(
-            store.siem_quarantined().expect("read quarantine"),
-            report.quarantined
-        );
+        assert!(!reported.is_empty());
+        assert_eq!(report.quarantined, reported.len());
+        assert!(reported.iter().all(|row| row.task_id == POISON_TASK));
+        assert_eq!(store.siem_quarantined().expect("read quarantine"), reported);
         let records = store.siem_unacked(1000).expect("read the spool");
         assert_eq!(records.len(), report.appended);
         assert!(records
@@ -914,9 +922,9 @@ mod tests {
         assert_chain(&records);
         assert_eq!(
             store
-                .siem_project_pending_quarantining(&context())
+                .siem_project_pending_quarantining(&context(), &mut |_| {})
                 .quarantined,
-            [],
+            0,
             "a quarantined row is walked past once and never reprojected"
         );
     }
