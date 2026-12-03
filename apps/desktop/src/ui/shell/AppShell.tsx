@@ -4,6 +4,7 @@ import { useLayoutSettings, type LayoutSettings } from "../layout/layoutSettings
 import type { Route } from "../router";
 import { SidebarSplitter } from "./SidebarSplitter";
 import { SidebarNav } from "./SidebarNav";
+import { NotificationsOnboarding } from "./NotificationsOnboarding";
 import type { ShellSlots } from "./slots";
 import { useShellTier } from "./useShellTier";
 import "./shell.css";
@@ -39,13 +40,20 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
   // Main is the scroll container only in the full and medium tiers, so only there must it be keyboard-focusable (axe scrollable-region-focusable).
   const mainTabIndex = tier === "full" || tier === "medium" ? 0 : -1;
   const hasActivity = route.name === "global" && route.view === "workspace" && !!slots.activity;
+  // The card sits above the page content, inside the scrolling region, so the shell's grid rows stay as they are.
+  const content = (
+    <>
+      <NotificationsOnboarding />
+      {children}
+    </>
+  );
   const main = mainLandmark ? (
     <main id="shell-main" className="shell-main" tabIndex={mainTabIndex}>
-      {children}
+      {content}
     </main>
   ) : (
     <div id="shell-main" className="shell-main" tabIndex={mainTabIndex}>
-      {children}
+      {content}
     </div>
   );
 

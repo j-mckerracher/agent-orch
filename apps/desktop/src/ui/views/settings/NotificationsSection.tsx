@@ -4,6 +4,7 @@ import {
   type DecisionNoticeAction,
   type DecisionNotificationSnapshot,
   type DecisionNotificationsClient,
+  type NotificationPermission,
 } from "../../../native/decisionNotifications";
 import { ActionStatus, useAction, type Action, type Outcome } from "../../action";
 import { Button } from "../../theme";
@@ -24,7 +25,26 @@ function choiceFor(interval: number | null): IntervalChoice {
 }
 
 const RANGE_TEXT = "Enter a whole number from 5 to 1440 minutes.";
-const BLOCKED_TEXT = "Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then try again.";
+/** The Enable outcome when macOS blocks notifications. The explanation is given once, in the section, not here. */
+const BLOCKED_TEXT = "Notifications are blocked for MCAO.";
+
+/** The OS permission, worded as the section shows it. */
+const PERMISSION_LABEL: Record<NotificationPermission, string> = {
+  granted: "granted",
+  denied: "denied",
+  prompt: "not asked yet",
+  unknown: "not reported by this computer",
+  unavailable: "unavailable",
+};
+
+/** The first part of the status line. Enabled alone is not enough: macOS may block alerts, or not have been asked yet. */
+function stateText(snapshot: DecisionNotificationSnapshot): string {
+  if (snapshot.permission === "unavailable") return "Notifications: unavailable";
+  if (!snapshot.enabled) return "Notifications: disabled";
+  if (snapshot.permission === "denied") return "Notifications: enabled, but blocked by macOS";
+  if (snapshot.permission === "prompt") return "Notifications: enabled, waiting for macOS permission";
+  return "Notifications: enabled";
+}
 
 function every(minutes: number): string {
   if (minutes % 60 !== 0) return `every ${minutes} minutes`;
@@ -41,8 +61,8 @@ function draftOf(choice: IntervalChoice, custom: string): number | null | undefi
   return Number.isInteger(minutes) && minutes >= 5 && minutes <= 1440 ? minutes : undefined;
 }
 
-/** What a finished Enable says. The host answers with the permission it actually got. */
-function enableOutcome(next: DecisionNotificationSnapshot): Outcome {
+/** What a finished Enable says. The host answers with the permission it actually got. The main window's card uses the same words. */
+export function enableOutcome(next: DecisionNotificationSnapshot): Outcome {
   // Turned off while the system was answering: the Enable that started it ends without enabling anything.
   if (!next.enabled) return { kind: "saved", text: "Turning on was cancelled. Notifications stay off." };
   if (next.enabled && (next.permission === "granted" || next.permission === "unknown")) return { kind: "saved", text: "Notifications enabled." };
@@ -308,12 +328,13 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       {snapshot && (
         <>
           <p role="status">
-            Notifications: {unavailable ? "unavailable" : snapshot.enabled ? "enabled" : "disabled"} · Permission: {snapshot.permission === "unknown" ? "not reported by this computer" : snapshot.permission} · Decisions needing attention: {snapshot.pending_count ?? "unknown"}
+            {stateText(snapshot)} · Permission: {PERMISSION_LABEL[snapshot.permission]} · Decisions needing attention: {snapshot.pending_count ?? "unknown"}
           </p>
           {liveUpdatesUnavailable && <p>Live status updates are unavailable; reopen Settings to refresh.</p>}
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
-          {retryPermission && !permission.pending && <p>Notifications are blocked for MCAO. Allow them in System Settings → Notifications, then choose Retry permission.</p>}
+          {retryPermission && !permission.pending && <p>No alerts or reminders appear while macOS blocks them. Allow them in System Settings → Notifications → MCAO, then choose Retry permission.</p>}
+          {snapshot.enabled && snapshot.permission === "prompt" && <p>No alert appears until you answer the macOS permission request.</p>}
           <div ref={controlsRef} className="settings-notification-controls">
             {!unavailable && (
               <>

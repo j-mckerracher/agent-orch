@@ -1,0 +1,26 @@
+/* First-run notifications card, above the page content in the main window. Colors and radii come from the theme tokens. */
+.notifications-onboarding {
+  margin: 12px 0 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.notifications-onboarding h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.notifications-onboarding > p {
+  margin: 0 0 10px;
+  line-height: 1.45;
+}
+
+.notifications-onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
