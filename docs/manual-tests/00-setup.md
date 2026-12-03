@@ -70,7 +70,7 @@ Expected: the app window opens. The sidebar has Workspace, Workstreams, Agents, 
 ## 5. Register the projects
 
 1. In the app, open **Settings**, then its **Repositories** page. Click **Add repository**.
-2. In the dialog, type `$HOME/agent-orch-manual-test/projects/manual-test-project` in **Repository path** and click **Register repository**. The project takes its name from the folder, `manual-test-project`. There is no name field.
+2. In the dialog, type `$HOME/agent-orch-manual-test/projects/manual-test-project` in **Repository folder on this computer** and click **Register repository**. The project takes its name from the folder, `manual-test-project`. There is no name field.
 
 Expected: "Repository registered." appears, and `manual-test-project` is listed. Register `other-project` the same way only when a test asks for it.
 

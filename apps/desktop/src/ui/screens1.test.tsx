@@ -165,7 +165,7 @@ describe("S1 project list", () => {
     const fake = new FakeDaemon();
     const { user } = await mount(fake);
     await screen.findByText("No repositories registered.");
-    await user.type(screen.getByLabelText(/Register repository/), "/work/new-repo");
+    await user.type(screen.getByLabelText(/Repository folder on this computer/), "/work/new-repo");
     await user.click(screen.getByRole("button", { name: "Register" }));
     expect(await screen.findByRole("heading", { name: "new-repo" })).toBeInTheDocument();
     expect(fake.callsTo("projects.register")[0]!.params).toEqual({ path: "/work/new-repo" });
@@ -174,9 +174,19 @@ describe("S1 project list", () => {
   it("rejects a relative path locally without calling the daemon", async () => {
     const fake = new FakeDaemon();
     const { user } = await mount(fake);
-    await user.type(screen.getByLabelText(/Register repository/), "relative/path");
+    await user.type(screen.getByLabelText(/Repository folder on this computer/), "relative/path");
     await user.click(screen.getByRole("button", { name: "Register" }));
-    expect(await screen.findByText("Enter an absolute repository path.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Enter the full path to the repository's folder on this computer\./)).toBeInTheDocument();
+    expect(fake.callsTo("projects.register")).toHaveLength(0);
+  });
+
+  it("tells a person who typed the repository's web address to give the local folder, without calling the daemon", async () => {
+    const fake = new FakeDaemon();
+    const { user } = await mount(fake);
+    await user.type(screen.getByLabelText(/Repository folder on this computer/), "https://github.com/acme/repo");
+    await user.click(screen.getByRole("button", { name: "Register" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^That is a web address\./);
+    expect(screen.getByText(/This is not a web address \(URL\)/)).toBeInTheDocument();
     expect(fake.callsTo("projects.register")).toHaveLength(0);
   });
 
@@ -185,13 +195,13 @@ describe("S1 project list", () => {
     const { user } = await mount(fake);
     fake.failNext("projects.register", { code: -32602, message: "not a git repository" });
     fake.delayNext("projects.register", 150);
-    await user.type(screen.getByLabelText(/Register repository/), "/work/not-a-repo");
+    await user.type(screen.getByLabelText(/Repository folder on this computer/), "/work/not-a-repo");
     await user.click(screen.getByRole("button", { name: "Register" }));
     expect(screen.getByRole("button", { name: "Register" })).toHaveAttribute("aria-busy", "true");
     const alert = await screen.findByText(/Registering the repository failed/);
     expect(alert.parentElement).toHaveTextContent(/rejected the request as invalid/);
     expect(alert.parentElement).toHaveTextContent("not a git repository");
-    expect(screen.getByLabelText(/Register repository/)).toHaveValue("/work/not-a-repo");
+    expect(screen.getByLabelText(/Repository folder on this computer/)).toHaveValue("/work/not-a-repo");
   });
 
   it("shows a load error with retry that recovers", async () => {
@@ -207,13 +217,13 @@ describe("S1 project list", () => {
   it("keeps the registration draft and disables Register while offline", async () => {
     const fake = new FakeDaemon();
     const { user } = await mount(fake);
-    await user.type(screen.getByLabelText(/Register repository/), "/work/later");
+    await user.type(screen.getByLabelText(/Repository folder on this computer/), "/work/later");
     fake.openError = new DaemonError("disconnected", "down");
     fake.drop();
     await waitFor(() => expect(screen.getByTestId("connection-status")).not.toHaveTextContent("Connected"));
     expect(screen.getByRole("button", { name: "Register" })).toBeDisabled();
     expect(screen.getByText(/unavailable while offline; the draft is kept/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Register repository/)).toHaveValue("/work/later");
+    expect(screen.getByLabelText(/Repository folder on this computer/)).toHaveValue("/work/later");
   });
 });
 
