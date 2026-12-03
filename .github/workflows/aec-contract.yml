@@ -3,9 +3,11 @@ name: aec-contract
 # Runs the pinned motif-audit-event-contracts release's own Python and Go conformance suites over the
 # vendored tree, the way the release documents for an extracted bundle (spec/release-process.md). They
 # cover every fixture in the release, including the application/cloud profiles the exporter does not
-# emit. The Rust gates in ci.yml cover the exporter's own half: crates/orchestrator-store/tests/
-# audit_contract_v2.rs proves the vendored bytes match the release manifest, and audit_batch.rs and
-# src/audit_batch.rs check the exporter's signed bytes against the release vectors.
+# emit. This workflow runs on every pull request, so a change to any vendored file is caught here even
+# when the change classifies as docs-only and skips the Rust jobs. The Rust gates in ci.yml cover the
+# exporter's own half: crates/orchestrator-store/tests/audit_contract_v2.rs also proves the vendored
+# bytes match the release manifest, and audit_batch.rs and src/audit_batch.rs check the exporter's
+# signed bytes against the release vectors.
 
 on:
   pull_request:
@@ -43,6 +45,36 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/aec-venv"
           "$RUNNER_TEMP/aec-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-test.txt
+
+      - name: Verify the vendored tree against the pinned manifest
+        working-directory: docs/audit-envelope/fixtures
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          pin = json.loads(pathlib.Path("aec-v2.0.0.pin.json").read_text())
+          tree = pathlib.Path(pin["tree"])
+          manifest_path = tree / "manifest.json"
+          assert digest(manifest_path) == pin["manifest_sha256"], "manifest.json differs from the pinned release"
+          manifest = json.loads(manifest_path.read_text())
+          expected = {"manifest.json"}
+          for entry in manifest["files"]:
+              assert digest(tree / entry["path"]) == entry["sha256"], f"{entry['path']} differs from the release"
+              expected.add(entry["path"])
+          found = {
+              path.relative_to(tree).as_posix()
+              for path in tree.rglob("*")
+              if path.is_file() and "__pycache__" not in path.parts
+          }
+          assert found == expected, f"unexpected file set: {sorted(found ^ expected)}"
+          print(f"{len(expected)} files match the pinned release manifest")
+          PY
 
       - name: Python conformance suite
         run: |
