@@ -79,7 +79,7 @@ describe("C1 connection strip", () => {
       expect(status.querySelector(".conn-glyph")).toHaveTextContent("↻");
     });
     await waitFor(() => expect(screen.getByTestId("offline-note")).toHaveTextContent("Showing cached data (stale)"));
-    expect(screen.getByTestId("stale-projects")).toBeInTheDocument();
+    expect(screen.getByTestId("stale-repositories")).toBeInTheDocument();
     expect(screen.getByText("repo")).toBeInTheDocument();
   });
 
