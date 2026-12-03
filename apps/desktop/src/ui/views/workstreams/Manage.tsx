@@ -4,9 +4,9 @@
  * edit is a daemon conflict that the runner answers by reloading, never by overwriting.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AppData } from "../../../daemon/appData";
+import type { AppData, Loadable } from "../../../daemon/appData";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
-import { MAX_WORKSTREAM_REPOSITORIES } from "../../../daemon/types";
+import { MAX_WORKSTREAM_REPOSITORIES, type ProjectRow } from "../../../daemon/types";
 import type { GateState, WorkstreamGate, WorkstreamObjective } from "../../../sources/surfaces/types";
 import { basename, canArchive, stateLabel } from "../../format";
 import { ActionStatus, useAction, type Action, type Outcome } from "../../action";
@@ -15,8 +15,8 @@ import { useGate, useServices, useStore } from "../../services";
 import { Button, Pill } from "../../theme";
 import { Dialog } from "../../Dialog";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { failureText } from "../../widgets";
-import { reloadWorkstreams, taskLabelOf, type WsGroup, type WsTask } from "./model";
+import { failureText, Notice } from "../../widgets";
+import { reloadWorkstreams, repositoryListState, taskLabelOf, type WsGroup, type WsTask } from "./model";
 
 export type Run = <T>(action: string, send: () => Promise<T>) => Promise<T | null>;
 
@@ -615,8 +615,9 @@ export function NewWorkstreamButton({
             </label>
             <fieldset className="ws-checks">
               <legend>Repositories (optional)</legend>
+              <RepositoryListNotice projects={projects} />
               {projects.data === null ? (
-                <p className="ws-subtle">Repositories are loading.</p>
+                repositoryListState(projects) === "loading" && <p className="ws-subtle">Repositories are loading.</p>
               ) : registered.length === 0 ? (
                 <p className="ws-subtle">No repository is registered on this computer yet.</p>
               ) : (
@@ -642,6 +643,28 @@ export function NewWorkstreamButton({
         </Dialog>
       )}
     </>
+  );
+}
+
+const LIST_FAILED = "The repository list could not be loaded.";
+const LIST_STALE = "The repository list could not be refreshed, so it may be out of date.";
+
+/**
+ * Says why a repository list did not load, and offers Retry, which reads the daemon data again. It shows nothing while
+ * the list loads and once it has loaded.
+ */
+export function RepositoryListNotice({ projects }: { projects: Loadable<ProjectRow[]> }) {
+  const { data } = useServices();
+  const { connected } = useGate();
+  const state = repositoryListState(projects);
+  if (state !== "failed" && state !== "stale") return null;
+  return (
+    <Notice tone={state === "failed" ? "bad" : "warn"} role="alert">
+      {state === "failed" ? LIST_FAILED : LIST_STALE}{" "}
+      <Button disabled={!connected} onClick={() => void data.refreshAll()}>
+        Retry
+      </Button>
+    </Notice>
   );
 }
 

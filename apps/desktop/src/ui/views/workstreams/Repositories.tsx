@@ -3,21 +3,22 @@
  * and the repositories its tasks touch without declaring them. Each write quotes the revision the operator read, so a
  * stale write reloads the workstream instead of overwriting it (see `useGroupRunner`).
  */
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { DaemonError } from "../../../daemon/errors";
-import type { ProjectRow } from "../../../daemon/types";
+import { MAX_WORKSTREAM_REPOSITORIES, type ProjectRow } from "../../../daemon/types";
 import { ActionStatus, useAction } from "../../action";
 import { basename } from "../../format";
 import { useServices, useStore } from "../../services";
 import { Button, Panel } from "../../theme";
-import { useGroupRunner } from "./Manage";
-import { addableRepositories, declaredRepositories, isRegistered, touchedRepositories, type WsGroup } from "./model";
+import { RepositoryListNotice, useGroupRunner } from "./Manage";
+import { addableRepositories, declaredRepositories, isRegistered, repositoryListState, touchedRepositories, type RepositoryListState, type WsGroup } from "./model";
 
 export const ARCHIVED_REPOSITORIES_REASON = "This workstream is archived, so its repositories cannot change.";
 const NO_DECLARED_REPOSITORIES =
   "No repositories declared yet. Add the repositories this workstream covers so its orchestrator knows where work goes.";
 const CHANGED_TEXT = "This workstream changed or already has that setting. The list is reloading.";
 const NOT_REGISTERED_TEXT = "That repository is no longer registered.";
+const LIMIT_TEXT = `This workstream already declares ${MAX_WORKSTREAM_REPOSITORIES} repositories, the most it can have.`;
 
 /** Plain words for the two refusals a repository write can meet; any other failure keeps the shared wording. */
 function repositoryFailure(failure: DaemonError): string | null {
@@ -26,9 +27,15 @@ function repositoryFailure(failure: DaemonError): string | null {
   return null;
 }
 
-/** The first choice of the Add control: a prompt when it has choices, otherwise why it has none. */
-function choicePrompt(registered: readonly ProjectRow[] | null, choices: readonly ProjectRow[]): string {
-  if (registered === null) return "Repositories are loading";
+/** The first choice of the Add control: why it has none, or a prompt when it has choices. */
+function choicePrompt(
+  state: RepositoryListState,
+  registered: readonly ProjectRow[] | null,
+  choices: readonly ProjectRow[],
+  full: boolean,
+): string {
+  if (full) return "Remove a repository to add another";
+  if (registered === null) return state === "failed" ? "Retry to load repositories" : "Repositories are loading";
   if (choices.length > 0) return "Choose a repository";
   return registered.some((row) => row.archived !== true) ? "Every registered repository is declared already" : "No repository is registered on this computer";
 }
@@ -43,15 +50,21 @@ export function RepositoriesPanel({ group, lockedReason, reasonId }: { group: Ws
   const change = useAction();
   const run = useGroupRunner(change, repositoryFailure);
   const [picked, setPicked] = useState("");
+  const limitId = useId();
   const registered = projects.data;
+  const listState = repositoryListState(projects);
+  const full = group.repositories.length >= MAX_WORKSTREAM_REPOSITORIES;
   const declared = declaredRepositories(group.repositories, registered);
   const choices = registered === null ? [] : addableRepositories(group.repositories, registered);
   const touched = touchedRepositories(group);
-  // A pick that is no longer offered (declared meanwhile, or the list reloaded) is not sent.
-  const choice = choices.some((row) => row.id === picked) ? picked : "";
+  // A pick that is no longer offered (declared meanwhile, the list reloaded, or the limit reached) is not sent.
+  const choice = !full && choices.some((row) => row.id === picked) ? picked : "";
   const target = { id: group.id, revision: group.revision };
   const off = change.pending || lockedReason !== null;
+  // At the limit the add controls are off; Remove stays on.
+  const addOff = off || full;
   const describedBy = lockedReason === null ? undefined : reasonId;
+  const addDescribedBy = lockedReason === null && full ? limitId : describedBy;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (choice === "") return;
@@ -66,6 +79,7 @@ export function RepositoriesPanel({ group, lockedReason, reasonId }: { group: Ws
           {lockedReason}
         </p>
       )}
+      <RepositoryListNotice projects={projects} />
       {declared.length === 0 ? (
         <p className="ws-subtle">{NO_DECLARED_REPOSITORIES}</p>
       ) : (
@@ -99,8 +113,8 @@ export function RepositoriesPanel({ group, lockedReason, reasonId }: { group: Ws
                   <span className="ws-subtle">(removed from this computer)</span>
                 ) : (
                   <Button
-                    disabled={off || registered === null}
-                    aria-describedby={describedBy}
+                    disabled={addOff || registered === null}
+                    aria-describedby={addDescribedBy}
                     onClick={() => void run(`Declare repository ${basename(id)}`, () => surfaces.workstreams.addRepository(target, id))}
                   >
                     Add to declared repositories
@@ -111,11 +125,16 @@ export function RepositoriesPanel({ group, lockedReason, reasonId }: { group: Ws
           </ul>
         </div>
       )}
+      {full && lockedReason === null && (
+        <p className="ws-reason" id={limitId}>
+          {LIMIT_TEXT}
+        </p>
+      )}
       <form className="ws-inline-form" aria-label="Add repository" onSubmit={submit}>
         <label>
           Repository to add
-          <select value={choice} disabled={off || choices.length === 0} onChange={(event) => setPicked(event.target.value)}>
-            <option value="">{choicePrompt(registered, choices)}</option>
+          <select value={choice} disabled={addOff || choices.length === 0} onChange={(event) => setPicked(event.target.value)}>
+            <option value="">{choicePrompt(listState, registered, choices, full)}</option>
             {choices.map((row) => (
               <option key={row.id} value={row.id}>
                 {basename(row.id)} ({row.id})
@@ -123,7 +142,7 @@ export function RepositoriesPanel({ group, lockedReason, reasonId }: { group: Ws
             ))}
           </select>
         </label>
-        <Button type="submit" pending={change.pending} disabled={off || choice === ""} aria-describedby={describedBy}>
+        <Button type="submit" pending={change.pending} disabled={addOff || choice === ""} aria-describedby={addDescribedBy}>
           Add repository
         </Button>
       </form>

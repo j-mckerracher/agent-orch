@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { mkApproval, mkSession, mkTask } from "../../../test/fakeDaemon";
+import { DaemonError } from "../../../daemon/errors";
 import { layoutGraph, MAX_GRAPH_NODES, textDependencies } from "./graph";
 import { countStates, measured } from "../../../sources/surfaces/result";
 import type { Workstream, WorkstreamTask } from "../../../sources/surfaces/types";
-import { addableRepositories, declaredRepositories, deriveLiveGroups, isRegistered, progressOf, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
+import { addableRepositories, declaredRepositories, deriveLiveGroups, isRegistered, progressOf, repositoryListState, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
 
 const A = "/work/alpha";
 const B = "/work/beta";
@@ -269,6 +270,16 @@ describe("workstream repositories", () => {
     expect(isRegistered(A, registered)).toBe(true);
     expect(isRegistered("/work/gone", registered)).toBe(false);
     expect(isRegistered("/work/old", registered)).toBe(false);
+  });
+
+  it("reads the repository list as loading, failed, stale or ready", () => {
+    const failure = new DaemonError("disconnected", "connection lost");
+    expect(repositoryListState({ status: "idle", data: null, error: null })).toBe("loading");
+    expect(repositoryListState({ status: "loading", data: null, error: null })).toBe("loading");
+    expect(repositoryListState({ status: "error", data: null, error: failure })).toBe("failed");
+    expect(repositoryListState({ status: "error", data: registered, error: failure })).toBe("stale");
+    expect(repositoryListState({ status: "loading", data: registered, error: null })).toBe("ready");
+    expect(repositoryListState({ status: "ready", data: registered, error: null })).toBe("ready");
   });
 
   it("carries each workstream's declared repositories onto its group", () => {

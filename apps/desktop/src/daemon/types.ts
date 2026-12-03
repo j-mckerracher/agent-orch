@@ -1178,6 +1178,8 @@ export interface ProposalTargetWire {
   /** Present only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   request_work?: string;
   request_answered?: boolean;
+  /** Present only on a `workstream.create` card that declares repositories: each one's folder name, in the order of the card's `repositories` codes. */
+  repository_names?: string[] | null;
 }
 
 /** One proposed action (DPES-1105). `params` is the canonical JSON the digest binds; it may hold `kind`. */

@@ -338,6 +338,8 @@ export interface ProposalTarget {
   /** Only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   requestWork?: string;
   requestAnswered?: boolean;
+  /** Only on a `workstream.create` card that declares repositories: each one's folder name, in the order of the card's codes. */
+  repositoryNames?: string[] | null;
 }
 
 /** A pending proposal and the conversation that holds its card (DPES-1105). */

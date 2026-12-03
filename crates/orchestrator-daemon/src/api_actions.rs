@@ -2662,6 +2662,20 @@ impl DaemonApi {
         }
     }
 
+    /// The folder name of each repository code a create card declares, in the order given. A code
+    /// that names no registered project shows as the code itself, never as a path.
+    fn repository_names(&self, codes: &[String]) -> Vec<String> {
+        codes
+            .iter()
+            .map(|code| match self.resolve_project(code) {
+                Ok(project_id) => project_name(&project_id)
+                    .unwrap_or(code.as_str())
+                    .to_owned(),
+                Err(_) => code.clone(),
+            })
+            .collect()
+    }
+
     /// What a `coordinator.route` card shows: the project's folder name or workstream title and
     /// whether it has an active coordinator now (the route fails closed without one).
     fn route_target(&self, route: &orchestrator_core::orchestrator_action::RouteWork) -> Value {
@@ -2795,8 +2809,9 @@ impl DaemonApi {
 
     /// What the app needs to name a task proposal's subject, read now: the project's
     /// folder name and whether the machine is busy for `task.propose`, or the task's title and state for the kinds that
-    /// name a task. Null for the other kinds, and for a task that no longer exists. Never
-    /// a path, and no id beyond what the proposal's parameters already hold.
+    /// name a task, and a create that declares repositories names them. Null for the other kinds,
+    /// and for a task that no longer exists. Never a path, and no id beyond what the proposal's
+    /// parameters already hold.
     fn proposal_target(&self, proposal: &ActionProposal) -> Value {
         let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
             return Value::Null;
@@ -2835,6 +2850,9 @@ impl DaemonApi {
             Action::WorkstreamAddRepository(add) => return self.repository_target(&add.project),
             Action::WorkstreamRemoveRepository(remove) => {
                 return self.repository_target(&remove.project)
+            }
+            Action::WorkstreamCreate(create) if !create.repositories.is_empty() => {
+                return json!({"repository_names": self.repository_names(&create.repositories)});
             }
             Action::CoordinatorRoute(route) => return self.route_target(route),
             Action::CoordinatorReport(report) => {

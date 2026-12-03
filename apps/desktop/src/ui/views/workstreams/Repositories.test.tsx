@@ -1,7 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "../../../App";
+import { MAX_WORKSTREAM_REPOSITORIES } from "../../../daemon/types";
 import { createFixtureSources } from "../../../sources/fixtures";
 import { FakeDaemon, mkTask } from "../../../test/fakeDaemon";
 import { installFakeWorkstreams, type FakeWorkstreams } from "../../../test/fakeWorkstreams";
@@ -9,6 +10,7 @@ import { connected } from "../../../test/render";
 import { openWorkstream, type User } from "../../../test/workstreamsUi";
 import { createServices } from "../../createServices";
 import type { Route } from "../../router";
+import type { Services } from "../../services";
 import { workstreamsGlobalViews } from "./register";
 
 const A = "/work/alpha";
@@ -19,8 +21,14 @@ const CHANGED = "This workstream changed or already has that setting. The list i
 const NOT_REGISTERED = "That repository is no longer registered.";
 const EMPTY = "No repositories declared yet. Add the repositories this workstream covers so its orchestrator knows where work goes.";
 const ARCHIVED = "This workstream is archived, so its repositories cannot change.";
+const FAILED = "The repository list could not be loaded.";
+const STALE = "The repository list could not be refreshed, so it may be out of date.";
+const LIMIT = "This workstream already declares 50 repositories, the most it can have.";
+const EXTRA = "/work/extra";
+const FULL = Array.from({ length: MAX_WORKSTREAM_REPOSITORIES }, (_, index) => `/work/r${index}`);
 
 const streams = new WeakMap<FakeDaemon, FakeWorkstreams>();
+const servicesOf = new WeakMap<FakeDaemon, Services>();
 
 /** Alpha declares alpha, a removed folder and one the computer never registered; its tasks also touch beta. */
 function daemon() {
@@ -48,6 +56,20 @@ function daemon() {
   return fake;
 }
 
+/** Full stream declares the most repositories it can, and its task touches one more registered repository it does not declare. */
+function fullDaemon() {
+  const fake = new FakeDaemon();
+  fake.projects = [...FULL, EXTRA].map((id) => ({ id }));
+  fake.tasks = [mkTask("x1", EXTRA, { state: "Queued", contract: { objective: "Check the extra repository" } })];
+  const state = installFakeWorkstreams(fake, {
+    workstreams: [{ id: "ws-f", title: "Full stream", summary: "", state: "active", revision: 3, repositories: FULL }],
+    objectives: [],
+    links: [{ task_id: "x1", workstream_id: "ws-f", objective_id: null }],
+  });
+  streams.set(fake, state);
+  return fake;
+}
+
 async function mount(fake: FakeDaemon): Promise<User> {
   const services = createServices({
     connector: fake,
@@ -56,6 +78,7 @@ async function mount(fake: FakeDaemon): Promise<User> {
     data: { coalesceMs: 10 },
     sources: createFixtureSources(),
   });
+  servicesOf.set(fake, services);
   const user = userEvent.setup();
   render(<App services={services} globalViews={workstreamsGlobalViews} />);
   await connected();
@@ -183,6 +206,47 @@ describe("workstream Repositories panel", () => {
     await user.click(within(panel()).getByRole("button", { name: "Remove alpha" }));
     expect(await within(panel()).findByText(NOT_REGISTERED)).toBeInTheDocument();
   });
+
+  it("says the repository list could not be loaded, and Retry reads it again instead of saying it is loading", async () => {
+    const fake = daemon();
+    fake.failNext("projects.list", { code: -32603, message: "boom" });
+    const user = await openStream(fake, "Alpha stream");
+    expect(await within(panel()).findByRole("alert")).toHaveTextContent(FAILED);
+    expect(within(picker()).getAllByRole("option").map((option) => option.textContent)).toEqual(["Retry to load repositories"]);
+    expect(picker()).toBeDisabled();
+    await user.click(within(panel()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(panel()).queryByRole("alert")).not.toBeInTheDocument());
+    expect(within(picker()).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", B]);
+  });
+
+  it("says the repository list may be out of date when a refresh fails after a read, and keeps the rows it had", async () => {
+    const fake = daemon();
+    const user = await openStream(fake, "Alpha stream");
+    fake.failNext("projects.list", { code: -32603, message: "boom" });
+    await act(async () => servicesOf.get(fake)!.data.refreshAll());
+    expect(await within(panel()).findByRole("alert")).toHaveTextContent(STALE);
+    expect(within(picker()).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", B]);
+    await user.click(within(panel()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(panel()).queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("disables both ways to add at the most repositories a workstream declares, says why, and keeps Remove on", async () => {
+    const fake = fullDaemon();
+    const user = await openStream(fake, "Full stream");
+    const add = within(panel()).getByRole("button", { name: "Add repository" });
+    expect(within(panel()).getByText(LIMIT)).toBeInTheDocument();
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription(LIMIT);
+    expect(picker()).toBeDisabled();
+    const touched = within(panel()).getByRole("list", { name: "Repositories touched by tasks of Full stream" });
+    expect(within(touched).getByRole("button", { name: "Add to declared repositories" })).toBeDisabled();
+    const remove = within(panel()).getByRole("button", { name: "Remove r0" });
+    expect(remove).toBeEnabled();
+    await user.click(remove);
+    await waitFor(() => expect(paramsOf(fake, "workstreams.remove_repository")).toHaveLength(1));
+    await waitFor(() => expect(picker()).toBeEnabled());
+    expect(within(panel()).queryByText(LIMIT)).not.toBeInTheDocument();
+  });
 });
 
 describe("New workstream dialog repositories", () => {
@@ -197,5 +261,31 @@ describe("New workstream dialog repositories", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create workstream" }));
     await waitFor(() => expect(paramsOf(fake, "workstreams.create")).toHaveLength(1));
     expect(paramsOf(fake, "workstreams.create")[0]).toEqual({ title: "Delta stream", repositories: [A], idempotency_key: expect.any(String) });
+  });
+
+  it("says the repository list could not be loaded in the dialog, and Retry offers its repositories", async () => {
+    const fake = daemon();
+    fake.failNext("projects.list", { code: -32603, message: "boom" });
+    const user = await mount(fake);
+    await screen.findAllByTestId("ws-row");
+    await user.click(screen.getByRole("button", { name: "+ New workstream" }));
+    const dialog = await screen.findByRole("dialog", { name: "New workstream" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(FAILED);
+    expect(within(dialog).queryByText("Repositories are loading.")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
+  });
+
+  it("says the repository list may be out of date in the dialog when a refresh fails, and keeps the repositories it had", async () => {
+    const fake = daemon();
+    const user = await mount(fake);
+    await screen.findAllByTestId("ws-row");
+    await user.click(screen.getByRole("button", { name: "+ New workstream" }));
+    const dialog = await screen.findByRole("dialog", { name: "New workstream" });
+    await within(dialog).findByRole("checkbox", { name: /alpha/ });
+    fake.failNext("projects.list", { code: -32603, message: "boom" });
+    await act(async () => servicesOf.get(fake)!.data.refreshAll());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(STALE);
+    expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
   });
 });

@@ -225,12 +225,14 @@ impl SqliteStore {
         })
     }
 
-    /// Loads one workstream.
+    /// Loads one workstream. Its row and its repositories are read in one transaction, so they
+    /// come from one revision even while another writer commits.
     pub fn get_workstream(&self, id: &str) -> WResult<Workstream> {
         let id = id.to_owned();
         self.wcall(move |pool| async move {
-            let mut connection = pool.acquire().await?;
-            load_workstream(&mut connection, &id).await
+            let mut transaction = pool.begin().await?;
+            let workstream = load_workstream(&mut transaction, &id).await?;
+            Ok(workstream)
         })
     }
 
@@ -655,6 +657,32 @@ impl SqliteStore {
                 .fetch_all(&mut *connection)
                 .await?;
             rows.iter().map(decode_link).collect()
+        })
+    }
+
+    /// The distinct projects of the live (unarchived) tasks linked to each workstream, sorted.
+    /// One workstream's when `workstream` is given, every workstream's otherwise. A workstream
+    /// with no live linked task is absent.
+    pub fn workstream_touched_projects(
+        &self,
+        workstream: Option<&str>,
+    ) -> WResult<HashMap<String, Vec<String>>> {
+        let workstream = workstream.map(str::to_owned);
+        self.wcall(move |pool| async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT l.workstream_id, t.project_id FROM workstream_tasks l \
+                 JOIN tasks t ON t.id = l.task_id \
+                 WHERE t.archived_at IS NULL AND (?1 IS NULL OR l.workstream_id = ?1) \
+                 ORDER BY l.workstream_id, t.project_id",
+            )
+            .bind(workstream)
+            .fetch_all(&pool)
+            .await?;
+            let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+            for (workstream_id, project_id) in rows {
+                grouped.entry(workstream_id).or_default().push(project_id);
+            }
+            Ok(grouped)
         })
     }
 

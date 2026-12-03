@@ -342,6 +342,23 @@ function idsOf(value: unknown): string {
   return Array.isArray(value) ? value.map(text).filter((id) => id !== "").join(", ") : "";
 }
 
+/**
+ * Repository codes, each with its folder name when the daemon read one, as `name (p-code)`. The names follow the codes'
+ * order. A code with no name, or whose name is the code itself (the daemon's answer for a code that no longer resolves),
+ * is shown bare.
+ */
+function repositoriesOf(value: unknown, names: readonly string[] | null | undefined): string {
+  if (!Array.isArray(value)) return "";
+  return value
+    .map((entry, index) => {
+      const code = text(entry);
+      const name = names?.[index];
+      return name && name !== code && code !== "" ? `${name} (${code})` : code;
+    })
+    .filter((item) => item !== "")
+    .join(", ");
+}
+
 function lookup(table: Readonly<Record<string, string>>, key: string | null): string | null {
   return key !== null && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
 }
@@ -491,12 +508,14 @@ export function questionDraft(q: QuestionItem): string {
 export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field[] {
   const x = p.params;
   switch (p.kind) {
-    case "workstream.create":
+    case "workstream.create": {
+      const repositories = repositoriesOf(x.repositories, p.target?.repositoryNames);
       return [
         field("Title", text(x.title)),
         field("Summary", text(x.summary)),
-        ...(idsOf(x.repositories) !== "" ? [field("Repositories", idsOf(x.repositories))] : []),
+        ...(repositories !== "" ? [field("Repositories", repositories)] : []),
       ];
+    }
     case "workstream.update": {
       const id = text(x.workstream_id);
       return [

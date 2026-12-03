@@ -342,6 +342,17 @@ export function touchedRepositories(group: Pick<WsGroup, "projectIds" | "reposit
   return group.projectIds.filter((id) => !group.repositories.includes(id));
 }
 
+/**
+ * Where the repository list stands for the forms that offer it: `loading` before any read has finished, `failed` when
+ * the first read failed, `stale` when a later read failed and the rows shown are from before it, and `ready` otherwise.
+ */
+export type RepositoryListState = "loading" | "failed" | "stale" | "ready";
+
+export function repositoryListState(projects: Loadable<ProjectRow[]>): RepositoryListState {
+  if (projects.status === "error") return projects.data === null ? "failed" : "stale";
+  return projects.data === null ? "loading" : "ready";
+}
+
 /** Succeeded tasks out of all tasks, from the live task rows; null when the tasks could not be read. */
 export function progressOf(group: Pick<WsGroup, "tasks" | "unreadReason">): { done: number; total: number } | null {
   if (group.unreadReason !== null) return null;

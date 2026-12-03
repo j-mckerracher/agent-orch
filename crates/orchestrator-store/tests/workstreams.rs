@@ -846,3 +846,49 @@ fn removing_a_registered_project_keeps_its_declaration_and_it_can_still_be_undec
         })
     ));
 }
+
+#[test]
+fn touched_projects_are_each_workstreams_distinct_live_linked_projects_sorted() {
+    let (_directory, store) = new_store();
+    register(&store, "p3");
+    for (id, project) in [
+        ("t3", "p2"),
+        ("t4", "p1"),
+        ("t5", "p1"),
+        ("t6", "p3"),
+        ("t7", "p3"),
+    ] {
+        store
+            .create(
+                &contract(id, project),
+                &assignment_for(&contract(id, project)),
+            )
+            .unwrap();
+    }
+    for id in ["w1", "w2"] {
+        store
+            .create_workstream(&Workstream::new(id, id, "").unwrap(), "user")
+            .unwrap();
+    }
+    store.link_task("w1", "t3", None).unwrap();
+    store.link_task("w1", "t4", None).unwrap();
+    store.link_task("w1", "t5", None).unwrap();
+    store.link_task("w1", "t6", None).unwrap();
+    store.link_task("w2", "t7", None).unwrap();
+    store.link_task("w2", "t2", None).unwrap();
+    // t6 is the only w1 task in p3, so archiving it leaves p3 out of w1 while w2 keeps it.
+    store.transition("t6", TaskEvent::CancelRequested).unwrap();
+    store.archive_tasks(&["t6".to_owned()]).unwrap();
+
+    let touched = store.workstream_touched_projects(None).unwrap();
+    assert_eq!(touched.len(), 2, "{touched:?}");
+    assert_eq!(touched["w1"], ["p1", "p2"]);
+    assert_eq!(touched["w2"], ["p2", "p3"]);
+    let only_w1 = store.workstream_touched_projects(Some("w1")).unwrap();
+    assert_eq!(only_w1.len(), 1, "{only_w1:?}");
+    assert_eq!(only_w1["w1"], ["p1", "p2"]);
+    assert!(store
+        .workstream_touched_projects(Some("w-missing"))
+        .unwrap()
+        .is_empty());
+}

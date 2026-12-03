@@ -16,6 +16,7 @@ use orchestrator_agents::modes::{self, ModeRequest};
 
 const CREATE: &str = r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha"}"#;
 const PLAN: &str = r#"{"kind": "objective.add", "workstream_ref": "w1", "title": "Plan"}"#;
+const BETA: &str = "/private/canary-root/beta";
 
 pub(super) fn new_api() -> (tempfile::TempDir, DaemonApi) {
     let directory = tempfile::tempdir().unwrap();
@@ -837,5 +838,29 @@ fn a_repository_card_names_the_repository_by_its_folder_and_never_by_its_path() 
     let card = &pending["proposals"][0];
     assert_eq!(card["kind"], "workstream.remove_repository");
     assert_eq!(card["target"], json!({"project_name": "alpha"}));
+    assert!(!card.to_string().contains("/private/canary-root"), "{card}");
+}
+
+#[test]
+fn a_create_card_names_its_repositories_by_folder_in_order_and_never_by_path() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    register_project(&api, BETA);
+    let (alpha, beta) = (project_code(ALPHA), project_code(BETA));
+    propose(
+        &api,
+        "t1",
+        &format!(
+            r#"{{"kind": "workstream.create", "title": "Ship M7", "repositories": ["{beta}", "p-00000000", "{alpha}"]}}"#
+        ),
+    );
+
+    let pending = call(&api, "actions.pending", json!({})).unwrap();
+    let card = &pending["proposals"][0];
+    assert_eq!(card["kind"], "workstream.create");
+    assert_eq!(
+        card["target"],
+        json!({"repository_names": ["beta", "p-00000000", "alpha"]})
+    );
     assert!(!card.to_string().contains("/private/canary-root"), "{card}");
 }

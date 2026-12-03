@@ -1056,6 +1056,14 @@ describe("repository card copy", () => {
     expect(fieldsOf(create, NAMES, null).map((row) => row.label)).not.toContain("Repositories");
   });
 
+  it("names each repository a new workstream declares by folder and code, and shows a code it cannot name bare", () => {
+    const named = proposal({
+      params: { title: "Post-MVP work", summary: "", repositories: ["p-3fa9c1d2", "p-0a1b2c3d", "p-9f8e7d6c"] },
+      target: { repositoryNames: ["alpha", "p-0a1b2c3d"] },
+    });
+    expect(fieldsOf(named, NAMES, null)).toContainEqual({ label: "Repositories", value: "alpha (p-3fa9c1d2), p-0a1b2c3d, p-9f8e7d6c" });
+  });
+
   it("says a refused repository change changed nothing", () => {
     expect(failureText(failedWith(addRepository, "conflict"))).toBe(
       "The workstream changed or is archived, or it already declares this repository. Nothing was changed.",
