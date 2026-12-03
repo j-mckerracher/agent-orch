@@ -169,7 +169,12 @@ impl Drop for NetProxy {
 pub fn read_log(path: &Path) -> Result<Vec<ConnectRecord>> {
     let text = std::fs::read_to_string(path)?;
     text.lines()
-        .map(|line| serde_json::from_str(line).map_err(Error::from))
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_str(line).map_err(|error| {
+                Error::parse(format!("{} line {}", path.display(), index + 1), error)
+            })
+        })
         .collect()
 }
 

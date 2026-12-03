@@ -498,7 +498,7 @@ fn resolve_scenario(
     let (replacement, base) = match (&control.scenario, &control.patch) {
         // A control scenario's files resolve from the task, which holds `reference.patch` and `repo/`.
         (Some(path), _) => (
-            manifest::parse_task_scenario(&fs::read_to_string(path)?)?,
+            manifest::parse_task_scenario(path.display(), &fs::read_to_string(path)?)?,
             spec.scenario_dir.clone(),
         ),
         (None, Some(patch)) => {
@@ -508,7 +508,7 @@ fn resolve_scenario(
                 let copy = materialize::copy_patch(trial, patch)?;
                 let text = validate::patch_scenario(&copy);
                 (
-                    manifest::parse_task_scenario(&text)?,
+                    manifest::parse_task_scenario(copy.display(), &text)?,
                     trial.agent_dir.clone(),
                 )
             }
@@ -1075,13 +1075,19 @@ impl<'a> Run<'a> {
         if let Err(error) = self.sample() {
             self.infra.push(format!("final sample: {error}"));
         }
-        let (events, malformed) = {
+        let (events, malformed, first) = {
             let journal = lock(&self.journal);
-            (journal.events.clone(), journal.malformed)
+            (
+                journal.events.clone(),
+                journal.malformed,
+                journal.first_malformed.clone(),
+            )
         };
         if malformed > 0 {
-            self.infra
-                .push(format!("{malformed} pushed frame(s) were not valid events"));
+            self.infra.push(format!(
+                "{malformed} pushed frame(s) were not valid events; the first: {}",
+                first.unwrap_or_default()
+            ));
         }
         let transcript = match self.transcript() {
             Ok(transcript) => transcript,

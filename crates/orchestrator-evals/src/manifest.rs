@@ -330,14 +330,16 @@ pub fn live_submission(submission: &Submission, live: &LiveConfig, alias: &str) 
 
 /// Reads `task.toml` from a task directory.
 pub fn load_task(task_dir: &Path) -> Result<TaskManifest> {
-    let text = std::fs::read_to_string(task_dir.join("task.toml"))?;
-    Ok(toml::from_str(&text)?)
+    let path = task_dir.join("task.toml");
+    let text = std::fs::read_to_string(&path)?;
+    toml::from_str(&text).map_err(|error| Error::parse(path.display(), error))
 }
 
 /// Reads `suite.toml` from the `evals/` directory.
 pub fn load_suite(evals_dir: &Path) -> Result<SuiteConfig> {
-    let text = std::fs::read_to_string(evals_dir.join("suite.toml"))?;
-    Ok(toml::from_str(&text)?)
+    let path = evals_dir.join("suite.toml");
+    let text = std::fs::read_to_string(&path)?;
+    toml::from_str(&text).map_err(|error| Error::parse(path.display(), error))
 }
 
 /// The task states a controller step may name. They are the words `tasks.get` reports: the variant names that
@@ -502,20 +504,24 @@ pub enum Action {
 
 /// Reads a workflow scenario from `dir/scenario.toml` and checks its controller steps.
 pub fn load_workflow(dir: &Path) -> Result<WorkflowScenario> {
-    let scenario: WorkflowScenario =
-        toml::from_str(&std::fs::read_to_string(dir.join("scenario.toml"))?)?;
+    let path = dir.join("scenario.toml");
+    let scenario: WorkflowScenario = toml::from_str(&std::fs::read_to_string(&path)?)
+        .map_err(|error| Error::parse(path.display(), error))?;
     validate_controller(&scenario.controller)?;
     Ok(scenario)
 }
 
 /// Reads a task's known-good scenario from `task_dir/scenario.toml`.
 pub fn load_task_scenario(task_dir: &Path) -> Result<TaskScenario> {
-    parse_task_scenario(&std::fs::read_to_string(task_dir.join("scenario.toml"))?)
+    let path = task_dir.join("scenario.toml");
+    parse_task_scenario(path.display(), &std::fs::read_to_string(&path)?)
 }
 
-/// Parses a task scenario's text: a task's own scenario, a control's scenario, or a generated patch scenario.
-pub fn parse_task_scenario(text: &str) -> Result<TaskScenario> {
-    let scenario: TaskScenario = toml::from_str(text)?;
+/// Parses a task scenario's text, which `source` names in any error. The text is a task's own scenario, a control's scenario,
+/// or a generated patch scenario.
+pub fn parse_task_scenario(source: impl std::fmt::Display, text: &str) -> Result<TaskScenario> {
+    let scenario: TaskScenario =
+        toml::from_str(text).map_err(|error| Error::parse(source, error))?;
     validate_controller(&scenario.controller)?;
     Ok(scenario)
 }
@@ -608,6 +614,7 @@ mod controller_tests {
     #[test]
     fn controller_steps_parse_every_when_form_and_action() {
         let scenario = parse_task_scenario(
+            "controller test",
             r#"
             [[controller]]
             when = { at = "start" }
@@ -668,7 +675,10 @@ mod controller_tests {
             "[[controller]]\nwhen = { after_ms = 1 }\ndo = \"cancel\"\nobjective = \"x\"\n",
         ];
         for text in rejected {
-            assert!(parse_task_scenario(text).is_err(), "accepted: {text}");
+            assert!(
+                parse_task_scenario("rejected", text).is_err(),
+                "accepted: {text}"
+            );
         }
     }
 }

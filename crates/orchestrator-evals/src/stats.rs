@@ -292,8 +292,10 @@ enum Case {
 
 /// Checks the known-answer vectors in `evals/stats-vectors.json` against this code.
 pub fn check_vectors(evals_dir: &Path) -> Result<()> {
-    let text = std::fs::read_to_string(evals_dir.join("stats-vectors.json"))?;
-    let file: VectorFile = serde_json::from_str(&text)?;
+    let path = evals_dir.join("stats-vectors.json");
+    let text = std::fs::read_to_string(&path)?;
+    let file: VectorFile =
+        serde_json::from_str(&text).map_err(|error| Error::parse(path.display(), error))?;
     for case in file.cases {
         match case {
             Case::Macro {

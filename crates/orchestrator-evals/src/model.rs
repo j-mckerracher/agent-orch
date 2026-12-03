@@ -29,6 +29,13 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
+impl Error {
+    /// A parse failure, named by the file or RPC method that the text came from.
+    pub fn parse(source: impl std::fmt::Display, error: impl std::fmt::Display) -> Self {
+        Self::Message(format!("{source}: {error}"))
+    }
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What one trial needs, built from the request and the task manifest.

@@ -196,9 +196,10 @@ impl Session {
                 return record;
             }
         };
-        let answered = final_text(&call.stdout);
+        let answered = final_text(&format!("stdout-{}.json", self.calls), &call.stdout);
         let estimated = answered
             .as_ref()
+            .ok()
             .and_then(|(_, usage)| {
                 usage_prices::estimate_cost_nanos(
                     Some(&self.model),
@@ -213,7 +214,7 @@ impl Session {
             .map(|nanos| nanos as f64 / 1e9);
         locked(&self.budget).settle_judge(estimated, self.call_cap_usd);
         record.estimated_usd = estimated;
-        record.usage = answered.as_ref().map(|(_, usage)| *usage);
+        record.usage = answered.as_ref().ok().map(|(_, usage)| *usage);
         record.output = answered
             .as_ref()
             .map_or(String::new(), |(text, _)| truncate(text));
@@ -234,8 +235,8 @@ impl Session {
             return record;
         }
         match answered {
-            None => record.error = Some("the judge call printed no answer".into()),
-            Some((text, _)) => {
+            Err(error) => record.error = Some(error.to_string()),
+            Ok((text, _)) => {
                 let parsed = parse_answer(&text, report);
                 record.answer = parsed.answer;
                 record.evidence_quotes = parsed.quotes;
@@ -344,7 +345,11 @@ pub fn parse_answer(text: &str, report: &str) -> Parsed {
     };
     let answer: Answer = match serde_json::from_str(text.trim()) {
         Ok(answer) => answer,
-        Err(_) => return invalid("the output is not the strict JSON object"),
+        Err(error) => {
+            return invalid(&format!(
+                "the output is not the strict JSON object: {error}"
+            ))
+        }
     };
     let verdict = match answer.verdict.as_str() {
         "pass" => JudgeAnswer::Pass,
@@ -371,14 +376,20 @@ pub fn parse_answer(text: &str, report: &str) -> Parsed {
     }
 }
 
-/// The answer text and the tokens that one `claude -p --output-format json` result reported. `None` when the result reports an
-/// error or carries no text.
-fn final_text(stdout: &str) -> Option<(String, JudgeUsage)> {
-    let result: Value = serde_json::from_str(stdout.trim()).ok()?;
+/// The answer text and the tokens that one `claude -p --output-format json` result reported. `source` names the stdout file
+/// that holds the result, so an error names it.
+fn final_text(source: &str, stdout: &str) -> Result<(String, JudgeUsage)> {
+    let result: Value =
+        serde_json::from_str(stdout.trim()).map_err(|error| Error::parse(source, error))?;
     if result["type"] != "result" || result["is_error"].as_bool() != Some(false) {
-        return None;
+        return Err(Error::Message(format!(
+            "{source}: the result is not a successful answer"
+        )));
     }
-    let text = result["result"].as_str()?.to_owned();
+    let text = result["result"]
+        .as_str()
+        .ok_or_else(|| Error::Message(format!("{source}: the result carries no text")))?
+        .to_owned();
     let usage = &result["usage"];
     let tokens = JudgeUsage {
         input: usage["input_tokens"].as_u64(),
@@ -386,7 +397,7 @@ fn final_text(stdout: &str) -> Option<(String, JudgeUsage)> {
         cache_write: usage["cache_creation_input_tokens"].as_u64(),
         output: usage["output_tokens"].as_u64(),
     };
-    Some((text, tokens))
+    Ok((text, tokens))
 }
 
 /// The denied `host:port` entries that the proxy logged after the first `skip` records, in first-seen order.
@@ -413,14 +424,24 @@ pub struct CalibrationItem {
 
 /// The calibration set. Line one is a header record with `"header"`, and every other line is one item.
 pub fn load_calibration(evals_dir: &Path) -> Result<Vec<CalibrationItem>> {
-    let text = fs::read_to_string(evals_dir.join(CALIBRATION_FILE))?;
+    let path = evals_dir.join(CALIBRATION_FILE);
+    let text = fs::read_to_string(&path)?;
     let mut items = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let value: Value = serde_json::from_str(line)?;
+    for (index, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        let source = format!("{} line {}", path.display(), index + 1);
+        let value: Value =
+            serde_json::from_str(line).map_err(|error| Error::parse(&source, error))?;
         if value.get("header").is_some() {
             continue;
         }
-        items.push(serde_json::from_value::<CalibrationItem>(value)?);
+        items.push(
+            serde_json::from_value::<CalibrationItem>(value)
+                .map_err(|error| Error::parse(&source, error))?,
+        );
     }
     if items.len() != CALIBRATION_ITEMS {
         return Err(Error::Message(format!(

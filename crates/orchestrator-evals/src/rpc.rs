@@ -21,6 +21,8 @@ pub struct Journal {
     pub events: Vec<IpcEvent>,
     /// Pushed frames that were not valid events. A non-zero count means the journal is incomplete.
     pub malformed: usize,
+    /// The first pushed frame that was not a valid event, named by its RPC method.
+    pub first_malformed: Option<String>,
 }
 
 impl Journal {
@@ -189,6 +191,11 @@ fn record(journal: &Mutex<Journal>, event: &Value) {
     match serde_json::from_value::<IpcEvent>(event.clone()) {
         Ok(event) if event.sequence > journal.cursor() => journal.events.push(event),
         Ok(_) => {}
-        Err(_) => journal.malformed += 1,
+        Err(error) => {
+            journal.malformed += 1;
+            journal
+                .first_malformed
+                .get_or_insert_with(|| format!("events.event: {error}"));
+        }
     }
 }

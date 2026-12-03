@@ -57,7 +57,11 @@ pub fn read_grading(trial_dir: &Path) -> Result<Vec<GradedCheck>> {
     paths.sort();
     let mut graded = Vec::with_capacity(paths.len());
     for path in paths {
-        graded.push(serde_json::from_slice(&fs::read(&path)?)?);
+        let bytes = fs::read(&path)?;
+        graded.push(
+            serde_json::from_slice(&bytes)
+                .map_err(|error| crate::model::Error::parse(path.display(), error))?,
+        );
     }
     Ok(graded)
 }

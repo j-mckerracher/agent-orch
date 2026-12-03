@@ -107,7 +107,9 @@ fn compare_with_baseline(
     counts: &[TaskCounts],
     rules: &ComparisonRules,
 ) -> Result<ComparisonReport> {
-    let pins: Pins = toml::from_str(&fs::read_to_string(evals_dir.join("baselines.toml"))?)?;
+    let path = evals_dir.join("baselines.toml");
+    let pins: Pins = toml::from_str(&fs::read_to_string(&path)?)
+        .map_err(|error| Error::parse(path.display(), error))?;
     let pin = pins
         .baselines
         .iter()
@@ -597,16 +599,20 @@ fn sha256_file(path: &Path) -> Result<String> {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    serde_json::from_slice(&fs::read(path)?).map_err(|error| Error::parse(path.display(), error))
 }
 
 fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     let mut rows = Vec::new();
-    for line in fs::read_to_string(path)?
+    for (index, line) in fs::read_to_string(path)?
         .lines()
-        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
     {
-        rows.push(serde_json::from_str(line)?);
+        let row = serde_json::from_str::<T>(line).map_err(|error| {
+            Error::parse(format!("{} line {}", path.display(), index + 1), error)
+        })?;
+        rows.push(row);
     }
     Ok(rows)
 }

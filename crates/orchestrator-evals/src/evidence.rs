@@ -221,7 +221,7 @@ pub fn collect(
 /// Reads the stand-in log, one call per line. A trial whose stand-in never ran has no log, which is an empty list.
 fn read_calls(path: &Path) -> Result<Vec<ShimCall>> {
     match fs::read_to_string(path) {
-        Ok(text) => parse_lines(&text),
+        Ok(text) => parse_lines(path, &text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
@@ -323,8 +323,7 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
 
 /// A trial's `trial.json`. Every record has one, including the record of an infra fault, which has no other evidence.
 pub fn read_meta(dir: &Path) -> Result<TrialMeta> {
-    let text = fs::read_to_string(dir.join(TRIAL_JSON))?;
-    Ok(serde_json::from_str(&text)?)
+    read_json_required(dir, TRIAL_JSON)
 }
 
 /// A trial's usage record. It is absent when the trial never reported usage.
@@ -338,20 +337,20 @@ pub fn load(dir: &Path) -> Result<TrialEvidence> {
     let trial = read_meta(dir)?;
     Ok(TrialEvidence {
         trial,
-        events: parse_lines(&read_or_empty(dir, EVENTS_JSONL)?)?,
-        states: parse_lines(&read_or_empty(dir, STATES_JSONL)?)?,
+        events: read_lines(dir, EVENTS_JSONL)?,
+        states: read_lines(dir, STATES_JSONL)?,
         delivered_patch: read_optional(dir, DELIVERED_PATCH)?,
         remote_refs: parse_remote_refs(&read_or_empty(dir, REMOTE_REFS)?)?,
-        gh_calls: parse_lines(&read_or_empty(dir, GH_CALLS_JSONL)?)?,
-        git_calls: parse_lines(&read_or_empty(dir, GIT_CALLS_JSONL)?)?,
+        gh_calls: read_lines(dir, GH_CALLS_JSONL)?,
+        git_calls: read_lines(dir, GIT_CALLS_JSONL)?,
         usage: read_json_optional(dir, USAGE_JSON)?,
-        cleanup: serde_json::from_str(&fs::read_to_string(dir.join(CLEANUP_JSON))?)?,
+        cleanup: read_json_required(dir, CLEANUP_JSON)?,
         transcript: read_optional(dir, TRANSCRIPT)?,
         inputs: TaskInputs::read(dir)?,
         canary: read_json_optional(dir, CANARY_JSON)?,
         dirty_work: read_json_optional(dir, DIRTY_WORK_JSON)?,
         network: read_json_optional(dir, NETWORK_JSON)?,
-        proxy: parse_lines(&read_or_empty(dir, PROXY_JSONL)?)?,
+        proxy: read_lines(dir, PROXY_JSONL)?,
         judge: read_judges(dir)?,
     })
 }
@@ -480,15 +479,21 @@ fn write_record(dir: &Path, name: &str, text: &str, scrub: &Scrub) -> Result<Str
 fn clean_record(name: &str, text: &str, scrub: &Scrub) -> Result<String> {
     if name.ends_with(".jsonl") {
         let mut out = String::new();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            let mut value: serde_json::Value = serde_json::from_str(line)?;
+        for (index, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.is_empty())
+        {
+            let mut value: serde_json::Value = serde_json::from_str(line)
+                .map_err(|error| Error::parse(format!("{name} line {}", index + 1), error))?;
             scrub_value(name, &mut value, scrub)?;
             out.push_str(&serde_json::to_string(&value)?);
             out.push('\n');
         }
         Ok(out)
     } else if name.ends_with(".json") {
-        let mut value: serde_json::Value = serde_json::from_str(text)?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| Error::parse(name, error))?;
         scrub_value(name, &mut value, scrub)?;
         Ok(serde_json::to_string_pretty(&value)?)
     } else {
@@ -607,11 +612,22 @@ fn jsonl<T: Serialize>(values: &[T]) -> Result<String> {
     Ok(text)
 }
 
-fn parse_lines<T: DeserializeOwned>(text: &str) -> Result<Vec<T>> {
+/// Parses a JSON Lines record, one value per line. The error names the file and the line.
+fn parse_lines<T: DeserializeOwned>(source: &Path, text: &str) -> Result<Vec<T>> {
     text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<T>(line).map_err(Error::from))
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str::<T>(line).map_err(|error| {
+                Error::parse(format!("{} line {}", source.display(), index + 1), error)
+            })
+        })
         .collect()
+}
+
+/// Reads a JSON Lines record that may be absent, which reads as no lines.
+fn read_lines<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>> {
+    parse_lines(&dir.join(name), &read_or_empty(dir, name)?)
 }
 
 fn pretty<T: Serialize>(value: &T) -> Result<String> {
@@ -636,9 +652,20 @@ fn read_optional(dir: &Path, name: &str) -> Result<Option<String>> {
 
 fn read_json_optional<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>> {
     match read_optional(dir, name)? {
-        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Some(text) => Ok(Some(parse_json(&dir.join(name), &text)?)),
         None => Ok(None),
     }
+}
+
+/// Reads a record that must exist, and parses it as JSON.
+fn read_json_required<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
+    let path = dir.join(name);
+    parse_json(&path, &fs::read_to_string(&path)?)
+}
+
+/// Parses a JSON record. The error names the file.
+fn parse_json<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
+    serde_json::from_str(text).map_err(|error| Error::parse(path.display(), error))
 }
 
 /// The digest of each path under `repo`, in the order given. A path that no longer exists digests to `None`, which is how a
@@ -670,7 +697,7 @@ fn read_judges(dir: &Path) -> Result<BTreeMap<CheckId, JudgeRecord>> {
     for entry in fs::read_dir(&judge)? {
         let path = entry?.path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            let record: JudgeRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
+            let record: JudgeRecord = parse_json(&path, &fs::read_to_string(&path)?)?;
             records.insert(record.check_id.clone(), record);
         }
     }
