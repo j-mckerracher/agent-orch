@@ -141,13 +141,17 @@ fn verdict(validator: &Validator, event: &Value) -> Option<&'static str> {
     }
 }
 
-/// Every file below `directory`, as `/`-separated paths relative to it.
+/// Every file below `directory`, as `/`-separated paths relative to it. Python's generated
+/// `__pycache__` directories are skipped: running the release's own suite creates them.
 fn files_below(directory: &Path) -> BTreeSet<String> {
     fn walk(directory: &Path, prefix: &str, found: &mut BTreeSet<String>) {
         for entry in fs::read_dir(directory).expect("read directory") {
             let entry = entry.expect("directory entry");
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
             if entry.path().is_dir() {
+                if entry.file_name() == "__pycache__" {
+                    continue;
+                }
                 walk(&entry.path(), &format!("{name}/"), found);
             } else {
                 found.insert(name);
