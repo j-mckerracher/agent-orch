@@ -657,6 +657,9 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "storage.cleanup",
             "agents.login",
             "conversations.set_composer",
+            "mcp_servers.add",
+            "mcp_servers.set_enabled",
+            "mcp_servers.remove",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -674,6 +677,20 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         assert_eq!(
             method_capability(method),
             Some(Capability::CliPermissions),
+            "{method}"
+        );
+    }
+    // The list only reads, so it stays open; the three writes are pinned above.
+    assert!(!USER_ONLY_METHODS.contains(&"mcp_servers.list"));
+    for method in [
+        "mcp_servers.list",
+        "mcp_servers.add",
+        "mcp_servers.set_enabled",
+        "mcp_servers.remove",
+    ] {
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::McpServers),
             "{method}"
         );
     }
@@ -724,7 +741,11 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     }
     // Both share the agents capability; the pin above is what makes `agents.login` user-only.
     for method in ["agents.check_sign_in", "agents.login"] {
-        assert_eq!(method_capability(method), Some(Capability::Agents), "{method}");
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::Agents),
+            "{method}"
+        );
     }
     for &method in USER_ONLY_METHODS {
         assert!(
