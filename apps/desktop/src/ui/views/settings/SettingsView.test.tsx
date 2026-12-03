@@ -430,7 +430,9 @@ describe("Agent dispatch defaults", () => {
     const { fake, services } = await dispatchPage({ ...OPEN, dispatch_defaults: { default_agent: null, providers: {} } });
     const user = userEvent.setup();
     page(services, "agents");
-    await user.selectOptions(await screen.findByLabelText("Sub-orchestrator backup provider"), "claude-code");
+    const backupProvider = await screen.findByLabelText("Sub-orchestrator backup provider");
+    await within(backupProvider).findByRole("option", { name: "Claude Code" });
+    await user.selectOptions(backupProvider, "claude-code");
     await user.click(screen.getByRole("button", { name: SAVE }));
     expect(await screen.findByText("Saved. New tasks use these defaults.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({
@@ -482,16 +484,18 @@ describe("Agent dispatch defaults", () => {
     page(services, "agents");
     const sub = within(await screen.findByRole("group", { name: "Sub-orchestrators" }));
     const optionsOf = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
-      "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
-    ]);
-    expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
-      "No backup", "codex", "Claude Code", "GitHub Copilot",
-    ]);
-    const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
-    expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
-      "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
-    ]);
+    await waitFor(() => {
+      expect(optionsOf(sub.getByLabelText("Sub-orchestrator provider"))).toEqual([
+        "Same as the Global orchestrator", "codex", "Claude Code", "GitHub Copilot",
+      ]);
+      expect(optionsOf(sub.getByLabelText("Sub-orchestrator backup provider"))).toEqual([
+        "No backup", "codex", "Claude Code", "GitHub Copilot",
+      ]);
+      const scout = within(screen.getByRole("group", { name: "Scout tasks" }));
+      expect(optionsOf(scout.getByLabelText("Scout provider"))).toEqual([
+        "Same as implementation", "codex", "Claude Code", "Pi", "GitHub Copilot", "omp",
+      ]);
+    });
   });
 
   it("disables a backup's primary provider in its provider list", async () => {
