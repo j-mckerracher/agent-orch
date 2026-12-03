@@ -5,6 +5,34 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.97](https://github.com/mc-innersource/motif-mcao/compare/v0.1.96...v0.1.97) (2026-12-03)
+
+
+### Features
+
+* **daemon:** DPES-940 - Add mcp_servers.discover RPC for local MCP configs ([7bd00a8](https://github.com/mc-innersource/motif-mcao/commit/7bd00a8b0f60ad4eb5139de5971ef3e406c4e140))
+* **desktop:** DPES-940 - Add MCP left-rail view with local discovery and search ([c905ab8](https://github.com/mc-innersource/motif-mcao/commit/c905ab8f7bd4973a95181f5ee7856b4cb8b4ad1d))
+* **desktop:** DPES-940 - Add MCP left-rail view with local discovery and search ([df451b6](https://github.com/mc-innersource/motif-mcao/commit/df451b68021caeeb5191e5da37dd5d5cfde6f0cf))
+* **desktop:** DPES-940 - Move dispatch, stop, and queue controls to the global top bar ([d60531e](https://github.com/mc-innersource/motif-mcao/commit/d60531eaa6c5c5e33fadce4ce957cd5f24ae2527))
+* **mcp:** DPES-940 - Add direct external MCP server support ([7f9d249](https://github.com/mc-innersource/motif-mcao/commit/7f9d249624a57c03bc6378f6ef9115dbaf56ca04))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-940 - Address Stop menu review findings (unknown queue state, blur close, feedback overlap) ([e890083](https://github.com/mc-innersource/motif-mcao/commit/e890083453bbac0760efbce2912ba0bfb21709c0))
+* **desktop:** DPES-940 - Fit top bar on one row at 1000px and align TopBar tab-order test ([ad4264f](https://github.com/mc-innersource/motif-mcao/commit/ad4264f2424640252b6767f54d7a25bf962ce8ac))
+* **desktop:** DPES-940 - Fix top-bar dispatch accessible name, narrow layout, and TopBar tests ([159cd67](https://github.com/mc-innersource/motif-mcao/commit/159cd67f48e5bcd648064a9123893a56fe3446e4))
+* **desktop:** DPES-940 - Keep top bar single-row at 1000px and stub settings in TopBar tab test ([ba69fef](https://github.com/mc-innersource/motif-mcao/commit/ba69fef3e5d8ca5d680ee8bfb8c70300ad604efb))
+* **store:** DPES-1106 - Renumber the low battery migration to 0126 ([1d53eec](https://github.com/mc-innersource/motif-mcao/commit/1d53eec68ba8828b4bcdbf6ff92119c56c9096e0))
+* **usage:** DPES-1106 - Count chat turn usage in the daily summary ([edcc6ed](https://github.com/mc-innersource/motif-mcao/commit/edcc6ed6dacb5bd267f8f19805b4d5d9b4e78fdb))
+* **usage:** DPES-1106 - Count chat turn usage in the daily summary ([68be3cd](https://github.com/mc-innersource/motif-mcao/commit/68be3cdb690147a613ff2a06e3fb46a044e9f349))
+
+
+### Tests
+
+* **desktop:** DPES-940 - Update responsive nav link count to 7 for MCP view ([b216dbe](https://github.com/mc-innersource/motif-mcao/commit/b216dbefae163523e42e7a42007c785f624bad0d))
+* **ipc:** DPES-940 - Remove stale open-list assertion for mcp_servers.list ([c4f92d4](https://github.com/mc-innersource/motif-mcao/commit/c4f92d4736420dc32850ad79bdd775e0233d7633))
+
 ## [0.1.96](https://github.com/mc-innersource/motif-mcao/compare/v0.1.95...v0.1.96) (2026-12-03)
 
 
