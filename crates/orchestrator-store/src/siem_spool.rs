@@ -1022,8 +1022,14 @@ mod tests {
         store
             .siem_project_pending(&context(), "ed25519-old")
             .expect("project under the old key");
-        let old = store.siem_unacked(1000).expect("read the spool").len();
-        assert!(old > 0);
+        let old = store.siem_unacked(1000).expect("read the spool");
+        assert!(!old.is_empty());
+        assert!(old
+            .iter()
+            .all(|record| record.signing_key_id.as_deref() == Some("ed25519-old")));
+        store
+            .siem_ack_through(old.last().expect("old records").seq)
+            .expect("acknowledge the old records");
         store
             .add_session(
                 "task-a",
@@ -1039,19 +1045,11 @@ mod tests {
             .siem_project_pending(&context(), "ed25519-new")
             .expect("project under the new key");
 
-        let stamps: Vec<Option<String>> = store
-            .siem_unacked(1000)
-            .expect("read the spool")
-            .into_iter()
-            .map(|record| record.signing_key_id)
-            .collect();
-        assert!(stamps.len() > old);
-        assert!(stamps[..old]
+        let new = store.siem_unacked(1000).expect("read the spool");
+        assert!(!new.is_empty());
+        assert!(new
             .iter()
-            .all(|stamp| stamp.as_deref() == Some("ed25519-old")));
-        assert!(stamps[old..]
-            .iter()
-            .all(|stamp| stamp.as_deref() == Some("ed25519-new")));
+            .all(|record| record.signing_key_id.as_deref() == Some("ed25519-new")));
     }
 
     #[test]
