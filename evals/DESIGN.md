@@ -355,9 +355,12 @@ Qualification patches. They live in `evals/qualification/`, apply only in a scra
 - Judge reserve: $1.50. Retries and `--baseline-bin` trials draw on the same budget.
 - Arithmetic: 30 trials at the cap come to $18.00. Adding the judge reserve gives $19.50, which leaves $10.50 of headroom.
 - Best effort, and the docs say so. The budget is not a hard bound. Missing usage is recorded as null, never as zero.
-- Cost labels: token counts are provider-reported and stored by the daemon in `usage_receipts`. Dollars are price-table estimates (`crates/orchestrator-store/src/usage_prices.rs`). Billed cost reads "unavailable (enterprise subscription)".
+- Cost labels: token counts are provider-reported and stored by the daemon in `usage_receipts`. A trial's `estimated_usd` is the cost the Claude Code CLI reports when it reports one, and otherwise a price-table estimate (`crates/orchestrator-store/src/usage_prices.rs`). Neither is a bill. Billed cost reads "unavailable (enterprise API key)".
 - No retry until pass. Every scheduled trial keeps its status.
 - The Claude Code version is recorded and pinned in `suite.toml`.
+- Model. The daemon's claude-code catalog offers only the aliases `opus`, `sonnet` and `haiku`, and it refuses a full model id. Live submissions name `haiku`, and the daemon env sets `ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5`, so the alias resolves to the pinned id. `run.json` records the pinned id.
+- Egress. The proxy allows `api.anthropic.com:443` only. Every denied CONNECT is recorded per trial. The smoke run saw `api.github.com:443` and a Datadog log intake host denied, and the trials still passed.
+- Judge. Each call is `claude -p --model claude-haiku-5-5 --tools "" --output-format json --no-session-persistence --max-budget-usd <cap>`, run from the judge's own home inside the live profile and through the proxy. Its exit status and redacted stderr go into the evidence. A call is charged its reported usage, or the per-call cap when none is reported. `validate --judge` runs the ten calibration items and exits non-zero when any item is invalid or false passes plus false fails exceed 2. The harness author drafted the calibration labels, and nobody has reviewed them independently.
 
 ## 10. Pre-declared comparison rules
 
@@ -403,7 +406,7 @@ Do not adopt Harbor. Its environments are container specs, such as a Dockerfile,
 | Clippy | Not added in PR 1 (section 14). | `clippy-scoped` lists only ipc and daemon (`gates.mjs:191-192`). |
 | Change detection | Add an `^evals/` rule ahead of `RUNS_EVERYTHING` (`scripts/ci/pr-delta.mjs:19-23`). | The first match wins. A `GATE_RULES` entry (`pr-delta.mjs:26`) alone never applies to fixture manifests, because `Cargo.toml` and `package.json` match `RUNS_EVERYTHING` first. |
 | Security reruns | No change. Any non-prose `evals/` change reruns the security gate. | `pr-delta.mjs` (around lines 73-78) keeps security on for non-prose paths, whatever `GATE_RULES` says. |
-| Unknown paths | Add an `evals/` rule to `scripts/ci/assignment-profile.mjs`. | `evals/**/*.md`, `.jsonl`, `.patch` and `.txt` are unknown today. An unknown path makes the PR unresolved, and an unresolved PR runs every gate. |
+| Unknown paths | No `evals/` rule in `scripts/ci/assignment-profile.mjs`. Non-prose `evals/` paths stay unknown, so an `evals/` change runs every gate. | PR 1 added such a rule, and review found that its Rust twin `surface_of` (`crates/orchestrator-core/src/assignment_reassessment.rs`) had none. Adding the twin is a production change, so PR 2 removed the rule and the two classifiers agree again. |
 | Node tests | Fixture `.test.mjs` files under `evals/` do not run in CI. | CI runs only `scripts/**/*.test.mjs` (`.github/workflows/ci.yml:102,1102`). Fixture tests run in the workflow tier. |
 | Markdown | Add `evals/tasks/*/repo/**` and `evals/runs/**` to `.markdownlintignore`. Keep `DESIGN.md`, `README.md` and `ACCEPTANCE.md` linted. | `.github/linters/.markdown-lint.yml` sets `default: true`. The one ignore entry today is the vendored pstack plugin. Generated reports are the harness's output, and gitleaks still scans them. |
 | Other linters | `lint.yml` runs only GitHub Actions, zizmor, gitleaks, merge markers, Markdown and YAML (`.github/workflows/lint.yml:112,119-124`). | JSON, TOML, JavaScript and patch fixtures are not linted. |
