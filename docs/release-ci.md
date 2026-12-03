@@ -10,7 +10,7 @@ Versioning and the steps to release are in [RELEASE.md](RELEASE.md).
 | File | Runs on | Triggers | What it does |
 | --- | --- | --- | --- |
 | `.github/workflows/ci.yml` | `macos-15`, `windows-2025` | pull request, push to `main`, nightly, manual | Sets `core.autocrlf=false` and `core.longpaths=true`, then runs every native gate once with `CI=true`, its own target directory and an isolated test temp directory. The Windows gates run as parallel jobs that a pull request's changed files select (see [Windows jobs](#windows-jobs-and-what-a-pull-request-runs)). |
-| `.github/workflows/audit.yml` | `ubuntu-24.04` | changes to manifests, lockfiles or `deny.toml`; push to `main`; daily; manual | `cargo deny` for both manifests, `cargo audit` for both lockfiles, `npm audit --omit=dev --audit-level=high` for the shipped desktop tree (the dev tree is audited as a warning). `cargo-deny` and `cargo-audit` binaries are cached by `actions/cache`, keyed on their pinned versions, so a cache hit skips the `cargo install`. |
+| `.github/workflows/audit.yml` | `ubuntu-24.04` | changes to manifests, lockfiles, `deny.toml` or the pinned sidecars, on a pull request and on a push to `main`; daily; manual | `cargo deny` for both manifests, `cargo audit` for both lockfiles, `npm audit --omit=dev --audit-level=high` for the shipped desktop tree (the dev tree is audited as a warning). `cargo-deny` and `cargo-audit` binaries are cached by `actions/cache`, keyed on their pinned versions, so a cache hit skips the `cargo install`. |
 | `.github/workflows/release.yml` | `macos-15`, `windows-2025`; `publish` on `ubuntu-latest` | tag `v*`; manual; dispatched by `release-please.yml` | Builds the macOS app and the Windows NSIS installer; it does not re-run `ci.yml` or `audit.yml`, because the release pull request's checks are the gate. Signs when secrets are present. Uploads each build's artifacts. For a `v*` tag with `publish` set (or a tag push), the `publish` job publishes the GitHub release (see [Publishing a release](#publishing-a-release)). |
 | `.github/workflows/release-please.yml` | `ubuntu-24.04` | push to `main` | Opens or updates the release pull request. When a release pull request has merged, creates the annotated `v*` tag and dispatches `release.yml` on it with `publish=true`. Publishes nothing itself (see [RELEASE.md](RELEASE.md)). |
 
@@ -337,6 +337,11 @@ Windows the list of rows this CI cannot prove. The workflow uploads the director
 
 ## Dependency audits
 
+- **When audits run.** A push to `main` runs `audit.yml` only for the same changed paths as a pull
+  request, so an unrelated merge never re-runs it. A new advisory is not caused by the merge that
+  lands next, and an unfiltered push run turned every merge red until the advisory was fixed. The
+  daily run finds new advisories and fails once per day until a bump lands. A red daily run is the
+  signal to bump the dependency, with the fix in a pull request that touches the lockfile.
 - `deny.toml` pins the graph to `aarch64-apple-darwin`, `x86_64-apple-darwin`,
   `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` (the Linux target is the M6-01 policy:
   the Tauri graph's Linux-only crates are judged too). It denies unknown registries and
