@@ -556,16 +556,15 @@ pub(super) fn session_route_allowed(
 }
 
 /// Why a turn with images cannot run on `agent` on the route it takes, or `None` when that route
-/// carries them. OMP and Claude Code carry them on either route, GitHub Copilot on its session only,
-/// and Codex on neither. `start_turn` and the send pre-check both read this.
+/// carries them. OMP, Claude Code and Codex carry them on either route, and GitHub Copilot on its
+/// session only. `start_turn` and the send pre-check both read this.
 pub(super) fn image_refusal(agent: &str, session: bool) -> Option<&'static str> {
     match agent {
-        OMP | CLAUDE => None,
+        OMP | CLAUDE | CODEX => None,
         GITHUB_COPILOT if session => None,
         GITHUB_COPILOT => Some(
             "GitHub Copilot takes images only in a chat session, and this message is not in one.",
         ),
-        CODEX => Some("Codex takes no images on any route."),
         _ => Some("This agent takes no images."),
     }
 }

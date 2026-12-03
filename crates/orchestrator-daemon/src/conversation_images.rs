@@ -5,11 +5,14 @@
 //! refused. Every violation is `InvalidParams` and names its rule, never the image's bytes or its
 //! declared type.
 
+use super::conversation_files::ATTACHMENTS_DIR;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use orchestrator_agents::ImageInput;
 use orchestrator_ipc::RpcError;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// Most images one message carries.
 pub(crate) const MAX_IMAGES_PER_MESSAGE: usize = 3;
@@ -106,6 +109,32 @@ fn has_signature(mime_type: &str, data: &[u8]) -> bool {
         "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
         _ => false,
     }
+}
+
+/// Writes each image of a message into `root`'s attachments directory, as the files Codex reads with `-i`.
+/// It returns their paths in position order. A file is never written over another.
+pub(crate) fn write_images(root: &Path, images: &[ImageInput]) -> std::io::Result<Vec<PathBuf>> {
+    let dir = root.join(ATTACHMENTS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    images
+        .iter()
+        .enumerate()
+        .map(|(index, image)| -> std::io::Result<PathBuf> {
+            let path = dir.join(stored_image_name(index + 1, &image.mime_type));
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            out.write_all(&image.data)?;
+            Ok(path)
+        })
+        .collect()
+}
+
+/// The name an image is stored under: its position in the message, and an extension for its type.
+fn stored_image_name(position: usize, mime_type: &str) -> String {
+    let extension = mime_type.strip_prefix("image/").unwrap_or("bin");
+    format!("image-{position}.{extension}")
 }
 
 fn invalid(message: String) -> RpcError {
@@ -295,11 +324,33 @@ mod tests {
 
     #[test]
     fn refusal_messages_lead_with_their_code() {
-        let unsupported =
-            images_unsupported_message("codex", "Codex takes no images on any route.");
+        let unsupported = images_unsupported_message("codex", "The agent takes no images.");
         assert!(unsupported.starts_with("images_unsupported: codex cannot take images"));
         assert!(unsupported.ends_with("Remove the images or choose another agent."));
         assert!(images_not_queueable_message()
             .starts_with("images_not_queueable: images can only be sent to an idle conversation"));
+    }
+
+    #[test]
+    fn write_images_stores_each_image_as_a_file_in_position_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = [
+            ImageInput {
+                mime_type: "image/png".into(),
+                data: b"first".to_vec(),
+            },
+            ImageInput {
+                mime_type: "image/jpeg".into(),
+                data: b"second".to_vec(),
+            },
+        ];
+        let paths = write_images(dir.path(), &images).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"first");
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), b"second");
+        assert_eq!(
+            paths[1].file_name().and_then(|name| name.to_str()),
+            Some("image-2.jpeg")
+        );
     }
 }
