@@ -269,11 +269,24 @@ pub(crate) fn still_serves_turn(port: u16, secret: &str) -> bool {
         writer: stream.try_clone().unwrap(),
         reader: BufReader::new(stream),
     };
-    client.hello(secret);
-    client.send_raw(&json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}).to_string());
-    client
-        .recv()
-        .is_some_and(|reply| reply["result"] == json!({}))
+    // A listener that is not ours can close the connection at once, so a failed write or an
+    // unreadable reply means this turn's server is not there. It must not fail the test.
+    let hello = json!({ HELLO_KEY: secret });
+    let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+    if client
+        .writer
+        .write_all(format!("{hello}\n{ping}\n").as_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    let mut line = String::new();
+    match client.reader.read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => {
+            serde_json::from_str::<Value>(&line).is_ok_and(|reply| reply["result"] == json!({}))
+        }
+    }
 }
 
 #[test]
