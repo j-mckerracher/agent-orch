@@ -291,7 +291,7 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
 /// ordinary choice itself, and `decision.ask` is refused for one.
-const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing. An action the daemon will not run on its own is refused back to you with its reason, not sent to the user, unless it needs the user's word: decide another way.";
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
 /// model decide, never the model. A turn has the user's authority until it fetches web content,

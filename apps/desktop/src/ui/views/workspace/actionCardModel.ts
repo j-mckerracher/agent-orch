@@ -191,6 +191,8 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
   no_local_preferences_here: "The global conversation has no local preferences. Use a shared preference instead.",
   project_unavailable:
     "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
+  always_decide_refused:
+    "Always decide and log is on, so the orchestrator decides this itself instead of asking you. Nothing was changed.",
 };
 
 const DENIAL_FALLBACK = "The app refused this task. Nothing was created.";
