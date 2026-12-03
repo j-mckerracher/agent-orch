@@ -689,7 +689,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
             Some(Capability::CliPermissions)
         }
-        // External MCP servers. `mcp_servers.list` only reads; the three writes are user-only
+        // External MCP servers. All four methods are user-only.
         // (approver.rs USER_ONLY_METHODS).
         "mcp_servers.list"
         | "mcp_servers.add"

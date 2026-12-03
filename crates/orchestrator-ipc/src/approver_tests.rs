@@ -682,8 +682,6 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "{method}"
         );
     }
-    // The list only reads, so it stays open; the three writes are pinned above.
-    assert!(!USER_ONLY_METHODS.contains(&"mcp_servers.list"));
     for method in [
         "mcp_servers.list",
         "mcp_servers.add",

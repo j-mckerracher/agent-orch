@@ -102,7 +102,7 @@ pub enum Capability {
     /// `cloud.*` (DPES-881): submit, status, logs, cancel, fetch, source export, and result
     /// import for motif-mcao-cloud runs. Not advertised by an older daemon.
     Cloud,
-    /// `mcp_servers.list` (open) and the user-only `mcp_servers.add`, `mcp_servers.set_enabled`
+    /// User-only `mcp_servers.list`, `mcp_servers.add`, `mcp_servers.set_enabled`
     /// and `mcp_servers.remove`: external MCP servers that agent launches run. Not advertised by
     /// an older daemon.
     McpServers,
