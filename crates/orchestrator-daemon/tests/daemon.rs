@@ -214,6 +214,60 @@ fn the_approver_flag_without_a_secret_fails_startup() {
 }
 
 #[test]
+fn an_overlong_socket_path_fails_startup_before_the_store_opens() {
+    let dir = TempDir::new().unwrap();
+    // The socket path is the data directory plus `/ipc/daemon.sock`, so it is more than 137 bytes:
+    // past both the Linux and the macOS limit, so the daemon must refuse it.
+    let data = dir.path().join("d".repeat(120));
+    fs::create_dir(&data).unwrap();
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orchestrator-daemon"));
+    command
+        .arg("--data-dir")
+        .arg(&data)
+        // The real machine load must not decide whether a test task starts (DPES-1105 part 2c).
+        .env("AGENT_ORCH_LOAD_GATE", "off")
+        .env("HOME", dir.path().join("no-home"))
+        .env("USERPROFILE", dir.path().join("no-home"))
+        .env("AGENT_ORCH_OMP_PROGRAM", dir.path().join("no-such-omp"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    clear_admission_env(&mut command);
+    let mut child = command.spawn().unwrap();
+    // A daemon that starts anyway serves until stopped, so the wait is bounded rather than hung.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the daemon kept running past the socket check");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in ["daemon socket path is", "Use a shorter data directory"] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    // The check runs before the lock, the store and the socket exist, so nothing was created.
+    assert_eq!(
+        listing(),
+        before,
+        "the daemon created files in its data directory"
+    );
+}
+
+#[test]
 fn a_token_only_client_cannot_resolve_an_approval() {
     let dir = TempDir::new().unwrap();
     let approver = Arc::new(ApproverSecret::generate().unwrap());
