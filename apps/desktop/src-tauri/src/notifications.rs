@@ -157,6 +157,10 @@ struct SetRequest {
     request_permission: bool,
     /// Places a turn-on or turn-off in its page's order. Interval saves carry none.
     order: Option<ToggleOrder>,
+    /// Records the first-run answer and changes nothing else, so a stale page cannot overwrite a Settings change made
+    /// meanwhile. It is sent with `enabled: null`, and it needs no `order`.
+    #[serde(default)]
+    answer_first_run: bool,
 }
 fn parse_set_request(input: Value) -> Result<SetRequest, &'static str> {
     if input.get("enabled").is_none() {
@@ -183,8 +187,8 @@ fn apply_settings(
             .reminder_interval_minutes
             .unwrap_or(state.settings.reminder_interval_minutes),
     };
-    // An explicit turn-on or turn-off answers the first-run question, even when it changes nothing.
-    let onboarding_answered = if request.enabled.is_some() {
+    // An explicit turn-on or turn-off, or the first-run answer, records the answer even when it changes nothing.
+    let onboarding_answered = if request.enabled.is_some() || request.answer_first_run {
         Some(true)
     } else {
         state.onboarding_answered
@@ -2499,6 +2503,37 @@ mod tests {
         // A saved file that could not be read shows no step, even when its answer is not given.
         state.onboarding_answered = Some(false);
         assert!(!onboarding_owed(&state, true, false));
+    }
+
+    #[test]
+    fn answering_the_first_run_question_keeps_the_saved_on_or_off_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let answer = parse_set_request(json!({
+            "enabled": null,
+            "answer_first_run": true,
+            "request_permission": false
+        }))
+        .unwrap();
+        // Off stays off, and the answer is saved. Answering again changes nothing.
+        let mut off = DurableState::default();
+        assert!(apply_settings(&path, &mut off, &answer).unwrap());
+        assert!(!off.settings.enabled);
+        assert!(!off.enable_notice_owed);
+        assert_eq!(off.onboarding_answered, Some(true));
+        assert!(!apply_settings(&path, &mut off, &answer).unwrap());
+        let (saved, error) = load_state(&path);
+        assert_eq!(error, None);
+        assert!(!saved.settings.enabled);
+        assert_eq!(saved.onboarding_answered, Some(true));
+        // On stays on, and an enable notice that is owed stays owed. Only the answer changes.
+        let mut on = DurableState::default();
+        on.settings.enabled = true;
+        on.enable_notice_owed = true;
+        assert!(apply_settings(&path, &mut on, &answer).unwrap());
+        assert!(on.settings.enabled);
+        assert!(on.enable_notice_owed);
+        assert_eq!(on.onboarding_answered, Some(true));
     }
 
     #[test]
