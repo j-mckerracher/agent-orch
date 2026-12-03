@@ -31,7 +31,7 @@ use crate::locate_program;
 use crate::omp::transport::encode_base64;
 use crate::routing::RoutableAdapter;
 use crate::tool_summary::input_summary;
-use crate::usage::UsageReport;
+use crate::usage::{ReportedCost, UsageReport};
 use orchestrator_runtime::process_tree::RunMarker;
 
 /// Argv for one interactive session, verified on CLI 2.1.311 (DPES-1181 spec 5.1).
@@ -124,6 +124,7 @@ impl ClaudeCodeStreamAdapter {
             exited: false,
             code: None,
             usage_turns: 0,
+            cumulative_cost_nanos: 0,
         })
     }
 }
@@ -177,6 +178,9 @@ pub struct ClaudeCodeStreamHandle {
     code: Option<i32>,
     /// Usage reports taken so far. Each takes the next number as its receipt key.
     usage_turns: u64,
+    /// The session's running cost in nanos, as the CLI last reported it. A lower total means the
+    /// CLI restarted its count.
+    cumulative_cost_nanos: u64,
 }
 
 impl ClaudeCodeStreamHandle {
@@ -331,12 +335,23 @@ impl AgentHandle for ClaudeCodeStreamHandle {
     }
 
     /// Usage the session reported since the last drain. Each report takes the next number as its
-    /// receipt key, so keys follow turn order and never repeat within a session.
+    /// receipt key, so keys follow turn order and never repeat within a session. A report's cost
+    /// is the rise over the session's running total.
     fn take_usage(&mut self) -> Vec<UsageReport> {
         let mut usage = self.parser.take_usage();
         for report in &mut usage {
             self.usage_turns += 1;
             report.receipt_key = format!("result:{}", self.usage_turns);
+            if let Some(total) = report.cost.take() {
+                // Claude reports `total_cost_usd` for the whole session on every result.
+                let previous = self.cumulative_cost_nanos;
+                self.cumulative_cost_nanos = total.nanos;
+                let turn = total.nanos.checked_sub(previous).unwrap_or(total.nanos);
+                report.cost = (turn > 0).then_some(ReportedCost {
+                    nanos: turn,
+                    ..total
+                });
+            }
         }
         usage
     }
