@@ -1536,4 +1536,28 @@ mod tests {
         admin.shutdown().unwrap();
         server.join().unwrap();
     }
+
+    #[test]
+    fn unsubscribed_connection_survives_idle_past_stream_timeout_until_idle_timeout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                Server::serve(
+                    ServerConfig::new(dir, "idle-keepalive-test")
+                        .with_idle_timeout(Duration::from_secs(5))
+                        .with_stream_timeout(Duration::from_millis(100)),
+                )
+                .unwrap();
+            })
+        };
+        let mut client = connect(dir.path(), &[Capability::Health]);
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(
+            client.health().unwrap().package_version,
+            "idle-keepalive-test"
+        );
+        client.shutdown().unwrap();
+        server.join().unwrap();
+    }
 }
