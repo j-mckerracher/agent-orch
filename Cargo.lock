@@ -1346,6 +1346,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "toml",
  "uuid",
  "windows-sys 0.61.2",
 ]
