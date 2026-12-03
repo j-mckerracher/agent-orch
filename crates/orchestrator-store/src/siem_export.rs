@@ -13,9 +13,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -33,7 +33,7 @@ use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
 use crate::siem_spool::{AssumedKeyRows, QuarantinedEvent};
-use crate::{SqliteStore, StoreError};
+use crate::{AuditChainBreak, SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
@@ -44,6 +44,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RETRY_SECONDS: u64 = 30;
 const MAX_RETRY_SECONDS: u64 = 120;
 const IDLE_POLL: Duration = Duration::from_secs(5);
+/// Minimum interval between full local audit chain scans so backlog catch-up and idle polls
+/// do not re-hash the entire retained journal on every 500-row batch or 5-second tick.
+const CHAIN_VERIFY_INTERVAL: Duration = Duration::from_secs(60);
 /// Pause after an error that needs an operator, such as a bad key or a rejected receipt.
 const REFUSED_PAUSE: Duration = Duration::from_secs(300);
 
@@ -223,6 +226,10 @@ pub struct Exporter {
     key: SigningKey,
     agent: ureq::Agent,
     quarantine_poison_rows: bool,
+    /// What the last chain verification found. `None` means the chain verified.
+    chain_finding: Mutex<Option<AuditChainBreak>>,
+    /// Monotonic time of the last completed chain verification. `None` before the first check.
+    last_chain_check: Mutex<Option<Instant>>,
     assumed_key_rows: Option<AssumedKeyRows>,
 }
 
@@ -270,8 +277,60 @@ impl Exporter {
             key,
             agent,
             quarantine_poison_rows: config.quarantine_poison_rows,
+            chain_finding: Mutex::new(None),
+            last_chain_check: Mutex::new(None),
             assumed_key_rows,
         })
+    }
+
+    /// The first break the last chain verification found, or `None` when the chain verified
+    /// or no check has run. An edited or deleted `durable_events` record shows here once the next
+    /// verification runs, whether or not the record was already exported.
+    pub fn audit_chain_finding(&self) -> Option<AuditChainBreak> {
+        self.finding_slot().clone()
+    }
+
+    fn finding_slot(&self) -> MutexGuard<'_, Option<AuditChainBreak>> {
+        self.chain_finding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn last_check_slot(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.last_chain_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Verifies the whole local audit chain and records the result. A break is a finding, not an
+    /// error: export carries on, so the receiver keeps getting events while the operator is told.
+    /// A store failure is an error, because an unverified chain must not read as a verified one.
+    fn verify_audit_chain(&self) -> Result<Option<AuditChainBreak>, ExportError> {
+        let finding = match self.store.verify_audit_chain() {
+            Ok(_) => None,
+            Err(StoreError::AuditChain(found)) => Some(found),
+            Err(other) => return Err(other.into()),
+        };
+        *self.finding_slot() = finding.clone();
+        *self.last_check_slot() = Some(Instant::now());
+        Ok(finding)
+    }
+
+    /// Verifies the chain when `force` is set or `CHAIN_VERIFY_INTERVAL` has elapsed since the
+    /// last completed check. Returns `Some(finding)` only when a check actually ran.
+    fn maybe_verify_audit_chain(
+        &self,
+        force: bool,
+    ) -> Result<Option<Option<AuditChainBreak>>, ExportError> {
+        if !force {
+            let due = self
+                .last_check_slot()
+                .is_none_or(|last| last.elapsed() >= CHAIN_VERIFY_INTERVAL);
+            if !due {
+                return Ok(None);
+            }
+        }
+        self.verify_audit_chain().map(Some)
     }
 
     /// The spool rows that carry an assumed key ID, because they were spooled before key IDs were
@@ -280,18 +339,23 @@ impl Exporter {
         self.assumed_key_rows.as_ref()
     }
 
-    /// Projects new journal rows, then sends the oldest unacknowledged batch once. When projection
-    /// refuses a row, the records already spooled ahead of it are delivered first, and the
-    /// refusal is returned afterwards. With `quarantine_poison_rows`, a row refused for its own
-    /// content is set aside instead and does not stop the step.
+    /// Verifies the audit chain, projects new journal rows, then sends the oldest unacknowledged
+    /// batch once. When projection refuses a row, the records already spooled ahead of it are
+    /// delivered first, and the refusal is returned afterwards. With `quarantine_poison_rows`, a
+    /// row refused for its own content is set aside instead and does not stop the step.
     pub fn run_once(&self) -> Result<Step, ExportError> {
-        self.run_once_reporting(|_| {})
+        self.run_once_reporting(true, |_| {}, |_| {})
     }
 
     fn run_once_reporting(
         &self,
+        force_chain_check: bool,
+        mut on_chain_check: impl FnMut(Option<AuditChainBreak>),
         mut on_quarantine: impl FnMut(&QuarantinedEvent),
     ) -> Result<Step, ExportError> {
+        if let Some(finding) = self.maybe_verify_audit_chain(force_chain_check)? {
+            on_chain_check(finding);
+        }
         let failure = if self.quarantine_poison_rows {
             self.store
                 .siem_project_pending_quarantining(
@@ -380,18 +444,24 @@ impl Exporter {
     }
 
     fn run_forever(self, diagnostics: &Diagnostics) {
+        let mut reported_finding = None;
         loop {
-            let pause = match self.run_once_reporting(|row| {
-                diagnostics.error(
-                    "siem_export",
-                    "row_quarantined",
-                    &[
-                        ("journal_sequence", &row.journal_sequence.to_string()),
-                        ("kind", &row.kind),
-                        ("reason", &row.reason),
-                    ],
-                );
-            }) {
+            let step = self.run_once_reporting(
+                false,
+                |finding| report_chain_finding(diagnostics, &mut reported_finding, finding),
+                |row| {
+                    diagnostics.error(
+                        "siem_export",
+                        "row_quarantined",
+                        &[
+                            ("journal_sequence", &row.journal_sequence.to_string()),
+                            ("kind", &row.kind),
+                            ("reason", &row.reason),
+                        ],
+                    );
+                },
+            );
+            let pause = match step {
                 Ok(Step::Acked(_)) => Duration::ZERO,
                 Ok(Step::Idle) => IDLE_POLL,
                 Ok(Step::RetryAfter(delay)) => {
@@ -418,6 +488,28 @@ impl Exporter {
             std::thread::sleep(pause);
         }
     }
+}
+
+/// Logs a change in the audit chain finding once, so a standing break does not repeat on every cycle.
+/// `reported` is what was last logged. `audit_chain_broken` is an error with the first break's
+/// structure only. `audit_chain_recovered` follows when the chain verifies again.
+fn report_chain_finding(
+    diagnostics: &Diagnostics,
+    reported: &mut Option<AuditChainBreak>,
+    current: Option<AuditChainBreak>,
+) {
+    if *reported == current {
+        return;
+    }
+    match &current {
+        Some(found) => diagnostics.error(
+            "siem_export",
+            "audit_chain_broken",
+            &[("reason", &found.to_string())],
+        ),
+        None => diagnostics.info("siem_export", "audit_chain_recovered", &[]),
+    }
+    *reported = current;
 }
 
 /// What [`start`] armed: the export worker, when export is on, and the identity that worker carries for the
@@ -628,6 +720,84 @@ mod tests {
             headers.insert("retry-after", HeaderValue::from_static(value));
         }
         headers
+    }
+
+    #[test]
+    fn a_standing_chain_break_is_logged_once_and_its_recovery_once() {
+        let diagnostics = Diagnostics::memory();
+        let mut reported = None;
+        let broken = Some(AuditChainBreak::Hash { sequence: 4 });
+
+        for current in [None, broken.clone(), broken.clone(), None, None] {
+            report_chain_finding(&diagnostics, &mut reported, current);
+        }
+
+        let lines = diagnostics.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let broken: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(broken["level"], "error");
+        assert_eq!(broken["event"], "audit_chain_broken");
+        assert_eq!(broken["reason"], "audit record hash mismatch at sequence 4");
+        let recovered: Value = serde_json::from_str(&lines[1]).unwrap();
+        assert_eq!(recovered["event"], "audit_chain_recovered");
+    }
+
+    #[test]
+    fn chain_finding_is_reported_before_projection_or_delivery_and_paced_between_checks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("store.sqlite");
+        let key_path = dir.path().join("siem-signing.key");
+        orchestrator_private_fs::create_private_file(&key_path).expect("key file");
+        std::fs::write(&key_path, STANDARD.encode([7u8; 32])).expect("write seed");
+        let store = Arc::new(SqliteStore::new(&db).expect("open store"));
+        let exporter = Exporter::new(
+            store,
+            ExportConfig {
+                enabled: true,
+                required: false,
+                quarantine_poison_rows: false,
+                endpoint: "http://127.0.0.1:9/v1/ingest/audit-batches".into(),
+                signing_principal_id: "principal".into(),
+                signing_key_id: "key-1".into(),
+                key_path,
+                home: HomeConfig {
+                    home_id: "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6".into(),
+                    timezone: "UTC".into(),
+                    user_id: format!("hmac-sha256:{}", "a".repeat(64)),
+                    identity_source: IdentitySource::GithubLogin,
+                    role: AgentRole::Firstmate,
+                },
+            },
+        )
+        .expect("exporter");
+
+        // First paced cycle runs verification immediately; a second inside the interval skips it.
+        let mut checks = 0usize;
+        let mut saw_before_delivery = false;
+        let step = exporter
+            .run_once_reporting(
+                false,
+                |finding| {
+                    checks += 1;
+                    saw_before_delivery = finding.is_none();
+                },
+                |_| {},
+            )
+            .expect("first paced cycle");
+        assert_eq!(step, Step::Idle);
+        assert!(saw_before_delivery);
+
+        exporter
+            .run_once_reporting(false, |_| checks += 1, |_| {})
+            .expect("second paced cycle inside interval");
+        assert_eq!(checks, 1);
+
+        // Expiring the interval causes the next paced cycle to verify again.
+        *exporter.last_check_slot() = Some(Instant::now() - CHAIN_VERIFY_INTERVAL);
+        exporter
+            .run_once_reporting(false, |_| checks += 1, |_| {})
+            .expect("third paced cycle after interval");
+        assert_eq!(checks, 2);
     }
 
     #[test]

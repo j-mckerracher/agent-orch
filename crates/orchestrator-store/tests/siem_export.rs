@@ -26,7 +26,7 @@ use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
 use orchestrator_store::siem_export::{
     self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
 };
-use orchestrator_store::{AssumedKeyRows, SqliteStore, Store, StoreError};
+use orchestrator_store::{AssumedKeyRows, AuditChainBreak, SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -614,6 +614,227 @@ fn audit_rotation_refuses_to_drop_a_quarantined_row_from_the_verified_chain() {
     assert_eq!(store.siem_quarantined().expect("read quarantine"), before);
     assert!(before.iter().any(|row| row.journal_sequence == refused));
     store.verify_audit_chain().expect("chain still verifies");
+}
+
+#[test]
+fn edit_to_an_exported_record_is_a_finding_in_the_next_cycle() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    assert!(matches!(exporter.run_once().expect("export"), Step::Acked(_)));
+    assert_eq!(exporter.audit_chain_finding(), None);
+
+    let edited = store.latest_event_sequence().expect("latest sequence");
+    forge_payload(&site.dir.path().join("store.sqlite"), edited);
+
+    assert_eq!(exporter.run_once().expect("next cycle"), Step::Idle);
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Hash { sequence: edited })
+    );
+}
+
+#[test]
+fn deleted_record_is_a_finding_in_the_next_cycle() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    add_session(&store, "session-2");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export");
+    assert_eq!(exporter.audit_chain_finding(), None);
+
+    let head = store.latest_event_sequence().expect("latest sequence");
+    let deleted = head - 1;
+    delete_record(&site.dir.path().join("store.sqlite"), deleted);
+
+    exporter.run_once().expect("next cycle");
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Gap {
+            expected: deleted,
+            found: head,
+        })
+    );
+}
+
+#[test]
+fn a_broken_chain_is_reported_while_export_carries_on() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export");
+    let edited = store.latest_event_sequence().expect("latest sequence");
+    forge_payload(&site.dir.path().join("store.sqlite"), edited);
+    add_session(&store, "session-2");
+
+    assert_eq!(exporter.run_once().expect("next cycle"), Step::Acked(1));
+
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Hash { sequence: edited })
+    );
+    assert_eq!(receiver.batches().len(), 2);
+}
+
+#[test]
+fn edit_to_a_record_retained_across_rotation_is_a_finding_in_the_next_cycle() {
+    let site = Site::new();
+    let store = site.open_store();
+    let (exporter, head, _receiver) = export_then_rotate(&site, &store);
+    exporter.run_once().expect("cycle after rotation");
+    assert_eq!(exporter.audit_chain_finding(), None);
+
+    forge_payload(&site.dir.path().join("store.sqlite"), head);
+
+    exporter.run_once().expect("next cycle");
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Hash { sequence: head })
+    );
+    assert!(matches!(
+        store.rotate_audit_chain(head),
+        Err(StoreError::AuditChain(_))
+    ));
+}
+
+#[test]
+fn deleted_record_retained_across_rotation_is_a_finding_in_the_next_cycle() {
+    let site = Site::new();
+    let store = site.open_store();
+    let (exporter, head, _receiver) = export_then_rotate(&site, &store);
+    exporter.run_once().expect("cycle after rotation");
+    assert_eq!(exporter.audit_chain_finding(), None);
+
+    let deleted = head - 1;
+    delete_record(&site.dir.path().join("store.sqlite"), deleted);
+
+    exporter.run_once().expect("next cycle");
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Gap {
+            expected: deleted,
+            found: head,
+        })
+    );
+}
+
+#[test]
+fn rotation_alone_is_not_a_finding_and_export_continues_past_it() {
+    let site = Site::new();
+    let store = site.open_store();
+    let (exporter, _head, receiver) = export_then_rotate(&site, &store);
+    add_session(&store, "session-after-rotation");
+
+    assert_eq!(exporter.run_once().expect("cycle"), Step::Acked(1));
+
+    assert_eq!(exporter.audit_chain_finding(), None);
+    assert_eq!(receiver.batches().len(), 2);
+}
+
+#[test]
+fn verification_read_failure_stops_the_cycle_without_advancing_spool_or_sending() {
+    for quarantine in [false, true] {
+        let site = Site::new();
+        if quarantine {
+            set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
+        }
+        let store = site.open_store();
+        let database = site.dir.path().join("store.sqlite");
+        seed_project_and_task(&store);
+        add_session(&store, "session-1");
+        let receiver = FakeReceiver::listen(site.port, Vec::new());
+        let exporter = site.exporter(Arc::clone(&store));
+        assert!(matches!(
+            exporter.run_once().expect("export"),
+            Step::Acked(_)
+        ));
+
+        // Establish a prior finding before the verification read failure.
+        let edited = store.latest_event_sequence().expect("latest sequence");
+        forge_payload(&database, edited);
+        assert_eq!(exporter.run_once().expect("record finding"), Step::Idle);
+        let prior_finding = Some(AuditChainBreak::Hash { sequence: edited });
+        assert_eq!(exporter.audit_chain_finding(), prior_finding);
+
+        // Queue a new batch, then break verification reads by renaming audit_chain_anchor.
+        add_session(&store, "session-2");
+        let cursors_before = read_spool_cursors(&database);
+        let batches_before = receiver.batches().len();
+        edit_journal(
+            &database,
+            "ALTER TABLE audit_chain_anchor RENAME TO audit_chain_anchor_away",
+        );
+
+        assert!(matches!(exporter.run_once(), Err(ExportError::Store(_))));
+        assert_eq!(read_spool_cursors(&database), cursors_before);
+        assert_eq!(receiver.batches().len(), batches_before);
+        assert_eq!(exporter.audit_chain_finding(), prior_finding);
+
+        // Restore the anchor table so cleanup and any further checks stay valid.
+        edit_journal(
+            &database,
+            "ALTER TABLE audit_chain_anchor_away RENAME TO audit_chain_anchor",
+        );
+    }
+}
+
+#[test]
+fn deleting_the_tail_record_yields_a_head_finding() {
+    let site = Site::new();
+    let store = site.open_store();
+    let database = site.dir.path().join("store.sqlite");
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export");
+    assert_eq!(exporter.audit_chain_finding(), None);
+
+    let head = store.latest_event_sequence().expect("latest sequence");
+    delete_record(&database, head);
+
+    assert_eq!(exporter.run_once().expect("next cycle"), Step::Idle);
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Head {
+            expected: head,
+            found: head - 1,
+        })
+    );
+}
+
+#[test]
+fn restoring_an_edited_payload_clears_the_chain_finding() {
+    let site = Site::new();
+    let store = site.open_store();
+    let database = site.dir.path().join("store.sqlite");
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let _receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    exporter.run_once().expect("export");
+
+    let edited = store.latest_event_sequence().expect("latest sequence");
+    let original = read_payload(&database, edited);
+    forge_payload(&database, edited);
+    exporter.run_once().expect("detect break");
+    assert_eq!(
+        exporter.audit_chain_finding(),
+        Some(AuditChainBreak::Hash { sequence: edited })
+    );
+
+    restore_payload(&database, edited, &original);
+    exporter.run_once().expect("detect recovery");
+    assert_eq!(exporter.audit_chain_finding(), None);
 }
 
 #[cfg(unix)]
@@ -1376,6 +1597,110 @@ fn seed_task_with_empty_agent(store: &SqliteStore, database: &Path) {
         .transition(POISON_TASK, TaskEvent::ExecutionStarted)
         .expect("start execution");
     set_stored_agent(database, POISON_TASK, "");
+}
+
+/// Exports three sessions, then rotates the audit chain so the last two records are retained. Returns
+/// the exporter, the head sequence, and the receiver that must outlive the test.
+fn export_then_rotate(site: &Site, store: &Arc<SqliteStore>) -> (Exporter, i64, FakeReceiver) {
+    seed_project_and_task(store);
+    for index in 0..3 {
+        add_session(store, &format!("session-{index}"));
+    }
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(store));
+    exporter.run_once().expect("export");
+    let head = store.latest_event_sequence().expect("latest sequence");
+    store
+        .rotate_audit_chain(head - 2)
+        .expect("rotate through the exported records");
+    (exporter, head, receiver)
+}
+
+fn forge_payload(database: &Path, sequence: i64) {
+    let statement = format!(
+        "UPDATE durable_events SET payload = '{{\"forged\":true}}' WHERE sequence = {sequence}"
+    );
+    edit_journal(database, &statement);
+}
+
+fn delete_record(database: &Path, sequence: i64) {
+    let statement = format!("DELETE FROM durable_events WHERE sequence = {sequence}");
+    edit_journal(database, &statement);
+}
+
+fn read_payload(database: &Path, sequence: i64) -> String {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query_scalar("SELECT payload FROM durable_events WHERE sequence = ?")
+            .bind(sequence)
+            .fetch_one(&mut connection)
+            .await
+            .expect("read payload")
+    })
+}
+
+fn restore_payload(database: &Path, sequence: i64, payload: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query("UPDATE durable_events SET payload = ? WHERE sequence = ?")
+            .bind(payload)
+            .bind(sequence)
+            .execute(&mut connection)
+            .await
+            .expect("restore payload");
+    });
+}
+
+fn read_spool_cursors(database: &Path) -> (i64, i64, i64) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query_as(
+            "SELECT projected_through, next_seq, acked_seq FROM siem_export_state WHERE id = 1",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .expect("read spool cursors")
+    })
+}
+
+/// Edits `durable_events` on a second connection, the way an out-of-process editor would. Every
+/// statement passed in is built in this file from literals and a sequence number.
+fn edit_journal(database: &Path, statement: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+            .execute(&mut connection)
+            .await
+            .expect("edit the journal");
+    });
 }
 
 fn set_stored_agent(database: &Path, task_id: &str, agent: &str) {

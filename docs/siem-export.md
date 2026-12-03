@@ -71,6 +71,24 @@ Set `"quarantine_poison_rows": true` to stop one bad row from blocking export. A
 - **A store failure is not quarantined.** A failed read or write stops export at that row, because the same row may project on the next run.
 - **Off by default.** Without the setting the stall above applies, and nothing is skipped.
 
+## Local audit chain check
+
+The exporter verifies the local audit chain over `durable_events` (`SqliteStore::verify_audit_chain`) before it projects or sends, on the first cycle and then at most once every 60 seconds (or on the next cycle after a 5-minute pause). The check covers every record after the rotation anchor and the pinned head. A record that was edited or deleted since it was written, including one that was already exported, is a finding on the next verification.
+
+| Change to the local journal | Finding |
+| --- | --- |
+| A record's payload, `event_id`, or `observed_at` is edited | `audit record hash mismatch at sequence N`, or `audit chain link broken at sequence N` when the stored link was edited |
+| A record in the middle of the chain is deleted | `audit chain gap: expected sequence N, found M` |
+| The newest records are deleted | `audit chain ends at sequence N, head is pinned at M` |
+
+Rotation (`rotate_audit_chain`) keeps the check meaningful. It verifies the chain before it removes anything and pins the last removed record's hash as the anchor, so the retained records are still checked against that boundary. An edit or a deleted record after a rotation is reported the same way. A tampered chain cannot be rotated: rotation refuses it until the chain verifies. Rows at or below the anchor are never read, so rows removed by an earlier rotation are not rechecked.
+
+- **Where you see it:** the daemon logs an `siem_export` `audit_chain_broken` error with the first break's reason immediately after verification, before projection or delivery runs. It logs once when the finding appears or changes, not on every check, and logs `audit_chain_recovered` if the chain verifies again. Once the exporter starts, logs are the only place the finding is surfaced, because the running exporter owns itself and nothing can call `Exporter::audit_chain_finding` on it. That method serves code that drives an `Exporter` directly, such as tests. The log line and the finding carry sequence numbers only, never payload values.
+- **Export carries on.** A finding does not stop projection or delivery. Processing continues for subsequent rows, though edits made after projection are not replayed into the spool, rows deleted before projection cannot be delivered, and malformed edits may still be refused or quarantined. Treat a finding as a reason to compare the receiver's copy with the local journal. Holding export on a finding, and a command to accept a broken chain so it can be rotated, are follow-ups.
+- **A failed check is an error, not a pass.** If the store cannot be read, the cycle fails like any other store failure, is logged as `paused`, and is retried after 5 minutes.
+- **Cost:** each verification re-reads and re-hashes the whole retained chain, so rotating the chain keeps it short. In the daemon loop, full rechecks are paced to at most once every 60 seconds so backlog catch-up and 5-second idle polls do not re-hash the entire journal on every batch or tick. The cost per scan has not been measured at large journal sizes.
+- **Limit:** this is tamper evidence, not tamper proofing. A writer who can rewrite the database can rewrite the head pin and every hash after an edit, and the check cannot see that. See `crates/orchestrator-store/src/audit_chain.rs`.
+
 ## Audit rotation and export
 
 Once export has started, audit rotation refuses to drop journal rows the spool has not yet projected. To prune the journal after export was turned off or paused, either set `"enabled": true` again and let the exporter run until the journal is projected, then rotate, or disarm export.
