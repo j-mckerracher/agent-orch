@@ -1161,6 +1161,8 @@ export interface ActionProposalWire {
   denial?: string | null;
   /** Bounded, redacted text that explains a failure. Absent from older daemons, and null when the daemon has none. */
   error_detail?: string | null;
+  /** The orchestrator's one-line reason for the person, shown on the card. Null when the agent gave none. Absent from older daemons. */
+  why?: string | null;
   /** Null for kinds that need no display facts. Absent from older daemons. */
   target?: ProposalTargetWire | null;
   /**

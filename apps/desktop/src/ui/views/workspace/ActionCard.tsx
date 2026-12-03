@@ -8,6 +8,7 @@ import { Notice } from "../../widgets";
 import {
   actionPhrase,
   approvedByText,
+  briefOf,
   cardTitle,
   doneOnItsOwnText,
   fieldsOf,
@@ -68,6 +69,7 @@ export function ActionCard({
   const headingId = useId();
   const pillId = useId();
   const messageId = useId();
+  const briefId = useId();
   const articleRef = useRef<HTMLElement>(null);
   const wasDeciding = useRef(false);
   // Which button was pressed: that one shows the spinner, while the card's other decision stays off.
@@ -86,6 +88,7 @@ export function ActionCard({
   const approvedBy = approvedByText(proposal);
   const onItsOwn = doneOnItsOwnText(proposal);
   const fields = fieldsOf(proposal, names, parent);
+  const brief = briefOf(proposal);
   const folder = projectFolderField(proposal, projectFolders);
   const detailFields = folder === null ? fields : [...fields, folder];
   // "Nothing runs until you approve." is the card's resting message; every other message says why something is off or what happened.
@@ -127,6 +130,18 @@ export function ActionCard({
         </Pill>
         {!live && <Badge tone="placeholder">Fixture data</Badge>}
       </header>
+      <div id={briefId}>
+        {brief.why !== null && <p className="ws-action-detail">{brief.why}</p>}
+        {brief.approve !== null &&
+          (view.state === "pending" ? (
+            <>
+              <p className="ws-action-approver">If you approve: {brief.approve}</p>
+              <p className="ws-action-approver">If you reject: nothing runs.</p>
+            </>
+          ) : (
+            <p className="ws-action-approver">What approving does: {brief.approve}</p>
+          ))}
+      </div>
       <dl className="ws-action-fields">
         {fields.slice(0, FACT_COUNT).map((item) => (
           <div key={item.label} className="ws-action-field">
@@ -148,7 +163,7 @@ export function ActionCard({
           <Button
             variant="approve"
             aria-label={`Approve: ${phrase}`}
-            aria-describedby={view.approve.enabled ? undefined : messageId}
+            aria-describedby={view.approve.enabled ? briefId : `${briefId} ${messageId}`}
             pending={approving}
             disabled={!view.approve.enabled && !approving}
             onClick={() => decide("approve")}
@@ -158,7 +173,7 @@ export function ActionCard({
           <Button
             variant="danger"
             aria-label={`Reject: ${phrase}`}
-            aria-describedby={view.reject.enabled ? undefined : messageId}
+            aria-describedby={view.reject.enabled ? briefId : `${briefId} ${messageId}`}
             pending={rejecting}
             disabled={!view.reject.enabled && !rejecting}
             onClick={() => decide("reject")}
