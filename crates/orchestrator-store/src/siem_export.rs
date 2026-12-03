@@ -4,6 +4,11 @@
 //! no key is read and no connection is opened. A 200 must carry a checksummed receipt that reports
 //! `accepted` or `duplicate` for every record in the batch; only then does the acknowledged cursor
 //! move. Any other answer leaves the records in place, so the next run resends them in order.
+//!
+//! Every spool record carries the `signing_key_id` configured when it was written, and a batch is
+//! signed only with the key whose ID the records carry. A record stamped with another key ID is
+//! never re-signed: the exporter stops, which is what disarms it, until the configuration names
+//! the key the record was written under.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -62,6 +67,13 @@ pub enum ExportError {
     Http(u16),
     #[error("receipt rejected: {0}")]
     Receipt(&'static str),
+    /// The spool holds a record written under another `signing_key_id`. Signing it with the key
+    /// held now would present it as signed under the new key, so the exporter disarms instead.
+    #[error(
+        "spool record {seq} was written under a different signing_key_id than the configured one; \
+         export is disarmed, so restore the previous signing_key_id and key_path and let the exporter drain the spool"
+    )]
+    SigningKeyMismatch { seq: i64 },
 }
 
 /// Trusted home context for the projection: stable home ID, runtime user identity and timezone,
@@ -234,6 +246,7 @@ impl Exporter {
         };
         validate_context(&context)?;
         let key = load_signing_key(&config.key_path)?;
+        store.siem_adopt_unstamped(&config.signing_key_id)?;
         store.siem_arm()?;
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -268,10 +281,16 @@ impl Exporter {
     ) -> Result<Step, ExportError> {
         let failure = if self.quarantine_poison_rows {
             self.store
-                .siem_project_pending_quarantining(&self.context, &mut on_quarantine)
+                .siem_project_pending_quarantining(
+                    &self.context,
+                    &self.signing_key_id,
+                    &mut on_quarantine,
+                )
                 .failure
         } else {
-            self.store.siem_project_pending(&self.context).err()
+            self.store
+                .siem_project_pending(&self.context, &self.signing_key_id)
+                .err()
         };
         if let Some(refusal) = failure {
             while let Step::Acked(_) = self.send_oldest_batch()? {}
@@ -281,10 +300,19 @@ impl Exporter {
     }
 
     fn send_oldest_batch(&self) -> Result<Step, ExportError> {
-        let pending = self.store.siem_unacked(BATCH_EVENTS)?;
-        let Some(last_seq) = pending.last().map(|record| record.seq) else {
+        let spooled = self.store.siem_unacked(BATCH_EVENTS)?;
+        let Some(oldest) = spooled.first() else {
             return Ok(Step::Idle);
         };
+        let in_force = spooled
+            .iter()
+            .take_while(|record| record.signing_key_id.as_deref() == Some(&self.signing_key_id))
+            .count();
+        if in_force == 0 {
+            return Err(ExportError::SigningKeyMismatch { seq: oldest.seq });
+        }
+        let pending = &spooled[..in_force];
+        let last_seq = spooled[in_force - 1].seq;
         let batch_id = new_batch_id();
         let created_at_utc = crate::instant::observed_now();
         let header = BatchHeader {
@@ -360,6 +388,10 @@ impl Exporter {
                         &[("delay_secs", &delay.as_secs().to_string())],
                     );
                     delay
+                }
+                Err(error @ ExportError::SigningKeyMismatch { .. }) => {
+                    diagnostics.error("siem_export", "disarmed", &[("reason", &error.to_string())]);
+                    return;
                 }
                 Err(error) => {
                     diagnostics.error("siem_export", "paused", &[("reason", &error.to_string())]);

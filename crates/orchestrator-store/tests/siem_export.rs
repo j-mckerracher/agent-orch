@@ -42,6 +42,8 @@ const SEED: [u8; 32] = [7; 32];
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
 const RETRY_AFTER: Step = Step::RetryAfter(Duration::from_secs(30));
 const POISON_TASK: &str = "task-poison";
+const KEY_ID: &str = "ed25519-test-1";
+const ROTATED_KEY_ID: &str = "ed25519-test-2";
 
 #[test]
 fn events_recorded_while_offline_are_delivered_in_order_after_reconnect() {
@@ -155,6 +157,168 @@ fn receipt_that_does_not_accept_every_record_is_refused_and_the_records_are_rese
     let batches = receiver.batches();
     assert_eq!(batches.len(), 2);
     assert_eq!(event_ids(&batches[0]), event_ids(&batches[1]));
+}
+
+#[test]
+fn a_rotated_key_id_never_signs_rows_spooled_under_the_old_one() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        exporter.run_once().expect("spooled under the old key ID"),
+        RETRY_AFTER
+    );
+    drop(exporter);
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    let rotated = site.exporter(Arc::clone(&store));
+    assert!(matches!(
+        rotated.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 0 })
+    ));
+    assert!(matches!(
+        rotated.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 0 })
+    ));
+    assert_eq!(
+        receiver.batches().len(),
+        1,
+        "no batch was signed under the new key ID"
+    );
+
+    set_member(site.dir.path(), "signing_key_id", json!(KEY_ID));
+    let restored = site.exporter(store);
+    assert_eq!(
+        restored.run_once().expect("drained under the old key ID"),
+        Step::Acked(1)
+    );
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], KEY_ID);
+}
+
+#[test]
+fn rows_written_after_a_rotation_are_signed_under_the_new_key_id() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("drained"), Step::Acked(1));
+    drop(exporter);
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    add_session(&store, "session-2");
+    let rotated = site.exporter(store);
+    assert_eq!(
+        rotated.run_once().expect("sent under the new key ID"),
+        Step::Acked(1)
+    );
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[0])["signing_key_id"], KEY_ID);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], ROTATED_KEY_ID);
+    assert_eq!(event_seqs(&batches[1]), vec![1]);
+}
+
+#[test]
+fn a_batch_never_mixes_rows_written_under_different_key_ids() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("old row spooled"), RETRY_AFTER);
+    drop(exporter);
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    add_session(&store, "session-2");
+    let rotated = site.exporter(Arc::clone(&store));
+    assert!(matches!(
+        rotated.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 0 })
+    ));
+
+    set_member(site.dir.path(), "signing_key_id", json!(KEY_ID));
+    let restored = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        restored.run_once().expect("old row drained"),
+        Step::Acked(1)
+    );
+    assert!(matches!(
+        restored.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 1 })
+    ));
+    drop(restored);
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    let rotated_again = site.exporter(store);
+    assert_eq!(
+        rotated_again.run_once().expect("new row drained"),
+        Step::Acked(1)
+    );
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 3);
+    assert_eq!(event_seqs(&batches[1]), vec![0]);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], KEY_ID);
+    assert_eq!(event_seqs(&batches[2]), vec![1]);
+    assert_eq!(batch_value(&batches[2])["signing_key_id"], ROTATED_KEY_ID);
+}
+
+#[test]
+fn rows_spooled_before_key_ids_were_recorded_are_adopted_by_the_key_the_exporter_starts_with() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("row spooled"), RETRY_AFTER);
+    drop(exporter);
+    clear_spool_key_ids(&site.dir.path().join("store.sqlite"));
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    let adopting = site.exporter(store);
+    assert_eq!(
+        adopting.run_once().expect("adopted row sent"),
+        Step::Acked(1)
+    );
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], ROTATED_KEY_ID);
+}
+
+#[test]
+fn the_export_worker_stops_when_the_spool_holds_rows_written_under_another_key_id() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("row spooled"), RETRY_AFTER);
+    drop(exporter);
+
+    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    let started = siem_export::start(store, site.dir.path(), Diagnostics::stderr())
+        .expect("the exporter starts, then disarms itself");
+    let worker = started.worker.expect("export is enabled");
+    let (stopped, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = stopped.send(worker.join());
+    });
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the worker stops instead of retrying")
+        .expect("the worker does not panic");
+    assert_eq!(receiver.batches().len(), 1);
 }
 
 #[test]
@@ -684,6 +848,23 @@ fn set_member(data_dir: &Path, key: &str, value: Value) {
     std::fs::write(&path, config.to_string()).expect("write siem-export.json");
 }
 
+fn clear_spool_key_ids(database: &Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query("UPDATE siem_spool SET signing_key_id = NULL")
+            .execute(&mut connection)
+            .await
+            .expect("clear the spool key IDs");
+    });
+}
+
 fn refuse_spool_inserts(database: &Path) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -745,7 +926,7 @@ fn write_config(data_dir: &Path, port: u16, key_path: &Path, enabled: bool) {
         "enabled": enabled,
         "endpoint": format!("http://127.0.0.1:{port}/v1/ingest/audit-batches"),
         "signing_principal_id": "firstmate-test",
-        "signing_key_id": "ed25519-test-1",
+        "signing_key_id": KEY_ID,
         "key_path": key_path.to_str().expect("UTF-8 key path"),
         "home": {
             "home_id": HOME_ID,

@@ -1,6 +1,7 @@
 //! Per-home SIEM spool: projects session-scoped journal rows into `mcao.siem.event/v1` records,
 //! gives each record the next contiguous `seq`, chains it to the previous record's canonical
-//! bytes, and holds it until the receiver acknowledges it.
+//! bytes, and holds it until the receiver acknowledges it. Each record carries the signing key ID
+//! configured when it was written, so the exporter can refuse to sign it under a different key.
 //!
 //! Projection fails closed. When a row is refused, the rows before it in the page are committed,
 //! the refusal is returned, and nothing at or after that row is spooled, so no record is skipped
@@ -59,6 +60,9 @@ pub(crate) struct SpooledEvent {
     pub(crate) event_id: String,
     /// Canonical JSON of the projected event. These are the bytes that are chained and signed.
     pub(crate) event_json: Vec<u8>,
+    /// The `signing_key_id` configured when the row was written. Only a row spooled before the key
+    /// ID was recorded, and not yet adopted by an exporter, has `None`.
+    pub(crate) signing_key_id: Option<String>,
 }
 
 /// A journal row the exporter set aside because it cannot be projected.
@@ -134,8 +138,9 @@ impl SqliteStore {
     pub(crate) fn siem_project_pending(
         &self,
         context: &TrustedContext,
+        signing_key_id: &str,
     ) -> Result<usize, StoreError> {
-        let report = self.project_pending(context, OnRefusal::Stall, &mut |_| {});
+        let report = self.project_pending(context, signing_key_id, OnRefusal::Stall, &mut |_| {});
         match report.failure {
             Some(failure) => Err(failure),
             None => Ok(report.appended),
@@ -148,22 +153,31 @@ impl SqliteStore {
     pub(crate) fn siem_project_pending_quarantining(
         &self,
         context: &TrustedContext,
+        signing_key_id: &str,
         on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
     ) -> ProjectionReport {
-        self.project_pending(context, OnRefusal::Quarantine, on_quarantine)
+        self.project_pending(
+            context,
+            signing_key_id,
+            OnRefusal::Quarantine,
+            on_quarantine,
+        )
     }
 
     fn project_pending(
         &self,
         context: &TrustedContext,
+        signing_key_id: &str,
         on_refusal: OnRefusal,
         on_quarantine: &mut dyn FnMut(&QuarantinedEvent),
     ) -> ProjectionReport {
         let mut report = ProjectionReport::default();
         loop {
             let context = context.clone();
-            let page = self
-                .call(move |pool| async move { project_page(&pool, &context, on_refusal).await });
+            let signing_key_id = signing_key_id.to_owned();
+            let page = self.call(move |pool| async move {
+                project_page(&pool, &context, &signing_key_id, on_refusal).await
+            });
             match page {
                 Ok(page) => {
                     report.appended += page.appended;
@@ -212,7 +226,7 @@ impl SqliteStore {
         let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
         self.call(move |pool| async move {
             let rows = sqlx::query(
-                "SELECT seq, event_id, event_json FROM siem_spool \
+                "SELECT seq, event_id, event_json, signing_key_id FROM siem_spool \
                  WHERE seq > (SELECT acked_seq FROM siem_export_state WHERE id = 1) \
                  ORDER BY seq LIMIT ?",
             )
@@ -220,6 +234,24 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             rows.into_iter().map(decode_spooled).collect()
+        })
+    }
+
+    /// Stamps every spool row that has no key ID with `signing_key_id` and returns how many it
+    /// stamped. Rows spooled before the key ID was recorded cannot say which key was configured
+    /// when they were written, so the exporter adopts them under the key it starts with. A row
+    /// that already has a key ID is never changed.
+    pub(crate) fn siem_adopt_unstamped(&self, signing_key_id: &str) -> Result<u64, StoreError> {
+        let signing_key_id = signing_key_id.to_owned();
+        self.call(move |pool| async move {
+            let adopted = sqlx::query(
+                "UPDATE siem_spool SET signing_key_id = ? WHERE signing_key_id IS NULL",
+            )
+            .bind(signing_key_id)
+            .execute(&pool)
+            .await?
+            .rows_affected();
+            Ok(adopted)
         })
     }
 
@@ -419,6 +451,7 @@ pub(crate) async fn refuse_rotation_past_projection(
 async fn project_page(
     pool: &SqlitePool,
     context: &TrustedContext,
+    signing_key_id: &str,
     on_refusal: OnRefusal,
 ) -> Result<PageOutcome, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -435,11 +468,13 @@ async fn project_page(
             match project_row(&mut transaction, context, journal, &state).await {
                 Ok((event_id, event_json)) => {
                     sqlx::query(
-                        "INSERT INTO siem_spool (seq, event_id, event_json) VALUES (?, ?, ?)",
+                        "INSERT INTO siem_spool (seq, event_id, event_json, signing_key_id) \
+                         VALUES (?, ?, ?, ?)",
                     )
                     .bind(state.next_seq)
                     .bind(event_id.as_str())
                     .bind(event_json.as_slice())
+                    .bind(signing_key_id)
                     .execute(&mut *transaction)
                     .await?;
                     state.chain_head = Some(sha256_ref(&event_json));
@@ -617,6 +652,7 @@ fn decode_spooled(row: SqliteRow) -> Result<SpooledEvent, StoreError> {
         seq: row.try_get("seq")?,
         event_id: row.try_get("event_id")?,
         event_json: row.try_get("event_json")?,
+        signing_key_id: row.try_get("signing_key_id")?,
     })
 }
 
@@ -643,6 +679,7 @@ mod tests {
     const USER_ID: &str =
         "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
     const POISON_TASK: &str = "task-poison";
+    const KEY_ID: &str = "ed25519-test-1";
     const ACTIVITY_KINDS: [&str; 6] = [
         "session.created",
         "session.state_changed",
@@ -837,7 +874,7 @@ mod tests {
             .expect("manually release cancellation owner");
 
         store
-            .siem_project_pending(&context())
+            .siem_project_pending(&context(), KEY_ID)
             .expect("project every activity row");
         let records = store.siem_unacked(1000).expect("read the spool");
         for record in &records {
@@ -874,7 +911,7 @@ mod tests {
         seed_project(&store);
         seed_running_session(&store, "task-a", "session-a");
         store
-            .siem_project_pending(&context())
+            .siem_project_pending(&context(), KEY_ID)
             .expect("project before the restart");
         let before = store.siem_unacked(1000).expect("read the spool");
         drop(store);
@@ -892,7 +929,7 @@ mod tests {
             )
             .expect("add second session");
         reopened
-            .siem_project_pending(&context())
+            .siem_project_pending(&context(), KEY_ID)
             .expect("project after the restart");
         let records = reopened.siem_unacked(1000).expect("read the spool");
         assert!(records.len() > before.len());
@@ -900,6 +937,85 @@ mod tests {
             .iter()
             .any(|record| session_of(record) == "session-b"));
         assert_chain(&records);
+    }
+
+    #[test]
+    fn each_row_is_stamped_with_the_key_id_in_force_when_it_was_written() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .siem_project_pending(&context(), "ed25519-old")
+            .expect("project under the old key");
+        let old = store.siem_unacked(1000).expect("read the spool").len();
+        assert!(old > 0);
+        store
+            .add_session(
+                "task-a",
+                &Session {
+                    id: "session-b".into(),
+                    attempt_id: "task-a-attempt-1".into(),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add second session");
+        store
+            .siem_project_pending(&context(), "ed25519-new")
+            .expect("project under the new key");
+
+        let stamps: Vec<Option<String>> = store
+            .siem_unacked(1000)
+            .expect("read the spool")
+            .into_iter()
+            .map(|record| record.signing_key_id)
+            .collect();
+        assert!(stamps.len() > old);
+        assert!(stamps[..old]
+            .iter()
+            .all(|stamp| stamp.as_deref() == Some("ed25519-old")));
+        assert!(stamps[old..]
+            .iter()
+            .all(|stamp| stamp.as_deref() == Some("ed25519-new")));
+    }
+
+    #[test]
+    fn adopting_unstamped_rows_stamps_only_the_rows_that_have_no_key_id() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .siem_project_pending(&context(), "ed25519-old")
+            .expect("project under the old key");
+        let spooled = store.siem_unacked(1000).expect("read the spool").len();
+        assert!(spooled >= 2);
+        store
+            .call(|pool| async move {
+                sqlx::query("UPDATE siem_spool SET signing_key_id = NULL WHERE seq = 0")
+                    .execute(&pool)
+                    .await?;
+                Ok::<(), StoreError>(())
+            })
+            .expect("clear the first stamp, as a row spooled before the migration has none");
+
+        assert_eq!(store.siem_adopt_unstamped("ed25519-new").expect("adopt"), 1);
+        assert_eq!(
+            store.siem_adopt_unstamped("ed25519-new").expect("repeat"),
+            0
+        );
+
+        let stamps: Vec<Option<String>> = store
+            .siem_unacked(1000)
+            .expect("read the spool")
+            .into_iter()
+            .map(|record| record.signing_key_id)
+            .collect();
+        assert_eq!(stamps[0].as_deref(), Some("ed25519-new"));
+        assert!(stamps[1..]
+            .iter()
+            .all(|stamp| stamp.as_deref() == Some("ed25519-old")));
     }
 
     #[test]
@@ -922,7 +1038,7 @@ mod tests {
             )
             .expect("add third session");
         assert!(matches!(
-            store.siem_project_pending(&context()),
+            store.siem_project_pending(&context(), KEY_ID),
             Err(StoreError::SiemSpool(_))
         ));
         let before_refusal = store.siem_unacked(1000).expect("read the spool");
@@ -933,7 +1049,7 @@ mod tests {
 
         set_stored_agent(&store, POISON_TASK, "codex");
         store
-            .siem_project_pending(&context())
+            .siem_project_pending(&context(), KEY_ID)
             .expect("projection resumes at the refused row");
         let records = store.siem_unacked(1000).expect("read the spool");
         assert!(records.len() > before_refusal.len());
@@ -967,8 +1083,9 @@ mod tests {
             .expect("add third session");
 
         let mut reported = Vec::new();
-        let report = store
-            .siem_project_pending_quarantining(&context(), &mut |row| reported.push(row.clone()));
+        let report = store.siem_project_pending_quarantining(&context(), KEY_ID, &mut |row| {
+            reported.push(row.clone())
+        });
 
         assert!(report.failure.is_none());
         assert!(!reported.is_empty());
@@ -986,7 +1103,7 @@ mod tests {
         assert_chain(&records);
         assert_eq!(
             store
-                .siem_project_pending_quarantining(&context(), &mut |_| {})
+                .siem_project_pending_quarantining(&context(), KEY_ID, &mut |_| {})
                 .quarantined,
             0,
             "a quarantined row is walked past once and never reprojected"
