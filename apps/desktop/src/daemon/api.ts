@@ -102,6 +102,11 @@ import type {
   CliGrantsListWire,
   CliGrantsRevokeResultWire,
   CloudFetchWire,
+  McpServersAddParams,
+  McpServersAddResultWire,
+  McpServersListWire,
+  McpServersRemoveResultWire,
+  McpServersSetEnabledResultWire,
   CloudLogsWire,
   CloudResultImportWire,
   CloudRunViewWire,
@@ -1101,6 +1106,27 @@ export class DaemonApi {
   /** Revokes a CLI permission grant immediately. User-only. */
   async cliPermissionsRevoke(grantId: string, idempotencyKey: string): Promise<CliGrantsRevokeResultWire> {
     return this.session.request("cli_permissions.revoke", { grant_id: realId(grantId), idempotency_key: idempotencyKey });
+  }
+
+  /** Lists the MCP servers the user configured (capability `mcp_servers`). A read: header and environment values are never returned, only their names. */
+  async mcpServersList(): Promise<McpServersListWire> {
+    return this.session.request("mcp_servers.list");
+  }
+
+  /** Adds an MCP server at machine or project scope. Header and environment values are sent once. User-only. */
+  async mcpServersAdd(params: McpServersAddParams): Promise<McpServersAddResultWire> {
+    if (params.scope.kind === "project") realId(params.scope.id);
+    return this.session.request("mcp_servers.add", params);
+  }
+
+  /** Turns one MCP server on or off. User-only. */
+  async mcpServersSetEnabled(serverId: string, enabled: boolean, idempotencyKey: string): Promise<McpServersSetEnabledResultWire> {
+    return this.session.request("mcp_servers.set_enabled", { server_id: realId(serverId), enabled, idempotency_key: idempotencyKey });
+  }
+
+  /** Removes one MCP server and the secret values it holds. User-only. */
+  async mcpServersRemove(serverId: string, idempotencyKey: string): Promise<McpServersRemoveResultWire> {
+    return this.session.request("mcp_servers.remove", { server_id: realId(serverId), idempotency_key: idempotencyKey });
   }
 
   /**

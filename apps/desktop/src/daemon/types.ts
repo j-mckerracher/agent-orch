@@ -35,6 +35,7 @@ export type Capability =
   | "landing"
   | "standing_approvals"
   | "cli_permissions"
+  | "mcp_servers"
   | "cloud";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
@@ -65,6 +66,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "landing",
   "standing_approvals",
   "cli_permissions",
+  "mcp_servers",
   "cloud",
 ];
 
@@ -93,6 +95,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "landing",
   "standing_approvals",
   "cli_permissions",
+  "mcp_servers",
   "cloud",
 ];
 
@@ -1890,6 +1893,63 @@ export interface CliGrantsGrantResultWire {
 /** `cli_permissions.revoke` result (user-only). */
 export interface CliGrantsRevokeResultWire {
   grant: CliGrantWire;
+}
+
+/** Where a configured MCP server applies (capability `mcp_servers`): every project on this machine, or the project with this id. */
+export type McpServerScopeWire = { kind: "machine" } | { kind: "project"; id: string };
+
+/** A configured MCP server's transport as the daemon reports it. Header and environment values are never returned, only their names. */
+export type McpServerTransportWire =
+  | { kind: "http"; url: string; header_names: string[] }
+  | { kind: "sse"; url: string; header_names: string[] }
+  | { kind: "stdio"; command: string; args: string[]; env_names: string[] };
+
+/** A transport `mcp_servers.add` takes. Header and environment values are secrets: sent once, never returned. */
+export type McpServerTransportInputWire =
+  | { kind: "http"; url: string; headers?: Array<{ name: string; value: string }> }
+  | { kind: "sse"; url: string; headers?: Array<{ name: string; value: string }> }
+  | { kind: "stdio"; command: string; args?: string[]; env?: Array<{ name: string; value: string }> };
+
+/** One configured MCP server (capability `mcp_servers`). */
+export interface McpServerWire {
+  id: string;
+  name: string;
+  transport: McpServerTransportWire;
+  scope: McpServerScopeWire;
+  enabled: boolean;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+/** `mcp_servers.list` result. */
+export interface McpServersListWire {
+  servers: McpServerWire[];
+}
+
+/** `mcp_servers.add` params (user-only). */
+export interface McpServersAddParams {
+  idempotency_key: string;
+  name: string;
+  transport: McpServerTransportInputWire;
+  scope: McpServerScopeWire;
+  enabled?: boolean;
+}
+
+/** `mcp_servers.add` result. */
+export interface McpServersAddResultWire {
+  server: McpServerWire;
+  created: boolean;
+}
+
+/** `mcp_servers.set_enabled` result (user-only). */
+export interface McpServersSetEnabledResultWire {
+  server: McpServerWire;
+}
+
+/** `mcp_servers.remove` result (user-only). */
+export interface McpServersRemoveResultWire {
+  removed: boolean;
+  server_id: string;
 }
 
 /**

@@ -12,6 +12,7 @@ import { InstalledAdapters } from "./AgentsInventorySection";
 import { AppearanceSection } from "./AppearanceSection";
 import { AutonomySection } from "./AutonomySection";
 import { CliPermissionsSection } from "./CliPermissionsSection";
+import { McpServersSection } from "./McpServersSection";
 import { DispatchDefaultsSection } from "./DispatchDefaultsSection";
 import { GrantsSection } from "./GrantsSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
@@ -39,7 +40,7 @@ const Notifications = () => <NotificationsSection client={useServices().notifica
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
   { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, WorkerLimitsSection, SupervisionSections] },
-  { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
+  { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, McpServersSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
   { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection] },
@@ -75,6 +76,7 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "permissions", label: "Automatically create GitHub pull requests when workers finish", keywords: "auto push branch open pr" },
   { page: "permissions", label: "Default worker permission", keywords: "restricted auto full level new tasks" },
   { page: "permissions", label: "CLI permissions", keywords: "cli gh aws gcloud az kubectl terraform grant approve duration" },
+  { page: "permissions", label: "MCP servers", keywords: "mcp model context protocol tools http sse stdio header env secret server" },
   { page: "permissions", label: "Standing approvals", keywords: "grants revoke add merge" },
   { page: "orchestrator", label: "Orchestrator rules", keywords: "rules instructions prompt system behavior" },
   { page: "repositories", label: "Add repository", keywords: "register projects path git" },
