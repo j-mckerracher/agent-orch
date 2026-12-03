@@ -772,6 +772,7 @@ impl RpcHandler for DaemonApi {
             "mcp_servers.add" => self.mcp_servers_add(params),
             "mcp_servers.set_enabled" => self.mcp_servers_set_enabled(params),
             "mcp_servers.remove" => self.mcp_servers_remove(params),
+            "mcp_servers.discover" => self.mcp_servers_discover(params),
             "memory.list" => self.memory_list(params),
             "memory.set" => self.memory_set(params),
             "memory.remove" => self.memory_remove(params),
@@ -3716,6 +3717,8 @@ mod landing_feedback;
 pub(crate) mod load;
 #[path = "local_pr_create.rs"]
 mod local_pr_create;
+#[path = "mcp_discover.rs"]
+mod mcp_discover;
 #[path = "api_mcp_servers.rs"]
 mod mcp_servers;
 #[path = "api_memory.rs"]

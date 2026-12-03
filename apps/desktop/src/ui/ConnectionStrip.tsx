@@ -133,7 +133,7 @@ export function ConnectionStrip({ layout }: ConnectionStripProps = {}) {
       {!bridgeBound && (
         <p role="status" data-testid="fixture-banner" className="notice">
           <Badge tone="placeholder">FIXTURE DEMO MODE</Badge> Every screen shows built-in sample data. No daemon
-          is contacted, so nothing here reflects real projects, tasks or agents.
+          is contacted, so nothing here reflects real repositories, tasks or agents.
         </p>
       )}
       {bridgeBound && !connected && (

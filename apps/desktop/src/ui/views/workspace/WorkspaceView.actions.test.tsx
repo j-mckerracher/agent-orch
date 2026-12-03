@@ -543,7 +543,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     const card = cardNamed("Proposed: Create task");
     // The compact card shows two facts; the full field list is under Details.
     expect(Array.from(card.querySelectorAll(".ws-action-fields")[0]!.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
-      "Project",
+      "Repository",
       "Task",
     ]);
     const details = card.querySelector<HTMLElement>(".ws-action-details")!;
@@ -551,7 +551,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     const row = (label: string) =>
       Array.from(details.querySelectorAll("dt")).find((term) => term.textContent === label)?.nextElementSibling?.textContent;
     expect(Array.from(details.querySelectorAll("dt")).map((term) => term.textContent)).toEqual([
-      "Project",
+      "Repository",
       "Task",
       "Agent",
       "Permission",
@@ -560,7 +560,7 @@ describe("orchestrator action cards over the daemon stub", () => {
       "Autonomy",
       "Verification",
     ]);
-    expect(row("Project")).toBe("alpha (p-3fa9c1d2)");
+    expect(row("Repository")).toBe("alpha (p-3fa9c1d2)");
     expect(row("Agent")).toBe("codex");
     expect(row("Permission")).toBe("Auto (default)");
     expect(row("Delivery")).toBe("LocalReview");
@@ -726,7 +726,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     await sendAndReply(user);
 
     const card = await screen.findByRole("article", { name: "Proposed: Create task" });
-    const project = Array.from(card.querySelectorAll("dt")).find((term) => term.textContent === "Project");
+    const project = Array.from(card.querySelectorAll("dt")).find((term) => term.textContent === "Repository");
     expect(project?.nextElementSibling).toHaveTextContent(/^p-3fa9c1d2$/);
     expect(pillOf(card)).toHaveTextContent("Pending approval");
   });

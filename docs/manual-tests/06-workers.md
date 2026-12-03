@@ -16,7 +16,7 @@ Every step that sends a message and expects a task is **Model-dependent**, and s
 
 ## TC-B-01 An Implement task runs from a brief
 
-Purpose: the worker gets its role and the definition of done before any project text.
+Purpose: the worker gets its role and the definition of done before any repository text.
 **Source:** `docs/design/firstmate-behavior-plan.md` "5.2 Worker brief and role contract"; `crates/orchestrator-core/src/brief.rs`.
 **Real agent:** Sonnet (alias), medium, for the chat turn and one WRITE run. Cost: medium.
 **Preconditions:** Prompt log running.
@@ -33,7 +33,7 @@ Purpose: the worker gets its role and the definition of done before any project 
 
 **Expected:**
 
-- Step 3: the prompt starts with `# MCAO worker brief`. In this order it has `## Your role` (with "Do not address the user. MCAO reads your final message and reports to the user."), `## User's intent` followed by the objective, `## Setup` naming the task's worktree, `## Rules`, `## Status` naming the status file `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/status` (with your home folder written out), and `## Definition of done` with "Leave your changes uncommitted in the working directory. MCAO commits them, runs the project's checks and asks the user to review."
+- Step 3: the prompt starts with `# MCAO worker brief`. In this order it has `## Your role` (with "Do not address the user. MCAO reads your final message and reports to the user."), `## User's intent` followed by the objective, `## Setup` naming the task's worktree, `## Rules`, `## Status` naming the status file `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/status` (with your home folder written out), and `## Definition of done` with "Leave your changes uncommitted in the working directory. MCAO commits them, runs the repository's checks and asks the user to review."
 - Step 4: nothing the worker wrote appears as a message in the conversation. The user learns of the task only from the app's notice and the orchestrator's reply.
 - The task ends `Verifying` with a candidate. If it ends `Failed` because the worker changed no file, the brief checks still count; note the outcome.
 

@@ -160,9 +160,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
         `All ${snapshot.limits.max_concurrent_workers} worker slots are in use.`,
         "Wait for a running task to finish, or review worker limits in Settings. The daemon checks again automatically.");
     case "project_cap":
-      return wait("capacity", "Project worker limit reached",
-        `This project already runs ${snapshot.limits.max_workers_per_project} workers, its per-project limit.`,
-        "Wait for a task in this project to finish, or review the per-project worker limit in Settings.");
+      return wait("capacity", "Repository worker limit reached",
+        `This repository already runs ${snapshot.limits.max_workers_per_project} workers, its per-repository limit.`,
+        "Wait for a task in this repository to finish, or review the per-repository worker limit in Settings.");
     case "load": {
       const { load } = entry;
       if (!load) return wait("capacity", "Waiting for machine capacity", "Waiting for machine capacity.", WAIT_FOR_LOAD);
@@ -176,9 +176,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
     }
     case "approval":
       return entry.waiting_detail === "project_not_registered"
-        ? wait("approval", "Project not registered", "The project is not registered.", "Register the project before this task can start.")
+        ? wait("approval", "Repository not registered", "The repository is not registered.", "Register the repository before this task can start.")
         : wait("approval", "Start authorization withheld", "Start authorization is withheld.",
-          "Check pending decisions in Review & Decisions and the project's start authorization.");
+          "Check pending decisions in Review & Decisions and the repository's start authorization.");
     case "decision":
       return wait("approval", "Waiting for your decision", "This task has an open question for you.",
         "Answer or defer it under Needs your decision in Review & Decisions.");
@@ -199,7 +199,7 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
             "Check the daemon log for recovery_gate_blocked and resolve the reported recovery issue. The daemon checks again automatically; do not resubmit the task.");
         case "work_paused":
           return wait("paused", "Work paused", "Work assignment is paused by the user.",
-            "Resume dispatch from Agent slots in Workspace activity when you are ready for agents to start queued tasks.");
+            "Resume dispatch from the top bar when you are ready for agents to start queued tasks.");
         case "battery_low":
           return wait("paused", "Paused: battery low",
             "The automatic low-battery pause holds new dispatch while the battery is below the threshold you set.",

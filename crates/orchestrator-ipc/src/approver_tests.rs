@@ -662,6 +662,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "mcp_servers.add",
             "mcp_servers.set_enabled",
             "mcp_servers.remove",
+            "mcp_servers.discover",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -687,6 +688,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         "mcp_servers.add",
         "mcp_servers.set_enabled",
         "mcp_servers.remove",
+        "mcp_servers.discover",
     ] {
         assert_eq!(
             method_capability(method),

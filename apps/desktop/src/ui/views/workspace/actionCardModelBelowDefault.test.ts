@@ -28,14 +28,14 @@ function propose(target: ActionProposal["target"], delivery = "LocalReview"): Ac
   };
 }
 
-const below = (card: ActionProposal) => fieldsOf(card, new Map(), null).find((field) => field.label === "Below this project's default");
+const below = (card: ActionProposal) => fieldsOf(card, new Map(), null).find((field) => field.label === "Below this repository's default");
 
 describe("below the project default card line", () => {
   it("card_below_default_row_states_the_default_and_the_task_in_words", () => {
     const card = propose({ projectName: "alpha", belowProjectDefault: true, projectMode: "direct-pr" });
-    expect(below(card)).toEqual({ label: "Below this project's default", value: "Project default: pull request. This task: local review." });
+    expect(below(card)).toEqual({ label: "Below this repository's default", value: "Repository default: pull request. This task: local review." });
     expect(below(propose({ belowProjectDefault: true, projectMode: "no-mistakes" }, "ReportOnly"))?.value).toBe(
-      "Project default: pull request. This task: report only.",
+      "Repository default: pull request. This task: report only.",
     );
   });
 
@@ -44,7 +44,7 @@ describe("below the project default card line", () => {
     expect(below(propose({ projectName: "alpha", belowProjectDefault: false, projectMode: "direct-pr" }))).toBeUndefined();
     expect(below(propose(null))).toBeUndefined();
     expect(below(propose({ belowProjectDefault: true, projectMode: "future-mode" }))?.value).toBe(
-      "Project default: future-mode. This task: local review.",
+      "Repository default: future-mode. This task: local review.",
     );
   });
 });

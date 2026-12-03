@@ -289,14 +289,14 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
                     checked={draft.scopeKind === scopeKind}
                     onChange={() => update({ scopeKind, scopeId: "" }, "scope")}
                   />
-                  {scopeKind === "project" ? "One project" : "One workstream"}
+                  {scopeKind === "project" ? "One repository" : "One workstream"}
                 </label>
               ))}
             </div>
           </div>
           <div className="settings-row">
             <label htmlFor={ids.select} className="settings-label">
-              {draft.scopeKind === "project" ? "Project" : "Workstream"}
+              {draft.scopeKind === "project" ? "Repository" : "Workstream"}
             </label>
             <select
               id={ids.select}
@@ -406,7 +406,7 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
             <Notice tone="warn">{MERGE_INTRO_TEXT}</Notice>
             <div className="settings-row">
               <label htmlFor={mergeIds.select} className="settings-label">
-                Project for unattended merges
+                Repository for unattended merges
               </label>
               <select
                 id={mergeIds.select}
@@ -415,7 +415,7 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
                 aria-describedby={describedBy(mergeShown("scope") && `${mergeIds.select}-error`)}
                 onChange={(event) => updateMerge({ scopeId: event.target.value }, "scope")}
               >
-                <option value="">{projectOptions.length === 0 ? "No projects to choose" : "Choose a project"}</option>
+                <option value="">{projectOptions.length === 0 ? "No repositories to choose" : "Choose a repository"}</option>
                 {projectOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}

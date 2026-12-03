@@ -20,7 +20,7 @@ describe("C1 connection strip", () => {
     expect(screen.getByTestId("connection-status")).toHaveTextContent("Offline");
     expect(screen.getByTestId("fixture-banner")).toHaveTextContent("FIXTURE DEMO MODE");
     expect(screen.getByRole("button", { name: "Refresh / reconnect" })).toBeDisabled();
-    expect(screen.getByText("Offline: no cached projects. This is not an empty list.")).toBeInTheDocument();
+    expect(screen.getByText("Offline: no cached repositories. This is not an empty list.")).toBeInTheDocument();
   });
 
   it("shows the last durable sequence and labels journal continuity as placeholder, never proof", async () => {
@@ -79,7 +79,7 @@ describe("C1 connection strip", () => {
       expect(status.querySelector(".conn-glyph")).toHaveTextContent("↻");
     });
     await waitFor(() => expect(screen.getByTestId("offline-note")).toHaveTextContent("Showing cached data (stale)"));
-    expect(screen.getByTestId("stale-projects")).toBeInTheDocument();
+    expect(screen.getByTestId("stale-repositories")).toBeInTheDocument();
     expect(screen.getByText("repo")).toBeInTheDocument();
   });
 
@@ -105,7 +105,7 @@ describe("S1 project list", () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];
     const { user } = await mount(fake);
-    const list = await screen.findByRole("list", { name: "Projects" });
+    const list = await screen.findByRole("list", { name: "Repositories" });
     expect(within(list).getByText(REPO)).toBeInTheDocument();
     await user.click(within(list).getByRole("button", { name: "Open" }));
     expect(await screen.findByRole("heading", { name: "repo" })).toBeInTheDocument();
@@ -114,20 +114,20 @@ describe("S1 project list", () => {
   describe("filter", () => {
     const projectsNamed = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ id: `/work/${index % 2 === 0 ? "alpha" : "beta"}/service-${index}` }));
-    const filterBox = () => screen.getByRole("searchbox", { name: "Filter projects" });
-    const shownRows = () => within(screen.getByRole("list", { name: "Projects" })).getAllByRole("listitem");
+    const filterBox = () => screen.getByRole("searchbox", { name: "Filter repositories" });
+    const shownRows = () => within(screen.getByRole("list", { name: "Repositories" })).getAllByRole("listitem");
 
     async function mountWith(count: number) {
       const fake = new FakeDaemon();
       fake.projects = projectsNamed(count);
       const view = await mount(fake);
-      await screen.findByRole("list", { name: "Projects" });
+      await screen.findByRole("list", { name: "Repositories" });
       return view;
     }
 
     it("offers no filter for ten projects", async () => {
       await mountWith(10);
-      expect(screen.queryByRole("searchbox", { name: "Filter projects" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("searchbox", { name: "Filter repositories" })).not.toBeInTheDocument();
       expect(shownRows()).toHaveLength(10);
     });
 
@@ -154,8 +154,8 @@ describe("S1 project list", () => {
     it("says nothing matches and restores the rows when the filter is cleared", async () => {
       const { user } = await mountWith(12);
       await user.type(filterBox(), "no-such-project");
-      expect(screen.queryByRole("list", { name: "Projects" })).not.toBeInTheDocument();
-      expect(screen.getByText("No projects match “no-such-project”.")).toBeInTheDocument();
+      expect(screen.queryByRole("list", { name: "Repositories" })).not.toBeInTheDocument();
+      expect(screen.getByText("No repositories match “no-such-project”.")).toBeInTheDocument();
       await user.clear(filterBox());
       expect(shownRows()).toHaveLength(12);
     });
@@ -209,7 +209,7 @@ describe("S1 project list", () => {
     fake.projects = [{ id: REPO }];
     fake.failNext("projects.list", { code: -32603, message: "boom" });
     const { user } = await mount(fake);
-    expect(await screen.findByText(/Loading projects failed/)).toBeInTheDocument();
+    expect(await screen.findByText(/Loading repositories failed/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("repo")).toBeInTheDocument();
   });
@@ -254,7 +254,7 @@ describe("S2 project page and new task", () => {
     expect(screen.getByRole("heading", { level: 1, name: "repo" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Global tasks" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "New task" })).toHaveLength(1);
-    const tabs = within(screen.getByRole("tablist", { name: "Project pages" })).getAllByRole("tab");
+    const tabs = within(screen.getByRole("tablist", { name: "Repository pages" })).getAllByRole("tab");
     // Defaults appears only when the daemon can read project defaults (see ProjectDetailDefaults.test).
     expect(tabs.map((tab) => tab.textContent)).toEqual(["Tasks", "Coordinator"]);
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
@@ -283,7 +283,7 @@ describe("S2 project page and new task", () => {
   it("offers Pending review in the actions menu, counted for this project only", async () => {
     const { user } = await mount(seeded(), { route });
     await screen.findByRole("table", { name: "Tasks" });
-    await user.click(screen.getByRole("button", { name: "Project actions" }));
+    await user.click(screen.getByRole("button", { name: "Repository actions" }));
     expect(screen.getByRole("menuitem", { name: "Pending review (1)" })).toBeInTheDocument();
   });
 
@@ -291,7 +291,7 @@ describe("S2 project page and new task", () => {
     const fake = seeded();
     fake.openError = new DaemonError("disconnected", "down");
     const { user } = await mount(fake, { route, waitConnected: false });
-    await user.click(await screen.findByRole("button", { name: "Project actions" }));
+    await user.click(await screen.findByRole("button", { name: "Repository actions" }));
     expect(screen.getByRole("menuitem", { name: "Pending review" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /\(0\)/ })).not.toBeInTheDocument();
   });
@@ -302,7 +302,7 @@ describe("S2 project page and new task", () => {
     const { services, user } = await mount(fake, { route });
     await waitFor(() => expect(services.data.getSnapshot().tasks.status).toBe("error"));
     await waitFor(() => expect(services.data.getSnapshot().approvals.status).toBe("ready"));
-    await user.click(screen.getByRole("button", { name: "Project actions" }));
+    await user.click(screen.getByRole("button", { name: "Repository actions" }));
     expect(screen.queryByRole("menuitem", { name: /\(0\)/ })).not.toBeInTheDocument();
   });
 
@@ -311,7 +311,7 @@ describe("S2 project page and new task", () => {
     fake.failNext("approvals.list", { code: -32603, message: "boom" }, 5);
     const { services, user } = await mount(fake, { route });
     await waitFor(() => expect(services.data.getSnapshot().approvals.status).toBe("error"));
-    await user.click(screen.getByRole("button", { name: "Project actions" }));
+    await user.click(screen.getByRole("button", { name: "Repository actions" }));
     expect(screen.getByRole("menuitem", { name: "Pending review" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /\(\d/ })).not.toBeInTheDocument();
   });

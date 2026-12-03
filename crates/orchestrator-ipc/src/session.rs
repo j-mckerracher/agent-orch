@@ -689,12 +689,13 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
             Some(Capability::CliPermissions)
         }
-        // External MCP servers. All four methods are user-only.
+        // External MCP servers. All five methods are user-only.
         // (approver.rs USER_ONLY_METHODS).
         "mcp_servers.list"
         | "mcp_servers.add"
         | "mcp_servers.set_enabled"
-        | "mcp_servers.remove" => Some(Capability::McpServers),
+        | "mcp_servers.remove"
+        | "mcp_servers.discover" => Some(Capability::McpServers),
         // DPES-1105: watched pull requests; DPES-852: their review feedback. All only read (a
         // refresh asks the daemon for one fresh view, which it rate limits), so none is user-only.
         "pulls.list" | "pulls.refresh" | "pulls.feedback" => Some(Capability::Landing),

@@ -121,7 +121,7 @@ describe("M7-15 restyled project screens: behavior is unchanged", () => {
     fake.projects = [{ id: REPO }];
     await mount(fake);
     const crumbs = await screen.findByRole("navigation", { name: "Breadcrumb" });
-    expect(crumbs.querySelector("[aria-current='page']")).toHaveTextContent("Projects");
+    expect(crumbs.querySelector("[aria-current='page']")).toHaveTextContent("Repositories");
   });
 
   it("disables registration with a visible reason while the daemon is offline", async () => {

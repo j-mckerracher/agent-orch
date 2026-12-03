@@ -50,7 +50,7 @@ export function TaskList({ projectId, filter }: { projectId: string; filter: Tas
         loadable={tasks}
         connected={gate.connected}
         isEmpty={() => own.length === 0}
-        emptyText="No tasks in this project yet."
+        emptyText="No tasks in this repository yet."
         onRetry={() => void data.refreshAll()}
       >
         {() => {

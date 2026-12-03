@@ -189,15 +189,18 @@ describe("usage pill", () => {
 });
 
 describe("narrow top bar keyboard order", () => {
-  it("keeps search, the need-you count and usage in DOM order at 760 px", async () => {
+  it("keeps search, dispatch controls, the need-you count and usage in DOM order at 760 px", async () => {
     setViewport(760);
     const { user } = await mount(daemon());
     await waitFor(() => expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you"));
     const usage = screen.getByRole("group", { name: "Daily usage" }).querySelector<HTMLElement>("summary");
     if (!usage) throw new Error("usage disclosure is missing");
+    const stopMenu = within(screen.getByTestId("top-dispatch")).getByRole("button", { name: "Stop menu" });
     const needYou = within(screen.getByTestId("top-need-you")).getByRole("link");
 
     screen.getByRole("combobox", { name: "Search" }).focus();
+    await user.tab();
+    expect(stopMenu).toHaveFocus();
     await user.tab();
     expect(needYou).toHaveFocus();
     await user.tab();
@@ -212,7 +215,7 @@ describe("local search", () => {
   it("is a labeled search landmark with a visible loaded-records note", async () => {
     const { user } = await mount(daemon());
     expect(screen.getByRole("search", { name: "Search loaded records" })).toBeInTheDocument();
-    expect(search()).toHaveAttribute("placeholder", "Search projects, tasks, sessions, approvals");
+    expect(search()).toHaveAttribute("placeholder", "Search repositories, tasks, sessions, approvals");
     await user.click(search());
     expect(screen.getByTestId("top-search-note")).toHaveTextContent("Searches loaded records only");
   });
@@ -243,7 +246,7 @@ describe("local search", () => {
     expect(services.router.getSnapshot()).toMatchObject({ name: "task", taskId: "t3", projectId: "/work/other" });
   });
 
-  it("finds projects, sessions and approvals and routes each to its record", async () => {
+  it("finds repositories, sessions and approvals and routes each to its record", async () => {
     const { user, services } = await mount(daemon());
     await waitFor(() => expect(services.data.getSnapshot().tasks.status).toBe("ready"));
     await user.type(search(), "sess-alpha");

@@ -14,12 +14,13 @@ const legacy: Route[] = [
 ];
 
 describe("global routes", () => {
-  it("formats the five global views as #/<view>", () => {
+  it("formats the six global views as #/<view>", () => {
     expect(GLOBAL_VIEWS.map((view) => formatRoute({ name: "global", view }))).toEqual([
       "#/workspace",
       "#/workstreams",
       "#/agents",
       "#/review",
+      "#/mcp",
       "#/settings",
     ]);
   });

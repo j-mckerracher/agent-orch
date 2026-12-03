@@ -103,6 +103,7 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
         <div className={`shell-content${hasActivity ? " has-activity" : ""}`}>
           <section className="shell-topbar" aria-label="Workspace summary">
             <div className="shell-topbar-search">{slots.topSearch}</div>
+            {slots.topDispatch && <div className="shell-topbar-dispatch">{slots.topDispatch}</div>}
             <div className="shell-topbar-need">{slots.topNeedYou}</div>
             <div className="shell-topbar-usage">{slots.topUsage}</div>
           </section>

@@ -10,15 +10,15 @@ import type { Tone } from "../../theme";
 
 export const SECTION_TITLE = "Standing approvals";
 export const INTRO_TEXT =
-  "A standing approval lets the orchestrator run certain kinds of actions without asking each time, only inside the project or workstream, time, count and token limits you set. You can revoke it at any time. Nothing is on until you create one.";
-export const NEVER_GRANTED_TEXT = "A standing approval never covers these: cancel a task, revise a task, remove a project.";
+  "A standing approval lets the orchestrator run certain kinds of actions without asking each time, only inside the repository or workstream, time, count and token limits you set. You can revoke it at any time. Nothing is on until you create one.";
+export const NEVER_GRANTED_TEXT = "A standing approval never covers these: cancel a task, revise a task, remove a repository.";
 export const TOKEN_NOTE =
   "The most tokens the tasks started under this approval may use. It counts the tokens reported so far, and tasks whose agent reports none count as zero. It blocks only new uses. It does not stop a task that is already running.";
 export const UPDATE_NOTE = "Updating a workstream covers its title and summary only.";
 export const REVOKE_LOCKED_NOTE = "Only the app that started the service can create, revoke, or delete standing approvals.";
 export const CREATED_TEXT = "Standing approval created.";
 export const FIXTURE_TEXT = "Fixture data: nothing was saved.";
-export const INVALID_REASON = "Choose a project or workstream, at least one kind of action, and limits within the ranges shown.";
+export const INVALID_REASON = "Choose a repository or workstream, at least one kind of action, and limits within the ranges shown.";
 export const NOT_CONNECTED_REASON = "Reconnect to the daemon to create a standing approval.";
 
 /** Time units the daemon works in. */
@@ -50,8 +50,8 @@ export const MERGE_BADGE = "Unattended merge";
 export const MERGE_CONFIRM_TEXT =
   "I understand this merges pull requests without asking me each time, only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app.";
 export const MERGE_INTRO_TEXT =
-  "Danger. While this approval is on, the orchestrator merges pull requests for one project without asking you each time. Nothing is on until you save it.";
-export const MERGE_INVALID_REASON = "Choose a project, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown.";
+  "Danger. While this approval is on, the orchestrator merges pull requests for one repository without asking you each time. Nothing is on until you save it.";
+export const MERGE_INVALID_REASON = "Choose a repository, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown.";
 export const MERGE_PREFIX_REQUIRED = "Enter the branch prefix this approval may merge, for example mcao/.";
 export const MERGE_BUDGET_NOTE = "A merge uses no tokens, so the budget never runs out; it is required for every grant.";
 /** The prefix the merge form starts with, the machine-wide task branch prefix. */
@@ -198,7 +198,7 @@ export const tokensText = (grant: GrantItem): string =>
 
 /** A project's folder name or a workstream's title; with no label, only the kind. Never an id. */
 export const scopeText = (grant: GrantItem): string =>
-  `${grant.scopeKind === "workstream" ? "Workstream" : "Project"}${grant.scopeLabel === null ? "" : ` ${grant.scopeLabel}`}`;
+  `${grant.scopeKind === "workstream" ? "Workstream" : "Repository"}${grant.scopeLabel === null ? "" : ` ${grant.scopeLabel}`}`;
 
 /** A short id for the card and the list: the first ten characters, such as `grant-9f2c`. */
 export const shortGrantId = (id: string): string => id.slice(0, 10);
@@ -212,7 +212,7 @@ export function createFailureText(error: DaemonError): string {
     case "invalid-params":
       return "The daemon refused these terms. Check the kinds and the limits. Nothing was changed.";
     case "grant-not-found":
-      return "The project or workstream is gone. Nothing was changed.";
+      return "The repository or workstream is gone. Nothing was changed.";
     case "timeout":
       return "The daemon did not answer. Nothing was changed.";
     default: {
@@ -307,7 +307,7 @@ export function validateMerge(draft: MergeDraft, policy: GrantPolicy): MergeErro
   const budget = parseWhole(draft.budget);
   const prefix = draft.prefix.trim();
   return {
-    scope: draft.scopeId === "" ? "Choose one project." : null,
+    scope: draft.scopeId === "" ? "Choose one repository." : null,
     prefix: prefix === "" ? MERGE_PREFIX_REQUIRED : isSafePrefix(prefix) ? null : PREFIX_ERROR,
     hours: hours === null || hours < 1 || hours > limits.maxHours ? `Enter a whole number of hours from 1 to ${limits.maxHours}.` : null,
     uses: uses === null || uses < 1 || uses > limits.maxUses ? `Enter a whole number of uses from 1 to ${limits.maxUses}.` : null,
@@ -344,7 +344,7 @@ export const branchPrefixText = (grant: GrantItem): string =>
 /** Plain words for a refused merge grant. The daemon is the authority, so its refusal is explained, not second-guessed. */
 export function mergeCreateFailureText(error: DaemonError): string {
   if (error.kind === "grant-invalid" || error.kind === "invalid-params") {
-    return "The daemon refused this unattended merge approval. Check the project, the branch prefix, the limits and the confirmation. Nothing was changed.";
+    return "The daemon refused this unattended merge approval. Check the repository, the branch prefix, the limits and the confirmation. Nothing was changed.";
   }
   return createFailureText(error);
 }

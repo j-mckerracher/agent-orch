@@ -131,7 +131,7 @@ this order, each followed by the value and the command you read it from:
 
 EACH TEST FILE
 1. Reset as 00-setup.md section 9 says: quit, wait, delete the data folder, run the fixture, start
-   the app, register the projects. Every file starts this way, including file 01.
+   the app, register the repositories. Every file starts this way, including file 01.
 2. Apply the settings of 00-setup.md section 6 in that order. Take the screenshots it names.
 3. Run the tests of the file. Follow each test's Preconditions, Steps, Expected and Reset.
 4. Write each test's row into RESULTS.md as soon as the test ends.

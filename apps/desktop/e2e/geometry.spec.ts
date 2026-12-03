@@ -192,20 +192,19 @@ test("System Usage stays reachable and unclipped in the activity card at 960 CSS
   }
 });
 
-test("activity controls receive pointer input and activate at 760 CSS px", async ({ page }) => {
+test("top-bar dispatch controls receive pointer input and activate at 760 CSS px", async ({ page }) => {
   await openFixture(page, 760);
 
-  const activity = page.getByTestId("workspace-activity");
-  await expect(activity.getByRole("button", { name: /^Workspace activity/ })).toHaveAttribute("aria-expanded", "true");
-  const slots = activity.getByTestId("activity-slots");
-  await slots.locator("summary").click();
-  await expect(slots).toHaveAttribute("open", "");
+  const dispatch = page.getByTestId("top-dispatch");
+  const pause = dispatch.getByRole("button", { name: "Pause new dispatch", exact: true });
+  const stopMenu = dispatch.getByRole("button", { name: "Stop menu", exact: true });
+  await expect(pause).toBeVisible();
+  await expect(stopMenu).toBeVisible();
 
-  for (const name of ["Pause new dispatch", "Stop menu", "Queue settings"]) {
-    await expect(activity.getByRole("button", { name, exact: true })).toBeVisible();
-  }
+  await stopMenu.click();
+  await expect(dispatch.getByRole("button", { name: "Queue settings", exact: true })).toBeVisible();
+  await stopMenu.click();
 
-  const pause = activity.getByRole("button", { name: "Pause new dispatch", exact: true });
   await expect(pause).toBeEnabled();
   await pause.scrollIntoViewIfNeeded();
   const point = await pause.evaluate((button) => {
@@ -221,7 +220,7 @@ test("activity controls receive pointer input and activate at 760 CSS px", async
 
   expect(point.inViewport).toBe(true);
   await page.mouse.click(point.x, point.y);
-  await expect(activity.getByTestId("simulated-receipt")).toHaveCount(1);
+  await expect(dispatch.getByTestId("simulated-receipt")).toHaveCount(1);
 });
 
 const censusRoutes = [

@@ -1619,7 +1619,7 @@ export interface CliPermissionsSurface {
   revoke(grantId: string): Promise<CliGrantReceipt>;
 }
 
-// MCP servers (capability `mcp_servers`): mcp_servers.list, add, set_enabled and remove.
+// MCP servers (capability `mcp_servers`): mcp_servers.list, add, set_enabled, remove, and discover.
 export type McpServerScope = { kind: "machine" } | { kind: "project"; id: string };
 
 export type McpServerTransport =
@@ -1675,9 +1675,33 @@ export interface McpServerRemovalReceipt {
   removed: boolean;
 }
 
+/** An MCP server another AI tool on this computer configures. Names only: no header or variable value. */
+export interface DiscoveredMcpServer {
+  name: string;
+  source: string;
+  sourceLabel: string;
+  sourcePath: string;
+  transport: McpServerTransport;
+}
+
+/** A place `discover` looked. `found` is false when its file is missing or unreadable. */
+export interface McpDiscoverySource {
+  source: string;
+  label: string;
+  path: string;
+  found: boolean;
+  serverCount: number;
+}
+
+export interface McpDiscoverySnapshot {
+  servers: DiscoveredMcpServer[];
+  scannedSources: McpDiscoverySource[];
+}
+
 export interface McpServersSurface {
   readonly provenance: Provenance;
   list(): Promise<SurfaceResult<McpServersSnapshot>>;
+  discover(): Promise<SurfaceResult<McpDiscoverySnapshot>>;
   add(input: McpServerInput): Promise<McpServerReceipt>;
   setEnabled(serverId: string, enabled: boolean): Promise<McpServerReceipt>;
   remove(serverId: string): Promise<McpServerRemovalReceipt>;
