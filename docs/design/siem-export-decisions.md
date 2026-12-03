@@ -30,6 +30,7 @@ The cursor moves only after a 200 with a checksummed receipt that names this bat
 - **Why:** an acknowledgement the receiver did not state could drop an event nobody received.
 - **Redirects are refused** (`max_redirects(0)`). The endpoint check (https, or loopback http) would otherwise be bypassed by a redirect to cleartext.
 - **Retry cap:** a 503 `Retry-After` is clamped to 120 s so a single backoff cannot use the 5 minute delivery budget.
+- **Body limit:** a batch takes records until the contract's 4 MiB body limit, less a fixed reserve for the frame, and never splits a record. The limit is checked when signing, not only when decoding, so a conforming receiver never refuses an exporter batch for size. A record that alone exceeds the budget stops export at it.
 
 ### 3. Each spool record keeps the signing key ID it was written under
 
