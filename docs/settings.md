@@ -207,6 +207,12 @@ To remove one repository, click **Delete** on its row. To remove every row marke
 
 Removing a repository archives it. Its files on disk are not touched, and its past task history stays. To use it again, click **Add repository** and enter its path. Delete and the bulk button need you to be the approver for this app, as the approver notice on the page says.
 
+## MCP
+
+**MCP** in the sidebar, between Review and Settings, has two tabs: **On this machine** and **Configured**. Configured lists the servers configured under Settings > Agent Permissions (see below); On this machine lists MCP servers already set up for other AI tools on this computer (Claude Code, Claude Desktop, Codex, GitHub Copilot CLI, Cursor, VS Code, and Windsurf), read from each tool's own config file. A search box filters either tab by name, source, address, or transport.
+
+Finding servers on this computer needs you to be the approver for this app; the tab shows the approver notice otherwise. A found server's header and environment variable names are shown, never their values. Click **+ Add** on a found server to open the same **Add MCP server** dialog Settings uses, with its name and transport filled in; Save stays blocked until you re-enter each secret value yourself. A server already configured shows a **Configured** mark instead of **+ Add**.
+
 ## Agent Permissions
 
 **Settings > Agent Permissions** sets what the orchestrator may do without asking you. Each switch saves when you click it.
