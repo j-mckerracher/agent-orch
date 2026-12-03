@@ -176,7 +176,6 @@ macOS is asked only when you click **Turn on notifications**, **Enable notificat
 
 On macOS, a reminder interval saved as 15 minutes, the default of the first builds, becomes 240 minutes once, and any other saved interval is kept. The change applies on macOS only, so on Windows and Linux every saved interval is kept, including 15 minutes. Notifications saved as on stay on, and the first-run dialog is not shown to them.
 
-
 ## Home directory
 
 The home directory is the folder a task runs in when it is not clear which project the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. Leave the field empty to set none, and the orchestrator then asks where to run instead.
