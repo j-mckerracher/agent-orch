@@ -143,13 +143,38 @@ Saving and **Clean up now** need the app to be the approver, as described in "Wh
 
 ## Notifications
 
-**Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:
+**Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. Notifications are off by default, and the reminder interval defaults to 4 hours. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:
 
 - **Save reminder interval** shows "Saving…" while it runs, then "Saved. Reminders repeat every 2 hours.", "Saved. Reminders are off." or "Already set to every 4 hours." A line under the select reads "Saved: every 4 hours." or "Not saved yet. Saved: every 4 hours." A custom value shows its range, "Enter a whole number from 5 to 1440 minutes.", under the field and marks the field invalid before you click.
-- **Enable notifications**, **Retry permission** and **Disable notifications** say "Notifications enabled.", "Notifications disabled. Your reminder interval is kept.", or why the system did not allow notifications and what to do (allow them in System Settings > Notifications, then choose **Retry permission**). On macOS the permission shown is the one the system holds for MCAO. Windows and Linux do not report it, so the status line reads "Permission: not reported by this computer" and no permission is claimed.
-- Enabling notifications sends one notice with the count of decisions still waiting, such as "3 decisions are waiting for your review." It names no decision. The notice waits until the app has read the pending decisions and the system allows notifications, so it can arrive a moment after you click Enable. Decisions that arrived while notifications were off are in that count, and they are not alerted one by one.
-- **Acknowledge reminders** and **Defer reminders 60 minutes** say "Reminders silenced for the decisions pending now." and "Reminders deferred for 60 minutes."
+- **Enable notifications**, **Retry permission** and **Disable notifications** say "Notifications enabled.", "Notifications disabled. Your reminder interval is kept.", or why the system did not allow notifications and what to do. See [Permission](#permission).
 - A failure appears as an alert beside the control with the reason from the app and a **Retry** button. The value stays as you typed it. A live status update does not remove a confirmation or a failure. Editing the control clears it.
+
+### First-run card
+
+On macOS, a card in the main window asks whether to turn notifications on, and it stays until you answer. **Turn on notifications** turns them on and asks macOS for permission. **Not now** keeps them off and does not ask macOS. Turning notifications on or off from **Settings** also answers the card; saving only the reminder interval does not. Windows and Linux never show the card.
+
+### Permission
+
+Settings shows the macOS permission as one of these states. While notifications are off, the status line reads "Notifications: disabled". While they are on, it reads the text given for each state. If the state cannot be read, it reads "Notifications: unavailable".
+
+- **granted**: macOS lets MCAO show alerts and reminders. The status line reads "Notifications: enabled".
+- **denied**: alerts and reminders do not appear until you allow them in System Settings > Notifications > MCAO, then choose **Retry permission**. The status line reads "Notifications: enabled, but blocked by macOS".
+- **not asked yet**: macOS has not been asked. Turning notifications on asks it, and no alert appears until you answer the request. The status line reads "Notifications: enabled, waiting for macOS permission" while the request is open.
+- **not reported by this computer**: Windows and Linux do not report an app's notification permission, so none is claimed and no macOS prompt appears. A macOS build that runs outside an app bundle, such as a `tauri dev` run, reports the same. The status line reads "Notifications: enabled".
+- **unavailable**: MCAO could not read the state, for example because macOS did not answer in time.
+
+macOS is asked only when you click **Turn on notifications**, **Enable notifications** or **Retry permission**, never on its own.
+
+### Reminders and the badge
+
+- The first reminder comes when a decision has waited for the reminder interval, then one more every interval while it stays pending. Reminders are checked every 30 seconds, so a reminder can be up to 30 seconds late.
+- Turning notifications on sends one notice with the count of decisions still waiting, such as "3 decisions are waiting for your review." It names no decision. The notice waits until the app has read the pending decisions and the system allows notifications, so it can arrive a moment after you click **Enable notifications**. Decisions that arrived while notifications were off are in that count, and they are not alerted one by one.
+- **Acknowledge reminders** silences reminders for the decisions pending now, and **Defer reminders 60 minutes** postpones them. Each says what it did: "Reminders silenced for the decisions pending now." or "Reminders deferred for 60 minutes." Both are local only. They never approve or reject anything, and the decisions stay pending in **Review & Decisions**.
+- The Dock badge on macOS and the pending count on the Windows tray track pending decisions whether notifications are on or off. They are a count, not an alert.
+
+### Upgrade from the first builds
+
+A reminder interval saved as 15 minutes, the default of the first builds, becomes 240 minutes once. Any other saved interval is kept. Notifications saved as on stay on, and the first-run card is not shown to them.
 
 ## Home directory
 

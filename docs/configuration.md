@@ -23,6 +23,8 @@ MCAO keeps its state in one folder. The default is `~/.local/share/agent-orch` o
 
 Set `AGENT_ORCH_DATA_DIR` for the desktop app. Pass `--data-dir` to the [command-line client](cli.md) and to `orchestrator-daemon`.
 
+The daemon's socket path, `<data directory>/ipc/daemon.sock`, must be at most 107 bytes on Linux and 103 bytes on macOS and other Unix systems, so a longer data directory is refused at start with a message that names the cause.
+
 ## Record retention
 
 Record retention sets how long conversations, agent activity, decisions and finished tasks are kept, and how large the database may grow. The settings are stored in the database with the other settings, not in environment variables, and you change them on the Storage page of [Settings](settings.md). The `retention` group replaces every field, so a client must send all eleven. A `null` means Forever, Never or Off, depending on the field.
