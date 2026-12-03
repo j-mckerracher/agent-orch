@@ -2215,9 +2215,17 @@ impl Inner {
                     task.contract.work_item.as_ref(),
                 )
                 .map_err(|reason| (reason, format!("the launch was refused: {reason}")))?;
-                Ok((checkout, file, launch))
+                // Captured with the other staged inputs, so one launch has one consistent view.
+                let workstream = worker_environment::workstream_context(
+                    store,
+                    &task_id,
+                    &job.status_dir,
+                    unix_now_ms(),
+                )
+                .map_err(|reason| (reason, format!("the launch was refused: {reason}")))?;
+                Ok((checkout, file, launch, workstream))
             });
-        let (checkout, status_file, launch) = match prepared {
+        let (checkout, status_file, launch, workstream) = match prepared {
             Ok(prepared) => prepared,
             Err((reason, detail)) => {
                 // No process exists yet: take the attempt through Running so
@@ -2252,22 +2260,35 @@ impl Inner {
             .then(|| worker_environment::pull_request_base_for(store, &job.project_id))
             .flatten();
         // The agent launches with the brief, never the bare objective (DPES-1108).
-        job.objective = orchestrator_core::brief::render(
-            &task.contract,
-            &orchestrator_core::brief::Environment {
-                level: job.permission,
-                shell: worker_environment::shell_access(&job.agent, job.permission),
-                worktree: (!in_place).then_some(checkout.path.as_path()),
-                plugin_dir: Some(&plugin_dir),
-                inputs: &launch.inputs,
-                denied_clis: &cli_guard.denied_clis,
-                cli_guard_enforced: job.agent != CODEX_AGENT,
-                owns_pull_request: job.owns_pull_request,
-                pull_request_base: pull_request_base.as_deref(),
-            },
-            &status_file,
-            template,
-        );
+        let render_brief = |workstream: Option<&orchestrator_core::brief::WorkstreamContext>| {
+            orchestrator_core::brief::render(
+                &task.contract,
+                &orchestrator_core::brief::Environment {
+                    level: job.permission,
+                    shell: worker_environment::shell_access(&job.agent, job.permission),
+                    worktree: (!in_place).then_some(checkout.path.as_path()),
+                    plugin_dir: Some(&plugin_dir),
+                    inputs: &launch.inputs,
+                    denied_clis: &cli_guard.denied_clis,
+                    cli_guard_enforced: job.agent != CODEX_AGENT,
+                    owns_pull_request: job.owns_pull_request,
+                    pull_request_base: pull_request_base.as_deref(),
+                    workstream,
+                },
+                &status_file,
+                template,
+            )
+        };
+        let objective = render_brief(workstream.as_ref());
+        // What the workstream adds to every first brief is a cost the user can see per attempt.
+        let workstream_bytes = match &workstream {
+            Some(_) => objective.len() - render_brief(None).len(),
+            None => 0,
+        };
+        store
+            .record_attempt_workstream_bytes(&task_id, &job.attempt_id, workstream_bytes as u64)
+            .map_err(|error| format!("cannot record the workstream context size: {error}"))?;
+        job.objective = objective;
         let early = replies_for_worker(&early, &job.project_id, &job.status_dir);
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));
