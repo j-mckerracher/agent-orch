@@ -1193,6 +1193,31 @@ mod tests {
     }
 
     #[test]
+    fn every_brief_keeps_the_worker_on_the_branch_its_working_copy_starts_on() {
+        let rule =
+            "Stay on the branch your working copy starts on. Never create, switch or rename \
+            a branch. MCAO reads your work from that branch.";
+        let cases = [
+            (
+                contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
+                checked(Some(Path::new("/wt/slot-1"))),
+            ),
+            (
+                contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
+                checked(None),
+            ),
+            (
+                contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
+                owned_checked(Some(Path::new("/wt/slot-1"))),
+            ),
+        ];
+        for (task, env) in &cases {
+            let brief = render(task, env, Path::new("/s"), WorkerTemplate::Full);
+            assert!(brief.contains(rule), "{:?}", task.kind);
+        }
+    }
+
+    #[test]
     fn a_resume_names_who_wrote_each_reply_and_is_bounded() {
         let replies = [
             Reply {
@@ -1362,6 +1387,7 @@ mod tests {
         );
         assert!(brief.contains("open a pull request with `gh pr create --base main`"));
         assert!(brief.contains("`pr-opened <url> <head-branch>`"));
+        assert!(brief.contains("`git push origin HEAD:<name>`"));
         assert!(brief.contains("`git push` works. Never force-push or merge."));
         assert!(brief.contains("Never merge a pull request, never force-push"));
         assert!(!brief.contains("Never push, open a pull request or merge"));
@@ -1441,6 +1467,7 @@ mod tests {
         assert!(owned.contains("`gh pr create --base release`"));
         assert!(owned.contains("update it by pushing to its existing head branch"));
         assert!(owned.contains("`pr-opened <url> <head-branch>`"));
+        assert!(owned.contains("`git push origin HEAD:<name>`"));
 
         let local = render_follow_up(&reply, false, None).unwrap();
         assert!(local.contains("Keep the rest of your original brief"));
