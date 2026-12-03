@@ -7,12 +7,8 @@
 //! `orchestrator_core::battery::next_paused`; this module supplies the reading, keeps the
 //! pause state, and journals each start and end.
 
-#[cfg(any(target_os = "macos", test))]
-use std::io::Read;
-#[cfg(any(target_os = "macos", test))]
-use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
-use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -26,10 +22,11 @@ pub(crate) const SAMPLE_TTL: Duration = Duration::from_secs(10);
 /// How long one read serves the settings request while no threshold is set.
 const PRESENCE_TTL: Duration = Duration::from_secs(600);
 /// The longest the macOS battery report may take. A report that runs longer reads as unknown.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(any(target_os = "macos", test))]
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// The most output kept from the macOS battery report. The report is a few lines.
+#[cfg(target_os = "macos")]
+const MAX_REPORT_BYTES: usize = 16 * 1024;
 
 /// Supplies one battery reading: the platform read in production, a fixed one in tests.
 pub(crate) type BatterySource = Arc<dyn Fn() -> BatteryReading + Send + Sync>;
@@ -186,10 +183,15 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 #[cfg(target_os = "macos")]
 fn platform_reading() -> BatteryReading {
-    // `pmset -g batt` is the platform's own battery report, bounded so a stalled report reads as unknown.
-    match run_bounded(Path::new("/usr/bin/pmset"), &["-g", "batt"], READ_TIMEOUT) {
-        Some(text) => parse_pmset_batt(&text),
-        None => BatteryReading::Unknown,
+    // `pmset -g batt` is the platform's own battery report. The shared bounded runner caps its time and output, so a
+    // stalled report reads as unknown and the pause keeps its decision.
+    let mut command = Command::new("/usr/bin/pmset");
+    command.args(["-g", "batt"]);
+    match orchestrator_git::process::run_bounded(&mut command, READ_TIMEOUT, MAX_REPORT_BYTES) {
+        Ok(output) if output.status.success() => {
+            parse_pmset_batt(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => BatteryReading::Unknown,
     }
 }
 
@@ -221,38 +223,6 @@ fn platform_reading() -> BatteryReading {
 #[cfg(not(any(target_os = "macos", windows)))]
 fn platform_reading() -> BatteryReading {
     BatteryReading::Unavailable
-}
-
-/// Runs `program` with `args` and returns its stdout when it exits successfully within `timeout`. A child still running
-/// at the deadline is killed and reaped, so a stalled report cannot hold the caller.
-#[cfg(any(target_os = "macos", test))]
-fn run_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut stdout = String::new();
-                let read_ok = child
-                    .stdout
-                    .take()
-                    .is_some_and(|mut pipe| pipe.read_to_string(&mut stdout).is_ok());
-                return (status.success() && read_ok).then_some(stdout);
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL_INTERVAL),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
 }
 
 /// The reading in `pmset -g batt` output. The report must name its power source. On AC power with no internal battery
@@ -395,15 +365,6 @@ mod tests {
             parse_pmset_batt("Now drawing from 'UPS Power'\n"),
             BatteryReading::Unknown
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_stalled_battery_report_is_abandoned_at_the_timeout() {
-        let started = Instant::now();
-        let text = run_bounded(Path::new("/bin/sleep"), &["5"], Duration::from_millis(100));
-        assert_eq!(text, None);
-        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

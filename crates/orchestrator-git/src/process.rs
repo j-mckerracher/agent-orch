@@ -21,7 +21,7 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// Why a bounded run produced no [`Output`]. Fixed text only: the child's own
 /// output never reaches an error.
 #[derive(Debug)]
-pub(crate) enum RunError {
+pub enum RunError {
     /// The program did not start, for example because it is not installed.
     Spawn(io::Error),
     /// The child was still running at the deadline. It was killed and reaped.
@@ -32,7 +32,7 @@ pub(crate) enum RunError {
 
 /// Runs `command` to completion within `timeout`, keeping at most `max_stdout`
 /// bytes of stdout. Stdin is null; stderr is kept up to a fixed cap.
-pub(crate) fn run_bounded(
+pub fn run_bounded(
     command: &mut Command,
     timeout: Duration,
     max_stdout: usize,
