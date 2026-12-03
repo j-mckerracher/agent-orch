@@ -1063,6 +1063,7 @@ impl ConversationRuntime for AgentRuntime {
                 SessionDeclined::Route => RuntimeFailure::ImagesUnsupported,
                 // The agent does take images in a session, and none could take this turn for now.
                 SessionDeclined::NoRoom => RuntimeFailure::Busy,
+                SessionDeclined::DirectoryFailed => RuntimeFailure::Failed,
             });
         }
         std::fs::create_dir_all(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
@@ -1250,9 +1251,11 @@ enum SessionDeclined {
     /// The turn is not one a session runs, so no session could ever take it.
     Route,
     /// The turn is one a session runs, and none could be started or joined now: the live-session cap
-    /// is full with every session busy, or the session's directory could not be made. A later
-    /// attempt can succeed.
+    /// is full with every session busy. A later attempt can succeed.
     NoRoom,
+    /// The session's directory could not be made, such as an unwritable scratch folder or a full
+    /// disk. The runtime has room, so this is a failure and not a reason to wait.
+    DirectoryFailed,
 }
 
 impl AgentRuntime {
@@ -1310,7 +1313,7 @@ impl AgentRuntime {
             project_code.as_deref(),
         );
         let Ok(dir) = super::conversation_session::SessionDir::create(&self.config.scratch) else {
-            return Err((slot, request, SessionDeclined::NoRoom));
+            return Err((slot, request, SessionDeclined::DirectoryFailed));
         };
         let Some(argv) = session_argv(
             selected.agent,

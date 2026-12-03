@@ -1061,6 +1061,33 @@ fn a_copilot_session_without_image_support_refuses_images_and_keeps_its_process(
     assert_eq!(live_session_pid(dir.path()), pid);
 }
 
+/// An image turn whose session folder cannot be made fails as `runtime_failed`. The runtime has room,
+/// so it must not tell the person to wait for other conversations with `runtime_busy`.
+#[test]
+fn an_image_turn_whose_session_folder_cannot_be_made_fails_instead_of_reporting_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = session_api_for(dir.path(), Duration::from_secs(60), GITHUB_COPILOT);
+    let scratch = ConversationConfig::for_data_dir(dir.path()).scratch;
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::write(&scratch, "not a folder").unwrap();
+
+    settle(&api);
+    api.dispatch(
+        "conversations.send",
+        json!({
+            "target": global(),
+            "text": "look at this",
+            "idempotency_key": "c1",
+            "permission": "restricted",
+            "images": [{"mime_type": "image/png", "data": "iVBORw0KGgoAAAAA"}],
+        }),
+    )
+    .unwrap();
+    let failed = settled(&api, &global());
+    assert_eq!(failed["turn"]["state"], "failed", "{failed}");
+    assert_eq!(failed["turn"]["error_code"], "runtime_failed", "{failed}");
+}
+
 /// Sends `text` with the actions capability negotiated, as the desktop does. A chat turn and a
 /// wake turn then share one session key, so a wake joins the session the chat keeps.
 fn send_negotiated(
