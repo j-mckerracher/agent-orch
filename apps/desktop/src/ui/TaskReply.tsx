@@ -90,12 +90,14 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
   const canSend = reason === null && !busy && text.trim() !== "";
-  // The skills a message can invoke with `/name`, read each time the draft starts with `/`. An answer invokes none.
+  // The skills a message can invoke with `/name`, read each time the draft starts with `/` and again when the daemon
+  // connects. An answer invokes none.
+  const { connected } = useGate();
   const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
   const slashDraft = !question && text.startsWith("/");
   useEffect(() => setSkills([]), [taskId]);
   useEffect(() => {
-    if (!slashDraft) return;
+    if (!slashDraft || !connected) return;
     let current = true;
     data.taskSkills(taskId).then(
       (list) => {
@@ -106,7 +108,7 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
     return () => {
       current = false;
     };
-  }, [data, taskId, slashDraft]);
+  }, [data, taskId, slashDraft, connected]);
 
   const send = async () => {
     if (question) {

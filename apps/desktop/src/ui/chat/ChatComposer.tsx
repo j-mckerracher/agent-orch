@@ -114,7 +114,8 @@ export function ChatComposer({
   const [skillPick, setSkillPick] = useState({ draft: "", index: 0 });
   // The draft Esc closed the suggestions at, or a recalled message. Typing opens them again.
   const [skillsClosedAt, setSkillsClosedAt] = useState<string | null>(null);
-  const suggestions = skillsClosedAt === value ? [] : skillSuggestions(value, skills);
+  // A disabled box takes no input, so nothing may change its text through a suggestion either.
+  const suggestions = disabled || skillsClosedAt === value ? [] : skillSuggestions(value, skills);
   const pickedIndex = skillPick.draft === value ? Math.min(skillPick.index, suggestions.length - 1) : 0;
   const picked = suggestions[pickedIndex];
   const completeSkill = (name: string) => {

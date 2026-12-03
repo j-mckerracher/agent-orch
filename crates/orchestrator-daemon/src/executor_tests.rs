@@ -6227,17 +6227,22 @@ fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
         ),
     ];
 
-    let rendered = replies_for_worker(
-        &replies,
-        project.path().to_str().unwrap(),
-        MAX_WORKER_SKILL_BYTES,
-    );
+    let status = TempDir::new().unwrap();
+    let rendered = replies_for_worker(&replies, project.path().to_str().unwrap(), status.path());
 
+    let copy = status
+        .path()
+        .join(crate::api::skills::STAGED_SKILLS_DIR)
+        .join("mcao-reply-probe.md");
     assert!(
-        rendered[0].text.contains("Probe body.")
-            && rendered[0].text.ends_with("\n\n/mcao-reply-probe go"),
+        rendered[0].text.starts_with("/mcao-reply-probe go\n\n")
+            && rendered[0].text.contains(&copy.display().to_string()),
         "{}",
         rendered[0].text
+    );
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        "---\nname: mcao-reply-probe\n---\nProbe body."
     );
     assert_eq!(rendered[1].text, "/mcao-reply-probe go");
 }

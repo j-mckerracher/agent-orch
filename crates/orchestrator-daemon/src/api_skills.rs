@@ -3,16 +3,14 @@
 //! A skill is a folder with a `SKILL.md`. The user's own skill folders come first (Claude Code,
 //! `.agents`, OMP, Codex, Copilot), then the project's, then the skills of installed Claude Code
 //! and OMP plugins, and the first skill of a name wins (Claude Code also gives personal skills
-//! precedence over project skills). Chat turns run in an empty folder with few or no tools, and
-//! workers may be confined to their worktree, so the message carries the skill's text instead of
-//! a path to it.
+//! precedence over project skills). Chat turns run in an empty folder with few or no tools, so a
+//! chat prompt carries the skill's text. A worker reads a copy in its status folder instead, the
+//! way it reads its staged plugin and input files, so its prompt stays short.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-
-use orchestrator_core::brief::MAX_RESUME_BYTES;
 
 use super::conversation_agent::{claude_home, copilot_home, home_dir, sanitize};
 use super::conversations::TargetParam;
@@ -21,10 +19,8 @@ use super::*;
 /// Larger files are not offered: the prompt carries the whole skill.
 const MAX_SKILL_BYTES: u64 = 128 * 1024;
 
-/// The replies a worker resumes with share one turn of [`MAX_RESUME_BYTES`], and a reply that
-/// does not fit fails the resume, so a resumed worker's message carries a skill only up to this
-/// size.
-pub(crate) const MAX_WORKER_SKILL_BYTES: usize = MAX_RESUME_BYTES / 2;
+/// The folder under a worker's status folder that holds copies of the skills it was asked to use.
+pub(crate) const STAGED_SKILLS_DIR: &str = "invoked-skills";
 
 pub(crate) const SKILL_BEGIN: &str = "=== INVOKED SKILL ===";
 pub(crate) const SKILL_END: &str = "=== END INVOKED SKILL ===";
@@ -118,6 +114,11 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
         }
     }
     if let Some(homes) = homes {
+        // OMP installs a project-scope plugin in the project's own registry.
+        let indexes = [
+            Some(homes.omp.join("plugins")),
+            project.map(|project| project.join(".omp").join("plugins")),
+        ];
         let settings = read_json(&homes.claude.join("settings.json"));
         let blocked = read_json(&homes.claude.join("plugins").join("blocklist.json"));
         let claude_off = |key: &str| {
@@ -149,12 +150,14 @@ fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
                 .and_then(|l| l.get("plugins")?.get(name)?.get("enabled"))
                 == Some(&Value::Bool(false))
         };
-        installed_plugins(
-            &omp_plugins.join("installed_plugins.json"),
-            project,
-            &omp_off,
-            &mut roots,
-        );
+        for index in indexes.into_iter().flatten() {
+            installed_plugins(
+                &index.join("installed_plugins.json"),
+                project,
+                &omp_off,
+                &mut roots,
+            );
+        }
         npm_plugins(&omp_plugins, &omp_off, &mut roots);
     }
     roots
@@ -180,10 +183,15 @@ fn installed_plugins(
             continue;
         }
         for install in installs.as_array().into_iter().flatten() {
+            // A project root is canonical, so a registry that spells it through a link still
+            // names it. A path that cannot be resolved names no project this message is about.
             let elsewhere = install
                 .get("projectPath")
                 .and_then(Value::as_str)
-                .is_some_and(|path| project != Some(Path::new(path)));
+                .is_some_and(|path| {
+                    let here = project.and_then(|p| fs::canonicalize(p).ok());
+                    here.is_none() || here != fs::canonicalize(path).ok()
+                });
             let Some(root) = install.get("installPath").and_then(Value::as_str) else {
                 continue;
             };
@@ -306,21 +314,37 @@ pub(crate) fn with_skill(roots: &[SkillRoot], text: &str) -> String {
     }
 }
 
-/// What a worker reads for the user's message: the invoked skill ahead of it when both fit
-/// `budget` bytes, else a line naming the skill's file.
-pub(crate) fn worker_message(roots: &[SkillRoot], text: &str, budget: usize) -> String {
+/// What a worker reads for the user's message: the message, then a line telling it to read a copy
+/// of the invoked skill staged in `staged` (its status folder's [`STAGED_SKILLS_DIR`]). When the
+/// copy cannot be made, the line names the skill's own file.
+pub(crate) fn worker_message(roots: &[SkillRoot], text: &str, staged: &Path) -> String {
     let Some(skill) = invoked(roots, text) else {
         return text.to_owned();
     };
-    match block(&skill) {
-        Some(block) if block.len() + text.len() <= budget => format!("{block}\n\n{text}"),
-        _ => format!(
-            "{text}\n\nThe user invoked the {} skill, which is too large to include here. Its \
-             file is {}.",
-            skill.name,
-            skill.file.display()
-        ),
-    }
+    // The name may hold characters a file name cannot, such as `\` on Windows.
+    let file_name: String = skill
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let copy = staged.join(format!("{file_name}.md"));
+    let read = match fs::create_dir_all(staged).and_then(|()| fs::copy(&skill.file, &copy)) {
+        Ok(_) => copy,
+        Err(_) => skill.file.clone(),
+    };
+    let name = &skill.name;
+    let folder = skill.file.parent().unwrap_or(&skill.file).display();
+    format!(
+        "{text}\n\nThe user invoked the {name} skill by starting this message with /{name}. Read \
+         {} in full first and follow it for this message. Relative paths in it start at {folder}.",
+        read.display()
+    )
 }
 
 /// The skill in `folder`: its frontmatter `name` (else the folder name) and `description`.
@@ -511,6 +535,16 @@ mod tests {
             "Not declared.",
         );
         skill("here-plugin/skills", "here-skill", "This project's plugin.");
+        skill(
+            "project-omp-plugin/skills",
+            "project-plugin",
+            "OMP project scope.",
+        );
+        write_json(
+            &at("project/.omp/plugins/installed_plugins.json"),
+            json!({"plugins": {"p@m": [{"scope": "project", "projectPath": &project,
+                                        "installPath": at("project-omp-plugin")}]}}),
+        );
         skill("off-plugin/skills", "off-skill", "Turned off.");
         skill("blocked-plugin/skills", "blocked-skill", "Blocked.");
         skill(
@@ -592,6 +626,7 @@ mod tests {
                 ("omp-skill", "OMP."),
                 ("project-github", "Project Copilot."),
                 ("project-omp", "Project OMP."),
+                ("project-plugin", "OMP project scope."),
                 ("scoped-skill", "Scoped."),
                 ("shared", "Claude wins."),
             ]
@@ -599,44 +634,31 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_message_carries_a_small_skill_and_names_the_file_of_a_large_one() {
+    fn a_worker_message_points_at_a_staged_copy_of_the_skill() {
         let root = tempfile::tempdir().unwrap();
-        write_skill(
-            root.path(),
-            "small",
-            "---\nname: small\n---\nDo the small thing.",
-        );
-        let large = write_skill(
-            root.path(),
-            "large",
-            &format!(
-                "---\nname: large\n---\n{}",
-                "x".repeat(MAX_WORKER_SKILL_BYTES)
-            ),
-        );
+        let folder = write_skill(root.path(), "ship", "---\nname: ship\n---\nShip steps.");
+        write_skill(root.path(), "odd", "---\nname: a\\b\n---\nOdd name.");
+        let status = tempfile::tempdir().unwrap();
+        let staged = status.path().join(STAGED_SKILLS_DIR);
         let roots = [user_root(root.path())];
 
-        let small = worker_message(&roots, "/small now", MAX_WORKER_SKILL_BYTES);
-        assert!(small.starts_with(SKILL_BEGIN), "{small}");
-        assert!(small.ends_with(&format!("Do the small thing.\n{SKILL_END}\n\n/small now")));
-        let named = |name: &str, file: &Path| {
+        assert_eq!(
+            worker_message(&roots, "/ship the fix", &staged),
             format!(
-                "/{name} now\n\nThe user invoked the {name} skill, which is too large to include \
-                 here. Its file is {}.",
-                file.display()
+                "/ship the fix\n\nThe user invoked the ship skill by starting this message with \
+                 /ship. Read {} in full first and follow it for this message. Relative paths in \
+                 it start at {}.",
+                staged.join("ship.md").display(),
+                folder.display()
             )
-        };
-        assert_eq!(
-            worker_message(&roots, "/large now", MAX_WORKER_SKILL_BYTES),
-            named("large", &large.join("SKILL.md"))
-        );
-        // A launch prompt with little room left names even a small skill's file.
-        assert_eq!(
-            worker_message(&roots, "/small now", 50),
-            named("small", &root.path().join("small").join("SKILL.md"))
         );
         assert_eq!(
-            worker_message(&roots, "/missing now", MAX_WORKER_SKILL_BYTES),
+            fs::read_to_string(staged.join("ship.md")).unwrap(),
+            "---\nname: ship\n---\nShip steps."
+        );
+        assert!(worker_message(&roots, "/a\\b go", &staged).contains("a-b.md"));
+        assert_eq!(
+            worker_message(&roots, "/missing now", &staged),
             "/missing now"
         );
     }

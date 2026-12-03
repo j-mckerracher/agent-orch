@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
-use crate::api::skills::{project_dir, skill_roots, worker_message, MAX_WORKER_SKILL_BYTES};
+use crate::api::skills::{project_dir, skill_roots, worker_message, STAGED_SKILLS_DIR};
 use crate::health_audit::HealthBeat;
 use crate::provider_limits::{provider_limit, ProviderLimits};
 use crate::role_choices;
@@ -2049,11 +2049,7 @@ impl Inner {
             &status_file,
             template,
         );
-        // The early replies share what is left of a launch prompt the size of a resume turn, so
-        // an invoked skill that does not fit is named by its file and the command line holds.
-        let budget = orchestrator_core::brief::MAX_RESUME_BYTES.saturating_sub(job.objective.len())
-            / early.len().max(1);
-        let early = replies_for_worker(&early, &job.project_id, budget);
+        let early = replies_for_worker(&early, &job.project_id, &job.status_dir);
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));
         let path = checkout.path.display().to_string();
@@ -2244,7 +2240,13 @@ impl Inner {
         let replies = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
-        let rendered = replies_for_worker(&replies, &contract.project_id, MAX_WORKER_SKILL_BYTES);
+        // A resume reports to the status folder its first launch made, so the copies go there.
+        let status = worker_status::status_dir(
+            &self.config.data_dir,
+            &task_id,
+            target.status_attempt_number,
+        );
+        let rendered = replies_for_worker(&replies, &contract.project_id, &status);
         let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
@@ -2360,13 +2362,13 @@ impl Inner {
     }
 }
 
-/// The stored replies as the worker reads them. A user message that invokes a skill carries it
-/// when both fit `budget` bytes, else names its file. Skill folders are read only when some user
-/// message starts with `/`.
+/// The stored replies as the worker reads them. A user message that invokes a skill points the
+/// worker at a copy staged in `status_dir`. Skill folders are read only when some user message
+/// starts with `/`.
 fn replies_for_worker(
     replies: &[orchestrator_store::PendingReply],
     project_id: &str,
-    budget: usize,
+    status_dir: &Path,
 ) -> Vec<orchestrator_core::brief::Reply> {
     use orchestrator_core::brief::{Reply, ReplyKind};
     let user = |reply: &orchestrator_store::PendingReply| {
@@ -2390,7 +2392,7 @@ fn replies_for_worker(
             },
             question: reply.question.clone(),
             text: if user(reply) {
-                worker_message(&skills, &reply.text, budget)
+                worker_message(&skills, &reply.text, &status_dir.join(STAGED_SKILLS_DIR))
             } else {
                 reply.text.clone()
             },
