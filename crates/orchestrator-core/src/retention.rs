@@ -199,6 +199,8 @@ pub struct StorageCleanupReport {
     pub decision_rows_removed: u64,
     pub handoffs_removed: u64,
     pub brief_versions_removed: u64,
+    /// Replaced versions of workstream knowledge documents beyond the newest kept per document.
+    pub knowledge_versions_removed: u64,
     pub tasks_pruned: u64,
     pub deps_dirs_removed: u64,
     pub worktree_slots_removed: u64,
