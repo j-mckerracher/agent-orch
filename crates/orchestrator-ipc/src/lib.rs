@@ -463,6 +463,19 @@ pub enum IpcError {
     Operation,
 }
 
+/// Refuses a data directory whose socket path the platform cannot hold. It creates and opens
+/// nothing, so a daemon can run it before it opens its store or starts any worker.
+#[cfg(any(unix, windows))]
+pub fn check_socket_endpoint(data_dir: &std::path::Path) -> Result<(), IpcError> {
+    transport::check_endpoint(data_dir).map_err(server::map_transport)
+}
+
+/// Targets without a local IPC transport have no socket path to check.
+#[cfg(not(any(unix, windows)))]
+pub fn check_socket_endpoint(_data_dir: &std::path::Path) -> Result<(), IpcError> {
+    Ok(())
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Health {
     pub package_version: String,

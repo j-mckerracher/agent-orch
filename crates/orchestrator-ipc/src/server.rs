@@ -156,7 +156,7 @@ fn reap_finished(workers: &mut Vec<JoinHandle<()>>) {
     }
 }
 
-fn map_transport(error: TransportError) -> IpcError {
+pub(crate) fn map_transport(error: TransportError) -> IpcError {
     match error {
         TransportError::AlreadyRunning => IpcError::AlreadyRunning,
         TransportError::UnsafePath => IpcError::UnsafePath,
