@@ -205,6 +205,11 @@ fn vendored_tree_is_the_pinned_release_byte_for_byte() {
     );
     assert_eq!(pin["tag"], "v2.0.0");
 
+    assert_eq!(
+        sha256_hex(&read_bytes(&release().join("manifest.json"))),
+        pin["manifest_sha256"].as_str().expect("pinned manifest digest"),
+        "manifest.json differs from the pinned release"
+    );
     let manifest = release_json("manifest.json");
     assert_eq!(manifest["source_revision"], pin["source_commit"]);
     assert_eq!(manifest["selection"], pin["tag"]);
