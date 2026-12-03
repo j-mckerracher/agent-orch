@@ -865,6 +865,37 @@ impl Inner {
             &spawn_cloud_worker,
         );
     }
+
+    /// Whether a queued cloud task would start with the battery pause lifted: no dependency, open question or suspended
+    /// workstream holds it back, by the rule `dispatch_cloud_queue` applies per task (DPES-1273). Reads the store only,
+    /// and counts an unreadable store as work, so the idle check keeps the daemon up.
+    pub(crate) fn cloud_work_startable(&self) -> bool {
+        let Ok(mut held) = self.store.tasks_with_open_questions() else {
+            return true;
+        };
+        let Ok(suspended) = self.store.tasks_in_suspended_workstreams() else {
+            return true;
+        };
+        held.extend(suspended);
+        let mut after = 0;
+        loop {
+            let Ok(page) =
+                self.store
+                    .cloud_task_page(TaskState::Queued, after, CLOUD_DISPATCH_PAGE_SIZE)
+            else {
+                return true;
+            };
+            let Some(&(last, _)) = page.last() else {
+                return false;
+            };
+            for (_, task_id) in &page {
+                if !matches!(held_back(&self.store, task_id, &held), Ok(true)) {
+                    return true;
+                }
+            }
+            after = last;
+        }
+    }
 }
 
 /// The thread a cloud worker runs on. Its name is what an operator sees in a thread dump.

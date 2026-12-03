@@ -810,6 +810,9 @@ pub(crate) struct Inner {
     board: Arc<ActivityBoard>,
     admission: AdmissionGate,
     low_battery: LowBatteryMonitor,
+    /// What the last battery-held pass would start: whether queued work would start, and the queue's pending count then.
+    /// None when no held pass recorded it (see `Inner::record_battery_work`).
+    battery_work: Mutex<Option<(bool, usize)>>,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
@@ -880,6 +883,7 @@ impl Executor {
             treehouse,
             admission,
             low_battery,
+            battery_work: Mutex::default(),
             dirty: Mutex::new(true),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -1044,10 +1048,10 @@ impl Executor {
         self.inner.reported_dispatch_hold()
     }
 
-    /// Whether the scheduler would start or resume queued work with the battery pause lifted (see
-    /// `Inner::queued_work_would_start`).
-    pub(crate) fn queued_work_would_start(&self) -> Result<bool, StoreError> {
-        self.inner.queued_work_would_start()
+    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. Answers from the
+    /// record and the queue's counts only, never from the battery or the planner (see `Inner::battery_held_work_pending`).
+    pub(crate) fn battery_held_work_pending(&self) -> bool {
+        self.inner.battery_held_work_pending()
     }
 
     /// Whether the automatic low-battery pause holds, or may hold, for the current threshold. A manual pause is not the
@@ -1680,8 +1684,9 @@ impl Inner {
     }
 
     /// Whether the scheduler would start or resume queued work with the battery pause lifted: the same inputs and gates
-    /// as a pass, with no launch, no hold change and no forced start taken. Work that a manual pause, a failed
-    /// dependency or a suspended workstream holds back answers false, since battery recovery cannot start it.
+    /// as a pass, with no launch, no hold change and no forced start taken, plus the queued cloud tasks that cloud
+    /// dispatch would claim. A manual pause, a failed dependency or a suspended workstream holds back work that battery
+    /// recovery cannot start, so it does not count.
     fn queued_work_would_start(&self) -> Result<bool, StoreError> {
         let tasks = local_scheduler_records(&self.store)?;
         let workspaces = self.store.list_workspaces()?;
@@ -1702,35 +1707,77 @@ impl Inner {
                     .find(|workspace| workspace.task_id == task.contract.id),
             })
             .collect();
-        let Ok(scheduler) = Scheduler::new(
+        let local = match Scheduler::new(
             SchedulerSnapshot {
                 tasks: &snapshots,
                 last_started_project: None,
             },
             self.config.limits.get(),
-        ) else {
-            return Ok(false);
+        ) {
+            Ok(scheduler) => {
+                let authorization =
+                    |project_id: &str, _task_id: &str| registered.contains(project_id);
+                let no_forced: BTreeSet<String> = BTreeSet::new();
+                let scheduler = scheduler
+                    .with_start_gate(self.config.load.start_gate(Instant::now()))
+                    .with_open_questions(&open_questions)
+                    .with_suspended(&suspended)
+                    .with_resumable(&resumable)
+                    .with_forced(&no_forced);
+                !scheduler.schedule(Some(&authorization)).started.is_empty()
+            }
+            Err(_) => false,
         };
-        let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
-        let no_forced: BTreeSet<String> = BTreeSet::new();
-        let scheduler = scheduler
-            .with_start_gate(self.config.load.start_gate(Instant::now()))
-            .with_open_questions(&open_questions)
-            .with_suspended(&suspended)
-            .with_resumable(&resumable)
-            .with_forced(&no_forced);
-        Ok(!scheduler.schedule(Some(&authorization)).started.is_empty())
+        Ok(local || self.cloud_work_startable())
+    }
+
+    /// The count a held pass's record is checked against: queued tasks plus tasks ready to resume.
+    fn battery_pending(&self) -> Result<usize, StoreError> {
+        Ok(self.store.count_tasks_in_states(&[TaskState::Queued])?
+            + self.store.tasks_ready_to_resume()?.len())
+    }
+
+    /// Records what a held pass would start, for the idle check to read. The pass computes it on its own thread, so the
+    /// idle check never plans. An unreadable state records nothing, and the idle check then counts queued and resumable
+    /// work as held.
+    fn record_battery_work(&self, hold: DispatchHold) {
+        let record = match hold {
+            DispatchHold::Manual => None,
+            DispatchHold::LowBattery => {
+                match (self.queued_work_would_start(), self.battery_pending()) {
+                    (Ok(startable), Ok(pending)) => Some((startable, pending)),
+                    _ => None,
+                }
+            }
+        };
+        *lock(&self.battery_work) = record;
+    }
+
+    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. A queue that
+    /// changed since the record counts as held, and so does a store that cannot be read.
+    pub(crate) fn battery_held_work_pending(&self) -> bool {
+        let Ok(pending) = self.battery_pending() else {
+            return true;
+        };
+        match *lock(&self.battery_work) {
+            Some((startable, recorded)) if recorded == pending => startable,
+            _ => pending > 0,
+        }
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
         match self.dispatch_hold_now() {
-            Ok(Some(_)) => {
+            Ok(Some(hold)) => {
+                // What a held pass would start is recorded here, on the pass thread, for the idle check to read.
+                self.record_battery_work(hold);
                 // Running tasks and cloud reconciliation continue; no new local or cloud tasks are assigned.
                 self.reconcile_cloud_tasks();
                 return;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                *lock(&self.battery_work) = None;
+            }
             Err(error) => {
                 diag.error(
                     LOG,
