@@ -132,6 +132,13 @@ fn daemon_socket_path(data_dir: &Path) -> Result<PathBuf, TransportError> {
     Ok(path)
 }
 
+/// Refuses a data directory whose socket path the platform cannot hold. Callers run this before
+/// any token read or connect, so a missing token cannot hide the cause.
+#[cfg(unix)]
+pub(crate) fn check_endpoint(data_dir: &Path) -> Result<(), TransportError> {
+    daemon_socket_path(data_dir).map(|_| ())
+}
+
 #[cfg(unix)]
 fn prepare_socket_path(data_dir: &Path) -> Result<(PathBuf, u32), TransportError> {
     let owner = fs::metadata(data_dir)?.uid();
@@ -284,5 +291,20 @@ mod socket_path_tests {
             panic!("expected the socket path error, got {error}");
         };
         assert_eq!((len, limit), (SOCKET_PATH_LIMIT + 1, SOCKET_PATH_LIMIT));
+    }
+
+    #[test]
+    fn a_missing_token_does_not_hide_an_overlong_socket_path() {
+        let dir = format!("/{}", "d".repeat(SOCKET_PATH_LIMIT - 16));
+        let client_refusal = crate::Client::connect(&dir).err();
+        assert!(matches!(
+            client_refusal,
+            Some(crate::IpcError::SocketPathTooLong { .. })
+        ));
+        let relay_refusal = crate::Relay::open(&dir, &[crate::Capability::Events], |_| {}).err();
+        assert!(matches!(
+            relay_refusal,
+            Some(crate::RelayError::SocketPathTooLong { .. })
+        ));
     }
 }

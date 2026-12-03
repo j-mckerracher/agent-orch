@@ -19,7 +19,9 @@ use crate::client::read_token;
 use crate::protocol::{
     self, Handshake, RpcId, RpcRequest, RpcResponse, HEADER_LEN, LEGACY_MAX_BODY, MAX_BODY, VERSION,
 };
-use crate::transport::{connect_fail_fast as connect_local, IpcStream, TransportError};
+use crate::transport::{
+    check_endpoint, connect_fail_fast as connect_local, IpcStream, TransportError,
+};
 use crate::{Capability, RpcError};
 use serde_json::{json, Value};
 use std::fs;
@@ -145,6 +147,7 @@ impl Relay {
         on_event: impl FnMut(RelayEvent) + Send + 'static,
     ) -> Result<(Self, Value), RelayError> {
         let data_dir = data_dir.as_ref();
+        check_endpoint(data_dir).map_err(connect_error)?;
         if matches!(
             fs::symlink_metadata(data_dir.join("daemon.token")),
             Err(ref error) if error.kind() == io::ErrorKind::NotFound

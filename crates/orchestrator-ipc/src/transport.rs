@@ -28,9 +28,15 @@ pub(crate) trait IpcStream: Read + Write + Send {
 
 #[cfg(unix)]
 pub(crate) use crate::unix_transport::{
-    connect, connect_fail_fast, create_private_file, random_token, Listener,
+    check_endpoint, connect, connect_fail_fast, create_private_file, random_token, Listener,
 };
 #[cfg(windows)]
 pub(crate) use crate::windows_transport::{
     connect, connect_fail_fast, create_private_file, random_token, Listener,
 };
+
+/// Named pipes have no path-length limit, so there is nothing to refuse.
+#[cfg(windows)]
+pub(crate) fn check_endpoint(_data_dir: &std::path::Path) -> Result<(), TransportError> {
+    Ok(())
+}
