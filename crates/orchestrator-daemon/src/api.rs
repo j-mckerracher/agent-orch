@@ -845,7 +845,8 @@ impl RpcHandler for DaemonApi {
             || self
                 .executor
                 .as_ref()
-                .is_some_and(|executor| executor.has_pending_pass() || executor.has_live_workers());
+                .is_some_and(|executor| executor.has_pending_pass() || executor.has_live_workers())
+            || self.battery_holds_queue();
         if busy {
             return false;
         }
@@ -861,6 +862,9 @@ impl RpcHandler for DaemonApi {
         {
             return true;
         }
+        if self.battery_holds_queue() {
+            return true;
+        }
         self.store
             .count_tasks_in_states(&[TaskState::Running, TaskState::Verifying])
             .map_or(true, |active| active > 0)
@@ -868,6 +872,18 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
+    /// True while the low-battery pause holds queued work. The daemon stays up then, so the queue resumes when the
+    /// machine is plugged in or the battery recovers, without a client to wake it (DPES-1273).
+    fn battery_holds_queue(&self) -> bool {
+        self.executor
+            .as_ref()
+            .is_some_and(|executor| executor.battery_holding())
+            && self
+                .store
+                .count_tasks_in_states(&[TaskState::Queued])
+                .map_or(true, |queued| queued > 0)
+    }
+
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {
         let request: ProjectsListParams = if params.is_null() {
             ProjectsListParams::default()

@@ -357,7 +357,16 @@ pub(super) fn build_snapshot(
         .filter(|task| local_scheduler_state(task) == TaskState::Queued)
         .map(|task| {
             let task_id = task.contract.id.as_str();
-            let (reason, waiting_on, detail, load) = match rejections.get(task_id) {
+            let (reason, waiting_on, detail, load) = match rejections.get(task_id).copied() {
+                // A held dispatch starts nothing, so a capacity rejection is the hold's to report.
+                Some(
+                    RejectionReason::GlobalLimitReached | RejectionReason::ProjectLimitReached,
+                ) if hold.is_some() => (
+                    WaitingReason::Other,
+                    None,
+                    hold.map(DispatchHold::waiting_detail),
+                    None,
+                ),
                 Some(rejection) => explain(rejection),
                 None if pending.contains(task_id) && dispatch_blocked => {
                     (WaitingReason::Other, None, Some("dispatch_blocked"), None)

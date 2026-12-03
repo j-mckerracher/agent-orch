@@ -714,7 +714,10 @@ impl DaemonApi {
                 .work_pause_gate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let settings = self.store.orchestrator_settings().map_err(map_store_error)?;
+            let settings = self
+                .store
+                .orchestrator_settings()
+                .map_err(map_store_error)?;
             if self.dispatch_held(&settings)
                 || self
                     .store

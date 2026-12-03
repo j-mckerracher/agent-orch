@@ -815,20 +815,41 @@ impl DaemonApi {
             .info(LOG, "settings_changed", &fields);
     }
 
-    /// The limits, the live gate and the Phase 3 groups, as `settings.get` and `settings.set`
-    /// answer.
-    fn settings_body(&self) -> Result<Value, RpcError> {
+    /// The stored settings with the battery status for their threshold, read under the work-pause gate. Every settings
+    /// write takes that gate, so a concurrent change is never judged with a stale threshold (DPES-1273).
+    fn settings_and_battery(
+        &self,
+    ) -> Result<
+        (
+            orchestrator_store::OrchestratorSettings,
+            BatteryReading,
+            bool,
+        ),
+        RpcError,
+    > {
+        let _gate = self
+            .config
+            .work_pause_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let settings = self
             .store
             .orchestrator_settings()
             .map_err(map_store_error)?;
-        let LoadReading { limits, status } = self.config.load.read(Instant::now());
         let (reading, paused) = self
             .executor
             .as_ref()
             .map_or((BatteryReading::Unavailable, false), |executor| {
                 executor.low_battery_status(settings.low_battery_threshold)
             });
+        Ok((settings, reading, paused))
+    }
+
+    /// The limits, the live gate and the Phase 3 groups, as `settings.get` and `settings.set`
+    /// answer.
+    fn settings_body(&self) -> Result<Value, RpcError> {
+        let (settings, reading, paused) = self.settings_and_battery()?;
+        let LoadReading { limits, status } = self.config.load.read(Instant::now());
         Ok(json!({
             "load": limits_wire(limits),
             "gate": gate_wire(&status),

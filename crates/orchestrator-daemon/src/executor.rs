@@ -1021,9 +1021,9 @@ impl Executor {
         self.inner.admission.to_json()
     }
 
-    /// Why new dispatch is held now, if it is (see `Inner::dispatch_hold`).
+    /// Why new dispatch is held now, if it is (see `Inner::dispatch_hold_now`).
     pub(crate) fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
-        self.inner.dispatch_hold()
+        self.inner.dispatch_hold_now()
     }
 
     /// Why new dispatch is held, given settings already read (see `Inner::dispatch_hold_for`).
@@ -1040,6 +1040,11 @@ impl Executor {
         threshold: Option<LowBatteryThreshold>,
     ) -> (BatteryReading, bool) {
         self.inner.low_battery.status(threshold, Instant::now())
+    }
+
+    /// True while the automatic low-battery pause holds, as last observed.
+    pub(crate) fn battery_holding(&self) -> bool {
+        self.inner.low_battery.holding()
     }
 
     /// Recent output of a session, read-only; see `output_ring.rs`.
@@ -1617,13 +1622,11 @@ impl Inner {
         }
     }
 
-    /// Whether new dispatch is held now: by the manual pause or by the automatic low-battery pause.
-    fn work_is_paused(&self) -> Result<bool, StoreError> {
-        self.dispatch_hold().map(|hold| hold.is_some())
-    }
-
-    /// Why new dispatch is held now, if it is. A manual pause is reported ahead of a low battery.
-    fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+    /// Why new dispatch is held now, if it is: a manual pause, or the automatic low-battery pause. The settings are
+    /// read under the work-pause gate, the lock every settings write takes, so a concurrent change is never judged
+    /// with a stale threshold. A manual pause is reported ahead of a low battery.
+    fn dispatch_hold_now(&self) -> Result<Option<DispatchHold>, StoreError> {
+        let _gate = lock(&self.config.work_pause_gate);
         let settings = self.store.orchestrator_settings()?;
         Ok(self.dispatch_hold_for(&settings))
     }
@@ -1646,13 +1649,13 @@ impl Inner {
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
-        match self.work_is_paused() {
-            Ok(true) => {
+        match self.dispatch_hold_now() {
+            Ok(Some(_)) => {
                 // Running tasks and cloud reconciliation continue; no new local or cloud tasks are assigned.
                 self.reconcile_cloud_tasks();
                 return;
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(error) => {
                 diag.error(
                     LOG,
@@ -1760,12 +1763,16 @@ impl Inner {
                 .work_pause_gate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            match self.work_is_paused() {
-                Ok(true) => {
+            match self
+                .store
+                .orchestrator_settings()
+                .map(|settings| self.dispatch_hold_for(&settings))
+            {
+                Ok(Some(_)) => {
                     paused_mid_pass = true;
                     break;
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => {
                     diag.error(
                         LOG,

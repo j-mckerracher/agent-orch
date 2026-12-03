@@ -6321,3 +6321,78 @@ fn queued_waiting_detail(api: &DaemonApi, task_id: &str) -> Value {
         .unwrap()["waiting_detail"]
         .clone()
 }
+
+#[test]
+fn a_battery_hold_is_the_reason_for_every_queued_task_even_when_the_worker_limit_is_full() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    // The battery reading is set by the test and read on every decision, so the hold applies at once.
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 90,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-capacity",
+            "worker_limits": {"max_concurrent_workers": 1, "max_workers_per_project": 1},
+            "low_battery_threshold_percent": 50,
+        }),
+    )
+    .unwrap();
+    *battery.lock().unwrap() = BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    };
+
+    let first = fixture.submit(&api, "battery-capacity-first", 0);
+    let second = fixture.submit(&api, "battery-capacity-second", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &first)["state"], "Queued");
+    assert_eq!(task(&api, &second)["state"], "Queued");
+    // Nothing starts under the hold, so the one-slot limit is not what keeps the second task waiting.
+    assert_eq!(queued_waiting_detail(&api, &first), "battery_low");
+    assert_eq!(queued_waiting_detail(&api, &second), "battery_low");
+    api.shutdown();
+}
+
+#[test]
+fn update_idle_is_refused_while_a_battery_hold_keeps_queued_work_waiting() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 90,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-idle",
+            "low_battery_threshold_percent": 50,
+        }),
+    )
+    .unwrap();
+    *battery.lock().unwrap() = BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    };
+
+    let task_id = fixture.submit(&api, "battery-idle-task", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &task_id)["state"], "Queued");
+    // Nothing runs and no pass is live, yet the daemon must stay up so the held queue can resume on recovery.
+    assert!(!api.try_begin_idle_shutdown());
+    api.shutdown();
+}
