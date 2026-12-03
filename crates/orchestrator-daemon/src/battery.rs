@@ -5,7 +5,8 @@
 //! battery when it decides, cached for `SAMPLE_TTL`. The settings request reads it at a
 //! slower rate, only to report whether the machine has a battery. The decision is
 //! `orchestrator_core::battery::next_paused`; this module supplies the reading, keeps the
-//! pause state, and journals each start and end.
+//! pause state, and journals each start and end. A read and the decision it feeds happen
+//! under one lock, so a reading is never paired with a pause state from another moment.
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
@@ -67,9 +68,42 @@ impl LowBatteryMonitor {
     /// start and end. With no threshold nothing is read and any pause ends. Returns whether the pause holds.
     pub(crate) fn observe(&self, threshold: Option<LowBatteryThreshold>, now: Instant) -> bool {
         let mut state = lock(&self.state);
+        self.decide(&mut state, threshold, now).1
+    }
+
+    /// The reading the settings request reports, with the pause decision for that same reading. Both come from one
+    /// locked section, so a concurrent decision cannot pair a reading with a different pause state.
+    pub(crate) fn status(
+        &self,
+        threshold: Option<LowBatteryThreshold>,
+        now: Instant,
+    ) -> (BatteryReading, bool) {
+        let mut state = lock(&self.state);
+        let (decided, paused) = self.decide(&mut state, threshold, now);
+        let reading = match threshold {
+            Some(_) => decided,
+            // Without a threshold the decision reads nothing; this read only reports whether a battery exists.
+            None => read(&mut state, &self.source, now, PRESENCE_TTL),
+        };
+        (reading, paused)
+    }
+
+    /// Whether the automatic pause holds as of the last observation.
+    pub(crate) fn holding(&self) -> bool {
+        lock(&self.state).paused
+    }
+
+    /// Reads the battery (only while a threshold is set) and moves the pause to the decision it gives, under the
+    /// caller's lock. Journals a change; returns the reading the decision used and whether the pause holds.
+    fn decide(
+        &self,
+        state: &mut State,
+        threshold: Option<LowBatteryThreshold>,
+        now: Instant,
+    ) -> (BatteryReading, bool) {
         // With no threshold the reading is not consulted: no threshold never holds.
         let reading = match threshold {
-            Some(_) => read(&mut state, &self.source, now, self.ttl),
+            Some(_) => read(state, &self.source, now, self.ttl),
             None => BatteryReading::Unavailable,
         };
         let next = next_paused(state.paused, reading, threshold);
@@ -77,25 +111,7 @@ impl LowBatteryMonitor {
             state.paused = next;
             journal(&self.diagnostics, next, reading, threshold);
         }
-        next
-    }
-
-    /// The reading the settings request reports, with the pause decision for that same reading. With a threshold the
-    /// reading is the pause's own. Without one it only says whether the machine has a battery, and is read at most
-    /// once per `PRESENCE_TTL`.
-    pub(crate) fn status(
-        &self,
-        threshold: Option<LowBatteryThreshold>,
-        now: Instant,
-    ) -> (BatteryReading, bool) {
-        let paused = self.observe(threshold, now);
-        let ttl = if threshold.is_some() {
-            self.ttl
-        } else {
-            PRESENCE_TTL
-        };
-        let reading = read(&mut lock(&self.state), &self.source, now, ttl);
-        (reading, paused)
+        (reading, next)
     }
 }
 
@@ -123,7 +139,9 @@ fn journal(
         threshold.map_or_else(|| "off".to_owned(), |value| value.percent().to_string());
     let percent_text = match reading {
         BatteryReading::Known { percent, .. } => percent.to_string(),
-        BatteryReading::Unavailable | BatteryReading::Unknown => "unknown".to_owned(),
+        BatteryReading::Unavailable
+        | BatteryReading::Unknown
+        | BatteryReading::AcPowerUnknownCharge => "unknown".to_owned(),
     };
     if paused {
         diagnostics.info(
@@ -142,7 +160,8 @@ fn journal(
             Some(_),
             BatteryReading::Known {
                 on_ac_power: true, ..
-            },
+            }
+            | BatteryReading::AcPowerUnknownCharge,
         ) => "on_ac_power",
         (Some(_), BatteryReading::Known { .. }) => "recovered",
         (Some(_), BatteryReading::Unavailable) => "no_battery",
@@ -167,6 +186,7 @@ pub(crate) fn status_wire(reading: BatteryReading, paused: bool) -> Value {
             percent,
             on_ac_power,
         } => (Some(percent), Some(on_ac_power)),
+        BatteryReading::AcPowerUnknownCharge => (None, Some(true)),
         BatteryReading::Unavailable | BatteryReading::Unknown => (None, None),
     };
     json!({
@@ -226,8 +246,8 @@ fn platform_reading() -> BatteryReading {
 }
 
 /// The reading in `pmset -g batt` output. The report must name its power source. On AC power with no internal battery
-/// line, the machine has no battery. Otherwise a battery line must carry a charge, and the source must be recognized;
-/// anything else is unknown.
+/// line, the machine has no battery. On AC power with a battery line whose charge is unreadable, the power source is
+/// still known. On battery power the charge must be readable; anything else is unknown.
 #[cfg(any(target_os = "macos", test))]
 fn parse_pmset_batt(text: &str) -> BatteryReading {
     let source = text
@@ -253,6 +273,7 @@ fn parse_pmset_batt(text: &str) -> BatteryReading {
             percent,
             on_ac_power: true,
         },
+        (None, "AC Power") => BatteryReading::AcPowerUnknownCharge,
         (Some(percent), "Battery Power") => BatteryReading::Known {
             percent,
             on_ac_power: false,
@@ -261,8 +282,9 @@ fn parse_pmset_batt(text: &str) -> BatteryReading {
     }
 }
 
-/// Maps `GetSystemPowerStatus` fields to a reading. A `BatteryFlag` of 255 means the status
-/// is unknown, so its 128 bit is not evidence of "no battery". A life or AC status of 255 is unknown.
+/// Maps `GetSystemPowerStatus` fields to a reading. A `BatteryFlag` of 255 means the status is unknown, so its 128 bit
+/// is not evidence of "no battery". The AC line status stands even when the charge is reported as unknown (255), so a
+/// plugged-in machine reads as mains power with no charge rather than as unknown.
 #[cfg(any(windows, test))]
 fn power_status_reading(
     battery_flag: u8,
@@ -277,17 +299,16 @@ fn power_status_reading(
     if battery_flag & NO_SYSTEM_BATTERY != 0 {
         return BatteryReading::Unavailable;
     }
-    if battery_life_percent > 100 {
-        return BatteryReading::Unknown;
-    }
-    match ac_line_status {
-        0 => BatteryReading::Known {
-            percent: battery_life_percent,
-            on_ac_power: false,
-        },
-        1 => BatteryReading::Known {
-            percent: battery_life_percent,
+    let charge = (battery_life_percent <= 100).then_some(battery_life_percent);
+    match (ac_line_status, charge) {
+        (1, Some(percent)) => BatteryReading::Known {
+            percent,
             on_ac_power: true,
+        },
+        (1, None) => BatteryReading::AcPowerUnknownCharge,
+        (0, Some(percent)) => BatteryReading::Known {
+            percent,
+            on_ac_power: false,
         },
         _ => BatteryReading::Unknown,
     }
@@ -335,6 +356,14 @@ mod tests {
     }
 
     #[test]
+    fn pmset_on_mains_power_with_an_unreadable_charge_still_reads_the_power_source() {
+        assert_eq!(
+            parse_pmset_batt("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\tcharging\n"),
+            BatteryReading::AcPowerUnknownCharge
+        );
+    }
+
+    #[test]
     fn pmset_output_without_a_recognized_power_source_is_unknown() {
         assert_eq!(parse_pmset_batt(""), BatteryReading::Unknown);
         assert_eq!(
@@ -344,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn pmset_battery_line_without_a_charge_is_unknown() {
+    fn pmset_battery_line_without_a_charge_on_battery_power_is_unknown() {
         assert_eq!(
             parse_pmset_batt(
                 "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\tdischarging\n"
@@ -390,6 +419,14 @@ mod tests {
     }
 
     #[test]
+    fn power_status_on_mains_power_with_an_unknown_charge_reads_the_power_source() {
+        assert_eq!(
+            power_status_reading(1, 1, 255),
+            BatteryReading::AcPowerUnknownCharge
+        );
+    }
+
+    #[test]
     fn power_status_with_no_system_battery_reads_as_no_battery() {
         assert_eq!(
             power_status_reading(128, 1, 255),
@@ -403,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn power_status_with_an_unknown_ac_line_or_life_is_unknown() {
+    fn power_status_with_an_unknown_ac_line_or_an_unknown_charge_on_battery_is_unknown() {
         assert_eq!(power_status_reading(1, 255, 50), BatteryReading::Unknown);
         assert_eq!(power_status_reading(1, 0, 255), BatteryReading::Unknown);
     }
@@ -485,6 +522,24 @@ mod tests {
             on_ac_power: true,
         });
         assert!(!monitor.observe(threshold(20), at(5)));
+    }
+
+    #[test]
+    fn mains_power_with_an_unknown_charge_lifts_a_running_pause_in_the_same_reading() {
+        let current = Arc::new(Mutex::new(BatteryReading::Known {
+            percent: 14,
+            on_ac_power: false,
+        }));
+        let source = Arc::clone(&current);
+        let monitor = monitor(Arc::new(move || *lock_reading(&source)));
+        let start = Instant::now();
+        assert!(monitor.observe(threshold(20), start));
+        *lock_reading(&current) = BatteryReading::AcPowerUnknownCharge;
+        assert_eq!(
+            monitor.status(threshold(20), start + SAMPLE_TTL),
+            (BatteryReading::AcPowerUnknownCharge, false)
+        );
+        assert!(!monitor.holding());
     }
 
     #[test]

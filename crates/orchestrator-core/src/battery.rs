@@ -1,5 +1,5 @@
-//! Low-battery dispatch pause (DPES-1273): the threshold a user sets and the decision
-//! each battery reading leads to. No I/O here; the daemon reads the platform battery
+//! Low-battery dispatch pause (DPES-1273): the threshold a user sets and the decision that
+//! follows from each battery reading. No I/O here; the daemon reads the platform battery
 //! and passes the reading in.
 
 /// The lowest threshold a user may set, in percent of full charge.
@@ -31,8 +31,10 @@ impl LowBatteryThreshold {
 pub enum BatteryReading {
     /// No battery on this machine, or no battery read on this platform.
     Unavailable,
-    /// A battery exists but this read could not be trusted.
+    /// A battery exists but this read could not be trusted: neither its charge nor its power source is known.
     Unknown,
+    /// The machine runs on mains power, but the charge is not reported. Mains power never holds the pause.
+    AcPowerUnknownCharge,
     /// The charge in percent of full, and whether the machine runs on mains power.
     Known { percent: u8, on_ac_power: bool },
 }
@@ -40,9 +42,9 @@ pub enum BatteryReading {
 /// Whether the automatic pause holds after `reading`, given whether it held before.
 ///
 /// - No threshold: never paused.
-/// - On mains power (charging or fully charged): never paused, and a pause lifts at once.
-/// - On battery: paused below the threshold; once paused, held until the charge reaches
-///   the threshold plus [`LOW_BATTERY_RESUME_MARGIN_PERCENT`].
+/// - On mains power (charging or full), with or without a readable charge: never paused, and a pause lifts at once.
+/// - On battery: paused below the threshold; once paused, held until the charge reaches the threshold plus
+///   [`LOW_BATTERY_RESUME_MARGIN_PERCENT`].
 /// - No battery: never paused.
 /// - Unknown reading: the previous decision holds, so a failed read neither starts nor ends a pause.
 pub fn next_paused(
@@ -56,7 +58,8 @@ pub fn next_paused(
     match reading {
         BatteryReading::Unavailable => false,
         BatteryReading::Unknown => paused,
-        BatteryReading::Known {
+        BatteryReading::AcPowerUnknownCharge
+        | BatteryReading::Known {
             on_ac_power: true, ..
         } => false,
         BatteryReading::Known {
@@ -132,6 +135,20 @@ mod tests {
     fn mains_power_never_pauses_and_lifts_a_pause_at_once() {
         assert!(!next_paused(false, mains(1), threshold(20)));
         assert!(!next_paused(true, mains(10), threshold(20)));
+    }
+
+    #[test]
+    fn mains_power_lifts_a_pause_even_when_the_charge_is_unknown() {
+        assert!(!next_paused(
+            true,
+            BatteryReading::AcPowerUnknownCharge,
+            threshold(20)
+        ));
+        assert!(!next_paused(
+            false,
+            BatteryReading::AcPowerUnknownCharge,
+            threshold(20)
+        ));
     }
 
     #[test]
