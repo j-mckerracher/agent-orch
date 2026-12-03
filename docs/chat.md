@@ -47,7 +47,7 @@ When you replace or remove a document, its old version moves to **Removed docume
 
 An archived workstream keeps its knowledge readable. Its documents cannot be added, edited, confirmed, removed or restored.
 
-This version does not send knowledge to workers.
+A worker for a task in the workstream starts with the instructions document inline and an index of the other documents; see [What a worker gets from its workstream](tasks.md#what-a-worker-gets-from-its-workstream).
 
 ## Choose a harness, provider, and model
 
