@@ -63,16 +63,28 @@ const LOG: &str = "autonomy";
 const TURN_CAP_DETAIL: &str = "Always decide and log: this reply already ran the most actions one reply may run on its own, so this one is refused instead of sent to the user. Propose it again in a later reply if it is still needed.";
 const REQUEST_FULL_DETAIL: &str = "Always decide and log: this routed request already started the most tasks one request may start on its own, so this task is refused instead of sent to the user. Do not propose more for it: follow up on the tasks it started, or answer it with coordinator.report.";
 const OUT_OF_BOUNDS_DETAIL: &str = "Always decide and log: the daemon will not run this on its own, because its project is not registered or is removed or archived, or the task, question or workstream it names is gone or not yours to act on. It is refused instead of sent to the user. Decide another way, or report what blocks it.";
-const REVISE_DETAIL: &str = "Always decide and log: task.revise needs the user's word, so it is refused instead of sent to the user. Decide yourself: send the worker the new instruction with task.message, or cancel the task and propose a new one.";
+const REVISE_DETAIL: &str = "Always decide and log: task.revise is refused instead of sent to the user. Decide yourself: if the task's worker is running or waiting, send the new instruction with task.message; if the task has not started and a replacement may start, cancel it and propose the revised task; otherwise leave the task as it is and report what it misses.";
 const HOLD_DETAIL: &str = "Always decide and log: decision.hold hides the user's cards, so it is refused. Decide the item yourself.";
+
+/// A card the pass will refuse back under "always decide and log" once no standing grant took it:
+/// the card, its denial key and the words that say why.
+type Leftover = (ActionProposal, &'static str, Option<String>);
 
 /// Why the orchestrator must decide a card itself under "always decide and log" instead of leaving
 /// it to the user, or `None` when the card needs the user's word and stays: merging, removing,
 /// discarding, archiving, registering a project or setting a preference, publishing a pull request,
-/// a level above Auto, a work item's criteria, or an origin the turn cannot cite.
+/// a level above Auto, a work item's criteria, a question only the user can answer, or an origin
+/// the turn cannot cite.
 fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> Option<&'static str> {
     match refusal {
-        AutonomyRefusal::TurnCap => Some(TURN_CAP_DETAIL),
+        AutonomyRefusal::TurnCap => match action {
+            Action::DecisionAsk(ask)
+                if super::decisions::ask_needs_user_word(&ask.question, &ask.options) =>
+            {
+                None
+            }
+            _ => Some(TURN_CAP_DETAIL),
+        },
         AutonomyRefusal::UserWord => match action {
             Action::TaskRevise(_) => Some(REVISE_DETAIL),
             Action::DecisionHold(_) => Some(HOLD_DETAIL),
@@ -106,8 +118,9 @@ impl DaemonApi {
 
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
     /// returns how many it approved. A card it does not run stays pending for the user, except
-    /// under "always decide and log", where a card that does not need the user's word is refused
-    /// back to its orchestrator with the reason, so it decides another way.
+    /// under "always decide and log", where a card that does not need the user's word and that no
+    /// standing grant takes is refused back to its orchestrator with the reason, so it decides
+    /// another way.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
         let (policy, always_decide) = match self.store.orchestrator_settings() {
             Ok(settings) if settings.autonomous_actions && !settings.work_paused => (
@@ -137,6 +150,7 @@ impl DaemonApi {
             return 0;
         }
         let mut ran = 0;
+        let mut leftovers: Vec<Leftover> = Vec::new();
         for id in proposals {
             let proposal = match self.store.action_proposal(id) {
                 Ok(Some(proposal)) => proposal,
@@ -159,14 +173,15 @@ impl DaemonApi {
                 continue;
             };
             if let Err(refusal) = autonomy_check_with(&action, authority.from_user, ran, policy) {
-                if let Some(detail) = decide_it_yourself(&action, refusal).filter(|_| always_decide)
-                {
-                    self.refuse_back(
-                        &proposal,
-                        ALWAYS_DECIDE_REFUSED,
-                        Some(detail),
-                        authority.actor,
-                    );
+                let detail = match refusal {
+                    // A full request outlasts the reply, so it is the cause named.
+                    AutonomyRefusal::TurnCap if matches!(self.request_full(&action), Ok(true)) => {
+                        Some(REQUEST_FULL_DETAIL)
+                    }
+                    _ => decide_it_yourself(&action, refusal),
+                };
+                if let Some(detail) = detail.filter(|_| always_decide) {
+                    leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
             }
@@ -183,12 +198,7 @@ impl DaemonApi {
             };
             if let Some(detail) = outside {
                 if always_decide {
-                    self.refuse_back(
-                        &proposal,
-                        ALWAYS_DECIDE_REFUSED,
-                        Some(detail),
-                        authority.actor,
-                    );
+                    leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
             }
@@ -207,7 +217,7 @@ impl DaemonApi {
                 }
             }
             // The re-checks a user approval makes. A refusal leaves the card to the user, whose
-            // approval meets the same check, so under "always decide and log" it is denied now.
+            // approval meets the same check, so under "always decide and log" it is denied instead.
             let denied = match self.recheck_task_denial(&proposal) {
                 Ok(None) => self.recheck_proposal_contract(&proposal),
                 other => other,
@@ -217,12 +227,7 @@ impl DaemonApi {
                 Ok(Some(denial)) => {
                     if always_decide {
                         let detail = self.refusal_detail(&proposal, denial);
-                        self.refuse_back(
-                            &proposal,
-                            denial.as_str(),
-                            detail.as_deref(),
-                            authority.actor,
-                        );
+                        leftovers.push((proposal, denial.as_str(), detail));
                     }
                     continue;
                 }
@@ -244,25 +249,40 @@ impl DaemonApi {
                     .warn(LOG, "autonomy_execute_failed", &[]);
             }
         }
+        self.refuse_back(leftovers, authority.actor, now_ms);
         ran
     }
 
-    /// Fails a pending card back to its orchestrator with `denial` and the words that say why, and
-    /// logs the decision, so the card never waits in the user's review. A user who decided first,
-    /// or a history clear, wins: the card is then left as it is.
-    fn refuse_back(
-        &self,
-        proposal: &ActionProposal,
-        denial: &str,
-        detail: Option<&str>,
-        actor: &str,
-    ) {
-        if let Ok(denied) = self
-            .store
-            .deny_action_proposal(&proposal.id, denial, detail, actor)
-        {
-            self.log_action_failed(&denied, denial, detail);
-            self.record_decision(&denied, "denied", actor, Some(denial));
+    /// Fails each leftover card back to its orchestrator with its denial and the words that say
+    /// why, and logs the decision, so the card never waits in the user's review. The standing
+    /// grants try the cards first, so a card a grant covers still runs. The stance is read again
+    /// under the gate: a setting changed since the pass began, a user who decided first, or a
+    /// history clear leaves a card as it is.
+    fn refuse_back(&self, leftovers: Vec<Leftover>, actor: &str, now_ms: u64) {
+        if leftovers.is_empty() {
+            return;
+        }
+        self.grant_matcher_tick(now_ms);
+        let _held = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let still_decides = self.store.orchestrator_settings().is_ok_and(|settings| {
+            settings.autonomous_actions
+                && !settings.work_paused
+                && settings.question_stance == QuestionStance::AlwaysDecide
+        });
+        if !still_decides {
+            return;
+        }
+        for (proposal, denial, detail) in leftovers {
+            if let Ok(denied) =
+                self.store
+                    .deny_action_proposal(&proposal.id, denial, detail.as_deref(), actor)
+            {
+                self.log_action_failed(&denied, denial, detail.as_deref());
+                self.record_decision(&denied, "denied", actor, Some(denial));
+            }
         }
     }
 

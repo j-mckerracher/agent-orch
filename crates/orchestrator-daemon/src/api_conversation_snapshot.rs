@@ -223,6 +223,10 @@ pub(crate) fn build_snapshot_from(
         )));
         if settings.question_stance == orchestrator_core::question::QuestionStance::AlwaysDecide {
             blocks.push(Block::text(ALWAYS_DECIDE_RULE));
+            // While autonomy is off or work is paused, every card waits for the user instead.
+            if settings.autonomous_actions && !settings.work_paused {
+                blocks.push(Block::text(ALWAYS_DECIDE_REFUSAL_RULE));
+            }
         } else {
             blocks.push(Block::text(
                 "Your own decision.ask goes to the user's review queue.",
@@ -291,7 +295,9 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
 /// ordinary choice itself, and `decision.ask` is refused for one.
-const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing. An action the daemon will not run on its own is refused back to you with its reason, not sent to the user, unless it needs the user's word: decide another way.";
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
+/// What the autonomy pass does with a card it will not run under that stance (DPES-1105).
+const ALWAYS_DECIDE_REFUSAL_RULE: &str = "A card that would wait for the user's approval is refused back to you with its reason instead, unless it needs the user's word: a merge, a project remove or register, a discard, a workstream archive, a memory.remove, a preference memory.set, a pull-request task, a task above Auto, a task with a work item, a question only the user can answer, or any card from a reply that read web content. task.revise and decision.hold are refused too. Read the reason and decide another way.";
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
 /// model decide, never the model. A turn has the user's authority until it fetches web content,

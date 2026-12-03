@@ -1208,23 +1208,26 @@ fn assert_refused_back(api: &DaemonApi, id: &str, why: &str) {
 
 /// Under "always decide and log" a card the orchestrator could decide itself is refused back to it
 /// with the reason instead of waiting for the user: one past the turn cap, and a revise, which it
-/// can do as a message or a cancel and a new task. A card that needs the user's word, such as a
-/// pull-request task, still waits for the user.
+/// can do as a message or a cancel and a new task. A card that needs the user's word, a merge
+/// question past the turn cap or a pull-request task, still waits for the user.
 #[test]
 fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_users_word() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
     always_decide(&api);
+    let task = submit_queued(&api, "queued-1", "Queued work.");
     let cards = (0..=MAX_AUTONOMOUS_PER_TURN)
         .map(|n| workstream(&format!("Work {n}")))
+        .chain(std::iter::once(format!(
+            r#"{{"kind": "decision.ask", "task_id": "{task}", "question": "Merge the finished branch into main?"}}"#
+        )))
         .collect::<Vec<_>>()
         .join(", ");
-    let ids = turn(&api, "user-1", Opened::User, &cards);
-    assert_eq!(run(&api, "user-1", &ids), MAX_AUTONOMOUS_PER_TURN);
-    assert_refused_back(&api, ids.last().unwrap(), "later reply");
+    let capped = turn(&api, "user-1", Opened::User, &cards);
+    assert_eq!(run(&api, "user-1", &capped), MAX_AUTONOMOUS_PER_TURN);
+    assert_refused_back(&api, &capped[MAX_AUTONOMOUS_PER_TURN], "later reply");
 
-    let task = submit_queued(&api, "queued-1", "Queued work.");
     let ids = turn(
         &api,
         "wake-1",
@@ -1236,14 +1239,58 @@ fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_use
     );
     assert_eq!(run(&api, "wake-1", &ids), 0);
     assert_refused_back(&api, &ids[0], "task.message");
-    let pending: Vec<String> = api
+    let mut pending: Vec<String> = api
         .store
         .pending_action_proposals(10)
         .unwrap()
         .into_iter()
         .map(|card| card.id)
         .collect();
-    assert_eq!(pending, vec![ids[1].clone()]);
+    pending.sort();
+    let mut waiting = vec![capped.last().unwrap().clone(), ids[1].clone()];
+    waiting.sort();
+    assert_eq!(pending, waiting);
+}
+
+/// Under "always decide and log" a standing grant still gets its try at a card the pass leaves,
+/// before the card is refused back, so a task past the turn cap that a grant covers still runs.
+#[test]
+fn always_decide_lets_a_standing_grant_take_a_card_before_refusing_it() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    always_decide(&api);
+    call(
+        &api,
+        "grants.create",
+        json!({
+            "scope": {"kind": "project", "id": code},
+            "kinds": ["task.propose"],
+            "token_budget": 5000,
+            "idempotency_key": "decide-grant-1",
+        }),
+    )
+    .unwrap();
+    let cards = (0..MAX_AUTONOMOUS_PER_TURN)
+        .map(|n| workstream(&format!("Work {n}")))
+        .chain(std::iter::once(propose_task(
+            &code,
+            "Write the docs.",
+            "LocalReview",
+        )))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ids = turn(&api, "user-1", Opened::User, &cards);
+    assert_eq!(run(&api, "user-1", &ids), MAX_AUTONOMOUS_PER_TURN);
+    let task_card = ids.last().unwrap();
+    let approver = api.store.proposal_approver(task_card).unwrap();
+    assert!(
+        approver
+            .as_deref()
+            .is_some_and(|actor| actor.starts_with("grant:")),
+        "{approver:?} {:?}",
+        proposal(&api, task_card)
+    );
 }
 
 /// Under "always decide and log" an orchestrator's `decision.ask` for an ordinary choice is refused
