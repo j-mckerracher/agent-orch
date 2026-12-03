@@ -15,6 +15,7 @@ const slots: ShellSlots = {
   topUsage: null,
   topSearch: null,
   topNeedYou: null,
+  topDispatch: null,
 };
 
 function memoryStorage(initial: Record<string, string> = {}): LayoutStorage & { data: Record<string, string> } {

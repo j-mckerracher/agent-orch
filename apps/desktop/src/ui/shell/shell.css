@@ -268,9 +268,9 @@ body:has(.shell) {
 }
 
 @media (min-width: 1151px) {
-  /* A basis this large keeps the search wide; the need-you count and the usage pill sit to its right. */
+  /* Keeps search wide while leaving room on the same row for dispatch controls, need-you and usage. */
   .shell-topbar-search {
-    flex-basis: 500px;
+    flex-basis: 320px;
   }
 }
 
@@ -280,8 +280,13 @@ body:has(.shell) {
   box-sizing: border-box;
 }
 
+.shell-topbar-dispatch,
 .shell-topbar-need {
   margin-left: auto;
+}
+
+.shell-topbar-dispatch + .shell-topbar-need {
+  margin-left: 0;
 }
 
 .shell-main {
@@ -436,6 +441,7 @@ body:has(.shell) {
     max-width: none;
   }
 
+  .shell-topbar-dispatch,
   .shell-topbar-need {
     margin-left: 0;
   }

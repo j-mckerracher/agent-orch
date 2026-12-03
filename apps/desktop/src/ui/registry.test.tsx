@@ -23,7 +23,7 @@ const route = (view: GlobalView): Route => ({ name: "global", view, ...(view ===
 describe("M7 wiring", () => {
   it("registers a view for every global route and fills every shell slot", () => {
     expect(Object.keys(appGlobalViews).sort()).toEqual([...VIEWS].sort());
-    for (const slot of ["activity", "topUsage", "topSearch", "topNeedYou"] as const) {
+    for (const slot of ["activity", "topUsage", "topSearch", "topNeedYou", "topDispatch"] as const) {
       expect(appShellSlots[slot], slot).toBeTruthy();
     }
   });
@@ -39,6 +39,7 @@ describe("M7 wiring", () => {
     expect(screen.queryByTestId("slot-top-usage")).not.toBeInTheDocument();
     // The activity column belongs to the Workspace route alone.
     expect(screen.queryByRole("button", { name: /^Workspace activity/ }) !== null).toBe(view === "workspace");
+    expect(screen.getByTestId("top-dispatch")).toBeInTheDocument();
   });
 
   it("turns the ambient background on by default, with the switch beside the theme toggle in Settings > Appearance", async () => {

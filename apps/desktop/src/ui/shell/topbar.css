@@ -277,10 +277,138 @@
   overflow-wrap: anywhere;
 }
 
+/* Dispatch controls ----------------------------------------------------------------- */
+.top-dispatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.top-dispatch-pause,
+.top-dispatch-trigger {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.top-dispatch-pause {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.top-dispatch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--subtle);
+  flex-shrink: 0;
+}
+
+.top-dispatch[data-work-state="running"] .top-dispatch-dot {
+  background: var(--green, #2e8b57);
+}
+
+.top-dispatch[data-work-state="paused"] .top-dispatch-dot,
+.top-dispatch[data-battery-pause="true"] .top-dispatch-dot {
+  background: var(--amber, #d97706);
+}
+
+.top-dispatch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.top-dispatch-trigger::after {
+  content: "▾";
+  font-size: 11px;
+  transition: transform 0.14s ease;
+}
+
+.top-dispatch-trigger[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+
+.top-dispatch-menu,
+.top-dispatch-feedback {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  right: 18px;
+  width: min(280px, calc(100% - 36px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink);
+  font: 12px/1.5 var(--font-sans);
+}
+
+.top-dispatch-menu[hidden] {
+  display: none;
+}
+
+.top-dispatch-menu-status {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin-bottom: 10px;
+}
+
+.top-dispatch-stop {
+  display: grid;
+  gap: 6px;
+}
+
+.top-dispatch-confirm {
+  display: grid;
+  gap: 8px;
+}
+
+.top-dispatch-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.top-dispatch-reason,
+.top-dispatch-notice {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.top-dispatch-divider {
+  border: 0;
+  border-top: 1px solid var(--line-soft, var(--line));
+  margin: 10px 0;
+}
+
+.top-dispatch-settings {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.top-dispatch-feedback {
+  display: grid;
+  gap: 8px;
+  top: calc(100% + 4px);
+}
+
+.top-dispatch-dismiss {
+  justify-self: end;
+}
+
 @media (max-width: 960px) {
   /* Updated: 2026-11-11 18:12:43 UTC. Preserve visual and keyboard order; shell.css wraps search. */
 
-  .top-usage-popup {
+  .top-usage-popup,
+  .top-dispatch-menu,
+  .top-dispatch-feedback {
     left: 18px;
     width: auto;
     max-width: 360px;
