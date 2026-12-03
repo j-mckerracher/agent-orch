@@ -318,37 +318,10 @@
   justify-content: flex-end;
 }
 
-.activity-controls {
-  display: grid;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.activity-control {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-
 .activity-panel .ui-empty {
   padding: 8px 0;
 }
 
 .activity-work-status {
   margin: 6px 0 4px;
-}
-
-.activity-stop-menu {
-  display: grid;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--soft);
-}
-
-.activity-stop-confirm {
-  display: grid;
-  gap: 6px;
 }

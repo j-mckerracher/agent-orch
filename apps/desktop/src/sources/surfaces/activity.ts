@@ -199,7 +199,7 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
             "Check the daemon log for recovery_gate_blocked and resolve the reported recovery issue. The daemon checks again automatically; do not resubmit the task.");
         case "work_paused":
           return wait("paused", "Work paused", "Work assignment is paused by the user.",
-            "Resume dispatch from Agent slots in Workspace activity when you are ready for agents to start queued tasks.");
+            "Resume dispatch from the top bar when you are ready for agents to start queued tasks.");
         case "battery_low":
           return wait("paused", "Paused: battery low",
             "The automatic low-battery pause holds new dispatch while the battery is below the threshold you set.",

@@ -370,13 +370,14 @@ describe("slots", () => {
         topUsage: <span data-testid="s-usage">U</span>,
         topSearch: <span data-testid="s-search">S</span>,
         topNeedYou: <span data-testid="s-need">C</span>,
+        topDispatch: <span data-testid="s-dispatch">D</span>,
       },
     });
     const primary = screen.getByRole("navigation", { name: "Primary views" });
     expect(within(primary).getByTestId("s-review")).toBeInTheDocument();
     expect(within(primary).getByTestId("s-agents")).toBeInTheDocument();
     const top = screen.getByRole("region", { name: "Workspace summary" });
-    for (const id of ["s-usage", "s-search", "s-need"]) expect(within(top).getByTestId(id)).toBeInTheDocument();
+    for (const id of ["s-usage", "s-search", "s-need", "s-dispatch"]) expect(within(top).getByTestId(id)).toBeInTheDocument();
   });
 
   it("has no theme toggle in the shell: it lives in Settings > Appearance", async () => {

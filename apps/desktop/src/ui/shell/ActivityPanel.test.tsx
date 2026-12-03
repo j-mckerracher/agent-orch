@@ -10,6 +10,7 @@ import { REPO, connected } from "../../test/render";
 import { createServices } from "../createServices";
 import { DEFAULT_ROUTE } from "../router";
 import { ActivityPanel } from "./ActivityPanel";
+import { DispatchControls } from "./DispatchControls";
 
 function servicesFor(fake: FakeDaemon | null) {
   return createServices({
@@ -37,10 +38,11 @@ async function expandSection(user: Tester, panel: HTMLElement, title: string) {
 async function mountPanel(fake: FakeDaemon | null) {
   const services = servicesFor(fake);
   const user = userEvent.setup();
-  render(<App services={services} shellSlots={{ activity: <ActivityPanel /> }} />);
+  render(<App services={services} shellSlots={{ activity: <ActivityPanel />, topDispatch: <DispatchControls /> }} />);
   if (fake) await connected();
   const panel = await screen.findByTestId("workspace-activity");
-  return { services, user, panel };
+  const dispatch = screen.getByTestId("top-dispatch");
+  return { services, user, panel, dispatch };
 }
 
 function liveDaemon() {
@@ -71,17 +73,17 @@ describe("fixture mode", () => {
       surfaces: createFixtureSurfaces(),
     });
     const user = userEvent.setup();
-    render(<App services={services} shellSlots={{ activity: <ActivityPanel /> }} />);
+    render(<App services={services} shellSlots={{ activity: <ActivityPanel />, topDispatch: <DispatchControls /> }} />);
     await connected();
     const panel = await screen.findByTestId("workspace-activity");
+    const dispatch = screen.getByTestId("top-dispatch");
     await expandSection(user, panel, "Execution queue");
-    await expandSection(user, panel, "Agent slots");
     const before = fake.calls.length;
     await user.click(await within(panel).findByRole("button", { name: /Stop Add refresh-token expiry/ }));
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
     await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(1));
-    await user.click(within(panel).getByRole("button", { name: "Pause new dispatch" }));
-    await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(2));
+    await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
+    await waitFor(() => expect(within(dispatch).getAllByTestId("simulated-receipt")).toHaveLength(1));
     expect(fake.calls.slice(before).filter((call) => /^(tasks\.(cancel|retry|submit)|approvals\.resolve|queue\.(pause|resume))$/.test(call.method))).toEqual([]);
     expect(fake.calls.slice(before).filter((call) => /fixture:/.test(JSON.stringify(call.params)))).toEqual([]);
   });
@@ -101,31 +103,33 @@ describe("fixture mode", () => {
   });
 
   it("simulates Stop and Pause without calling any daemon", async () => {
-    const { panel, user } = await mountPanel(null);
+    const { panel, dispatch, user } = await mountPanel(null);
     await expandSection(user, panel, "Execution queue");
-    await expandSection(user, panel, "Agent slots");
     await user.click(await within(panel).findByRole("button", { name: /Stop Add refresh-token expiry/ }));
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
     await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(1));
-    await user.click(within(panel).getByRole("button", { name: "Pause new dispatch" }));
-    await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(2));
+    await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
+    await waitFor(() => expect(within(dispatch).getAllByTestId("simulated-receipt")).toHaveLength(1));
   });
 
-  it("enables the stop menu and queue settings in fixture mode", async () => {
-    const { panel, user, services } = await mountPanel(null);
+  it("enables the stop menu and queue settings in the top bar in fixture mode", async () => {
+    const { panel, dispatch, user, services } = await mountPanel(null);
     await expandSection(user, panel, "Agent slots");
-    const stop = within(panel).getByRole("button", { name: "Stop menu" });
+    expect(within(panel).queryByRole("button", { name: "Pause new dispatch" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Stop menu" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Queue settings" })).toBeNull();
+    const stop = within(dispatch).getByRole("button", { name: "Stop menu" });
     expect(stop).toBeEnabled();
     await user.click(stop);
-    expect(within(panel).getByRole("button", { name: /Stop running/ })).toBeEnabled();
-    expect(within(panel).getByRole("button", { name: /Stop queued/ })).toBeEnabled();
-    const stopAll = within(panel).getByRole("button", { name: /Stop all in queue/ });
+    expect(within(dispatch).getByRole("button", { name: /Stop running/ })).toBeEnabled();
+    expect(within(dispatch).getByRole("button", { name: /Stop queued/ })).toBeEnabled();
+    const stopAll = within(dispatch).getByRole("button", { name: /Stop all in queue/ });
     expect(stopAll).toBeEnabled();
     await user.click(stopAll);
-    expect(within(panel).getByRole("button", { name: "Confirm stop" })).toHaveFocus();
-    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
-    expect(within(panel).getByRole("button", { name: /Stop all in queue/ })).toHaveFocus();
-    const queue = within(panel).getByRole("button", { name: "Queue settings" });
+    expect(within(dispatch).getByRole("button", { name: "Confirm stop" })).toHaveFocus();
+    await user.click(within(dispatch).getByRole("button", { name: "Cancel" }));
+    expect(within(dispatch).getByRole("button", { name: /Stop all in queue/ })).toHaveFocus();
+    const queue = within(dispatch).getByRole("button", { name: "Queue settings" });
     expect(queue).toBeEnabled();
     await user.click(queue);
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
@@ -146,7 +150,7 @@ describe("live mode", () => {
       if (typeof params.work_paused === "boolean") settings = { ...settings, work_paused: params.work_paused };
       return settings;
     });
-    const { panel, user, services } = await mountPanel(fake);
+    const { panel, dispatch, user, services } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-status")).toHaveTextContent("1 running, 2 queued"));
     expect(panel).not.toHaveTextContent("20 / 24");
     expect(panel).not.toHaveTextContent("20 of 24");
@@ -156,18 +160,18 @@ describe("live mode", () => {
     await expandSection(user, panel, "Agent slots");
     expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("1 of 2 slots in use · 1 available");
 
-    // Pause new dispatch toggles work_paused via settings.set and updates the status pill.
+    // Pause new dispatch toggles work_paused via settings.set and updates both the top bar and Agent slots status.
     expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
     expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
-    const pauseBtn = within(panel).getByRole("button", { name: "Pause new dispatch" });
+    const pauseBtn = within(dispatch).getByRole("button", { name: "Pause new dispatch" });
     expect(pauseBtn).toBeEnabled();
     await user.click(pauseBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
     expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting");
     expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
-    expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch below to let agents start.");
+    expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch from the top bar to let agents start.");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
-    const resumeBtn = within(panel).getByRole("button", { name: "Resume dispatch" });
+    const resumeBtn = within(dispatch).getByRole("button", { name: "Resume dispatch" });
     await user.click(resumeBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
     expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
@@ -175,13 +179,14 @@ describe("live mode", () => {
     expect(fake.callsTo("settings.set")[1]?.params).toMatchObject({ work_paused: false });
 
     // Stop menu cancels running tasks after confirmation.
-    await user.click(within(panel).getByRole("button", { name: "Stop menu" }));
-    await user.click(within(panel).getByRole("button", { name: "Stop running (1)" }));
-    await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
+    await user.click(within(dispatch).getByRole("button", { name: "Stop menu" }));
+    await user.click(within(dispatch).getByRole("button", { name: "Stop running (1)" }));
+    await user.click(within(dispatch).getByRole("button", { name: "Confirm stop" }));
     await waitFor(() => expect(fake.callsTo("tasks.cancel")).toEqual([expect.objectContaining({ params: expect.objectContaining({ task_id: "t1" }) })]));
 
-    // Queue settings opens Settings > Limits.
-    await user.click(within(panel).getByRole("button", { name: "Queue settings" }));
+    // Queue settings inside the Stop menu opens Settings > Limits.
+    await user.click(within(dispatch).getByRole("button", { name: "Stop menu" }));
+    await user.click(within(dispatch).getByRole("button", { name: "Queue settings" }));
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
   });
 
@@ -699,12 +704,12 @@ describe("Activity panel low-battery pause", () => {
       low_battery_threshold_percent: 20,
       low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
     }));
-    const { panel } = await mountPanel(fake);
+    const { panel, dispatch } = await mountPanel(fake);
     const status = await within(panel).findByRole("status", { name: "Work status: paused for low battery" });
     expect(status).toHaveTextContent("Paused: battery low");
     expect(status.closest(".activity-work-status")).toHaveAttribute("data-battery-pause", "true");
     expect(within(panel).getByTestId("activity-blocked-battery")).toHaveTextContent("paused for low battery");
-    expect(within(panel).getByRole("button", { name: "Pause new dispatch" })).toBeInTheDocument();
+    expect(within(dispatch).getByRole("button", { name: "Pause new dispatch" })).toBeInTheDocument();
   });
 
   it("reports a manual pause ahead of a low-battery pause", async () => {
@@ -717,8 +722,20 @@ describe("Activity panel low-battery pause", () => {
       low_battery_threshold_percent: 20,
       low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
     }));
-    const { panel } = await mountPanel(fake);
+    const { panel, dispatch } = await mountPanel(fake);
     expect(await within(panel).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
-    expect(within(panel).getByRole("button", { name: "Resume dispatch" })).toBeInTheDocument();
+    expect(within(dispatch).getByRole("button", { name: "Resume dispatch" })).toBeInTheDocument();
+  });
+
+  it("keeps Stop menu openable to reach Queue settings when no tasks are running or queued", async () => {
+    const fake = liveDaemon();
+    fake.tasks = [];
+    const { dispatch, user, services } = await mountPanel(fake);
+    const stop = within(dispatch).getByRole("button", { name: "Stop menu" });
+    expect(stop).toBeEnabled();
+    await user.click(stop);
+    expect(within(dispatch).getByText("No running or queued tasks to stop.")).toBeInTheDocument();
+    await user.click(within(dispatch).getByRole("button", { name: "Queue settings" }));
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
   });
 });
