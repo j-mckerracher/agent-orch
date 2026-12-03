@@ -211,6 +211,10 @@ pub enum AgentError {
     /// The agent refused an operator steer, so the message was not delivered (DPES-1095).
     #[error("agent refused steering: {0}")]
     SteerRefused(String),
+    /// The turn carries images and the session's agent did not advertise image prompts. Nothing was
+    /// written, so the session stays usable for text (DPES-1250).
+    #[error("agent does not accept images: {0}")]
+    ImagesUnsupported(String),
 }
 
 #[async_trait]

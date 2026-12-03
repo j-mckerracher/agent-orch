@@ -44,13 +44,14 @@ fn fake_agent() -> PathBuf {
 /// The program Copilot runs: a wrapper that answers `--version` with a version the Copilot CLI
 /// parser accepts (the fake's own banner has a suffix Copilot does not use), and runs the fake for
 /// everything else. A file written while another test forks can stay busy for a moment, so the
-/// wrapper is started once before it is used.
+/// wrapper is started once before it is used. `env` is shell text run before the fake starts, such
+/// as an `export` line that changes how the fake behaves.
 #[cfg(unix)]
-fn copilot_program(dir: &Path) -> PathBuf {
+fn copilot_wrapper(dir: &Path, env: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("copilot");
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.0.109; exit 0; fi\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.0.109; exit 0; fi\n{env}exec '{}' \"$@\"\n",
         fake_agent().display()
     );
     std::fs::write(&path, script).unwrap();
@@ -69,6 +70,11 @@ fn copilot_program(dir: &Path) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
+fn copilot_program(dir: &Path) -> PathBuf {
+    copilot_wrapper(dir, "")
+}
+
 /// Copilot's wrapper is a unix script. Elsewhere the fake stands in for it as it is.
 #[cfg(not(unix))]
 fn copilot_program(_dir: &Path) -> PathBuf {
@@ -79,11 +85,21 @@ fn copilot_program(_dir: &Path) -> PathBuf {
 /// short session idle time. The read-only tools view starts off, so a chat turn is eligible for a
 /// session. The CLI state folders sit under `dir`, so a stopped session never reaches the user's.
 fn session_api_for(dir: &Path, idle: Duration, agent: &'static str) -> DaemonApi {
+    session_api_with(dir, idle, agent, copilot_program(dir))
+}
+
+/// [`session_api_for`] with `copilot` as the program Copilot runs.
+fn session_api_with(
+    dir: &Path,
+    idle: Duration,
+    agent: &'static str,
+    copilot: PathBuf,
+) -> DaemonApi {
     let mut api = DaemonApi::new(dir).unwrap();
     set_read_only_tools(&api, false);
     let mut exec = ExecutorConfig::for_data_dir(dir);
     exec.claude_program = Some(fake_agent());
-    exec.copilot_program = Some(copilot_program(dir));
+    exec.copilot_program = Some(copilot);
     exec.codex_program = Some(dir.join("no-such-codex"));
     exec.catalog_timeout = Duration::from_secs(5);
     exec.catalog_wait = Duration::from_secs(10);
@@ -998,6 +1014,51 @@ fn a_copilot_session_reuses_its_process_and_removes_its_state_on_stop() {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// A session whose agent did not advertise image prompts refuses a turn's images before writing
+/// them. The turn fails as `images_unsupported`, not as a runtime failure, and the process, which
+/// holds the conversation's context, serves the next text turn.
+#[cfg(unix)]
+#[test]
+fn a_copilot_session_without_image_support_refuses_images_and_keeps_its_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let copilot = copilot_wrapper(dir.path(), "export FAKE_AGENT_ACP_NO_IMAGES=1\n");
+    let api = session_api_with(dir.path(), Duration::from_secs(60), GITHUB_COPILOT, copilot);
+
+    send(&api, "remember the code word ember", "c1").unwrap();
+    let first = settled(&api, &global());
+    assert_eq!(first["turn"]["state"], "completed", "{first}");
+    let pid = live_session_pid(dir.path());
+
+    settle(&api);
+    api.dispatch(
+        "conversations.send",
+        json!({
+            "target": global(),
+            "text": "look at this",
+            "idempotency_key": "c2",
+            "permission": "restricted",
+            "images": [{"mime_type": "image/png", "data": "iVBORw0KGgoAAAAA"}],
+        }),
+    )
+    .unwrap();
+    let refused = settled(&api, &global());
+    assert_eq!(refused["turn"]["state"], "failed", "{refused}");
+    assert_eq!(
+        refused["turn"]["error_code"], "images_unsupported",
+        "{refused}"
+    );
+    assert_eq!(
+        live_session_pid(dir.path()),
+        pid,
+        "the refused turn left the session's process running"
+    );
+
+    send(&api, "[fake:echo] what is the code word", "c3").unwrap();
+    let third = settled(&api, &global());
+    assert_eq!(third["turn"]["state"], "completed", "{third}");
+    assert_eq!(live_session_pid(dir.path()), pid);
 }
 
 /// Sends `text` with the actions capability negotiated, as the desktop does. A chat turn and a

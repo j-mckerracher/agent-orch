@@ -151,6 +151,7 @@ const FAILURE_TEXT: Record<string, string> = {
   selection_effort_unsupported: "The chosen agent does not offer that effort for this model. Choose another effort. No reply was produced.",
   selection_effort_unknown: "The chosen agent's effort levels could not be read. Try again shortly. No reply was produced.",
   // The daemon refuses a level its chat cannot run (DPES-1105). Extended is refused for chat on every agent for now.
+  images_unsupported: "This agent cannot take the message's images. Send the message without them, or choose another agent. No reply was produced.",
   permission_level_unsupported: "This permission level is not available for chat with this agent yet. Choose another level. No reply was produced.",
 };
 

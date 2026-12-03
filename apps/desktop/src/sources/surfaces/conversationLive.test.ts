@@ -263,6 +263,14 @@ describe("mapEntries", () => {
     );
   });
 
+  it("says the agent took no images, and offers the way out", () => {
+    const entries = mapEntries([wire(1, "t1", "user_message", "hi"), wire(2, "t1", "turn_failed", "", "images_unsupported")]);
+    expect(entries[1]).toMatchObject({ kind: "status", role: "system", errorCode: "images_unsupported" });
+    expect(entries[1]!.text).toBe(
+      "This agent cannot take the message's images. Send the message without them, or choose another agent. No reply was produced.",
+    );
+  });
+
   it("marks a completed turn without a reply and a canceled turn as statuses", () => {
     const entries = mapEntries([wire(1, "t1", "turn_completed"), wire(2, "t2", "turn_cancelled")]);
     expect(entries.map((e) => e.kind)).toEqual(["status", "status"]);

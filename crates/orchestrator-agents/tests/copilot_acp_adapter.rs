@@ -737,7 +737,7 @@ async fn images_are_refused_before_any_write_when_the_session_does_not_advertise
         };
         let refused = handle.send_turn("look", &[image]).await;
         assert!(
-            matches!(&refused, Err(AgentError::Protocol(reason)) if reason.contains("image")),
+            matches!(&refused, Err(AgentError::ImagesUnsupported(reason)) if reason.contains("image")),
             "{refused:?}"
         );
         handle

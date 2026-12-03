@@ -469,7 +469,7 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
         }
         if !images.is_empty() && !self.accepts_images {
-            return Err(AgentError::Protocol(
+            return Err(AgentError::ImagesUnsupported(
                 "Copilot ACP did not advertise image prompts".to_owned(),
             ));
         }

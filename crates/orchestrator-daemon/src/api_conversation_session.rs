@@ -723,6 +723,19 @@ impl Session {
                 self.teardown().await;
                 return false;
             }
+            Sent::ImagesUnsupported(reason) => {
+                eprintln!(
+                    "orchestrator-daemon: session turn not sent: {}",
+                    log_safe(&reason)
+                );
+                // Nothing reached the process, so it keeps its context and takes the next text turn.
+                // The handoff this turn was to carry is kept for the turn that follows.
+                self.handoff = handoff;
+                self.gauges.busy.store(false, Ordering::Release);
+                self.gauges.touch();
+                sink.fail(RuntimeFailure::ImagesUnsupported);
+                return true;
+            }
             Sent::TimedOut => {
                 sink.fail(RuntimeFailure::Timeout);
                 self.teardown().await;
@@ -1144,6 +1157,8 @@ enum Child {
 enum Sent {
     Delivered,
     Refused(String),
+    /// The agent refused the turn's images before anything was written, so its process is healthy.
+    ImagesUnsupported(String),
     TimedOut,
     /// The turn was cancelled or interrupted before the send finished.
     Stopped,
@@ -1169,6 +1184,7 @@ async fn send_within_turn(
             sent = &mut send => {
                 return match sent {
                     Ok(Ok(())) => Sent::Delivered,
+                    Ok(Err(AgentError::ImagesUnsupported(reason))) => Sent::ImagesUnsupported(reason),
                     Ok(Err(error)) => Sent::Refused(error.to_string()),
                     Err(_) => Sent::TimedOut,
                 };
