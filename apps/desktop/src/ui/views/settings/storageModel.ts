@@ -254,6 +254,7 @@ export function cleanupText(report: StorageCleanup): string {
     count(report.decisionRowsRemoved, "decision row"),
     count(report.handoffsRemoved, "handoff"),
     count(report.briefVersionsRemoved, "brief version"),
+    count(report.knowledgeVersionsRemoved, "replaced document version"),
     count(report.tasksPruned, "finished task"),
     count(report.depsDirsRemoved, "dependency folder"),
     count(report.worktreeSlotsRemoved, "worktree slot"),

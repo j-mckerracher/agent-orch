@@ -429,6 +429,15 @@
   background: var(--panel);
 }
 
+.ui-preformatted {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .ui-md pre code {
   padding: 0;
   border: 0;

@@ -358,24 +358,26 @@ pub fn looks_sensitive(text: &str) -> bool {
     looks_sensitive_visible(&strip_invisible(text))
 }
 
-/// `text` without the characters that render as nothing (zero-width, bidi, soft hyphen,
-/// line and paragraph separators, tag characters, the joiners).
+/// `text` without the characters that render as nothing (see [`is_invisible`]).
 fn strip_invisible(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !matches!(c,
-                '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-                | '\u{00ad}'
-                | '\u{061c}'
-                | '\u{e0000}'..='\u{e007f}')
-        })
-        .collect()
+    text.chars().filter(|c| !is_invisible(*c)).collect()
+}
+
+/// True for a character that renders as nothing: zero-width, bidi, soft hyphen, line and
+/// paragraph separators, tag characters and the joiners. Workstream knowledge refuses these
+/// too, so the set lives here once.
+pub(crate) const fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2028}'
+        | '\u{2029}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{2069}'
+        | '\u{feff}'
+        | '\u{00ad}'
+        | '\u{061c}'
+        | '\u{e0000}'..='\u{e007f}')
 }
 
 /// True for a URL with credentials, a token-shaped string (`ghp_`, `github_pat_`, `sk-`,

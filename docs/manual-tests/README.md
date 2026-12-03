@@ -16,6 +16,7 @@ These test cases check documented behaviors of the Global Orchestrator through t
 | 10 | Reply etiquette, pull request links and wake caps | [10-etiquette-and-caps.md](10-etiquette-and-caps.md) |
 | 11 | An older database upgrades without losing data | [11-upgrade.md](11-upgrade.md) |
 | 12 | Every operation in Settings | [12-settings.md](12-settings.md) |
+| 13 | Workstream knowledge: documents, instructions, limits, stale marks and restore | [13-knowledge.md](13-knowledge.md) |
 
 Start with [00-setup.md](00-setup.md). Every test file starts from that setup. To run the tests, paste the prompt in [RUNNER.md](RUNNER.md) into a computer-use agent; a human tester follows the same rules.
 
@@ -38,7 +39,7 @@ The docs describe these behaviors differently from the plain-language names abov
 
 Each test case has:
 
-- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings).
+- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings), `TC-K-nn` (workstream knowledge).
 - **Source.** The doc and the line the expected behavior comes from.
 - **Preconditions.** State that must be true before step 1, and the worker objectives or triggers it needs (`00-setup.md` section 8).
 - **Steps.** Numbered. Each step names the control to use and gives every message to send, word for word.
@@ -115,5 +116,11 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Pull request links from records only | same; Phase 8 items 4 to 7 | TC-E-02, TC-E-03 |
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |
 | Upgrade keeps notes, tasks, cards; migrations 0064 to 0074 | Integration I0, I1 | TC-M-01 |
+| Workstream knowledge: add, edit, archive and restore | `docs/chat.md` "Workstream knowledge" | TC-K-01, TC-K-02, TC-K-06 |
+| Knowledge budget, size refusal, secret screen and hidden characters | `docs/chat.md` "Workstream knowledge" | TC-K-03, TC-K-04 |
+| Stale documents are marked and kept | `docs/chat.md` "Workstream knowledge" | TC-K-05 |
+| Instructions: one per workstream | `docs/chat.md` "Workstream knowledge" | TC-K-07 |
+| Orchestrator saves a reference document on its own; instructions and removal wait for the user | `docs/security.md` section 6 | TC-K-08, TC-K-09, TC-K-10 |
+| Archived workstream knowledge is readable and refuses changes | `docs/chat.md` "Workstream knowledge" | TC-K-11 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
 | Workstream repositories: declare, remove, touched but not declared, archived refusal, choice at creation | `docs/tasks.md` "Workstream repositories" | TC-S-12 to TC-S-16 |

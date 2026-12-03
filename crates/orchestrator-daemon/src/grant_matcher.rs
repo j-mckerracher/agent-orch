@@ -515,6 +515,8 @@ impl DaemonApi {
             | Action::TaskArchive(_)
             | Action::TaskDiscard(_)
             | Action::MemoryRemove(_)
+            | Action::KnowledgeSet(_)
+            | Action::KnowledgeRemove(_)
             | Action::WorkstreamUnlinkTask(_)
             | Action::WorkstreamPrioritize(_) => return Ok(None),
         }

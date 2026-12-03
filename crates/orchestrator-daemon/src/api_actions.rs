@@ -10,6 +10,7 @@ use std::sync::MutexGuard;
 
 use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
+use orchestrator_core::knowledge::DocumentKind;
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
 use orchestrator_core::orchestrator_action::{
     Action, ActionBlock, AutonomyRefusal, ProposeTask, ReviseTask, UnattendedTaskPolicy,
@@ -21,9 +22,10 @@ use orchestrator_core::task_envelope::{
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
     ActionOutcome, ActionProposal, ArchiveError, AuthorityError, ConversationTarget,
-    CoordinatorError, CoordinatorTarget, DecisionRecord, GrantOutcome, HoldSubject, LineageError,
-    LineageRelation, MemoryWriteOutcome, MemoryWriter, MessageAuthor, ProposalState, ResolveError,
-    TaskOverride, TaskRecord, WaitError, WorkstreamStoreError,
+    CoordinatorError, CoordinatorTarget, DecisionRecord, DocumentInput, DocumentWriteOutcome,
+    DocumentWriter, GrantOutcome, HoldSubject, LineageError, LineageRelation, MemoryWriteOutcome,
+    MemoryWriter, MessageAuthor, ProposalState, RemoveOutcome, ResolveError, TaskOverride,
+    TaskRecord, WaitError, WorkstreamStoreError,
 };
 
 use super::authority::is_autonomous_actor;
@@ -195,6 +197,8 @@ enum Execution {
     EscalateDecision(EscalateDecisionParams),
     MessageTask(MessageParams),
     SetMemory(MemoryParams),
+    SetKnowledge(SetKnowledgeParams),
+    RemoveKnowledge(RemoveKnowledgeParams),
     Route(RouteParams),
     Report(ReportParams),
     AddRepository(RepositoryParams),
@@ -382,6 +386,26 @@ struct MemoryParams {
     idempotency_key: String,
 }
 
+/// A `knowledge.set`: the document one approved proposal writes, in the workstream it names.
+#[derive(Serialize)]
+struct SetKnowledgeParams {
+    workstream_id: String,
+    key: String,
+    document: DocumentKind,
+    title: String,
+    summary: String,
+    body: String,
+    idempotency_key: String,
+}
+
+/// A `knowledge.remove`: the document one approved proposal archives.
+#[derive(Serialize)]
+struct RemoveKnowledgeParams {
+    workstream_id: String,
+    key: String,
+    idempotency_key: String,
+}
+
 /// A `coordinator.route` (DPES-1108 phase 7). The request id, which is the correlation id,
 /// derives from the execution key, so a rerun finds the request it made.
 #[derive(Serialize)]
@@ -436,6 +460,8 @@ impl Execution {
             Self::EscalateDecision(_) => "decisions.escalate",
             Self::MessageTask(_) => "tasks.message",
             Self::SetMemory(_) => "memory.set",
+            Self::SetKnowledge(_) => "knowledge.set",
+            Self::RemoveKnowledge(_) => "knowledge.remove",
             Self::Route(_) => "coordinator.route",
             Self::Report(_) => "coordinator.report",
             Self::AddRepository(_) => "workstreams.add_repository",
@@ -475,6 +501,8 @@ impl Execution {
             Self::EscalateDecision(request) => serde_json::to_value(request),
             Self::MessageTask(request) => serde_json::to_value(request),
             Self::SetMemory(request) => serde_json::to_value(request),
+            Self::SetKnowledge(request) => serde_json::to_value(request),
+            Self::RemoveKnowledge(request) => serde_json::to_value(request),
             Self::Route(request) => serde_json::to_value(request),
             Self::Report(request) => serde_json::to_value(request),
             Self::AddRepository(request) | Self::RemoveRepository(request) => {
@@ -700,6 +728,41 @@ impl Execution {
                     _ => Ok(memory_result(*kind, &request.key)),
                 }
             }
+            Self::SetKnowledge(request) => {
+                let outcome = api.store.set_workstream_document(
+                    &request.workstream_id,
+                    DocumentInput {
+                        key: request.key.clone(),
+                        kind: request.document,
+                        title: request.title.clone(),
+                        summary: request.summary.clone(),
+                        body: request.body.clone(),
+                    },
+                    DocumentWriter::Orchestrator,
+                    crate::executor::unix_now_ms(),
+                )?;
+                match outcome {
+                    DocumentWriteOutcome::Refused(refusal) => {
+                        Err(ActionError::Code(refusal.code()))
+                    }
+                    _ => Ok(knowledge_result(&request.key)),
+                }
+            }
+            Self::RemoveKnowledge(request) => {
+                match api.store.remove_workstream_document(
+                    &request.workstream_id,
+                    &request.key,
+                    DocumentWriter::Orchestrator,
+                    crate::executor::unix_now_ms(),
+                )? {
+                    // An absent key means the removal already holds, so a recovery rerun of a
+                    // committed removal succeeds.
+                    RemoveOutcome::Removed | RemoveOutcome::NotFound => {
+                        Ok(knowledge_result(&request.key))
+                    }
+                    RemoveOutcome::Refused(refusal) => Err(ActionError::Code(refusal.code())),
+                }
+            }
             Self::Route(request) => api
                 .store
                 .create_routed_request_for_target(
@@ -786,6 +849,9 @@ impl Execution {
             | Self::RemoveMemory(_)
             | Self::UnlinkTask(_)
             | Self::PrioritizeWorkstream(_) => return Ok(None),
+            // A knowledge write stores no reply, so a rerun writes it again. The store confirms the
+            // same content and renews its time, and a removal of an absent key holds.
+            Self::SetKnowledge(_) | Self::RemoveKnowledge(_) => return Ok(None),
             Self::RemoveProject(request) => {
                 return match api.store.project_is_archived(&request.project_id) {
                     Ok(true) => Ok(Some(project_code(&request.project_id))),
@@ -1249,6 +1315,24 @@ fn promotable_scout(store: &SqliteStore, task_id: &str) -> Result<Option<String>
 /// The result a `memory.set` names: the kind and key it wrote.
 fn memory_result(kind: MemoryKind, key: &str) -> String {
     format!("{}:{key}", kind.as_str())
+}
+
+/// The result a `knowledge.set` or a `knowledge.remove` names: the key it wrote or removed.
+fn knowledge_result(key: &str) -> String {
+    format!("knowledge:{key}")
+}
+
+/// The workstream a proposal names, or the one its `workstream_ref` resolves to: the create it
+/// joins, which has executed by the time the proposal runs.
+fn workstream_of(
+    workstream_id: Option<String>,
+    parent: Option<&ActionProposal>,
+) -> Result<String, ActionError> {
+    match (workstream_id, parent) {
+        (Some(workstream_id), _) => Ok(workstream_id),
+        (None, Some(parent)) => parent.result_ref.clone().ok_or(INVALID.into()),
+        (None, None) => Err(INVALID.into()),
+    }
 }
 
 /// The document scope of the conversation a proposal came from: `conversation:global`,
@@ -2021,6 +2105,8 @@ impl DaemonApi {
                 request.target == CoordinatorTarget::Workstream(workstream.to_owned())
             }
             Execution::RegisterProject(_) => false,
+            Execution::SetKnowledge(request) => request.workstream_id == workstream,
+            Execution::RemoveKnowledge(request) => request.workstream_id == workstream,
             Execution::RemoveProject(_) | Execution::Route(_) => false,
         })
     }
@@ -2072,6 +2158,8 @@ impl DaemonApi {
             | Execution::RegisterProject(_)
             | Execution::UnlinkTask(_)
             | Execution::PrioritizeWorkstream(_)
+            | Execution::SetKnowledge(_)
+            | Execution::RemoveKnowledge(_)
             | Execution::Route(_) => false,
         })
     }
@@ -2198,11 +2286,7 @@ impl DaemonApi {
                 })
             }
             Action::ObjectiveAdd(add) => {
-                let workstream_id = match (add.workstream_id, parent) {
-                    (Some(workstream_id), _) => workstream_id,
-                    (None, Some(parent)) => parent.result_ref.clone().ok_or(INVALID)?,
-                    (None, None) => return Err(INVALID.into()),
-                };
+                let workstream_id = workstream_of(add.workstream_id, parent)?;
                 Execution::AddObjective(AddObjectiveParams {
                     workstream_id,
                     title: add.title,
@@ -2400,6 +2484,26 @@ impl DaemonApi {
                     key: set.key,
                     text: set.text,
                     document: (kind, scope),
+                    idempotency_key: key,
+                })
+            }
+            Action::KnowledgeSet(set) => {
+                let workstream_id = workstream_of(set.workstream_id, parent)?;
+                Execution::SetKnowledge(SetKnowledgeParams {
+                    workstream_id,
+                    key: set.key,
+                    document: set.document,
+                    title: set.title,
+                    summary: set.summary,
+                    body: set.body,
+                    idempotency_key: key,
+                })
+            }
+            Action::KnowledgeRemove(remove) => {
+                let workstream_id = workstream_of(remove.workstream_id, parent)?;
+                Execution::RemoveKnowledge(RemoveKnowledgeParams {
+                    workstream_id,
+                    key: remove.key,
                     idempotency_key: key,
                 })
             }
@@ -3072,6 +3176,8 @@ fn action_decision_summary(action: &Action) -> String {
         Action::DecisionEscalate(a) => format!("{} {}", a.question_id, a.reason),
         Action::TaskMessage(a) => a.task_id.clone(),
         Action::MemorySet(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::KnowledgeSet(a) => format!("{} {}", a.document.as_str(), a.key),
+        Action::KnowledgeRemove(a) => a.key.clone(),
         Action::CoordinatorRoute(a) => format!(
             "{} {}",
             a.workstream_id

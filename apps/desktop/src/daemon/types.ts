@@ -1151,7 +1151,9 @@ export type ActionKindWire =
   | "workstream.add_repository"
   | "workstream.remove_repository"
   | "coordinator.route"
-  | "coordinator.report";
+  | "coordinator.report"
+  | "knowledge.set"
+  | "knowledge.remove";
 
 /** An action proposal's state on the wire (DPES-1105). Unknown states arrive as strings. */
 export type ProposalStateWire = "pending" | "approved" | "executed" | "failed" | "rejected" | "superseded" | "expired";
@@ -1497,6 +1499,8 @@ export interface StorageCleanupReport {
   decision_rows_removed: number;
   handoffs_removed: number;
   brief_versions_removed: number;
+  /** Replaced versions of workstream knowledge documents beyond the newest kept per document. */
+  knowledge_versions_removed: number;
   tasks_pruned: number;
   deps_dirs_removed: number;
   worktree_slots_removed: number;
@@ -2154,6 +2158,148 @@ export interface MemoryRemoveWire {
 export interface MemoryRestoreWire {
   archive_id: number;
   outcome: "restored" | "over_budget";
+  bytes?: number;
+  budget?: number;
+}
+
+/** A workstream document's kind (capability `standing_approvals`, DPES-1108). */
+export type KnowledgeKindWire = "reference" | "instructions";
+
+/** Who wrote a workstream document: the user, or the orchestrator through a proposal it made. */
+export type KnowledgeAuthorWire = "user" | "orchestrator";
+
+/** A refusal's stable code, named by the core. The app words it; the daemon never sends text. */
+export type KnowledgeRefusalWire =
+  | "bad_key"
+  | "empty_title"
+  | "title_too_long"
+  | "empty_summary"
+  | "summary_too_long"
+  | "empty_body"
+  | "body_too_long"
+  | "instructions_too_long"
+  | "control_character"
+  | "looks_sensitive"
+  | "over_budget"
+  | "too_many_documents"
+  | "instructions_exists"
+  | "workstream_archived"
+  | "key_in_use"
+  | "already_restored";
+
+/** The field a content refusal names. */
+export type KnowledgeFieldWire = "key" | "title" | "summary" | "body";
+
+/** One document in the index. No body. `stale` is the daemon's: unconfirmed for longer than `stale_after_days`. */
+export interface KnowledgeDocumentWire {
+  key: string;
+  kind: KnowledgeKindWire;
+  title: string;
+  summary: string;
+  written_by: KnowledgeAuthorWire;
+  created_at_ms: number;
+  confirmed_at_ms: number;
+  stale: boolean;
+  bytes: number;
+}
+
+/** A replaced or removed document. Nothing is deleted: a row can be restored once. No body. */
+export interface KnowledgeArchivedWire {
+  id: number;
+  key: string;
+  kind: KnowledgeKindWire;
+  title: string;
+  summary: string;
+  written_by: KnowledgeAuthorWire;
+  archived_at_ms: number;
+  reason: "removed" | "replaced";
+  archived_by: KnowledgeAuthorWire;
+  restored: boolean;
+  bytes: number;
+}
+
+/**
+ * `knowledge.list` result: one workstream's index (instructions first, then most recently confirmed), one page of its archive
+ * (newest first, at most 50, and the rows below `archive_before_id` when that was sent) and its limits. Bodies are never listed.
+ */
+export interface KnowledgeListWire {
+  workstream_id: string;
+  workstream_archived: boolean;
+  documents: KnowledgeDocumentWire[];
+  /** Bytes used: the key, title, summary and body bytes of every document. */
+  bytes: number;
+  budget: number;
+  count: number;
+  max_documents: number;
+  archived: KnowledgeArchivedWire[];
+  /** True when older removed rows exist below the last row of `archived`. */
+  archive_has_more: boolean;
+  limits: {
+    max_key_bytes: number;
+    max_title_chars: number;
+    max_summary_bytes: number;
+    max_body_bytes: number;
+    max_instructions_bytes: number;
+    stale_after_days: number;
+  };
+}
+
+/** `knowledge.get` result: one document with its body. */
+export interface KnowledgeGetWire {
+  workstream_id: string;
+  key: string;
+  kind: KnowledgeKindWire;
+  title: string;
+  summary: string;
+  body: string;
+  written_by: KnowledgeAuthorWire;
+  created_at_ms: number;
+  confirmed_at_ms: number;
+  stale: boolean;
+}
+
+/** The document `knowledge.set` writes. The idempotency key is passed separately. */
+export interface KnowledgeDocumentInputWire {
+  key: string;
+  kind: KnowledgeKindWire;
+  title: string;
+  summary: string;
+  body: string;
+}
+
+/** `knowledge.set` result. It never echoes the title, summary or body. A refusal wrote nothing. */
+export interface KnowledgeSetWire {
+  workstream_id: string;
+  key: string;
+  outcome: "created" | "updated" | "confirmed" | "refused";
+  refusal?: KnowledgeRefusalWire;
+  field?: KnowledgeFieldWire;
+  /** The workstream's total after the write, or the size it would have had for `over_budget`. */
+  bytes: number;
+  budget: number;
+}
+
+/** `knowledge.confirm` result. */
+export interface KnowledgeConfirmWire {
+  workstream_id: string;
+  key: string;
+  outcome: "confirmed" | "refused";
+  refusal?: KnowledgeRefusalWire;
+}
+
+/** `knowledge.remove` result. A removed document moves to the archive. */
+export interface KnowledgeRemoveWire {
+  workstream_id: string;
+  key: string;
+  outcome: "removed" | "refused";
+  refusal?: KnowledgeRefusalWire;
+}
+
+/** `knowledge.restore` result. `bytes` and `budget` are sent with a refusal that concerns size. */
+export interface KnowledgeRestoreWire {
+  archive_id: number;
+  outcome: "restored" | "refused";
+  refusal?: KnowledgeRefusalWire;
   bytes?: number;
   budget?: number;
 }

@@ -26,6 +26,7 @@ import { createFixtureGrants } from "./grants";
 import { createFixtureCliPermissions } from "./cliPermissions";
 import { createFixtureMcpServers } from "./mcpServers";
 import { createFixtureMemory } from "./memory";
+import { createFixtureKnowledge } from "./knowledge";
 import { createFixtureStorage, DEFAULT_RETENTION } from "./storage";
 import { createFixturePulls } from "./pulls";
 import { createFixtureHolds } from "./holds";
@@ -790,6 +791,7 @@ export function createFixtureSurfaces(options: SurfaceFixtureOptions = {}): Surf
     cliPermissions: createFixtureCliPermissions(ctx.scenario, ctx.now),
     mcpServers: createFixtureMcpServers(ctx.scenario, ctx.now),
     memory: createFixtureMemory(ctx.scenario, ctx.now),
+    knowledge: createFixtureKnowledge(ctx.scenario, ctx.now),
     storage: createFixtureStorage(ctx.scenario, ctx.now),
   };
 }

@@ -40,7 +40,9 @@ pub const MAX_BRANCH_PREFIX_CHARS: usize = 64;
 /// (DPES-1108 phase 6), `coordinator.route` and `coordinator.report` (phase 7) are left out too,
 /// until a person classifies them for grants: the authority model (phase 5) already runs their
 /// autonomous cases on its own inside the daemon's bounds, and a `memory.set` writes text that
-/// later prompts follow. `workstream.create` is left out because it
+/// later prompts follow. `knowledge.set` and `knowledge.remove` (DPES-1108) are left out for the
+/// same reason: a reference document is text the orchestrators read, and an instructions one is
+/// text every worker reads. `workstream.create` is left out because it
 /// names no project or workstream to bind a grant to. `delivery.merge` is listed, but a grant
 /// may name it only as the one kind, on a project, with the unattended-merge confirmation:
 /// [`GrantTerms::validate`] holds those rules.
@@ -401,6 +403,8 @@ mod tests {
             ActionKind::DecisionEscalate,
             ActionKind::TaskMessage,
             ActionKind::MemorySet,
+            ActionKind::KnowledgeSet,
+            ActionKind::KnowledgeRemove,
             ActionKind::CoordinatorRoute,
             ActionKind::CoordinatorReport,
             // The new kinds of DPES-1105 part 4 are not grantable yet: no standing grant can cover

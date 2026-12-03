@@ -159,6 +159,45 @@ Names are proposals so concurrent daemon work does not collide; no new
   prompt. `tasks.skills {task_id}` (Tasks capability, not user-only) lists the
   same for the task's project; a user message to the worker that starts with
   `/name` carries the skill when it is delivered.
+- `knowledge.list {workstream_id, archive_before_id?}`: read only. All six `knowledge.*`
+  methods need the `standing_approvals` capability, as the memory methods do, and the
+  four writes are user-only. Returns `{workstream_id, workstream_archived, documents,
+  bytes, budget, count, max_documents, archived, archive_has_more, limits}`. `documents`
+  holds no body: the instructions document comes first, then the others, most recently
+  confirmed first. Each entry has `stale`. `archived` lists removed and replaced
+  documents, newest first, one page of at most 50, each with `restored`. To read the
+  next older page, pass the `id` of the page's last row as `archive_before_id`;
+  `archive_has_more` says whether older rows exist. `limits` holds the key, title,
+  summary, body, instructions and stale limits. An unknown workstream is `NotFound`.
+- `knowledge.get {workstream_id, key}`: read only. Returns one document with `kind`,
+  `title`, `summary`, `body`, `written_by`, `created_at_ms`, `confirmed_at_ms` and
+  `stale`. An unknown workstream or key is `NotFound`.
+- `knowledge.set {workstream_id, key, kind, title, summary, body, idempotency_key}`:
+  user-only write. `kind` is `reference` or `instructions`. Returns
+  `{workstream_id, key, outcome, refusal?, field?, bytes, budget}`, where `outcome` is
+  `created`, `updated`, `confirmed` or `refused`. A refusal is an outcome, not an error.
+  The reply never holds the title, summary or body, because replies are cached under
+  their idempotency key. Malformed params are `InvalidParams`, and an unknown workstream
+  is `NotFound`.
+- `knowledge.confirm {workstream_id, key, idempotency_key}`: user-only write. Returns
+  `{workstream_id, key, outcome, refusal?}`, where `outcome` is `confirmed` or
+  `refused`. An unknown key is `NotFound`.
+- `knowledge.remove {workstream_id, key, idempotency_key}`: user-only write. Returns
+  `{workstream_id, key, outcome, refusal?}`, where `outcome` is `removed` or `refused`.
+  An unknown key is `NotFound`.
+- `knowledge.restore {archive_id, idempotency_key}`: user-only write. Returns
+  `{archive_id, outcome, refusal?, bytes?, budget?}`, where `outcome` is `restored` or
+  `refused`. An unknown archive id is `NotFound`.
+- `knowledge_list {workstream_id, offset?}` and `knowledge_get {workstream_id, key,
+  offset?}` are read-only MCP tools, not RPCs. `knowledge_list` returns the index with no
+  bodies, from document position `offset`. `knowledge_get` returns one document's body in
+  chunks, from byte `offset` into the redacted body; an `offset` that is not a character
+  boundary, or lies past the body, is invalid params. Each reply carries `next_offset`,
+  the `offset` of the next page or chunk, or `null` when the reading is done. Both are
+  served by the orchestrator's read-only server
+  (`crates/orchestrator-daemon/src/mcp_server.rs`). The global conversation may read any
+  workstream, a workstream conversation only its own, and any other target is refused. A
+  body in a `knowledge_get` result is framed as data, not as instructions.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.

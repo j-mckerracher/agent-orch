@@ -12,6 +12,8 @@
 //! - Agent activity: the sessions the caller names as active are kept.
 //! - Decisions: a decision whose task or workstream is still open is kept.
 //! - Handoffs and brief versions: the newest N per scope are kept.
+//! - Workstream knowledge (DPES-1108): the newest `KNOWLEDGE_VERSIONS_KEEP` replaced versions of
+//!   each document in each workstream are kept. A removed document's archive row is never pruned.
 //! - Finished tasks: an archived task is pruned only once its committed work has landed or was
 //!   discarded, and no open commitment names it. Its activity, worker status lines and replies go;
 //!   its row, its events and its origin stay, and it refuses a follow-up.
@@ -129,6 +131,21 @@ const BRIEF_PREVIEW: &str = "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(text AS B
     FROM (SELECT text, ROW_NUMBER() OVER (PARTITION BY scope ORDER BY id DESC) AS newest \
         FROM memory_archive WHERE kind = 'brief') WHERE newest > ?";
 
+/// Most replaced versions of one workstream document that retention keeps, newest first. A
+/// removed document is not a version, so its archive row is never pruned.
+const KNOWLEDGE_VERSIONS_KEEP: u32 = 10;
+
+const KNOWLEDGE_TRIM: &str = "DELETE FROM workstream_document_archive WHERE id IN (SELECT id \
+    FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY workstream_id, key ORDER BY id DESC) \
+        AS newest FROM workstream_document_archive WHERE reason = 'replaced') \
+    WHERE newest > ? LIMIT ?)";
+
+const KNOWLEDGE_PREVIEW: &str = "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(key AS BLOB)) \
+    + LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(summary AS BLOB)) + LENGTH(CAST(body AS BLOB))), 0) \
+    FROM (SELECT key, title, summary, body, ROW_NUMBER() OVER (PARTITION BY workstream_id, key \
+        ORDER BY id DESC) AS newest FROM workstream_document_archive WHERE reason = 'replaced') \
+    WHERE newest > ?";
+
 const TASK_PAYLOAD_BYTES: &str = "SELECT (SELECT COALESCE(SUM(LENGTH(CAST(a.body AS BLOB))), 0) \
     FROM session_activity a JOIN sessions s ON s.id = a.session_id WHERE s.task_id = ?1) \
     + (SELECT COALESCE(SUM(LENGTH(CAST(note AS BLOB))), 0) FROM task_status_events \
@@ -214,7 +231,10 @@ fn kind_of(table: &str) -> &'static str {
         "session_activity" => "session_activity",
         "decision_log" => "decision_log",
         "session_handoffs" => "session_handoffs",
-        "memory_entries" | "memory_archive" => "memory",
+        "memory_entries"
+        | "memory_archive"
+        | "workstream_documents"
+        | "workstream_document_archive" => "memory",
         _ if table.starts_with("task") || TASK_TABLES.contains(&table) => "tasks",
         _ => "other",
     }
@@ -682,6 +702,8 @@ async fn clean(
     report.handoffs_removed = until_empty(|| trim_chunk(pool, HANDOFF_TRIM, keep)).await?;
     let keep = settings.brief_versions_keep;
     report.brief_versions_removed = until_empty(|| trim_chunk(pool, BRIEF_TRIM, keep)).await?;
+    report.knowledge_versions_removed =
+        until_empty(|| trim_chunk(pool, KNOWLEDGE_TRIM, KNOWLEDGE_VERSIONS_KEEP)).await?;
     if let Some(days) = settings.finished_task_days {
         let cutoff = cutoff_secs(now_ms, days);
         let ids = {
@@ -822,15 +844,26 @@ async fn preview(
     items.push(item("session_handoffs", ms(rows), ms(bytes), summary));
 
     let keep = retention.brief_versions_keep;
-    let (rows, bytes): (i64, i64) = sqlx::query_as(BRIEF_PREVIEW)
+    let (brief_rows, brief_bytes): (i64, i64) = sqlx::query_as(BRIEF_PREVIEW)
         .bind(i64::from(keep))
         .fetch_one(&mut *connection)
         .await?;
+    let (knowledge_rows, knowledge_bytes): (i64, i64) = sqlx::query_as(KNOWLEDGE_PREVIEW)
+        .bind(i64::from(KNOWLEDGE_VERSIONS_KEEP))
+        .fetch_one(&mut *connection)
+        .await?;
     let summary = format!(
-        "Keeps the newest {keep} brief versions per scope; this removes about {} of older ones.",
-        human_size(ms(bytes))
+        "Keeps the newest {keep} brief versions per scope and the newest \
+         {KNOWLEDGE_VERSIONS_KEEP} replaced versions of each knowledge document; this removes \
+         about {} of older ones.",
+        human_size(ms(brief_bytes + knowledge_bytes))
     );
-    items.push(item("memory", ms(rows), ms(bytes), summary));
+    items.push(item(
+        "memory",
+        ms(brief_rows + knowledge_rows),
+        ms(brief_bytes + knowledge_bytes),
+        summary,
+    ));
 
     let (mut rows, mut bytes) = (0, 0);
     if let Some(days) = retention.finished_task_days {
@@ -878,7 +911,9 @@ async fn usage(
         decision_log: count(&mut connection, "decision_log").await?,
         session_handoffs: count(&mut connection, "session_handoffs").await?,
         memory: count(&mut connection, "memory_entries").await?
-            + count(&mut connection, "memory_archive").await?,
+            + count(&mut connection, "memory_archive").await?
+            + count(&mut connection, "workstream_documents").await?
+            + count(&mut connection, "workstream_document_archive").await?,
         tasks: count(&mut connection, "tasks").await?,
     };
     let total_rows: u64 = KINDS.iter().map(|(kind, _)| rows.of(kind)).sum();

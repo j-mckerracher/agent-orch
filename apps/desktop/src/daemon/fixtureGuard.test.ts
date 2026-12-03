@@ -16,6 +16,7 @@ const REAL = "real-id-1";
 const GRANT_PARAMS = { kinds: ["task.propose"], expires_in_secs: 3600, max_uses: 5, token_budget: 1000 };
 const DEFAULTS_WIRE = { mode: "local-only", base_branch: null, branch_prefix: null, checks: [], merge_method: "squash", agent: null };
 const DIGEST = "0".repeat(64);
+const DOCUMENT = { key: "k", kind: "reference" as const, title: "t", summary: "s", body: "b" };
 
 type Row = { method: keyof DaemonApi; wire: string; bad: (api: DaemonApi) => Promise<unknown>; good: (api: DaemonApi) => Promise<unknown> };
 
@@ -128,6 +129,11 @@ const ROWS: Row[] = [
   row("memoryList", "memory.list", (a) => a.memoryList("preference", `workstream:${FX}`), (a) => a.memoryList("preference", "workstream:ws-1")),
   row("memorySet", "memory.set", (a) => a.memorySet("learning", `project:${FX}`, "k", "t", "k"), (a) => a.memorySet("learning", "project:/p", "k", "t", "k")),
   row("memoryRemove", "memory.remove", (a) => a.memoryRemove("preference", `project:${FX}`, "k", "k"), (a) => a.memoryRemove("preference", "workstream:ws-1", "k", "k")),
+  row("knowledgeList", "knowledge.list", (a) => a.knowledgeList(FX), (a) => a.knowledgeList(REAL)),
+  row("knowledgeGet", "knowledge.get", (a) => a.knowledgeGet(FX, "k"), (a) => a.knowledgeGet(REAL, "k")),
+  row("knowledgeSet", "knowledge.set", (a) => a.knowledgeSet(FX, DOCUMENT, "k"), (a) => a.knowledgeSet(REAL, DOCUMENT, "k")),
+  row("knowledgeConfirm", "knowledge.confirm", (a) => a.knowledgeConfirm(FX, "k", "k"), (a) => a.knowledgeConfirm(REAL, "k", "k")),
+  row("knowledgeRemove", "knowledge.remove", (a) => a.knowledgeRemove(FX, "k", "k"), (a) => a.knowledgeRemove(REAL, "k", "k")),
   row("grantsRevoke", "grants.revoke", (a) => a.grantsRevoke(FX, "k"), (a) => a.grantsRevoke(REAL, "k")),
   row("grantsDelete", "grants.delete", (a) => a.grantsDelete(FX, "k"), (a) => a.grantsDelete(REAL, "k")),
   row(
@@ -215,6 +221,7 @@ const NO_ID_METHODS = new Set<string>([
   "mcpServersDiscover",
   // The archive id is a daemon row number; no placeholder string can stand in for it.
   "memoryRestore",
+  "knowledgeRestore",
   "settingsWorkClassesGet",
   "intakeNormalize",
   "cloudSourceExport",

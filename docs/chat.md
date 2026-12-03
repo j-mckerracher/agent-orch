@@ -10,7 +10,8 @@ Repository coordinators answer through the same agent runtime as Global and work
 
 ## Work with a repository coordinator
 
-A repository coordinator is an orchestrator for one repository. It proposes actions like Global does, but only inside its repository: it proposes that repository's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the repository's preferences and learnings, and reports to Global. It cannot create workstreams, remove the repository, or hand work to another repository.
+A repository coordinator is an orchestrator for one repository. It proposes actions like Global does, but only inside its repository: it proposes that repository's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the repository's preferences and learnings, and reports to Global. It cannot create workstreams, remove the repository, or hand work to another coordinator.
+A repository coordinator cannot change a workstream's knowledge.
 
 Its actions follow the same rules as Global's. With "Let the orchestrator act on its own" on in Settings, the actions it may take on its own run at once after your message, at most 5 a turn, and the card says "Done on its own". These are starting a task, retrying a task, messaging a waiting task, asking you a question, recording a learning, and reporting to Global. Cancelling or revising a task, merging, holding a decision, and saving a preference always wait for you to click **Approve**. Starting a task that ends in a pull request also waits, unless "Run pull-request tasks without asking" is on in [Settings](settings.md#agent-permissions). A task at the Full level also needs "Run full-permission tasks without asking", and a task at the Extended level or with a work item attached always waits. An automatic turn, such as an update about its running tasks, or a turn that read a worker's report, acts on its own only on existing work: it may retry, message, ask or report. The one exception is a task for an open routed request, described below. With the switch off, every action waits for your approval, unless a standing approval covers it.
 
@@ -29,6 +30,30 @@ Global routes work to workstreams only (DPES-1108). When you ask Global for work
 The receiving orchestrator starts the tasks it needs, and owns them. A task for an open request starts on its own (at most 5 per request) while the switch is on, even from an automatic turn; past that, it waits for you. Global stops watching that work. It learns about it only from the receiving orchestrator's reports: the app reports when its tasks are ready, finish, fail or wait, when a question is raised or answered, and when work merges. The orchestrator adds its own answer, a caveat, or a blocker. A routed request stays open until it is answered.
 
 A repository coordinator that existed before DPES-1108 keeps the requests routed to it. It finishes them and reports to Global. Nothing new is routed to it.
+
+## Workstream knowledge
+
+A workstream keeps its own knowledge: documents that belong to that workstream only. Open the workstream in **Workstreams** and choose its **Knowledge** tab. Each document has a key, a title, a one-line summary and a body in plain markdown. The tab lists the documents as an index of titles and summaries. Open a document to read its body.
+
+A workstream may have one instructions document, which holds its standing instructions. It is shown first, in the **Instructions** slot, which reads "Standing instructions for this workstream. At most one." while it is empty. Every other document is a reference document, which holds facts the work needs. Reference documents follow, most recently confirmed first.
+
+The orchestrator can propose documents too. With "Let the orchestrator act on its own" on in Settings, a reference document that the orchestrator proposes from your message is saved at once. Its card is headed "Save a reference document" and reads "Done on its own". Setting a workstream's instructions and removing a document always wait for you to click **Approve**. Their cards are headed "Save standing instructions" and "Remove a workstream document".
+
+The Global orchestrator may propose changes to the knowledge of any workstream that is not archived. A workstream's own conversation may propose changes only to its own knowledge. A project coordinator cannot change it.
+
+A workstream's own conversation sees the keys, titles, summaries and stale marks of its documents on every turn. An orchestrator reads a body only when it asks for one, through a read-only tool, and it treats that text as data, not as instructions. Knowledge is reference material only. It never changes the verification gate, the bounds, the grants or the settings.
+
+Limits: a title is one line of up to 200 characters, and a summary is one line of up to 200 bytes. A body is up to 32,768 bytes, and an instructions document's body is up to 4,096 bytes. The orchestrator's proposal of a reference document carries a body of up to 6,144 bytes, so a longer body is written in the app. A workstream holds up to 50 documents and 262,144 bytes in all. Each document counts the bytes of its key, title, summary and body, and the byte line on the tab shows how much is used. A save that would go over a limit is refused, with the size it would have reached. Nothing is trimmed. A change that does not make the workstream larger is not refused for size.
+
+A save is refused, not trimmed, when its key is not lowercase letters, digits and hyphens of up to 40 bytes, when a title or summary is empty, too long or more than one line, when a body is empty or too long, or when the text looks like a password or a token. Every title, summary and line of a body is checked. A file path is allowed. Hidden characters, such as a zero-width space, are refused too, on purpose: they can make text read differently from what you see.
+
+A document that nobody has confirmed for 180 days is marked **Stale**. Saving the document, or clicking **Confirm** on it, confirms it again. A stale document is never deleted.
+
+When you replace or remove a document, its old version moves to **Removed documents** on the same tab, and you can restore it from there. A restore is refused when its key is in use again, or when that version was already restored. The ten newest replaced versions of each document are kept, and retention may remove older ones. Removed documents are kept.
+
+An archived workstream keeps its knowledge readable. Its documents cannot be added, edited, confirmed, removed or restored.
+
+This version does not send knowledge to workers.
 
 ## Choose a harness, provider, and model
 
