@@ -1494,6 +1494,17 @@ mod tests {
         assert!(!gauges.rotation_due());
         gauges.observe(Some(750), Some(1000));
         assert!(gauges.rotation_due());
+        gauges.observe(Some(74_999), Some(100_000));
+        assert!(!gauges.rotation_due());
+        gauges.observe(Some(75_000), Some(100_000));
+        assert!(gauges.rotation_due());
+        gauges.observe(Some(149_999), Some(1_000_000));
+        assert!(
+            !gauges.rotation_due(),
+            "a 1,000,000 window is capped at the 150,000-token ceiling"
+        );
+        gauges.observe(Some(150_000), Some(1_000_000));
+        assert!(gauges.rotation_due());
         gauges.observe(Some(149_999), Some(0));
         assert!(
             !gauges.rotation_due(),
