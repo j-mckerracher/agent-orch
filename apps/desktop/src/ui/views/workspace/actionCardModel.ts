@@ -212,6 +212,25 @@ const REPORT_EFFECT = "The global orchestrator reads this report. An answer clos
 const REMOVE_EFFECT =
   "The project leaves the project list. Its folder, worktrees and branches are not touched. Register the folder again to bring it back.";
 
+/** What approving does, for each kind whose card says it above its details (DPES-1105). */
+const EFFECT_OF: Readonly<Record<string, string>> = {
+  "task.revise": REVISE_EFFECT,
+  "decision.hold": HOLD_EFFECT,
+  "decision.answer": ANSWER_EFFECT,
+  "decision.escalate": ESCALATE_EFFECT,
+  "delivery.merge": MERGE_WARNING,
+  "coordinator.route": ROUTE_EFFECT,
+  "coordinator.report": REPORT_EFFECT,
+  "project.remove": REMOVE_EFFECT,
+  "project.register": "The folder joins the project list, so orchestrators can run tasks in it.",
+  "task.archive": "The finished task is hidden from the task lists.",
+  "task.discard": "The task's work is marked as not wanted.",
+  "memory.remove": "The entry is archived and leaves its document.",
+};
+
+/** The reason a card shows while it waits, when the orchestrator gave none. */
+const NO_REASON = "The orchestrator gave no reason.";
+
 /** The delivery a project mode asks for, in card words. An unknown mode is named as the daemon sent it. */
 function modeDeliveryWords(mode: string | undefined): string {
   if (mode === "direct-pr" || mode === "no-mistakes") return "pull request";
@@ -387,6 +406,14 @@ export function stateOf(p: ActionProposal): CardState {
   return KNOWN_STATES.includes(p.state) ? (p.state as CardState) : "unknown";
 }
 
+/**
+ * The lead of a card (DPES-1105): why the orchestrator proposed it, and what approving does. A reason the orchestrator
+ * did not give reads as unknown while the card waits, and as nothing once the card is settled.
+ */
+export function briefOf(p: ActionProposal): { why: string | null; approve: string | null } {
+  return { why: p.why || (stateOf(p) === "pending" ? NO_REASON : null), approve: lookup(EFFECT_OF, p.kind) };
+}
+
 /** The later of the transcript's record and the daemon's answer to a decision, by `updatedAt`. */
 export function newerRecord(listed: ActionProposal, confirmed: ActionProposal | undefined): ActionProposal {
   if (confirmed === undefined) return listed;
@@ -516,7 +543,6 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
           active === undefined ? "(not available)" : active ? "Active" : "Not active. Add the coordinator before approving.",
         ),
         field("Work", linesOf(text(x.work))),
-        field("What happens", ROUTE_EFFECT),
       ];
     }
     case "coordinator.report": {
@@ -534,7 +560,6 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
             ]
           : []),
         ...(text(x.key) !== "" ? [field("Key", text(x.key))] : []),
-        field("What happens", REPORT_EFFECT),
       ];
     }
     case "task.cancel":
@@ -557,8 +582,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       return [
         field("Task title", p.target?.taskTitle ?? "(not available)"),
         field("Task state now", p.target?.taskState ?? "(not available)"),
-        field("Added instruction", linesOf(text(x.added_intent))),
-        field("What happens", REVISE_EFFECT),
+        field("Instruction for the worker", linesOf(text(x.added_intent))),
         field("Task id", text(x.task_id)),
       ];
     case "decision.hold":
@@ -566,7 +590,6 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Task title", p.target?.taskTitle ?? "(not available)"),
         field("Task state now", p.target?.taskState ?? "(not available)"),
         field("Until", formatHoldDay(text(x.until), true)),
-        field("What happens", HOLD_EFFECT),
         field("Task id", text(x.task_id)),
       ];
     case "decision.ask": {
@@ -591,13 +614,11 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Question id", text(x.question_id)),
         field("Answer", linesOf(text(x.answer))),
         field("Reason", linesOf(text(x.reason))),
-        field("What happens", ANSWER_EFFECT),
       ];
     case "decision.escalate":
       return [
         field("Question id", text(x.question_id)),
         field("Reason", linesOf(text(x.reason))),
-        field("What happens", ESCALATE_EFFECT),
       ];
     case "task.message":
       return [
@@ -626,7 +647,6 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Checks", pull === undefined ? [] : pull.checks.map(checkLine)),
         field("Check summary", verdict?.text ?? "(not available)"),
         ...(pull === undefined ? [] : [field("Seen", agoText(pull.observedAgeSecs))]),
-        field("What happens", MERGE_WARNING),
         field("Task id", text(x.task_id)),
       ];
     }
@@ -654,7 +674,6 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
             ? "(not available)"
             : `${count} ${count === 1 ? "task is" : "tasks are"} kept in history. Running tasks: ${running}`,
         ),
-        field("What happens", REMOVE_EFFECT),
       ];
     }
     default:

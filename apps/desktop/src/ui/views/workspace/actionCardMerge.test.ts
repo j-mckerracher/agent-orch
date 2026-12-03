@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import type { ActionProposal, PullFacts } from "../../../sources/surfaces/types";
-import { actionPhrase, cardTitle, failureText, fieldsOf, openTaskId, viewOf, type ViewContext } from "./actionCardModel";
+import { actionPhrase, briefOf, cardTitle, failureText, fieldsOf, openTaskId, viewOf, type ViewContext } from "./actionCardModel";
 
 const SHA = "abc123def4567890abc123def4567890abc12345";
 const PASSED: PullFacts = {
@@ -50,7 +50,7 @@ describe("delivery.merge card", () => {
     expect(r["Checks"]).toEqual(["build: Passed", "lint: Passed"]);
     expect(r["Check summary"]).toBe("All required checks passed");
     expect(r["Seen"]).toBe("40 seconds ago");
-    expect(r["What happens"]).toBe("Approving merges exactly this commit on GitHub and cannot be undone from here.");
+    expect(briefOf(merge()).approve).toBe("Approving merges exactly this commit on GitHub and cannot be undone from here.");
   });
 
   it("landing_card_green_is_approvable_and_the_button_names_the_number_and_commit", () => {

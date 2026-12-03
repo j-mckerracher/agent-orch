@@ -291,6 +291,8 @@ export interface ActionProposal {
   denial: string | null;
   /** Bounded text explaining a failure, shown under the card's failure message. Absent from older daemons and null when there is none. */
   errorDetail?: string | null;
+  /** The orchestrator's one-line reason for the person, shown above the card's details. Absent when the agent gave none, and from older daemons. */
+  why?: string;
   /** Who approved it: a user, or a standing approval by id. Absent from older daemons and null until approved. */
   approvedBy?: { kind: "user" } | { kind: "grant"; grantId: string } | null;
   /** Set only when the orchestrator approved and ran it itself after the user's message. Absent reads as false. */
