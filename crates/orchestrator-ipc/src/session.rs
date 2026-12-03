@@ -317,6 +317,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
         connection,
         max_body,
     };
+    let mut last_activity = Instant::now();
     while !state.stopping.load(Ordering::Acquire) {
         let request = match protocol::read_optional_with_limit::<RpcRequest>(&mut stream, max_body)
         {
@@ -326,7 +327,9 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
                 eprintln!("orchestrator-ipc: request read failed, closing connection: {error}");
                 break;
             }
-            Ok(None) if subscription.is_none() => break,
+            Ok(None) if subscription.is_none() && last_activity.elapsed() >= state.idle_timeout => {
+                break;
+            }
             Ok(None) => None,
         };
         if state.stopping.load(Ordering::Acquire) {
@@ -337,6 +340,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
             if !handle_request(&mut stream, &state, &session, request, &mut subscription) {
                 break;
             }
+            last_activity = Instant::now();
         }
         if let Some(subscription) = &mut subscription {
             if !send_pending_events(&mut stream, &state, subscription, max_body) {
@@ -1534,6 +1538,30 @@ mod tests {
 
         drop(stream);
         admin.shutdown().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn unsubscribed_connection_survives_idle_past_stream_timeout_until_idle_timeout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let server = {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                Server::serve(
+                    ServerConfig::new(dir, "idle-keepalive-test")
+                        .with_idle_timeout(Duration::from_secs(5))
+                        .with_stream_timeout(Duration::from_millis(100)),
+                )
+                .unwrap();
+            })
+        };
+        let mut client = connect(dir.path(), &[Capability::Health]);
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(
+            client.health().unwrap().package_version,
+            "idle-keepalive-test"
+        );
+        client.shutdown().unwrap();
         server.join().unwrap();
     }
 }

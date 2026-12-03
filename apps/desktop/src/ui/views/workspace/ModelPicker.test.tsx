@@ -731,6 +731,16 @@ describe("ModelPicker and chat modes", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Model settings are not available: the daemon did not answer");
   });
 
+  it("offers Retry now when the catalog read fails", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const failed = { status: "unavailable", reason: "the daemon closed the connection", provenance, ...observed } as SurfaceResult<ModelCatalog>;
+    render(<ModelPicker catalog={failed} provenance={provenance} onRetry={onRetry} />);
+    await user.click(screen.getByRole("button", { name: /Model settings/ }));
+    await user.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it("reads the model and effort in the chip as chosen or default, with the full words in the accessible name", async () => {
     const user = userEvent.setup();
     render(<ModelPicker catalog={catalog([provider("codex", "Codex")])} provenance={provenance} />);
