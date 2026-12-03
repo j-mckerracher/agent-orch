@@ -1,6 +1,6 @@
 # Security Architecture and Threat Model
 
-Updated: 2026-11-25 (DPES-1220 orchestrator sessions: section 6, automatic updates in a session). Earlier: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
+Updated: 2026-12-02 (DPES-1250 chat file attachments: section 6, web content mark extended to turns with attached files). Earlier: 2026-11-25 (DPES-1220 orchestrator sessions: section 6, automatic updates in a session). Earlier: 2026-11-23 (DPES-1105 task.propose fields: section 6 not-autonomous list). Earlier: 2026-11-19 (DPES-1108 phase 5: section 6, orchestrator authority; integration of phases
 5 to 8: preferences, coordinators and wake caps in section 6).
 
 Status: M0-04 candidate. This document defines the v1 threat model for the
@@ -212,6 +212,9 @@ credential, permission-level and approval write (user-only methods, never action
   `read_web`, migration 0080) and it is not capped like the stored tool rows; a mark that cannot
   be stored fails the turn. The one-card refusal code is `web_content_read`. Restricted
   wake turns have no web tool. A wake turn routed into an Auto session can use one, and it is marked the same way.
+  A send that carries files (DPES-1250, `conversations.send`'s `files` parameter) takes the same
+  `mark_turn_read_web` mark before launch: a file the user attached is third-party content the
+  same as fetched web content, so its turn may not act on its own either.
   Gap, stated plainly: a shell `curl` at Auto is a command inside Bash, not a web tool, so the
   daemon cannot see it, and such a turn is not marked. Chat Auto's web access is therefore a
   second channel alongside the shell the user already allows at Auto. Closing it means denying
