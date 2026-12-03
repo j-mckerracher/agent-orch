@@ -203,7 +203,7 @@ pub(crate) fn claude_home() -> Option<PathBuf> {
 
 /// Copilot's config folder, `~/.copilot`. Copilot always runs with it: redirecting it breaks the
 /// stored login (see `copilot_adapter`), so the daemon never sets `COPILOT_HOME`.
-fn copilot_home() -> Option<PathBuf> {
+pub(crate) fn copilot_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".copilot"))
 }
 
@@ -3324,8 +3324,19 @@ mod tests {
             assert_eq!(wiring.args[..2], ["--mcp-relay", "--port"], "{agent}");
             let port: u16 = wiring.args[2].parse().unwrap();
             assert_eq!(port, server.port(), "{agent}");
+            let secret = wiring
+                .env
+                .iter()
+                .find(|(name, _)| name == crate::mcp_relay::SECRET_ENV)
+                .map(|(_, value)| value.clone())
+                .expect("the relay secret");
             drop(server);
-            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+            // A freed port can be taken by a parallel test, so only a reply to this turn's secret
+            // shows the server still runs.
+            assert!(
+                !crate::mcp_server::tests::still_serves_turn(port, &secret),
+                "{agent}"
+            );
         }
     }
 

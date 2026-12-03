@@ -41,7 +41,6 @@ use orchestrator_store::{
 };
 
 use super::actions::{task_denial, with_default_task_permission};
-use super::conversation_agent::sanitize;
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_snapshot_from;
@@ -50,7 +49,7 @@ use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
-use super::skills::{invocation, skill_roots};
+use super::skills::{invocation, skill_roots, with_skill};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
@@ -1873,7 +1872,10 @@ impl ConversationService {
             // A wake turn's text is the app's, never the user's, so it invokes nothing.
             skill: wake
                 .is_none()
-                .then(|| invocation(&skill_roots(&self.shared.store, target), text))
+                .then(|| {
+                    let project = full_turn_working_dir(&self.shared.store, target);
+                    invocation(&skill_roots(project.as_deref()), text)
+                })
                 .flatten(),
             working_dir: (tier == PermissionLevel::Full)
                 .then(|| full_turn_working_dir(&self.shared.store, target))
@@ -2119,10 +2121,8 @@ impl ConversationService {
             return Err(ConversationError::TurnNotRunning(active.state));
         }
         // A native steer that invokes a skill carries the skill, as the restarted turn below does.
-        let steer_text = match invocation(&skill_roots(store, target), text) {
-            Some(skill) => format!("{}\n\n{text}", sanitize(&skill)),
-            None => text.to_owned(),
-        };
+        let project = full_turn_working_dir(store, target);
+        let steer_text = with_skill(&skill_roots(project.as_deref()), text);
         let native = self
             .shared
             .controls()

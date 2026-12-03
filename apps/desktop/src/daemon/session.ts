@@ -57,6 +57,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "tasks.discard": "tasks",
   "tasks.force_start": "tasks",
   "tasks.message": "tasks",
+  "tasks.skills": "tasks",
   "sessions.list": "sessions",
   "sessions.get": "sessions",
   "sessions.events": "sessions",

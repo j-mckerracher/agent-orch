@@ -368,6 +368,11 @@ describe("ChatComposer", () => {
       expect(box.value).toBe("/ship the fix");
     });
 
+    it("offers no skills while the box is disabled", () => {
+      render(<Harness skills={skills} initial="/sh" disabled />);
+      expect(shown()).toEqual([]);
+    });
+
     it("completes a skill picked with the mouse", async () => {
       const user = userEvent.setup();
       render(<Harness skills={skills} />);

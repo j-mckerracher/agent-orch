@@ -490,13 +490,13 @@ function Conversation({
     `${option.key}#${nonce}`,
     surfaces.conversation.provenance,
   );
-  // The skills a message can invoke with `/name`, read each time a draft starts with `/`, so a daemon that connected
-  // late or a skill added since still shows up. An older daemon or a fixture target has none.
+  // The skills a message can invoke with `/name`, read each time a draft starts with `/` and again when the daemon
+  // connects, so a skill added since still shows up. An older daemon or a fixture target has none.
   const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
   const slashDraft = draft.startsWith("/");
   useEffect(() => setSkills([]), [option.key]);
   useEffect(() => {
-    if (!slashDraft) return;
+    if (!slashDraft || !gate.connected) return;
     const found = surfaces.conversation.skills?.(target);
     if (!found) return;
     let current = true;
@@ -510,7 +510,7 @@ function Conversation({
       current = false;
     };
     // `target` is derived from `option.key`; re-running on the key is the contract.
-  }, [option.key, surfaces, slashDraft]);
+  }, [option.key, surfaces, slashDraft, gate.connected]);
   const transcript = useRetained(loaded, option.key);
 
   // "Ask about this" lands here with a proposal id: scroll to its card, then focus the box. The route object is new on
