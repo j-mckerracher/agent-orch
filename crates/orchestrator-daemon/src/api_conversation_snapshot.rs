@@ -1046,6 +1046,11 @@ fn knowledge_index(store: &SqliteStore, target: &ConversationTarget) -> Vec<Bloc
         Ok(index) => index,
         Err(_) => return vec![Block::unavailable("Workstream knowledge")],
     };
+    // A workstream with no documents costs no snapshot bytes; the action list already tells the
+    // orchestrator it can write one.
+    if index.is_empty() {
+        return Vec::new();
+    }
     let now = crate::executor::unix_now_ms();
     let bytes: usize = index.iter().map(|entry| entry.bytes).sum();
     let instructions = if index

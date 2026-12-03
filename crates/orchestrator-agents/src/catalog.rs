@@ -3149,8 +3149,8 @@ mod tests {
             );
             assert_eq!(with[config + 2], "--allowedTools", "{level:?}");
             let mut stripped = with.clone();
-            // The flag, its JSON, `--allowedTools` and the ten tool names.
-            stripped.drain(config..config + 13);
+            // The flag, its JSON, `--allowedTools` and the twelve tool names.
+            stripped.drain(config..config + 15);
             assert_eq!(stripped, plain, "{level:?}");
         }
     }

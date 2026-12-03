@@ -64,7 +64,7 @@ async function section({ seed = {}, locked = null, approver = true, configure }:
 
 const list = () => screen.getByRole("list", { name: "Knowledge documents" });
 const rowOf = (key: string) => within(list()).getByRole("button", { name: `View document ${key}` }).closest("li") as HTMLElement;
-const openAdd = async (user: UserEvent) => user.click(screen.getByText("Add document", { selector: "summary" }));
+const openAdd = async (user: UserEvent) => user.click(screen.getByText("Add document", { selector: "summary > .ui-disclosure-title" }));
 
 /** Types a valid new reference document; each test changes the one field it is about. */
 async function fillNew(user: UserEvent, over: Partial<Record<"key" | "title" | "summary" | "body", string>> = {}) {
@@ -214,7 +214,7 @@ describe("knowledge section", () => {
     expect(alert).toHaveAttribute("data-refusal", "key_in_use");
     expect(alert).toHaveTextContent("A live document already has this key, so the archived document was not restored.");
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 4, idempotency_key: expect.any(String) });
-    expect(screen.getByRole("button", { name: "Restore document api-notes" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore document api-notes" })).toBeEnabled());
   });
 
   // Each refusal the daemon can name shows its own sentence, on the field the core named, and nothing is saved.
