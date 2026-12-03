@@ -302,6 +302,7 @@ describe("Agent dispatch defaults", () => {
     await user.click(screen.getByRole("button", { name: "Refresh models" }));
     expect(screen.getByRole("button", { name: "Refresh models" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("Refreshing the model list…")).toBeInTheDocument();
+    await waitFor(() => expect(finish).toBeDefined());
     await act(async () => finish?.());
     expect(await screen.findByText("Model list refreshed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh models" })).not.toHaveAttribute("aria-busy");
