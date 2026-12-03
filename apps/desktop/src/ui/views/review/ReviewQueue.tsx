@@ -238,8 +238,8 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
           label="Review queue"
           actions={
             <div className="rq-filters">
-              <select aria-label="Project" value={project ?? ""} onChange={(event) => setProject(event.target.value || null)}>
-                <option value="">All projects</option>
+              <select aria-label="Repository" value={project ?? ""} onChange={(event) => setProject(event.target.value || null)}>
+                <option value="">All repositories</option>
                 {projects.map((id) => (
                   <option key={id} value={id}>
                     {basename(id)}

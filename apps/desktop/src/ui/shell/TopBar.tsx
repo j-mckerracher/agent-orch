@@ -3,6 +3,7 @@ import { heldSets } from "../../sources/surfaces/holds";
 import { useGate, useServices, useStore } from "../services";
 import { Pill } from "../theme";
 import { NavLink } from "./NavLink";
+import { DispatchControls } from "./DispatchControls";
 import { TopSearch } from "./Search";
 import { UsagePill } from "./UsagePill";
 import type { ShellSlots } from "./slots";
@@ -44,11 +45,12 @@ export function NeedYouCount() {
   );
 }
 
-/** The three top-bar slots; pass as `shellSlots` to `<App>` (see REGISTRATION.md). */
-export const topBarSlots: Pick<ShellSlots, "topUsage" | "topSearch" | "topNeedYou"> = {
+/** The top-bar slots; pass as `shellSlots` to `<App>` (see REGISTRATION.md). */
+export const topBarSlots: Pick<ShellSlots, "topUsage" | "topSearch" | "topNeedYou" | "topDispatch"> = {
   topUsage: <UsagePill />,
   topSearch: <TopSearch />,
   topNeedYou: <NeedYouCount />,
+  topDispatch: <DispatchControls />,
 };
 
-export { TopSearch, UsagePill };
+export { DispatchControls, TopSearch, UsagePill };

@@ -93,7 +93,7 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
 }
 
 export const PROJECT_CONVERSATIONS_REQUIRED =
-  "Update the daemon to enable project coordinator replies. Your message has not been sent.";
+  "Update the daemon to enable repository coordinator replies. Your message has not been sent.";
 
 /** Shown when the connected daemon predates `conversation_images`, which rejects the `images` field outright. */
 export const IMAGES_REQUIRE_NEWER_DAEMON = "Update the daemon to send images.";

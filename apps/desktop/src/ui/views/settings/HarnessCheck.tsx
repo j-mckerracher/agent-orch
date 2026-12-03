@@ -13,7 +13,7 @@ import { ErrorNotice } from "../../widgets";
 const POLL_INTERVAL_MS = 2000;
 
 const OPT_IN_NOTE =
-  "Runs one short task with this harness in a temporary scratch repository. Uses one agent run. Never touches your projects.";
+  "Runs one short task with this harness in a temporary scratch repository. Uses one agent run. Never touches your repositories.";
 
 function statusText(record: HarnessCheckRecord | null, busy: boolean): string | null {
   if (record === null) return null;

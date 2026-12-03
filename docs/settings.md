@@ -8,7 +8,7 @@ Choose a default provider, then set the model and effort for each provider. Save
 
 Under **Per-provider overrides**, a model or effort picker with nothing to choose from is greyed out, with the reason beneath it. Pi lists no models or efforts. GitHub Copilot lists the models its account can use and the levels each supports, and shows an empty model picker only when the daemon could not read that list. A picker with nothing to choose means the provider runs with its own default. A choice you saved earlier stays selectable so you can switch it back to **Provider default**, which clears that provider's override.
 
-These settings apply to new app/daemon tasks across projects, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then the project's saved agent (see [Project defaults](project-defaults.md#agent)), then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
+These settings apply to new app/daemon tasks across repositories, including chat-proposed tasks and workstream tasks. Explicit task choices take precedence, followed by named work classes, then the repository's saved agent (see [Repository defaults](project-defaults.md#agent)), then these defaults. An explicit provider uses only that provider's saved choices. An explicit different model does not inherit effort from the saved model. Choosing provider defaults leaves model or effort selection to the provider.
 
 Existing queued/running tasks, retries, and chat model choices are unchanged. Reassigning a task uses the new provider's defaults; revising a task retains its recorded choices. Standalone CLI execution is unchanged. An unavailable saved selection is refused on submission or before launch, never silently replaced. A new data directory starts with Claude Code as the default provider and the `haiku` model (the newest Haiku); the daemon or the CLI sets this when it first creates the store. An existing store is never reseeded, so your saved choices, including cleared defaults, are kept. Clear dispatch defaults and save to remove them; tasks without a provider then require an explicit choice.
 
@@ -24,7 +24,7 @@ Names use 1 to 32 lowercase letters, digits, or hyphens, and each must be unique
 
 ## Harness test
 
-Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Test harness** button. Nothing runs until you press it. The test uses one agent run of your account's usage. It runs one trivial task with that harness in a temporary scratch git repository, then checks that the harness committed `harness-check.txt` containing `ok` on the scratch branch. The result is Passed, or Failed with the reason, such as no commit, a commit on the wrong branch, or no result within 10 minutes. The scratch repository and its worktree are removed before the result appears. The test never touches your projects. The button needs a running daemon.
+Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Test harness** button. Nothing runs until you press it. The test uses one agent run of your account's usage. It runs one trivial task with that harness in a temporary scratch git repository, then checks that the harness committed `harness-check.txt` containing `ok` on the scratch branch. The result is Passed, or Failed with the reason, such as no commit, a commit on the wrong branch, or no result within 10 minutes. The scratch repository and its worktree are removed before the result appears. The test never touches your repositories. The button needs a running daemon.
 
 ## Machine load limits
 
@@ -34,8 +34,8 @@ New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as wh
 
 Under **Limits**, two numbers cap how many tasks run at once:
 
-- **Max concurrent workers** (default 10): tasks running at once across all projects.
-- **Max workers per project** (default 10): tasks running at once in one project.
+- **Max concurrent workers** (default 10): tasks running at once across all repositories.
+- **Max workers per repository** (default 10): tasks running at once in one repository.
 
 Each is a whole number from 1 to 64, and both save together. A task over either limit waits in the queue and starts when a slot opens; the Activity panel shows the slots in use. The machine load limits still apply on top of these.
 
@@ -59,21 +59,21 @@ Each is a whole number from 1 to 50. When a resume would pass a cap, MCAO queues
 
 ## Standing approvals
 
-A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the project or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time. Standing approvals are under **Settings > Agent Permissions**.
+A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the repository or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time. Standing approvals are under **Settings > Agent Permissions**.
 
 A new approval lasts 8 hours and 20 uses unless you change it. It can last from 1 minute to 7 days, allow at most 200 uses, and cover at most 16 kinds of action.
 
 ### Actions that always need approval
 
-Revising or discarding a task, removing a project, setting a workstream's instructions, and removing a workstream document always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.
+Revising or discarding a task, removing a repository, setting a workstream's instructions, and removing a workstream document always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.
 
 ### Unattended merges
 
-"Allow unattended merges" lets the orchestrator merge pull requests for one project without asking each time. It merges only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app, so you must tick a confirmation and enter the branch prefix it may merge. A merge approval lasts at most 24 hours and 20 merges, and allows 5 merges unless you change it.
+"Allow unattended merges" lets the orchestrator merge pull requests for one repository without asking each time. It merges only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app, so you must tick a confirmation and enter the branch prefix it may merge. A merge approval lasts at most 24 hours and 20 merges, and allows 5 merges unless you change it.
 
 ## Orchestrator rules
 
-**Settings > Orchestrator > Orchestrator rules** holds free text that is added to every global, workstream, and project orchestrator turn. Use it for standing instructions, such as "Always delegate code edits to workers. Prefer small, focused pull requests." The rules apply across all projects unless your message explicitly overrides them, and they apply from the next orchestrator turn. They can be up to 4,096 bytes. Save an empty box to clear them.
+**Settings > Orchestrator > Orchestrator rules** holds free text that is added to every global, workstream, and repository orchestrator turn. Use it for standing instructions, such as "Always delegate code edits to workers. Prefer small, focused pull requests." The rules apply across all repositories unless your message explicitly overrides them, and they apply from the next orchestrator turn. They can be up to 4,096 bytes. Save an empty box to clear them.
 
 Use rules for instructions in your own words. Use [preferences](#preferences-and-learnings) for short named defaults that the orchestrator can also propose.
 
@@ -81,11 +81,11 @@ Use rules for instructions in your own words. Use [preferences](#preferences-and
 
 Preferences are your standing defaults for the orchestrator, such as "keep pull requests small". The orchestrator follows them unless your current message says otherwise. A preference never approves anything for you: merges, cancels and other actions that need your word still ask.
 
-- **Shared preferences** apply to every conversation, including the turns the orchestrator starts on its own. Only you can change them; the global conversation may propose a change, which waits for your approval. A project coordinator or a workstream conversation can read them but not propose a change; it tells you instead.
-- **Project and workstream preferences** apply to one project coordinator or one workstream conversation.
-- **Learnings** are facts an orchestrator recorded while it worked, such as how long a project's checks take. They are not your wishes. A learning that nobody has confirmed for 180 days is marked stale. Click Keep to confirm it, or remove it.
+- **Shared preferences** apply to every conversation, including the turns the orchestrator starts on its own. Only you can change them; the global conversation may propose a change, which waits for your approval. A repository coordinator or a workstream conversation can read them but not propose a change; it tells you instead.
+- **Repository and workstream preferences** apply to one repository coordinator or one workstream conversation.
+- **Learnings** are facts an orchestrator recorded while it worked, such as how long a repository's checks take. They are not your wishes. A learning that nobody has confirmed for 180 days is marked stale. Click Keep to confirm it, or remove it.
 
-Each entry has a short key and one line of text. Saving a key that already exists changes that entry, so nothing is listed twice. Each list has a size limit: 2,048 bytes for shared preferences, 2,048 for one project or workstream, and 1,024 for one list of learnings. The list shows how much is used. A save that would go over the limit is refused, with the size it would have reached.
+Each entry has a short key and one line of text. Saving a key that already exists changes that entry, so nothing is listed twice. Each list has a size limit: 2,048 bytes for shared preferences, 2,048 for one repository or workstream, and 1,024 for one list of learnings. The list shows how much is used. A save that would go over the limit is refused, with the size it would have reached.
 
 The orchestrator can propose a new preference. You see the key and the text on the card and approve it like any other action; a preference is never saved on its own. A learning the orchestrator records after your message is saved at once while "Let the orchestrator act on its own" is on, and the card says it was done on its own; a learning from an automatic update waits for your approval. Nothing is deleted without you: a removed or replaced entry moves to Removed entries, and you can restore it from there.
 
@@ -93,7 +93,7 @@ Do not put passwords or tokens in an entry. The daemon refuses entries that look
 
 ### Standing brief
 
-The standing brief holds the goals, direction, constraints and current plan of one conversation: the Global orchestrator, a workstream, or a project. The orchestrator keeps it current, and you can add, edit or remove an entry under **Standing brief for** on the Orchestrator page. Each entry has a short key and one line of text of up to 280 bytes, and the whole brief is limited to 2,048 bytes for each conversation. A replaced or removed entry moves to **Removed entries**, and you can restore it from there.
+The standing brief holds the goals, direction, constraints and current plan of one conversation: the Global orchestrator, a workstream, or a repository. The orchestrator keeps it current, and you can add, edit or remove an entry under **Standing brief for** on the Orchestrator page. Each entry has a short key and one line of text of up to 280 bytes, and the whole brief is limited to 2,048 bytes for each conversation. A replaced or removed entry moves to **Removed entries**, and you can restore it from there.
 
 ### Open commitments
 
@@ -105,7 +105,7 @@ Storage shows what MCAO keeps on this machine and how long it keeps each kind of
 
 ### Current use
 
-Storage shows the database against its size limit, the task status files, and the worktrees. Below them it breaks the database down by record kind and by orchestrator, and it lists each project's worktrees with their dependency folders. Select **Refresh figures** to measure again.
+Storage shows the database against its size limit, the task status files, and the worktrees. Below them it breaks the database down by record kind and by orchestrator, and it lists each repository's worktrees with their dependency folders. Select **Refresh figures** to measure again.
 
 ### Record retention
 
@@ -187,9 +187,9 @@ On macOS, a reminder interval saved as 15 minutes, the default of the first buil
 
 ## Home directory
 
-The home directory is the folder a task runs in when it is not clear which project the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. Leave the field empty to set none, and the orchestrator then asks where to run instead.
+The home directory is the folder a task runs in when it is not clear which repository the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. Leave the field empty to set none, and the orchestrator then asks where to run instead.
 
-A task in the home directory runs in that folder itself, not in a separate worktree. An Implement task there can write to the folder directly. The task only reports back: nothing is reviewed or landed afterwards, and its Delivery is fixed to ReportOnly. Tasks started there at the same time share the folder. The folder is listed on the Projects page.
+A task in the home directory runs in that folder itself, not in a separate worktree. An Implement task there can write to the folder directly. The task only reports back: nothing is reviewed or landed afterwards, and its Delivery is fixed to ReportOnly. Tasks started there at the same time share the folder. The folder is listed on the Repositories page.
 
 ## Repositories
 
@@ -203,7 +203,7 @@ A row that cannot run tasks shows a marker:
 
 Tasks for a row marked Folder missing or Not a Git repository are refused until you fix the folder or remove the row.
 
-To remove one repository, click **Delete** on its row. To remove every row marked Folder missing or Linked worktree, click **Remove all missing and worktree projects (N)**, where N is how many there are, then click **Remove N repositories** in the confirmation. Rows marked Not a Git repository are not part of that button; delete them one at a time. Nothing is removed on its own.
+To remove one repository, click **Delete** on its row. To remove every row marked Folder missing or Linked worktree, click **Remove all missing and worktree repositories (N)**, where N is how many there are, then click **Remove N repositories** in the confirmation. Rows marked Not a Git repository are not part of that button; delete them one at a time. Nothing is removed on its own.
 
 Removing a repository archives it. Its files on disk are not touched, and its past task history stays. To use it again, click **Add repository** and enter its path. Delete and the bulk button need you to be the approver for this app, as the approver notice on the page says.
 
@@ -211,12 +211,12 @@ Removing a repository archives it. Its files on disk are not touched, and its pa
 
 **Settings > Agent Permissions** sets what the orchestrator may do without asking you. Each switch saves when you click it.
 
-- **Let the orchestrator act on its own** (on by default): after your messages, the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, records learnings and reference documents for a workstream, and hands work to project coordinators by itself, and a coordinator starts the tasks for work handed to it. It takes at most 5 such actions a turn. Cancelling, revising, or discarding a task, merging, removing or registering a project, removing a memory entry, removing a workstream document, setting a workstream's instructions, holding a decision, and saving a preference are never done on its own. When the switch is off, every action waits for your approval unless a standing approval covers it.
+- **Let the orchestrator act on its own** (on by default): after your messages, the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, records learnings and reference documents for a workstream, and hands work to repository coordinators by itself, and a coordinator starts the tasks for work handed to it. It takes at most 5 such actions a turn. Cancelling, revising, or discarding a task, merging, removing or registering a repository, removing a memory entry, removing a workstream document, setting a workstream's instructions, holding a decision, and saving a preference are never done on its own. When the switch is off, every action waits for your approval unless a standing approval covers it.
 - **Propose tasks that end in a pull request** (on by default): the chat may propose tasks that deliver by pull request. You still approve each one unless the next switch is on.
 - **Read-only task tools in chat**: lets the chat look up a task's state and report. It applies from the next chat message.
 - **Run pull-request tasks without asking** (off by default): autonomous actions and standing approvals may start a task that ends in a pull request without an approval card.
 - **Run full-permission tasks without asking** (off by default): autonomous actions and standing approvals may start a task at the Full level without an approval card. Full lets the agent run any command and edit any file your account can.
-- **Automatically create GitHub pull requests when workers finish** (off by default): when a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch. Turning it on also publishes eligible finished tasks already waiting.
+- **Automatically create GitHub pull requests when workers finish** (off by default): when a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the repository's base branch. Turning it on also publishes eligible finished tasks already waiting.
 - **Default worker permission** (Auto by default): the [permission level](permission-levels.md) a new task starts at when nobody chooses one. The choices are Restricted, Auto, and Full.
 
 A task at the Extended level, or one with a work item attached, always waits for an approval card. An automatic turn, such as a check on running work, acts on its own only on existing work: it may retry, message, ask, answer, escalate, route, or report.
@@ -228,7 +228,7 @@ Common development tools run freely. `gh`, `az`, `gcloud`, `aws`, `kubectl`, and
 To allow one, click **Allow CLI**, then choose:
 
 - the CLI;
-- the scope: **All projects (machine)** or **One project**;
+- the scope: **All repositories (machine)** or **One repository**;
 - the duration: 1 hour, 1 day, 30 days (the default), 6 months, 1 year, or Forever.
 
 Each allowed CLI is listed with its scope and expiry, and you can revoke it from the list. When an agent is blocked by a CLI it has no permission for, a card in the chat or the task's conversation lets you allow it there. Only the app that started the daemon can allow or revoke a CLI; see [When settings are locked](#when-settings-are-locked).
@@ -242,13 +242,13 @@ Under **Agent Permissions**, choose what happens when a worker stops to ask a qu
 - **Decide when confident**: the dispatching orchestrator answers when it has the context and passes the question up when it does not. Only a question neither can answer reaches you.
 - **Always decide and log**: the orchestrators answer every worker question and never pass one to you.
 
-A question is held by one level at a time: the orchestrator that dispatched the task (a project or workstream coordinator), then the global orchestrator, then you. A question that is not yours does not appear in **Review & Decisions** or in the "need you" count, and its task still waits for the answer. Every answer an orchestrator gives is recorded with its reason, and the worker is told the answer came from an orchestrator, not from you.
+A question is held by one level at a time: the orchestrator that dispatched the task (a repository or workstream coordinator), then the global orchestrator, then you. A question that is not yours does not appear in **Review & Decisions** or in the "need you" count, and its task still waits for the answer. Every answer an orchestrator gives is recorded with its reason, and the worker is told the answer came from an orchestrator, not from you.
 
-A question follows the choice that was set when the worker raised it, so changing the setting later does not change the rules for a question that is already open. If monitoring is off, no orchestrator turn runs, so every question goes straight to you. If a question's coordinator is gone (its task was taken out of a workstream, or the project's coordinator was removed), the global orchestrator holds it.
+A question follows the choice that was set when the worker raised it, so changing the setting later does not change the rules for a question that is already open. If monitoring is off, no orchestrator turn runs, so every question goes straight to you. If a question's coordinator is gone (its task was taken out of a workstream, or the repository's coordinator was removed), the global orchestrator holds it.
 
 A task with no coordinator goes to the global orchestrator first. Orchestrators answer with `decision.answer` and pass a question up with `decision.escalate`; both are acts on existing work, so they run on their own when "Let the orchestrator act on its own" is on, and otherwise wait for your approval like any other action. Under **Always decide and log**, the orchestrator decides its own ordinary choices and logs them too; `decision.ask` is refused unless it is for an action needing your word, a sign-in or credential, or spending or publication no setting covers, and open orchestrator-raised questions in Review are handed back to their orchestrator.
 
-Under that same stance, any other card the autonomy pass would otherwise leave pending for you is refused back to its orchestrator with the reason instead, so it decides another way: a task past the per-request task cap, a task past the per-turn action cap, a card outside its project bounds, and `task.revise`. A card still waits for you when it needs your word: merging, removing or registering a project, discarding a task, archiving a workstream, removing a memory entry or saving a preference, a pull-request task, a task above Auto, a task with a work item, and any card from a turn that read web content.
+Under that same stance, any other card the autonomy pass would otherwise leave pending for you is refused back to its orchestrator with the reason instead, so it decides another way: a task past the per-request task cap, a task past the per-turn action cap, a card outside its repository bounds, and `task.revise`. A card still waits for you when it needs your word: merging, removing or registering a repository, discarding a task, archiving a workstream, removing a memory entry or saving a preference, a pull-request task, a task above Auto, a task with a work item, and any card from a turn that read web content.
 
 ## Checks on running work
 
@@ -285,11 +285,11 @@ The **Monitoring** chip on the Orchestrator Workspace sets the monitoring mode:
 
 On Global, the chip's menu also shows the next scheduled global check, the conversation's stored composer (agent, model, effort), and `"Wakes act with your authority at <level · mode>"`, so you can see when the next heartbeat runs and what it runs as before it happens.
 
-**Pause new dispatch** in the Activity panel stops all orchestrators from assigning work: autonomous actions and standing approvals do not run, and the scheduler launches no queued task. Click **Resume dispatch** to start again. While tasks are queued and paused, **Agent slots** in the Activity panel pulses amber and its expanded body names the pause as the reason (see [Queue snapshot](queue-snapshot.md) "Desktop queue feedback").
+**Pause new dispatch** in the top bar stops all orchestrators from assigning work: autonomous actions and standing approvals do not run, and the scheduler launches no queued task. Click **Resume dispatch** to start again. While tasks are queued and paused, **Agent slots** in the Activity panel pulses amber and its expanded body names the pause as the reason (see [Queue snapshot](queue-snapshot.md) "Desktop queue feedback").
 
 ## When settings are locked
 
-Standing approvals, preferences, and project defaults are locked if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.
+Standing approvals, preferences, and repository defaults are locked if the running daemon was not started by this app. Quit the app and choose **Stop** if it asks, then reopen it. Or let the running work finish and wait about a minute for the idle daemon to exit.
 
 ## Background animation
 

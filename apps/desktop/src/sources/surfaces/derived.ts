@@ -266,7 +266,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
         removed,
         notice: removed
           ? result.changed
-            ? "Coordinator removed. Its conversation was deleted; the project and its tasks are unchanged."
+            ? "Coordinator removed. Its conversation was deleted; the repository and its tasks are unchanged."
             : "That coordinator was already removed."
           : result.changed
             ? "Coordinator added. It starts with no conversation history."

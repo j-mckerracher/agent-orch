@@ -59,7 +59,7 @@ describe("Home directory section", () => {
     const input = screen.getByRole("textbox", { name: LABEL });
     expect(input).toHaveValue("/Users/ada/Code");
     expect(input).toHaveAttribute("placeholder", "~/Code");
-    expect(screen.getByText(/when it is not clear which project it belongs to/)).toBeInTheDocument();
+    expect(screen.getByText(/when it is not clear which repository it belongs to/)).toBeInTheDocument();
     expect(screen.getByText(/writes to this folder directly/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: SAVE })).toBeEnabled();
   });

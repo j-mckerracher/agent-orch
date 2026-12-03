@@ -15,6 +15,7 @@ const GLOBAL_VIEW_TITLES: Record<GlobalView, string> = {
   workstreams: "Workstreams",
   agents: "Agents & Sessions",
   review: "Review & Decisions",
+  mcp: "MCP",
   settings: "Settings",
 };
 

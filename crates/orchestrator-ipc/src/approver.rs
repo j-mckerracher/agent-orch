@@ -120,7 +120,9 @@ impl ApproverSecret {
 ///
 /// `mcp_servers.add`, `mcp_servers.set_enabled` and `mcp_servers.remove` change which external
 /// MCP servers every agent launch runs, so only the user's app may change them.
-/// All four `mcp_servers.*` methods are user-only so token-only sessions cannot read or mutate MCP configs.
+/// `mcp_servers.discover` reads the servers other tools configure here, with their URLs and
+/// command lines, so it is user-only too. Every `mcp_servers.*` method is user-only, so
+/// token-only sessions cannot read or mutate MCP configs.
 #[rustfmt::skip]
 pub const USER_ONLY_METHODS: &[&str] = &[
     "actions.resolve",
@@ -176,6 +178,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "mcp_servers.add",
     "mcp_servers.set_enabled",
     "mcp_servers.remove",
+    "mcp_servers.discover",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

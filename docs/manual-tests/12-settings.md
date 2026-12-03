@@ -43,7 +43,7 @@ A step marked (manual) needs a person at a native macOS screen, such as the macO
 | Standing approvals: add, limits, revoke, each grant kind, unattended merges | `Standing approvals` | TC-ST-14, TC-ST-15 |
 | Add repository | `Add repository` | TC-ST-16 |
 | Home directory | `Home directory` | TC-ST-17 |
-| Preferences: shared, project, workstream; add, edit, remove, restore | `Preferences` | TC-ST-18, TC-ST-19 |
+| Preferences: shared, repository, workstream; add, edit, remove, restore | `Preferences` | TC-ST-18, TC-ST-19 |
 | Learnings: remove, restore | `Learnings` | TC-ST-19 |
 | Standing brief and open commitments: add, remove, restore | `Standing brief`, `Open commitments` | TC-ST-26 |
 | Decision notifications | `Decision notifications` | TC-ST-20, TC-ST-20A, TC-ST-20B, TC-ST-20C |
@@ -69,7 +69,7 @@ Not reachable from **Settings**:
 - `policy_defaults` in `settings.set` sets the machine-wide task policy (DPES-692). No control in **Settings** sends it, so the app never does.
 - **Theme** has no System choice. After one change, no control returns the app to following the operating system (TC-ST-21).
 - **Repositories** has **Add repository** and **Home directory** only. No control edits or removes a repository there.
-- Project defaults (`projects.get_defaults`, `projects.set_defaults`) are on a project's own page, in its Defaults tab, not in **Settings**.
+- Repository defaults (`projects.get_defaults`, `projects.set_defaults`) are on a repository's own page, in its Defaults tab, not in **Settings**.
 
 ---
 
@@ -224,7 +224,7 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
 - Step 1: the result reads "Saved. New tasks use these defaults."
 - Step 2: three lines appear: "Saved. The new limits apply from the next measurement.", "Saved. New checks use these settings from the next check." and "Saved. New limits apply from the next automatic reply."
 - Step 3: the result region for the switch reads "Saved."
-- Step 4: the result reads "Cleared. A task with no clear project will ask where to run."
+- Step 4: the result reads "Cleared. A task with no clear repository will ask where to run."
 - Step 5: the result reads "Added probe-pref."
 - Step 6: **Dark mode** is pressed. **Background** shows "Off", with no "(this session)" text.
 - Step 7: the button shows a spinner, then the text "Saved. Reminders repeat every 2 hours." appears beside it. No alert shows. The select reads `120 minutes`, and the line below it reads "Saved: every 2 hours." Clicking **Save reminder interval** again says "Already set to every 2 hours."
@@ -244,7 +244,7 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
 1. **Agents**: in **Default provider**, choose `Claude Code`. In **Default model**, choose `Sonnet (alias)`. In **Default effort**, choose `medium`. Click **Save changes**. The result reads "Saved. New tasks use these defaults."
 2. **Limits**: in **CPU limit (percent)**, type `80`. In **Check interval with one task running (minutes)**, type `10`. In **Replies per hour, per conversation**, type `20`. Click **Save changes**.
 3. **Agent Permissions**: click the switch **Let the orchestrator act on its own** to turn it on.
-4. **Repositories**: in **Home directory**, type `~/agent-orch-manual-test/projects/manual-test-project`. Click **Save changes**. The result reads "Saved. A task with no clear project now runs in" followed by the full path.
+4. **Repositories**: in **Home directory**, type `~/agent-orch-manual-test/projects/manual-test-project`. Click **Save changes**. The result reads "Saved. A task with no clear repository now runs in" followed by the full path.
 5. **Orchestrator**: under **Shared preferences**, click **Remove** on `probe-pref`. The result reads "Removed probe-pref. It is under Removed entries."
 6. **Appearance**: set **Dark mode** and **Background animation** to the states recorded before step 1.
 7. **Notifications**: set **Reminder interval** to the recorded value. Click **Save reminder interval**.
@@ -576,7 +576,7 @@ Purpose: each switch saves when you click it, shows its own result line, and kee
 
 ## TC-ST-14 Standing approvals: create, check the limits, revoke
 
-Purpose: a standing approval is made only with a project, at least one kind and valid limits. It can be revoked.
+Purpose: a standing approval is made only with a repository, at least one kind and valid limits. It can be revoked.
 **Source:** `docs/settings.md` "Standing approvals"; `apps/desktop/src/ui/views/settings/GrantsSection.tsx`; `apps/desktop/src/ui/views/settings/grantsModel.ts`. The limits are in `crates/orchestrator-core/src/standing_grant.rs`.
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 5 and 6 done, so `manual-test-project` is registered. No standing approval exists.
@@ -584,7 +584,7 @@ Purpose: a standing approval is made only with a project, at least one kind and 
 1. Click **Settings**, then **Agent Permissions**. In **Standing approvals**, click **Add**.
 2. In the dialog **Add a standing approval**, change nothing. Read the line above **Create standing approval**.
 3. Read the boxes under **Kinds of action**. Read the fields **Expires in (hours)**, **Uses** and **Token budget**.
-4. In **Covers**, keep **One project**. In **Project**, choose `manual-test-project`.
+4. In **Covers**, keep **One repository**. In **Repository**, choose `manual-test-project`.
 5. In **Expires in (hours)**, select the text and type `0`. Then type `1`, then `168`, then `169`, then `1e3`, then `2.5`. Read the field message after each.
 6. In **Uses**, type `0`. Then type `1`, then `200`, then `201`. Read the field message after each.
 7. In **Token budget**, type `0`. Then type `1`, then `1000000000`, then `1000000001`. Read the field message after each. Then clear the field.
@@ -595,13 +595,13 @@ Purpose: a standing approval is made only with a project, at least one kind and 
 **Expected:**
 
 - Step 1: the dialog title is "Add a standing approval". The **Cancel** button closes it.
-- Step 2: the line above the button reads "Choose a project or workstream, at least one kind of action, and limits within the ranges shown." **Create standing approval** is disabled. No field message shows yet.
+- Step 2: the line above the button reads "Choose a repository or workstream, at least one kind of action, and limits within the ranges shown." **Create standing approval** is disabled. No field message shows yet.
 - Step 3: **Kinds of action** shows six boxes, in this order: "Update a workstream (title and summary only)", "Add an objective", "Revise an objective", "Propose a task", "Retry a task", "Link a task to a workstream". "Create a workstream" and "Merge pull requests without asking" are not offered. **Expires in (hours)** holds `8`, with the hint "Default 8, at most 168 (7 days). The approval ends then." **Uses** holds `20`, with the hint "Default 20, at most 200. Each action it approves is one use." **Token budget** is empty. Its hint reads "The most tokens the tasks started under this approval may use. It counts the tokens reported so far, and tasks whose agent reports none count as zero. It blocks only new uses. It does not stop a task that is already running."
-- Step 4: the **Project** list offers "Choose a project" and `manual-test-project`.
+- Step 4: the **Repository** list offers "Choose a repository" and `manual-test-project`.
 - Step 5: `0`, `169`, `1e3` and `2.5` each show "Enter a whole number of hours from 1 to 168." `1` and `168` show no message.
 - Step 6: `0` and `201` each show "Enter a whole number of uses from 1 to 200." `1` and `200` show no message.
 - Step 7: `0` and `1000000001` each show "Enter a whole number of tokens from 1 to 1,000,000,000." `1` and `1000000000` show no message. The cleared field shows the same message as `0`.
-- Step 8: the line above the button is gone and **Create standing approval** is enabled. The dialog closes. The section shows "Standing approval created. It covers Project manual-test-project until" and the time 8 hours from now, as the app formats it. The row shows "Project manual-test-project", the pill "Active", the line "Propose a task", and "20 of 20 uses left · 8 hours left · 0 of 100,000 tokens reported so far".
+- Step 8: the line above the button is gone and **Create standing approval** is enabled. The dialog closes. The section shows "Standing approval created. It covers Repository manual-test-project until" and the time 8 hours from now, as the app formats it. The row shows "Repository manual-test-project", the pill "Active", the line "Propose a task", and "20 of 20 uses left · 8 hours left · 0 of 100,000 tokens reported so far".
 - Step 9: after the restart, the row still shows "Active" and "20 of 20 uses left". The hours left are fewer than before the restart. The list is read from the daemon.
 - Step 10: the **Revoke** button is there only while the row is Active. The result line reads "Standing approval revoked." The row shows the pill "Revoked", and **Revoke** is gone.
 
@@ -615,7 +615,7 @@ Purpose: a standing approval is made only with a project, at least one kind and 
 
 ## TC-ST-15 Standing approvals: unattended merges
 
-Purpose: a merge approval needs a project, a branch prefix, the confirmation and valid limits. It is made only when all of them are valid.
+Purpose: a merge approval needs a repository, a branch prefix, the confirmation and valid limits. It is made only when all of them are valid.
 **Source:** `docs/settings.md` "Unattended merges" (under "Standing approvals"); `apps/desktop/src/ui/views/settings/GrantsSection.tsx`; `apps/desktop/src/ui/views/settings/grantsModel.ts`; `apps/desktop/src/sources/surfaces/projectDefaults.ts` (`isSafePrefix`). The limits are in `crates/orchestrator-core/src/standing_grant.rs`.
 **Real agent:** none. Cost: low.
 **Preconditions:** Setup sections 5 and 6 done. No standing approval exists.
@@ -625,19 +625,19 @@ Purpose: a merge approval needs a project, a branch prefix, the confirmation and
 3. Clear **Branch prefix**. Click **Save unattended merge approval**.
 4. In **Branch prefix**, type `mcao` (no slash). Read the message. Then replace it with `orchestrator/`. Read the message.
 5. Set **Branch prefix** to `mcao/`. In **Merge approval expires in (hours)**, type `0`, then `25`. Read each message. In **Merge approval uses**, type `0`, then `21`. Read each message. In **Merge approval token budget**, type `0`, then `1000000001`. Read each message. Then clear the field.
-6. In **Project for unattended merges**, choose `manual-test-project`. Set **Merge approval expires in (hours)** to `8`, **Merge approval uses** to `5` and **Merge approval token budget** to `100000`. Leave the confirmation box unticked. Click **Save unattended merge approval**.
+6. In **Repository for unattended merges**, choose `manual-test-project`. Set **Merge approval expires in (hours)** to `8`, **Merge approval uses** to `5` and **Merge approval token budget** to `100000`. Leave the confirmation box unticked. Click **Save unattended merge approval**.
 7. Tick the confirmation box. Click **Save unattended merge approval**.
 8. Read the new row. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Agent Permissions** and read the row again.
 
 **Expected:**
 
-- Step 1: the form opens. Its intro reads "Danger. While this approval is on, the orchestrator merges pull requests for one project without asking you each time. Nothing is on until you save it."
-- Step 2: **Project for unattended merges** shows "Choose a project". **Branch prefix** holds `mcao/`, with the hint "Merge only pull requests whose branch starts with this, for example mcao/. Required." **Merge approval expires in (hours)** holds `8`, with the hint "Default 8, at most 24. The approval ends then." **Merge approval uses** holds `5`, with the hint "Default 5, at most 20. Each merge is one use." **Merge approval token budget** is empty, with the hint "A merge uses no tokens, so the budget never runs out; it is required for every grant." The confirmation text reads "I understand this merges pull requests without asking me each time, only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app." The line above the button reads "Choose a project, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown."
-- Step 3: nothing is created. The field message reads "Enter the branch prefix this approval may merge, for example mcao/." The alert reads "Choose a project, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown."
+- Step 1: the form opens. Its intro reads "Danger. While this approval is on, the orchestrator merges pull requests for one repository without asking you each time. Nothing is on until you save it."
+- Step 2: **Repository for unattended merges** shows "Choose a repository". **Branch prefix** holds `mcao/`, with the hint "Merge only pull requests whose branch starts with this, for example mcao/. Required." **Merge approval expires in (hours)** holds `8`, with the hint "Default 8, at most 24. The approval ends then." **Merge approval uses** holds `5`, with the hint "Default 5, at most 20. Each merge is one use." **Merge approval token budget** is empty, with the hint "A merge uses no tokens, so the budget never runs out; it is required for every grant." The confirmation text reads "I understand this merges pull requests without asking me each time, only when every required check has passed and the head commit is the one that was checked. A merge cannot be undone from this app." The line above the button reads "Choose a repository, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown."
+- Step 3: nothing is created. The field message reads "Enter the branch prefix this approval may merge, for example mcao/." The alert reads "Choose a repository, enter a branch prefix, tick the confirmation, and keep the limits within the ranges shown."
 - Step 4: `mcao` and `orchestrator/` each show "Use letters, digits, dot, dash, underscore and slash, ending with a slash. Do not start with orchestrator/."
 - Step 5: hours `0` and `25` each show "Enter a whole number of hours from 1 to 24." Uses `0` and `21` each show "Enter a whole number of uses from 1 to 20." Token budget `0` and `1000000001` each show "Enter a whole number of tokens from 1 to 1,000,000,000."
 - Step 6: nothing is created. The field message under the confirmation box reads "Tick the box to confirm."
-- Step 7: the result line reads "Standing approval created. It covers Project manual-test-project until" and the time 8 hours from now. The row shows "Project manual-test-project", the pills "Active" and "Unattended merge", the line "Merge pull requests without asking", the line "Only branches starting with mcao/", and "5 of 5 uses left · 8 hours left · 0 of 100,000 tokens reported so far".
+- Step 7: the result line reads "Standing approval created. It covers Repository manual-test-project until" and the time 8 hours from now. The row shows "Repository manual-test-project", the pills "Active" and "Unattended merge", the line "Merge pull requests without asking", the line "Only branches starting with mcao/", and "5 of 5 uses left · 8 hours left · 0 of 100,000 tokens reported so far".
 - Step 8: after the restart, the row still shows "Active", "Unattended merge" and "Only branches starting with mcao/".
 
 **Reset:** Click **Revoke** on the merge row. The result line reads "Standing approval revoked."
@@ -674,13 +674,13 @@ Purpose: a repository is registered only from an absolute path to a Git reposito
 - Step 5: the same error shows as in step 4.
 - Step 6: the dialog closes. The section shows "Repository registered." **Registered repositories** lists `other-project` with its full path shown as code.
 - Step 7: the dialog closes. "Repository registered." shows again. See Known limitations.
-- Step 8: after the restart, **Registered repositories** still lists `other-project`, once. The list is read from the projects the daemon holds.
+- Step 8: after the restart, **Registered repositories** still lists `other-project`, once. The list is read from the repositories the daemon holds.
 
 **Reset:** No Settings control removes a repository. `RepositoriesSection.tsx` only has **Add repository**. Leave `other-project` registered. Setup section 9 deletes the data folder before the next file.
 
 **Known limitations:**
 
-- Step 7 comes from code reading and has not been seen in a run. The daemon restores a path that was already registered, and does nothing when the project is active (`api.rs`, `register_project`). Record what you see. If the result differs, record it as a finding.
+- Step 7 comes from code reading and has not been seen in a run. The daemon restores a path that was already registered, and does nothing when the repository is active (`api.rs`, `register_project`). Record what you see. If the result differs, record it as a finding.
 - A folder that is not a Git repository gets the same generic message as a bad path. The daemon reports it as invalid parameters, so the app does not say "not a Git repository". Record what you see.
 - This test does not quote the daemon's own message in the bracketed detail. That text has not been seen in a run.
 - The offline state (the draft is kept and the button is disabled) is not tested. No control in the app goes offline.
@@ -705,21 +705,21 @@ Purpose: the home directory takes an existing folder only. An empty field or a f
 
 **Expected:**
 
-- Step 1: the field shows the full path of `manual-test-project`. The daemon writes the full path back. The hint reads "Enter the full path of a folder on this machine, for example ~/Code. Leave it empty to set none." The intro reads "Where a task runs when it is not clear which project it belongs to."
+- Step 1: the field shows the full path of `manual-test-project`. The daemon writes the full path back. The hint reads "Enter the full path of a folder on this machine, for example ~/Code. Leave it empty to set none." The intro reads "Where a task runs when it is not clear which repository it belongs to."
 - Step 2: the **Save result** line on the page reads "That folder was not found. Enter the full path of a folder that exists on this machine." The field keeps the text you typed.
 - Step 3: the same text shows.
 - Step 4: the same text shows.
-- Step 5: the **Save result** line reads "Saved. A task with no clear project now runs in" and then the full path of `manual-test-project`.
-- Step 6: the **Save result** line reads "Cleared. A task with no clear project will ask where to run."
+- Step 5: the **Save result** line reads "Saved. A task with no clear repository now runs in" and then the full path of `manual-test-project`.
+- Step 6: the **Save result** line reads "Cleared. A task with no clear repository will ask where to run."
 - Step 7: the same "Cleared." line shows. Spaces count as empty.
-- Step 8: the result reads "Saved. A task with no clear project now runs in" and the full path of `manual-test-project`.
+- Step 8: the result reads "Saved. A task with no clear repository now runs in" and the full path of `manual-test-project`.
 - Step 9: after the restart, the field shows the full path of `manual-test-project`. The page reads the value from the daemon's settings.
 
 **Reset:** Step 8 leaves the home directory at `manual-test-project`. If steps 6 or 7 cleared it, run step 8 again. This matches setup section 6, step 2.
 
 **Known limitations:**
 
-- The folder becomes an in-place project when the setting is saved (`api_home_directory.rs`). Where it shows in the app is not checked here.
+- The folder becomes an in-place repository when the setting is saved (`api_home_directory.rs`). Where it shows in the app is not checked here.
 - `~` alone and `~name` are not tested. The code is not clear about `~` alone.
 - The effect on a task is in TC-D-08 (medium), which checks a task run in the home directory. TC-D-09 checks the case with no home directory.
 
@@ -780,9 +780,9 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
 This step is **Model-dependent** (RUNNER.md rule 8). If the model does not create the workstream in three attempts, mark this test BLOCKED with the reason "workstream not created in 3 attempts".
 
 1. Click **Settings**, then **Orchestrator**. Read **Preferences for** and **Learnings for**.
-2. In **Preferences for**, choose `manual-test-project`. Open **Add project or workstream preference**. Type the key `pm-note` and the text `Keep reviews short`. Click **Add project or workstream preference**.
+2. In **Preferences for**, choose `manual-test-project`. Open **Add repository or workstream preference**. Type the key `pm-note` and the text `Keep reviews short`. Click **Add repository or workstream preference**.
 3. In **Preferences for**, choose `Auto stream`. Read the list.
-4. Open **Add project or workstream preference**. Type the key `ws-note` and the text `Workstream note`. Click **Add project or workstream preference**.
+4. Open **Add repository or workstream preference**. Type the key `ws-note` and the text `Workstream note`. Click **Add repository or workstream preference**.
 5. In **Preferences for**, choose `manual-test-project` and read the list. Then choose `Auto stream` and read the list.
 6. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
 7. In **Learnings for**, choose `manual-test-project`. Read the list.
@@ -791,13 +791,13 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 
 **Expected:**
 
-- Step 1: **Preferences for** shows "Choose a project or workstream". The list area shows only "Choose a project or workstream to see its preferences." **Learnings for** shows "Global". Its list shows "No entries here yet."
+- Step 1: **Preferences for** shows "Choose a repository or workstream". The list area shows only "Choose a repository or workstream to see its preferences." **Learnings for** shows "Global". Its list shows "No entries here yet."
 - Step 2: the result line reads "Added pm-note." The list shows `pm-note` with "Written by the user." The byte line reads "25 of 2048 bytes used."
 - Step 3: the list shows "No entries here yet." The byte line reads "0 of 2048 bytes used."
 - Step 4: the result line reads "Added ws-note." The byte line reads "22 of 2048 bytes used."
 - Step 5: `manual-test-project` lists `pm-note` only. `Auto stream` lists `ws-note` only.
 - Step 6: the result line reads "Added st-learn." **Learnings for** on Global lists `st-learn` with "Written by the user."
-- Step 7: the list shows "No entries here yet." The Global learning does not appear for this project.
+- Step 7: the list shows "No entries here yet." The Global learning does not appear for this repository.
 - Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The list does not change. This is the same check as TC-P-02.
 - Step 9: after the restart, `manual-test-project` lists `pm-note`. **Learnings for** on Global lists `st-learn`.
 
@@ -806,7 +806,7 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 **Known limitations:**
 
 - Stale learnings, which are marked after 180 days, and **Keep** are in TC-P-07.
-- The picker's empty option reads "No projects or workstreams to choose" when no project or workstream exists. That case is not run here.
+- The picker's empty option reads "No repositories or workstreams to choose" when no repository or workstream exists. That case is not run here.
 - The card for the workstream step reads "Done on its own" only when **Let the orchestrator act on its own** is on. Setup section 6 leaves it on for the files it names.
 
 ## TC-ST-20 Notifications: reminder interval and status

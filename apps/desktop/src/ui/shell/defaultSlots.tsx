@@ -64,4 +64,5 @@ export const defaultShellSlots: ShellSlots = {
     </div>
   ),
   topNeedYou: <NeedYouCount />,
+  topDispatch: null,
 };

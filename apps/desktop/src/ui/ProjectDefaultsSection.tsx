@@ -24,13 +24,13 @@ import { SaveButton, useSaveGuard } from "./views/settings/SaveBar";
 import { Notice } from "./widgets";
 import { Button } from "./theme";
 
-const SAVED_TEXT = "Saved. These defaults apply to this project from now on.";
+const SAVED_TEXT = "Saved. These defaults apply to this repository from now on.";
 const INVALID_REASON = "Fix the fields marked as invalid before saving.";
 const PREFIX_HINT =
   "Task branches start with this. Letters, digits, dot, dash, underscore and slash, ending with a slash (for example mcao/). Not orchestrator/. Leave empty to use the machine-wide prefix.";
 const CHECKS_HINT = `Each command runs without a shell: type the program and its arguments separated by spaces. Quotes and variables are not interpreted. Up to ${MAX_CHECKS} commands.`;
 const RULES_HINT =
-  "Standing instructions injected into orchestrator turns for this project. Leave empty to set none.";
+  "Standing instructions injected into orchestrator turns for this repository. Leave empty to set none.";
 
 const describedBy = (...ids: Array<string | false | null | undefined>) => ids.filter(Boolean).join(" ") || undefined;
 
@@ -55,9 +55,9 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   if (loaded.status === "loading" || (loaded.status !== "ok" && gate.settling)) return <p role="status">Loading defaults…</p>;
   if (loaded.status !== "ok") {
     return (
-      <section aria-label="Defaults for this project" className="ps-section">
+      <section aria-label="Defaults for this repository" className="ps-section">
         <Notice tone="warn" role="status">
-          The defaults for this project could not be read. {loaded.reason}
+          The defaults for this repository could not be read. {loaded.reason}
         </Notice>
       </section>
     );
@@ -104,7 +104,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   };
 
   return (
-    <section ref={section} tabIndex={-1} aria-label="Defaults for this project" className="ps-section">
+    <section ref={section} tabIndex={-1} aria-label="Defaults for this repository" className="ps-section">
       <form noValidate className="ps-form" onSubmit={guard(reason, () => void save())}>
         <fieldset className="ps-wide" aria-describedby={describedBy(locked && ids.reason)}>
           <legend>Delivery mode</legend>
@@ -248,7 +248,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
         </label>
 
         <label className="ps-wide">
-          Project rules
+          Repository rules
           <textarea
             rows={6}
             value={draft.rules}
@@ -269,8 +269,8 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
         )}
 
         <div className="ps-form-footer">
-          <SaveButton label="Save project defaults" reason={reason} saving={saving} tried={tried} reasonId={ids.reason} />
-          <div role="status" aria-live="polite" aria-label="Project defaults save result">
+          <SaveButton label="Save repository defaults" reason={reason} saving={saving} tried={tried} reasonId={ids.reason} />
+          <div role="status" aria-live="polite" aria-label="Repository defaults save result">
             {saving && <p className="ui-action-pending">Saving…</p>}
             {result?.kind === "saved" && <p>{SAVED_TEXT}</p>}
             {result?.kind === "fixture" && <p>{FIXTURE_SAVE_TEXT}</p>}

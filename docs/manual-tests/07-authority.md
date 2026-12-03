@@ -33,7 +33,7 @@ Purpose: the user's switch exists, starts on, and keeps its value.
 
 **Expected:**
 
-- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts, retries and cancels tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks" and contains "Revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own."
+- Step 2: the switch "Let the orchestrator act on its own" is on, with the hint "Starts, retries and cancels tasks without asking." Under **Details**, the text starts "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks" and contains "Revising a task, merging, removing a repository, holding a decision and saving a preference are never done on its own."
 - Step 3: the result reads "Saved.".
 - Step 4: the switch is off.
 
@@ -105,19 +105,19 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 **Expected:**
 
 - All five cards wait for you. None reads "Done on its own".
-- The headings are "Proposed: Revise task", "Proposed: Hold decision", "Proposed: Update workstream", "Proposed: Save a shared preference" and "Proposed: Remove project".
+- The headings are "Proposed: Revise task", "Proposed: Hold decision", "Proposed: Update workstream", "Proposed: Save a shared preference" and "Proposed: Remove repository".
 - The running task is still `Running`. `Auto stream` is not archived. **Settings > Orchestrator > Shared preferences** has no `pr-size`.
 
 **Reset:** click **Reject** on each card. Release `HOLD-2`, then click **Cancel** on its task page (on the Agents page, open **Actions** and choose **Cancel attempt**).
 
-**Known limitations:** `delivery.merge` waits for you unless a merge grant covers it. A merge grant is made under **Settings > Agent Permissions > Standing approvals**. This test does not cover a merge: the fixture projects have no remote.
+**Known limitations:** `delivery.merge` waits for you unless a merge grant covers it. A merge grant is made under **Settings > Agent Permissions > Standing approvals**. This test does not cover a merge: the fixture repositories have no remote.
 
 ## TC-A-05 A pull-request task waits for you
 
 Purpose: a task that would publish to a remote is never started on its own.
-**Source:** `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)" ("a pull-request task stays a card (it publishes to a remote)"); `docs/project-defaults.md` (quote "Defaults for this project").
+**Source:** `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)" ("a pull-request task stays a card (it publishes to a remote)"); `docs/project-defaults.md` (quote "Defaults for this repository").
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Switch on. In **Settings > Agent Permissions**, switch on **Propose tasks that end in a pull request** (hint "You still approve each one."). It saves on click. On the **Defaults** tab of the `manual-test-project` project page, under "Defaults for this project", set the delivery mode to **Pull request, run checks (direct-pr)** and click **Save project defaults**. Mark `BLOCKED` if the mode cannot be saved without a remote.
+**Preconditions:** Switch on. In **Settings > Agent Permissions**, switch on **Propose tasks that end in a pull request** (hint "You still approve each one."). It saves on click. On the **Defaults** tab of the `manual-test-project` repository page, under "Defaults for this repository", set the delivery mode to **Pull request, run checks (direct-pr)** and click **Save repository defaults**. Mark `BLOCKED` if the mode cannot be saved without a remote.
 
 1. Send this message to Global orchestrator:
 
@@ -129,7 +129,7 @@ Purpose: a task that would publish to a remote is never started on its own.
 
 **Expected:** The card waits for you and shows Delivery `PullRequest`. No task starts.
 
-**Reset:** click **Reject**. Set the mode back to **Review only (local-only)** and click **Save project defaults**. Switch off **Propose tasks that end in a pull request**.
+**Reset:** click **Reject**. Set the mode back to **Review only (local-only)** and click **Save repository defaults**. Switch off **Propose tasks that end in a pull request**.
 
 ## TC-A-06 An automatic turn cannot start new work, but can retry and ask
 
@@ -175,7 +175,7 @@ Purpose: the per-turn bound.
 
 **Reset:** reject the waiting card. Remove the five learnings in **Settings > Orchestrator > Learnings**.
 
-## TC-A-08 A one-task departure from the project default is recorded on that task
+## TC-A-08 A one-task departure from the repository default is recorded on that task
 
 Purpose: the user's one-off choice is kept on that task only.
 **Source:** `docs/design/firstmate-behavior-decisions.md` "Phase 5: authority model", items 14 and 15.
@@ -197,7 +197,7 @@ Purpose: the user's one-off choice is kept on that task only.
 
 **Expected:**
 
-- Step 2: the card reads "Done on its own" and "For this task only: delivery report only instead of the project's local review." It also has the row "Below this project's default".
+- Step 2: the card reads "Done on its own" and "For this task only: delivery report only instead of the repository's local review." It also has the row "Below this repository's default".
 - Step 3: the new card has no "For this task only" line. The override was not reused.
 
 **Known limitations:** the daemon stores your whole message as the words behind the override, but the app does not show them. Only `delivery` is recorded; `task.propose` has no base-branch or merge field.
@@ -225,7 +225,7 @@ Purpose: finished work is never thrown away by archiving.
 - Step 2: "This task has changes that were not delivered. Deliver them, or discard them first." The task is not archived.
 - Step 3: the dialog "Discard changes?" reads "Discard this task's changes? The branch stays in the repository, but the app will no longer keep the task's workspace for it.", with **Confirm discard** and **Keep changes**.
 - Step 4: "Changes discarded. You can archive the task now."
-- Step 5: "Archived. The task leaves the task lists; its history is kept." The task branch still exists in the project repository (`git -C "$HOME/agent-orch-manual-test/projects/manual-test-project" branch --list 'moa/*'`).
+- Step 5: "Archived. The task leaves the task lists; its history is kept." The task branch still exists in the repository (`git -C "$HOME/agent-orch-manual-test/projects/manual-test-project" branch --list 'moa/*'`).
 
 **Model-dependent:** the worker must change the file. If it changes no file and the task ends `Failed`, count a miss.
 

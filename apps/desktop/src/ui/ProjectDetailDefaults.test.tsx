@@ -14,8 +14,8 @@ import { ServicesProvider, type Services } from "./services";
 const PROJECT = "/work/repo";
 const DAEMON = { kind: "daemon", id: "D2" } as const;
 const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null };
-const SECTION = "Defaults for this project";
-const SAVE = "Save project defaults";
+const SECTION = "Defaults for this repository";
+const SAVE = "Save repository defaults";
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -125,7 +125,7 @@ describe("project defaults section", () => {
       agent: null,
       rules: null,
     });
-    const live = screen.getByRole("status", { name: "Project defaults save result" });
+    const live = screen.getByRole("status", { name: "Repository defaults save result" });
     expect(live).toHaveAttribute("aria-live", "polite");
     await waitFor(() => expect(live).toHaveTextContent("Saved."));
     // The section keeps focus, so the result is read where the user was.
@@ -177,7 +177,7 @@ describe("project defaults section", () => {
     expect(saveButton()).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("Saving…")).toBeInTheDocument();
     await act(async () => finish?.());
-    await waitFor(() => expect(screen.getByRole("status", { name: "Project defaults save result" })).toHaveTextContent("Saved."));
+    await waitFor(() => expect(screen.getByRole("status", { name: "Repository defaults save result" })).toHaveTextContent("Saved."));
     expect(saveButton()).not.toHaveAttribute("aria-busy");
   });
 
@@ -214,13 +214,13 @@ describe("project defaults section", () => {
   it("project_detail_defaults_has_no_remove_project_control", async () => {
     await page(source(answering(SAVED), vi.fn()));
     await screen.findByRole("region", { name: SECTION });
-    expect(screen.queryByRole("button", { name: /remove project/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /remove repository/i })).not.toBeInTheDocument();
   });
 
   it("project_detail_defaults_saves_project_rules_and_rejects_oversized_rules", async () => {
     const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
     const user = await page(source(answering({ ...SAVED, rules: "Use bun." }), set));
-    const box = await screen.findByRole("textbox", { name: "Project rules" });
+    const box = await screen.findByRole("textbox", { name: "Repository rules" });
     expect(box).toHaveValue("Use bun.");
     await user.clear(box);
     await user.type(box, "Always run tests.");
@@ -248,7 +248,7 @@ describe("effective policy in the New task form", () => {
     const user = await page(source(answering(SAVED), vi.fn(), effective));
     await openNewTask(user);
     expect(
-      await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: none set."),
+      await screen.findByText("Delivery: PullRequest (from this repository's defaults). Verification: None (from the machine default). Agent: none set."),
     ).toBeInTheDocument();
     expect(effective).toHaveBeenCalledWith(PROJECT, { kind: "Implement" });
   });
@@ -278,7 +278,7 @@ describe("effective policy in the New task form", () => {
     const user = await page(source(answering(SAVED), vi.fn(), effective), true, true);
     const newTask = await openNewTask(user);
     expect(
-      await screen.findByText("Delivery: ReportOnly (from this project's defaults). Verification: None (from this project's defaults). Agent: none set."),
+      await screen.findByText("Delivery: ReportOnly (from this repository's defaults). Verification: None (from this repository's defaults). Agent: none set."),
     ).toBeInTheDocument();
     expect(newTask.queryByLabelText("Delivery")).not.toBeInTheDocument();
     expect(newTask.getByText(/This folder is the home directory/)).toBeInTheDocument();
@@ -291,7 +291,7 @@ describe("effective policy in the New task form", () => {
     await openNewTask(user);
     expect(
       await screen.findByText(
-        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Claude Code (from this project's defaults).",
+        "Delivery: PullRequest (from this repository's defaults). Verification: None (from the machine default). Agent: Claude Code (from this repository's defaults).",
       ),
     ).toBeInTheDocument();
   });
@@ -317,7 +317,7 @@ describe("effective policy in the New task form", () => {
     await user.selectOptions(newTask.getByRole("combobox", { name: /^Kind/ }), "Investigate");
     expect(
       await screen.findByText(
-        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Codex (from an Agents role default).",
+        "Delivery: PullRequest (from this repository's defaults). Verification: None (from the machine default). Agent: Codex (from an Agents role default).",
       ),
     ).toBeInTheDocument();
     expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Investigate" });

@@ -1,5 +1,6 @@
-//! External MCP servers: `mcp_servers.list`, `mcp_servers.add`, `mcp_servers.set_enabled`, and
-//! `mcp_servers.remove`. All four are user-only in the ipc crate.
+//! External MCP servers: `mcp_servers.list`, `mcp_servers.add`, `mcp_servers.set_enabled`,
+//! `mcp_servers.remove`, and `mcp_servers.discover`, which reads the servers other tools configure
+//! on this computer (`mcp_discover.rs`). All five are user-only in the ipc crate.
 //!
 //! A reply names each header and variable but never gives its value. A launch reads the values from
 //! the store, and a diagnostic records only the refusal code.
@@ -7,6 +8,7 @@
 use orchestrator_core::mcp_server::{McpServerRecord, McpServerScope, McpServerSpec, McpTransport};
 use orchestrator_store::McpServerStoreError;
 
+use super::mcp_discover::{default_sources, discover_from_sources};
 use super::projects_defaults::project_id_for_code;
 use super::*;
 
@@ -48,6 +50,15 @@ impl DaemonApi {
         let servers = self.store.list_mcp_servers().map_err(map_store_error)?;
         let wire: Vec<Value> = servers.iter().map(server_wire).collect();
         Ok(json!({ "servers": wire }))
+    }
+
+    /// `mcp_servers.discover`: the MCP servers other AI tools on this computer configure, read
+    /// from their config files. Nothing is stored.
+    pub(super) fn mcp_servers_discover(&self, params: Value) -> Result<Value, RpcError> {
+        if !params.is_null() {
+            let _: ListParams = parse_params(params)?;
+        }
+        Ok(discover_from_sources(&default_sources()))
     }
 
     /// `mcp_servers.add`: stores a definition. A project scope must name a registered project.

@@ -42,8 +42,8 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "task.message": { heading: "Message the waiting worker", done: "Sent" },
   // The heading names the document: see `MEMORY_HEADINGS`.
   "memory.set": { heading: "Save a preference", done: "Saved" },
-  "project.remove": { heading: "Remove project", done: "Removed" },
-  "project.register": { heading: "Add a project", done: "Added" },
+  "project.remove": { heading: "Remove repository", done: "Removed" },
+  "project.register": { heading: "Add a repository", done: "Added" },
   "task.archive": { heading: "Archive task", done: "Archived" },
   "task.discard": { heading: "Discard task", done: "Discarded" },
   "memory.remove": { heading: "Remove a saved entry", done: "Removed" },
@@ -53,7 +53,7 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "workstream.unlink_task": { heading: "Take a task out of a workstream", done: "Taken out" },
   "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
-  "coordinator.route": { heading: "Route work to the project coordinator", done: "Routed" },
+  "coordinator.route": { heading: "Route work to the repository coordinator", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
 };
 
@@ -101,7 +101,7 @@ const FAILURE_TEXT: Readonly<Record<string, string>> = {
 
 /** Replaces `FAILURE_TEXT` for a task kind, where the workstream wording would mislead. */
 const TASK_FAILURE_TEXT: Readonly<Record<string, string>> = {
-  not_found: "The project, task or workstream this names was not found. Nothing was changed.",
+  not_found: "The repository, task or workstream this names was not found. Nothing was changed.",
   conflict:
     "The task, workstream or link is not in a state that allows this (for example the task is already running or finished). Nothing was changed.",
 };
@@ -145,7 +145,7 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     merge_unconfirmed:
       "The app asked GitHub to merge but could not confirm it. Check the pull request on GitHub before asking again.",
     not_signed_in: "The GitHub command line is not signed in on this machine. Nothing was merged.",
-    project_mode: "This project's mode is local-only. Nothing was merged.",
+    project_mode: "This repository's mode is local-only. Nothing was merged.",
     delivery_not_authorized: "This task does not deliver by pull request, or it has not finished. Nothing was merged.",
     not_found: "The task or its pull request is no longer known. Nothing was merged.",
     conflict: "The task is not in a state that allows a merge. Nothing was merged.",
@@ -155,10 +155,10 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     over_budget: "The document is over its byte budget. Nothing was saved.",
     invalid:
       "The app refused this entry: the key or the text is not allowed, for example it looks like a password or a token. Nothing was saved.",
-    not_found: "The project or workstream of this conversation is gone. Nothing was saved.",
+    not_found: "The repository or workstream of this conversation is gone. Nothing was saved.",
   },
   "coordinator.route": {
-    not_found: "The project has no active coordinator. Nothing was routed. Add its coordinator, then ask again.",
+    not_found: "The repository has no active coordinator. Nothing was routed. Add its coordinator, then ask again.",
     conflict: "The coordinator cannot take this work now. Nothing was routed.",
     invalid: "The request is outside this conversation, or the work is not valid. Nothing was routed.",
   },
@@ -169,8 +169,8 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
   },
   "project.register": {
     invalid:
-      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
-    conflict: "A project with this folder is registered already. Nothing was added.",
+      "The folder is not a Git repository with a working tree (a bare repository cannot be registered), or it is already registered. Nothing was added.",
+    conflict: "A repository with this folder is registered already. Nothing was added.",
   },
   "task.archive": {
     conflict: "The task is not finished, so it was not archived. Nothing was changed.",
@@ -185,8 +185,8 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     not_found: "The workstream is gone. Nothing was changed.",
   },
   "project.remove": {
-    not_found: "The project is gone. Nothing was changed.",
-    conflict: "The project still has running work or decisions waiting, so it was not removed. Nothing was changed.",
+    not_found: "The repository is gone. Nothing was changed.",
+    conflict: "The repository still has running work or decisions waiting, so it was not removed. Nothing was changed.",
     invalid: "The request is outside this conversation. Nothing was changed.",
   },
 };
@@ -204,7 +204,7 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
     "Shared preferences are read-only here. Report it to the global conversation, or set it in Settings.",
   no_local_preferences_here: "The global conversation has no local preferences. Use a shared preference instead.",
   project_unavailable:
-    "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
+    "The repository's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
   always_decide_refused:
     "Always decide and log is on, so the orchestrator decides this itself instead of asking you. Nothing was changed.",
 };
@@ -223,11 +223,11 @@ const ESCALATE_EFFECT =
   "The question moves to the next level: the global orchestrator, then you. A question raised while \"Always decide and log\" was set never reaches you.";
 const MERGE_WARNING = "Approving merges exactly this commit on GitHub and cannot be undone from here.";
 const ROUTE_EFFECT =
-  "The project coordinator gets this work as a routed request and reports back here. Its tasks wake the coordinator, not this conversation.";
+  "The repository coordinator gets this work as a routed request and reports back here. Its tasks wake the coordinator, not this conversation.";
 const REPORT_EFFECT = "The global orchestrator reads this report. An answer closes the routed request it names.";
 
 const REMOVE_EFFECT =
-  "The project leaves the project list. Its folder, worktrees and branches are not touched. Register the folder again to bring it back.";
+  "The repository leaves the repository list. Its folder, worktrees and branches are not touched. Register the folder again to bring it back.";
 
 const REFERENCE_EFFECT = "The document is saved to this workstream. Its old text, if it had any, goes under Removed documents.";
 const INSTRUCTIONS_EFFECT =
@@ -244,7 +244,7 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
   "coordinator.route": ROUTE_EFFECT,
   "coordinator.report": REPORT_EFFECT,
   "project.remove": REMOVE_EFFECT,
-  "project.register": "The folder joins the project list, so orchestrators can run tasks in it.",
+  "project.register": "The folder joins the repository list, so orchestrators can run tasks in it.",
   "task.archive": "The finished task is hidden from the task lists.",
   "task.discard": "The task's work is marked as not wanted.",
   "memory.remove": "The entry is archived and leaves its document.",
@@ -274,7 +274,7 @@ function deliveryWords(delivery: string): string {
 
 /** One sentence for the "Below this project's default" row: text, so the card never leans on colour. */
 function belowDefaultText(mode: string | undefined, delivery: string): string {
-  return `Project default: ${modeDeliveryWords(mode)}. This task: ${deliveryWords(delivery)}.`;
+  return `Repository default: ${modeDeliveryWords(mode)}. This task: ${deliveryWords(delivery)}.`;
 }
 
 /** The longest subject shown in a heading phrase, a button name or an announcement. */
@@ -538,7 +538,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       const workstream = workstreamOf(text(x.workstream_id), names, parent);
       const objective = text(x.objective_id);
       return [
-        field("Project", name ? `${name} (${project})` : project),
+        field("Repository", name ? `${name} (${project})` : project),
         ...(text(x.title) !== "" ? [field("Title", text(x.title))] : []),
         field("Task", linesOf(text(x.objective))),
         field("Agent", text(x.agent)),
@@ -554,7 +554,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
           : []),
         field("Task kind", text(x.task_kind)),
         field("Delivery", text(x.delivery)),
-        ...(p.target?.belowProjectDefault ? [field("Below this project's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),
+        ...(p.target?.belowProjectDefault ? [field("Below this repository's default", belowDefaultText(p.target.projectMode, text(x.delivery)))] : []),
         // The envelope fixes both: chat cannot raise them, and the card says so.
         field("Autonomy", "Approval required, fixed by the app"),
         field("Verification", "None, fixed by the app"),
@@ -568,7 +568,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       const name = p.target?.projectName;
       const active = p.target?.coordinatorActive;
       return [
-        field("Project", name ? `${name} (${project})` : project),
+        field("Repository", name ? `${name} (${project})` : project),
         field(
           "Coordinator",
           active === undefined ? "(not available)" : active ? "Active" : "Not active. Add the coordinator before approving.",
@@ -711,7 +711,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       const count = p.target?.taskCount;
       const running = p.target?.runningTasks;
       return [
-        field("Project", name ? `${name} (${project})` : project),
+        field("Repository", name ? `${name} (${project})` : project),
         field(
           "Tasks",
           count === undefined || running === undefined
@@ -752,7 +752,7 @@ export function projectFoldersOf(rows: readonly { id: string; code?: string }[])
 /** The full folder of the project a proposal names, shown in its Details. Null when no row carries that project's code. */
 export function projectFolderField(p: ActionProposal, folders: ProjectFolders): Field | null {
   const folder = folders.get(text(p.params.project));
-  return folder === undefined ? null : { label: "Project folder", value: folder };
+  return folder === undefined ? null : { label: "Repository folder", value: folder };
 }
 
 /** A short grant id is enough to tell two apart; the full id is never shown. */
@@ -777,7 +777,7 @@ export function doneOnItsOwnText(p: ActionProposal): string | null {
 export function overrideLines(p: ActionProposal): string[] {
   return (p.overrides ?? []).map((o) => {
     const words = (value: string) => (o.field === "delivery" ? deliveryWords(value) : value);
-    return `For this task only: ${o.field} ${words(o.chosen)} instead of the project's ${words(o.projectDefault)}.`;
+    return `For this task only: ${o.field} ${words(o.chosen)} instead of the repository's ${words(o.projectDefault)}.`;
   });
 }
 
@@ -866,9 +866,9 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
     case "task.message":
       return `Sent the message to the waiting worker of “${subjectOf(p, names)}”. It continues with it.`;
     case "project.remove":
-      return `Removed project “${subjectOf(p, names)}”. Its tasks stay in history.`;
+      return `Removed repository “${subjectOf(p, names)}”. Its tasks stay in history.`;
     case "project.register":
-      return `Added the project “${subjectOf(p, names)}”.`;
+      return `Added the repository “${subjectOf(p, names)}”.`;
     case "task.archive":
       return `Archived the task “${subjectOf(p, names)}”. It leaves the task lists.`;
     case "task.discard":

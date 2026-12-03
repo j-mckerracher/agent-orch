@@ -101,7 +101,7 @@ const REFUSAL_WORDS: Readonly<Record<string, string>> = {
   not_open: "the pull request is no longer open",
   not_mergeable: "GitHub says it cannot be merged now",
   stale: "the app last looked at it too long ago",
-  project_mode: "this project's mode is local-only",
+  project_mode: "this repository's mode is local-only",
   unconfirmed: "the app could not confirm that it merged",
 };
 

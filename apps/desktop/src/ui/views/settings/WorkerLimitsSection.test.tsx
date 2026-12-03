@@ -9,7 +9,7 @@ import { createServices } from "../../createServices";
 import type { Services } from "../../services";
 
 const CONCURRENT = "Max concurrent workers";
-const PER_PROJECT = "Max workers per project";
+const PER_PROJECT = "Max workers per repository";
 const SAVE = "Save changes";
 const WITH_LIMITS: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },

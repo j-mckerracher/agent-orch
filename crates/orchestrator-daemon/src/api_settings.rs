@@ -146,7 +146,7 @@ struct SetParams {
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_paused: Option<bool>,
-    /// Migration 0125 (DPES-1273): the battery percent below which new dispatch pauses on battery power. `null` turns it off.
+    /// Migration 0126 (DPES-1273): the battery percent below which new dispatch pauses on battery power. `null` turns it off.
     #[serde(
         default,
         deserialize_with = "present_null",

@@ -189,7 +189,7 @@ export function ConversationActions({
           <p>
             This permanently deletes every message and reply in this conversation. It cannot be undone.
           </p>
-          <p>Other conversations, the project and its tasks are not changed. Drafts you have not sent are kept.</p>
+          <p>Other conversations, the repository and its tasks are not changed. Drafts you have not sent are kept.</p>
           {fixtureNote}
         </Dialog>
       )}
@@ -216,7 +216,7 @@ export function ConversationActions({
             leaves the conversation targets.
           </p>
           <p>
-            The project, its tasks, the coordinator&apos;s scope sentence and the project&apos;s preferences and learnings are
+            The repository, its tasks, the coordinator&apos;s scope sentence and the repository&apos;s preferences and learnings are
             kept. You can add the coordinator back later; it starts with an empty conversation.
           </p>
           {fixtureNote}
@@ -250,9 +250,9 @@ export function AddCoordinatorDialog({ projects, busyId, error = null, onAdd, on
       }
     >
       {projects.length === 0 ? (
-        <p>Every project already has an active coordinator.</p>
+        <p>Every repository already has an active coordinator.</p>
       ) : (
-        <ul className="ws-add-list" aria-label="Projects without a coordinator">
+        <ul className="ws-add-list" aria-label="Repositories without a coordinator">
           {projects.map((project) => (
             <li key={project.id}>
               <span>{project.label}</span>
@@ -272,7 +272,7 @@ export function AddCoordinatorDialog({ projects, busyId, error = null, onAdd, on
       {error && <ErrorNotice error={error} action="Adding the coordinator" />}
       <p>
         An added coordinator starts with an empty conversation. One you add back keeps its scope sentence and the
-        project&apos;s preferences and learnings. The project and its tasks are not changed.
+        repository&apos;s preferences and learnings. The repository and its tasks are not changed.
       </p>
     </Dialog>
   );

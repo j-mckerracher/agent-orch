@@ -4,20 +4,20 @@ The Orchestrator Workspace is where you talk to an agent. Each message can use a
 
 ## Choose who you talk to
 
-The target picker lists Global, project coordinators, and workstreams. Click anywhere on a target's row to load its conversation and restore its unsent draft. The header shows "Talking to:" and the target's name. A project coordinator is scoped to that repository and appears only after you add it; registering a repository alone does not create one.
+The target picker lists Global, repository coordinators, and workstreams. Click anywhere on a target's row to load its conversation and restore its unsent draft. The header shows "Talking to:" and the target's name. A repository coordinator is scoped to that repository and appears only after you add it; registering a repository alone does not create one.
 
-Project coordinators answer through the same agent runtime as Global and workstreams, using your chosen model and permission level. Earlier coordinator notes remain visible above new exchanges. If the daemon predates project conversations, update it before sending; the app keeps your draft instead of saving an unanswered note.
+Repository coordinators answer through the same agent runtime as Global and workstreams, using your chosen model and permission level. Earlier coordinator notes remain visible above new exchanges. If the daemon predates repository conversations, update it before sending; the app keeps your draft instead of saving an unanswered note.
 
-## Work with a project coordinator
+## Work with a repository coordinator
 
-A project coordinator is an orchestrator for one project. It proposes actions like Global does, but only inside its project: it proposes that project's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the project's preferences and learnings, and reports to Global. It cannot create workstreams, remove the project, or hand work to another coordinator.
-A project coordinator cannot change a workstream's knowledge.
+A repository coordinator is an orchestrator for one repository. It proposes actions like Global does, but only inside its repository: it proposes that repository's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the repository's preferences and learnings, and reports to Global. It cannot create workstreams, remove the repository, or hand work to another coordinator.
+A repository coordinator cannot change a workstream's knowledge.
 
 Its actions follow the same rules as Global's. With "Let the orchestrator act on its own" on in Settings, the actions it may take on its own run at once after your message, at most 5 a turn, and the card says "Done on its own". These are starting a task, retrying a task, messaging a waiting task, asking you a question, recording a learning, and reporting to Global. Cancelling or revising a task, merging, holding a decision, and saving a preference always wait for you to click **Approve**. Starting a task that ends in a pull request also waits, unless "Run pull-request tasks without asking" is on in [Settings](settings.md#agent-permissions). A task at the Full level also needs "Run full-permission tasks without asking", and a task at the Extended level or with a work item attached always waits. An automatic turn, such as an update about its running tasks, or a turn that read a worker's report, acts on its own only on existing work: it may retry, message, ask or report. The one exception is a task for an open routed request, described below. With the switch off, every action waits for your approval, unless a standing approval covers it.
 
 In Review, **Ask about this** on an approval or a question opens the agent's chat (or the task page for a task's question) with a draft that names the item; the card stays open for Approve or Reject while you discuss it. The chat scrolls to the card and focuses the message box. On a task page the box answers the question you asked about, even when the task has several open. An item has no button when its chat is not one the Workspace offers, such as a suspended workstream's.
 
-Give each coordinator a scope sentence, one line that says what the project covers. Set it in the coordinator panel above the message box. The coordinator is told its scope, and Global uses it to decide which work to hand over.
+Give each coordinator a scope sentence, one line that says what the repository covers. Set it in the coordinator panel above the message box. The coordinator is told its scope, and Global uses it to decide which work to hand over.
 
 When you ask Global for work that a coordinator's scope covers, Global routes it there. With "Acting on its own" on in Settings, a route from your message happens at once; otherwise it is a card you approve. The coordinator receives the request with an id, starts the tasks it needs, and owns them. A task for an open request starts on its own (at most 5 per request) while the switch is on, even from an automatic turn; past that, it waits for you. Global stops watching that work. It learns about it only from the coordinator's reports: the app reports when the coordinator's tasks are ready, finish, fail or wait, when a question is raised or answered, and when work merges. The coordinator adds its own answer, a caveat, or a blocker. A routed request stays open until the coordinator answers it.
 
@@ -75,9 +75,9 @@ After an update to Copilot, Claude Code, or Codex, an unfamiliar version can sti
 
 Start a message with `/` and a skill name to run that skill for the message, as in Claude Code: `/ship the login fix`. This works in orchestrator chats and in a task window's message box, and a queued message or a steer that starts this way carries the skill too. While the message is only `/` and part of a name, a list shows matching skills. Tab completes the highlighted one, the Up and Down arrows move the highlight, and Esc closes the list.
 
-Skills come from your own folders first: `~/.claude/skills`, `~/.agents/skills`, OMP's `~/.omp/agent/skills` and `~/.omp/agent/managed-skills`, `~/.codex/skills`, and `~/.copilot/skills`. Then come the project's `.claude/skills`, `.agents/skills`, `.omp/skills`, and `.github/skills` folders, and last the skills of plugins installed in Claude Code or OMP. A name found earlier wins. A plugin you turned off or blocked, or one installed for a different project, is skipped.
+Skills come from your own folders first: `~/.claude/skills`, `~/.agents/skills`, OMP's `~/.omp/agent/skills` and `~/.omp/agent/managed-skills`, `~/.codex/skills`, and `~/.copilot/skills`. Then come the repository's `.claude/skills`, `.agents/skills`, `.omp/skills`, and `.github/skills` folders, and last the skills of plugins installed in Claude Code or OMP. A name found earlier wins. A plugin you turned off or blocked, or one installed for a different repository, is skipped.
 
-A chat prompt carries the skill's `SKILL.md` text, because a chat agent cannot always read files outside its working folder. A worker instead gets your message and a line telling it to read a copy of the skill that MCAO puts in the task's status folder, where it reads its other staged files. A message whose first word is not a known skill, such as a file path, is sent as plain text. A `SKILL.md` over 128 KiB, or a project or plugin skill that links to a file outside its folder, is not offered. When a skill is too large for a chat agent's command line, the turn fails with that reason and nothing starts; OMP has no such limit.
+A chat prompt carries the skill's `SKILL.md` text, because a chat agent cannot always read files outside its working folder. A worker instead gets your message and a line telling it to read a copy of the skill that MCAO puts in the task's status folder, where it reads its other staged files. A message whose first word is not a known skill, such as a file path, is sent as plain text. A `SKILL.md` over 128 KiB, or a repository or plugin skill that links to a file outside its folder, is not offered. When a skill is too large for a chat agent's command line, the turn fails with that reason and nothing starts; OMP has no such limit.
 
 ## How the orchestrator writes to you
 
@@ -103,7 +103,7 @@ Each message shows the time it was recorded, in your device's timezone with its 
 
 ## Clear history or remove a coordinator
 
-The conversation header menu has Clear history and, for a project coordinator, Remove coordinator. Both ask for confirmation first.
+The conversation header menu has Clear history and, for a repository coordinator, Remove coordinator. Both ask for confirmation first.
 
 ## Limit how long a reply may take
 

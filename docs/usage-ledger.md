@@ -89,6 +89,14 @@ figures. A token figure that nothing reported is `null`. Costs are
 an empty list means unknown. Sessions are counted from their `session.created`
 event, so sessions created before the journal existed are not counted.
 
+Chat turns (Global, workstream and project conversations, user and wake turns)
+are counted too. Each turn with a receipt in `conversation_usage_receipts` is one
+session of its provider, attributed to the day of its `reported_at_ms`. Migration
+`0128_chat_usage_receipt_provider.sql` stores the turn's runtime name on each
+receipt as `provider`, so a history clear, which deletes the turn, keeps the
+attribution. Receipts whose turn was already gone at the backfill are summed
+under the provider `unknown`. A turn that has not reported yet is not counted.
+
 Method scope: gated by the `agents` capability.
 
 ### Estimated cost (M7-26)
@@ -232,7 +240,7 @@ figures above.
   the daemon executable (`codeburn/node[.exe]`, `codeburn/pkg/dist/cli.js`);
   then, in debug builds only, `AGENT_ORCH_CODEBURN_BIN` and `PATH`. Release
   builds never use `PATH`.
-* Only usage counters leave the reader's output. Model names, project names,
+* Only usage counters leave the reader's output. Model names, repository names,
   paths and session ids are dropped by the parser and never stored or logged.
 * Offline: the reader is started with `CODEBURN_PRICING_SNAPSHOT_ONLY=1`,
   `CODEBURN_FX_NO_FETCH=1`, a cache directory inside the daemon data directory,

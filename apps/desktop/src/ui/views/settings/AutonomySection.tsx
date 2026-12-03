@@ -16,10 +16,10 @@ import type { SettingsModel } from "./useSettings";
 
 export const AUTONOMOUS_LABEL = "Let the orchestrator act on its own";
 export const AUTONOMOUS_CONSEQUENCE =
-  "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks, organizes workstreams, records learnings and hands work to project coordinators by itself after your messages, and a coordinator starts the tasks for work handed to it. Revising a task, merging, removing a project, holding a decision and saving a preference are never done on its own. When this is off, every action waits for your approval, unless a standing approval covers it.";
+  "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks, organizes workstreams, records learnings and hands work to repository coordinators by itself after your messages, and a coordinator starts the tasks for work handed to it. Revising a task, merging, removing a repository, holding a decision and saving a preference are never done on its own. When this is off, every action waits for your approval, unless a standing approval covers it.";
 export const CHAT_PR_LABEL = "Propose tasks that end in a pull request";
 export const CHAT_PR_CONSEQUENCE =
-  "When this is off, chat can only propose a report or a review on this machine. When it is on, a task you approve from chat can end in a pull request, in a project set to a pull request mode.";
+  "When this is off, chat can only propose a report or a review on this machine. When it is on, a task you approve from chat can end in a pull request, in a repository set to a pull request mode.";
 export const CHAT_PR_SAVED_TEXT = "Saved. New proposals follow this setting; proposals already waiting are checked again when you approve them.";
 export const MCP_LABEL = "Read-only task tools in chat";
 export const MCP_CONSEQUENCE =
@@ -34,7 +34,7 @@ export const UNATTENDED_FULL_CONSEQUENCE =
   "When this is on, autonomous actions and standing approvals can start a task at the Full permission level without an approval card. Full lets the agent run any command and edit any file your account can. When this is off, each such task waits for your approval.";
 export const AUTO_PR_LABEL = "Automatically create GitHub pull requests when workers finish";
 export const AUTO_PR_CONSEQUENCE =
-  "When a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the project's base branch. Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog, in the same way.";
+  "When a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the repository's base branch. Turning this on also publishes eligible completed local pull-request tasks already waiting in the backlog, in the same way.";
 export const AUTO_PR_SAVED_TEXT = "Saved. New local tasks follow this setting, and eligible completed local pull-request tasks already waiting in the backlog are published too.";
 export const DEFAULT_PERMISSION_LABEL = "Default worker permission";
 export const DEFAULT_PERMISSION_HINT = "The level a new task starts at when nobody chooses one.";

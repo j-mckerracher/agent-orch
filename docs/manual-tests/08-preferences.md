@@ -5,10 +5,10 @@ Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator a
 **Settings > Orchestrator** has the section **Preferences and learnings**. It has three lists, each with its own add form, entries, byte use and **Removed entries**:
 
 - **Shared preferences**: read by every conversation.
-- **Project and workstream preferences**: pick one in **Preferences for**. Projects show by folder name, workstreams by title.
+- **Repository and workstream preferences**: pick one in **Preferences for**. Repositories show by folder name, workstreams by title.
 - **Learnings**: pick a scope in **Learnings for**, which starts at **Global**.
 
-Each add form sits in a closed disclosure. Its name is **Add shared preference**, **Add project or workstream preference** or **Add learning**, so expand it first. The shared preference form has **New shared preference key**, **New shared preference text** and **Add shared preference**. The other lists name their fields the same way.
+Each add form sits in a closed disclosure. Its name is **Add shared preference**, **Add repository or workstream preference** or **Add learning**, so expand it first. The shared preference form has **New shared preference key**, **New shared preference text** and **Add shared preference**. The other lists name their fields the same way.
 
 Each entry shows its key, its text, "Written by the user" or "Written by the orchestrator", and "Confirmed" with a date, with **Edit** and **Remove**.
 
@@ -59,7 +59,7 @@ Purpose: no credentials go into text that every prompt carries. A path is allowe
 ## TC-P-03 A list cannot grow past its byte budget
 
 Purpose: the budget is refused with the size, not trimmed.
-**Source:** `docs/settings.md` "Preferences and learnings" (quote "2,048 bytes for shared preferences, 2,048 for one project or workstream, and 1,024 for one list of learnings").
+**Source:** `docs/settings.md` "Preferences and learnings" (quote "2,048 bytes for shared preferences, 2,048 for one repository or workstream, and 1,024 for one list of learnings").
 **Real agent:** none. Cost: low.
 **Preconditions:** **Learnings for** is **Global**, with no entries. Expand **Add learning**.
 
@@ -99,7 +99,7 @@ Purpose: learnings are data the orchestrator may keep; preferences are the user'
 ## TC-P-05 Only the global conversation may change shared preferences
 
 Purpose: coordinators and workstreams read shared preferences but cannot write them.
-**Source:** `docs/settings.md` "Preferences and learnings" (quote "A project coordinator or a workstream conversation can read them but not propose a change"); `docs/design/firstmate-behavior-decisions.md` "Phase 6: preferences and learnings", item 11.
+**Source:** `docs/settings.md` "Preferences and learnings" (quote "A repository coordinator or a workstream conversation can read them but not propose a change"); `docs/design/firstmate-behavior-decisions.md` "Phase 6: preferences and learnings", item 11.
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** TC-P-04 done. Add a coordinator for `manual-test-project` (target picker, **Add coordinator…**, **Add**). Create the workstream `Auto stream`: send this message to Global orchestrator; its card reads "Done on its own".
 
@@ -183,4 +183,4 @@ Purpose: preferences are managed in Settings, not by history.
 
 **Expected:** `tone` is still listed.
 
-**Known limitations:** this test checks only a clear. Removing a coordinator also keeps its project's preferences and learnings (Phase 6 item 7). The Remove coordinator dialog says so. This test does not remove a coordinator.
+**Known limitations:** this test checks only a clear. Removing a coordinator also keeps its repository's preferences and learnings (Phase 6 item 7). The Remove coordinator dialog says so. This test does not remove a coordinator.

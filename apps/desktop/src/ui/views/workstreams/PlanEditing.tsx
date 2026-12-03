@@ -48,9 +48,9 @@ const FINISHED: ReadonlySet<TaskState> = new Set<TaskState>(["Succeeded", "Cance
 
 const NO_REPLACEABLE =
   "no task here can be replaced. A task must be created, queued, failed or verification failed, not cited as gate evidence, and not needed by an unfinished task.";
-const NO_COMBINABLE = "it needs two tasks that can be replaced, in one project and of one kind.";
+const NO_COMBINABLE = "it needs two tasks that can be replaced, in one repository and of one kind.";
 const NO_REMOVABLE = "every task here is running, verifying, cited as gate evidence, or needed by an unfinished task.";
-const NO_PROJECT = "no project is registered, so a new task has nowhere to run.";
+const NO_PROJECT = "no repository is registered, so a new task has nowhere to run.";
 
 interface Eligible {
   replaceable: WsTask[];
@@ -247,7 +247,7 @@ function AddTaskForm({ group, controls, submit, projectIds }: FormProps & { proj
   return (
     <form className="ws-form" onSubmit={send} aria-label="Add task">
       <label>
-        Project
+        Repository
         <select value={projectId} disabled={off} onChange={(e) => setProjectId(e.target.value)}>
           {projectIds.map((id) => (
             <option key={id} value={id} title={id}>
@@ -363,7 +363,7 @@ function CombineTasksForm({ group, controls, submit, tasks }: FormProps & { task
     chosen.length < MIN_PARTS || chosen.length > MAX_PARTS
       ? `Choose ${MIN_PARTS} to ${MAX_PARTS} tasks.`
       : new Set(chosen.map(combineKey)).size > 1
-        ? "The chosen tasks must share one project and one kind."
+        ? "The chosen tasks must share one repository and one kind."
         : needed(group, chosen.map((task) => task.id))
           ? "An unfinished task outside this choice depends on one of them."
           : objective.trim() === ""

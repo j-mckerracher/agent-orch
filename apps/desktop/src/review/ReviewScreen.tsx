@@ -288,7 +288,7 @@ export function ReviewScreen({
           <Disclosure summary="Technical details" className="rv-technical">
             <section aria-label="Candidate identity">
               <dl>
-                <dt>Project</dt>
+                <dt>Repository</dt>
                 <dd>{task?.contract.project_id ?? "not available"}</dd>
                 <dt>Workstream</dt>
                 <dd>{workstream ?? "not available"}</dd>
