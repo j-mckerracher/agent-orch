@@ -52,6 +52,10 @@ pub enum RelayError {
     Protocol,
     #[error("local transport failed")]
     Io,
+    /// No daemon can serve this data directory: its socket path is longer than the platform allows.
+    /// Carries lengths only, never the path.
+    #[error("daemon socket path is {len} bytes; this platform allows at most {limit}. Use a shorter data directory.")]
+    SocketPathTooLong { len: usize, limit: usize },
     /// The relay is already closed.
     #[error("relay is closed")]
     Closed,
@@ -67,6 +71,9 @@ impl RelayError {
             Self::UnsupportedCapability => "capability-unavailable",
             Self::Protocol => "protocol",
             Self::Io => "io",
+            // Shares `Unavailable`'s code: no daemon can serve this path, and the desktop shows the
+            // message only under that code.
+            Self::SocketPathTooLong { .. } => "daemon-unavailable",
             Self::Closed => "closed",
         }
     }
@@ -190,6 +197,9 @@ fn connect_error(error: TransportError) -> RelayError {
         TransportError::Io(
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut,
         ) => RelayError::Unavailable,
+        TransportError::SocketPathTooLong { len, limit } => {
+            RelayError::SocketPathTooLong { len, limit }
+        }
         _ => RelayError::Io,
     }
 }

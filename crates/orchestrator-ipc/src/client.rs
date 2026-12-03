@@ -6,7 +6,7 @@ use crate::approver::ApproverSecret;
 use crate::protocol::{
     self, Capability, Handshake, IncomingMessage, RpcId, RpcRequest, RpcResponse, Welcome,
 };
-use crate::transport::{connect as connect_local, IpcStream};
+use crate::transport::{connect as connect_local, IpcStream, TransportError};
 use crate::{Health, IpcError, IpcEvent};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -1103,6 +1103,18 @@ impl HandshakeAttemptError {
     }
 }
 
+/// Keeps the typed reason for a socket path the platform cannot hold, so the caller can name the
+/// cause. Every other connect failure stays a generic operation error.
+fn connect_failure(error: TransportError) -> HandshakeAttemptError {
+    let cause = match error {
+        TransportError::SocketPathTooLong { len, limit } => {
+            IpcError::SocketPathTooLong { len, limit }
+        }
+        _ => IpcError::Operation,
+    };
+    HandshakeAttemptError::Other(cause)
+}
+
 fn handshake_once(
     data_dir: &Path,
     token: &str,
@@ -1111,8 +1123,7 @@ fn handshake_once(
     approver: Option<&ApproverSecret>,
     max_body: Option<usize>,
 ) -> Result<(Box<dyn IpcStream>, Welcome), HandshakeAttemptError> {
-    let mut stream =
-        connect_local(data_dir).map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?;
+    let mut stream = connect_local(data_dir).map_err(connect_failure)?;
     stream
         .set_timeouts(io_timeout)
         .map_err(|_| HandshakeAttemptError::Other(IpcError::Operation))?;

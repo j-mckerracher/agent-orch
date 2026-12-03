@@ -114,14 +114,22 @@ const SOCKET_PATH_LIMIT: usize = 107;
 #[cfg(not(target_os = "linux"))]
 const SOCKET_PATH_LIMIT: usize = 103;
 
-/// Refuses a socket path longer than `limit` bytes before anything binds it. Only the lengths
-/// are reported: the path can name the user's folders.
+/// Refuses a socket path longer than `limit` bytes before anything binds or connects to it.
+/// Only the lengths are reported: the path can name the user's folders.
 #[cfg(unix)]
 fn check_socket_path_len(len: usize, limit: usize) -> Result<(), TransportError> {
     if len > limit {
         return Err(TransportError::SocketPathTooLong { len, limit });
     }
     Ok(())
+}
+
+/// The daemon's socket, `<data_dir>/ipc/daemon.sock`, refused when the platform cannot hold its path.
+#[cfg(unix)]
+fn daemon_socket_path(data_dir: &Path) -> Result<PathBuf, TransportError> {
+    let path = data_dir.join("ipc").join("daemon.sock");
+    check_socket_path_len(path.as_os_str().as_encoded_bytes().len(), SOCKET_PATH_LIMIT)?;
+    Ok(path)
 }
 
 #[cfg(unix)]
@@ -147,8 +155,7 @@ fn prepare_socket_path(data_dir: &Path) -> Result<(PathBuf, u32), TransportError
     {
         return Err(TransportError::UnsafePath);
     }
-    let path = dir.join("daemon.sock");
-    check_socket_path_len(path.as_os_str().as_encoded_bytes().len(), SOCKET_PATH_LIMIT)?;
+    let path = daemon_socket_path(data_dir)?;
     if fs::symlink_metadata(&path).is_ok() {
         reclaim_stale(&path, owner)?;
     }
@@ -206,9 +213,8 @@ impl IpcStream for UnixStream {
 
 #[cfg(unix)]
 pub(crate) fn connect(data_dir: &Path) -> Result<Box<dyn IpcStream>, TransportError> {
-    Ok(Box::new(UnixStream::connect(
-        data_dir.join("ipc/daemon.sock"),
-    )?))
+    let path = daemon_socket_path(data_dir)?;
+    Ok(Box::new(UnixStream::connect(path)?))
 }
 
 /// A refused or missing socket already fails at once on Unix.
@@ -266,5 +272,17 @@ mod socket_path_tests {
     #[test]
     fn zero_length_is_checked_like_any_other() {
         assert!(check_socket_path_len(0, 103).is_ok());
+    }
+
+    #[test]
+    fn the_connect_path_checks_the_same_limit_as_the_listener() {
+        let at_limit = format!("/{}", "d".repeat(SOCKET_PATH_LIMIT - 17));
+        assert!(daemon_socket_path(Path::new(&at_limit)).is_ok());
+        let over = format!("/{}", "d".repeat(SOCKET_PATH_LIMIT - 16));
+        let error = daemon_socket_path(Path::new(&over)).unwrap_err();
+        let TransportError::SocketPathTooLong { len, limit } = error else {
+            panic!("expected the socket path error, got {error}");
+        };
+        assert_eq!((len, limit), (SOCKET_PATH_LIMIT + 1, SOCKET_PATH_LIMIT));
     }
 }
