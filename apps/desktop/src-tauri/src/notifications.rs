@@ -333,6 +333,8 @@ struct Inner {
     path: PathBuf,
     data_dir: Option<PathBuf>,
     durable: Mutex<DurableState>,
+    /// Whether the saved state file was read at launch. An unreadable file shows no first-run step.
+    state_readable: bool,
     runtime: Mutex<RuntimeState>,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -362,6 +364,7 @@ impl Service {
             .map_err(|_| "Unable to protect notification settings.".to_owned())?;
         let path = config_dir.join(SETTINGS_FILE);
         let (durable, load_error) = load_state(&path);
+        let state_readable = load_error.is_none();
         let runtime = RuntimeState {
             permission: Permission::Unavailable,
             pending_count: None,
@@ -377,6 +380,7 @@ impl Service {
             path,
             data_dir,
             durable: Mutex::new(durable),
+            state_readable,
             runtime: Mutex::new(runtime),
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
@@ -576,14 +580,15 @@ pub fn decision_notifications_notice(
 }
 
 /// Migrates a state file written before the onboarding question, in memory; the next save writes it. A person who had
-/// notifications on has answered, and one who had them off is asked once. The old default interval of 15 minutes
-/// becomes the current default; any other saved interval is kept.
-fn migrate_legacy(state: &mut DurableState) {
+/// notifications on has answered, and one who had them off is asked once. The answer migrates on every platform, though
+/// only macOS shows the question. The old default interval of 15 minutes becomes the current default only where
+/// `interval_default_applies` is set, which `load_state` does on macOS. Elsewhere every saved interval is kept.
+fn migrate_legacy(state: &mut DurableState, interval_default_applies: bool) {
     if state.onboarding_answered.is_some() {
         return;
     }
     state.onboarding_answered = Some(state.settings.enabled);
-    if state.settings.reminder_interval_minutes == Some(15) {
+    if interval_default_applies && state.settings.reminder_interval_minutes == Some(15) {
         state.settings.reminder_interval_minutes = Some(DEFAULT_INTERVAL_MINUTES);
     }
 }
@@ -659,7 +664,7 @@ fn load_state(path: &Path) -> (DurableState, Option<String>) {
                 && state.markers.keys().all(|id| valid_id(id))
                 && valid_interval(state.settings.reminder_interval_minutes) =>
         {
-            migrate_legacy(&mut state);
+            migrate_legacy(&mut state, cfg!(target_os = "macos"));
             (state, None)
         }
         _ => (
@@ -709,9 +714,10 @@ fn valid_interval(interval: Option<u16>) -> bool {
     interval.is_none_or(|minutes| (MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&minutes))
 }
 
-/// The first-run question is owed where the platform asks for notification permission, until it is answered.
-fn onboarding_owed(state: &DurableState, platform_asks: bool) -> bool {
-    platform_asks && state.onboarding_answered != Some(true)
+/// The first-run question is owed where the platform asks for notification permission, until it is answered. A saved
+/// file that could not be read shows no step: its answer is unknown.
+fn onboarding_owed(state: &DurableState, platform_asks: bool, readable: bool) -> bool {
+    readable && platform_asks && state.onboarding_answered != Some(true)
 }
 
 fn status(inner: &Inner) -> Status {
@@ -719,7 +725,7 @@ fn status(inner: &Inner) -> Status {
     let runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
     Status {
         enabled: durable.settings.enabled,
-        onboarding: onboarding_owed(&durable, cfg!(target_os = "macos")),
+        onboarding: onboarding_owed(&durable, cfg!(target_os = "macos"), inner.state_readable),
         reminder_interval_minutes: durable.settings.reminder_interval_minutes,
         permission: runtime.permission,
         pending_count: runtime.pending_count,
@@ -2411,17 +2417,37 @@ mod tests {
         loaded
     }
 
+    /// Parses a state file as `load_state` reads it, without the disk, so migration tests run on every platform.
+    fn parse_written_state(state: Value) -> DurableState {
+        serde_json::from_value(state).unwrap()
+    }
+
     #[test]
     fn a_legacy_off_state_is_asked_and_its_fifteen_minute_interval_becomes_four_hours() {
-        let legacy = load_written_state(json!({
+        let mut legacy = parse_written_state(json!({
             "version": 1,
             "settings": {"enabled": false, "reminder_interval_minutes": 15},
             "markers": {},
             "enable_notice_owed": false
         }));
+        migrate_legacy(&mut legacy, true);
         assert!(!legacy.settings.enabled);
         assert_eq!(legacy.onboarding_answered, Some(false));
         assert_eq!(legacy.settings.reminder_interval_minutes, Some(240));
+    }
+
+    #[test]
+    fn a_legacy_fifteen_minute_interval_is_kept_where_the_default_migration_does_not_apply() {
+        let mut legacy = parse_written_state(json!({
+            "version": 1,
+            "settings": {"enabled": false, "reminder_interval_minutes": 15},
+            "markers": {},
+            "enable_notice_owed": false
+        }));
+        migrate_legacy(&mut legacy, false);
+        // The answer still migrates everywhere; only the interval default depends on the platform.
+        assert_eq!(legacy.onboarding_answered, Some(false));
+        assert_eq!(legacy.settings.reminder_interval_minutes, Some(15));
     }
 
     #[test]
@@ -2466,10 +2492,13 @@ mod tests {
     #[test]
     fn onboarding_is_owed_only_where_the_platform_asks_and_until_it_is_answered() {
         let mut state = DurableState::default();
-        assert!(onboarding_owed(&state, true));
-        assert!(!onboarding_owed(&state, false));
+        assert!(onboarding_owed(&state, true, true));
+        assert!(!onboarding_owed(&state, false, true));
         state.onboarding_answered = Some(true);
-        assert!(!onboarding_owed(&state, true));
+        assert!(!onboarding_owed(&state, true, true));
+        // A saved file that could not be read shows no step, even when its answer is not given.
+        state.onboarding_answered = Some(false);
+        assert!(!onboarding_owed(&state, true, false));
     }
 
     #[test]

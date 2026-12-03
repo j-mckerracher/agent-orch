@@ -1573,6 +1573,7 @@
    "bridge::real_tests::a_secret_the_daemon_refuses_is_not_presented_again",
    "launch::tests::a_child_without_a_stdin_pipe_gets_no_secret_and_an_error",
    "notifications::tests::a_decision_without_a_real_timestamp_is_announced_once_and_never_reminded_by_age",
+   "notifications::tests::a_legacy_fifteen_minute_interval_is_kept_where_the_default_migration_does_not_apply",
    "notifications::tests::a_legacy_off_state_is_asked_and_its_fifteen_minute_interval_becomes_four_hours",
    "notifications::tests::a_legacy_on_state_has_already_answered_the_question",
    "notifications::tests::a_legacy_state_keeps_any_other_chosen_interval",
