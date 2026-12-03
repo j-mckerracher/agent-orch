@@ -39,6 +39,12 @@ pub const CONFIG_FILE: &str = "siem-export.json";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
 /// Records per signed batch, well under the receiver's 1000-event limit.
 const BATCH_EVENTS: usize = 500;
+/// Bytes the frame's fixed members can take: two 256-character identifiers, the timestamps, the
+/// day, the 88-character signature, and the member names. Records fill the rest of the body.
+const FRAME_OVERHEAD_BYTES: usize = 4096;
+/// Canonical record bytes one batch may carry, so its signed body stays within the contract's
+/// 4 MiB limit. A record is never split to fit.
+const BATCH_BODY_BUDGET: usize = audit_canonical::MAX_BODY_BYTES - FRAME_OVERHEAD_BYTES;
 const MAX_RECEIPT_BYTES: u64 = 1 << 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RETRY_SECONDS: u64 = 30;
@@ -80,6 +86,12 @@ pub enum ExportError {
          then restart the daemon so the exporter drains the spool"
     )]
     SigningKeyMismatch { seq: i64 },
+    /// One spool record is larger than a signed batch body can carry. It is never split or
+    /// skipped, so export pauses at it.
+    #[error(
+        "spool record {seq} is larger than one signed batch body can carry; export pauses at it"
+    )]
+    RecordTooLarge { seq: i64 },
 }
 
 /// Trusted home context for the projection: stable home ID, runtime user identity and timezone,
@@ -388,8 +400,16 @@ impl Exporter {
         if in_force == 0 {
             return Err(ExportError::SigningKeyMismatch { seq: oldest.seq });
         }
-        let pending = &spooled[..in_force];
-        let last_seq = spooled[in_force - 1].seq;
+        let fitting = records_within_body_budget(
+            spooled[..in_force]
+                .iter()
+                .map(|record| record.event_json.len()),
+        );
+        let Some(last) = spooled[..fitting].last() else {
+            return Err(ExportError::RecordTooLarge { seq: oldest.seq });
+        };
+        let last_seq = last.seq;
+        let pending = &spooled[..fitting];
         let batch_id = new_batch_id();
         let created_at_utc = crate::instant::observed_now();
         let header = BatchHeader {
@@ -620,6 +640,21 @@ fn retry_after(headers: &ureq::http::HeaderMap) -> Duration {
     Duration::from_secs(seconds.clamp(1, MAX_RETRY_SECONDS))
 }
 
+/// How many leading records fit one signed batch body. Each record adds its canonical bytes and
+/// one array separator, so the frame's fixed members stay inside the reserve.
+fn records_within_body_budget(sizes: impl IntoIterator<Item = usize>) -> usize {
+    let mut used = 0;
+    let mut fitting = 0;
+    for size in sizes {
+        used += size + 1;
+        if used > BATCH_BODY_BUDGET {
+            break;
+        }
+        fitting += 1;
+    }
+    fitting
+}
+
 /// Accepts a receipt only when it names this batch's ID and digest, carries a matching checksum,
 /// and reports `accepted` or `duplicate` for every record, in batch order.
 fn verify_receipt(
@@ -669,6 +704,11 @@ fn verify_receipt(
         ) {
             return Err(ExportError::Receipt("receipt does not accept every record"));
         }
+        if member.len() != 2 {
+            return Err(ExportError::Receipt(
+                "receipt result carries more than event_id and result",
+            ));
+        }
     }
     Ok(())
 }
@@ -695,10 +735,15 @@ mod tests {
     const BATCH_SHA256: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     fn receipt(results: &[(&str, &str)]) -> Vec<u8> {
-        let results: Vec<Value> = results
-            .iter()
-            .map(|(event_id, result)| json!({"event_id": event_id, "result": result}))
-            .collect();
+        receipt_with_results(
+            results
+                .iter()
+                .map(|(event_id, result)| json!({"event_id": event_id, "result": result}))
+                .collect(),
+        )
+    }
+
+    fn receipt_with_results(results: Vec<Value>) -> Vec<u8> {
         let mut members = BTreeMap::from([
             ("schema", json!(RECEIPT_SCHEMA)),
             ("batch_id", json!(BATCH_ID)),
@@ -804,6 +849,43 @@ mod tests {
     fn receipt_accepts_accepted_and_duplicate_results_in_batch_order() {
         let raw = receipt(&[("event-a", "accepted"), ("event-b", "duplicate")]);
         verify(&raw, &["event-a", "event-b"]).expect("receipt accepts every record");
+    }
+
+    #[test]
+    fn accepted_or_duplicate_result_with_a_reason_or_extra_member_is_refused() {
+        let with_reason = receipt_with_results(vec![
+            json!({"event_id": "event-a", "reason": "event_invalid", "result": "accepted"}),
+        ]);
+        assert!(matches!(
+            verify(&with_reason, &["event-a"]),
+            Err(ExportError::Receipt(
+                "receipt result carries more than event_id and result"
+            ))
+        ));
+        let with_extra_member = receipt_with_results(vec![
+            json!({"event_id": "event-a", "note": "extra", "result": "duplicate"}),
+        ]);
+        assert!(matches!(
+            verify(&with_extra_member, &["event-a"]),
+            Err(ExportError::Receipt(
+                "receipt result carries more than event_id and result"
+            ))
+        ));
+    }
+
+    #[test]
+    fn batch_takes_records_until_the_body_budget_is_full() {
+        let one_mib = 1 << 20;
+        assert_eq!(records_within_body_budget(vec![one_mib; 10]), 3);
+        assert_eq!(
+            records_within_body_budget(vec![1024; BATCH_EVENTS]),
+            BATCH_EVENTS
+        );
+    }
+
+    #[test]
+    fn record_larger_than_the_body_budget_fits_no_batch() {
+        assert_eq!(records_within_body_budget([BATCH_BODY_BUDGET + 1]), 0);
     }
 
     #[test]
