@@ -1,8 +1,9 @@
 //! Projection of task journal rows into the released `mcao.audit-envelope.v1` activity shape.
 //!
 //! Authority: motif-audit-event-contracts v1.0.0, `schemas/v1/event.schema.json` (`audit.activity`)
-//! and `spec/siem-event-v1.md`, section "MCAO activity projection". The journal records no
-//! writer-owned, identity, role, or sub-second timestamp fields. Those enter only through
+//! and `spec/siem-event-v1.md`, section "MCAO activity projection". The pinned v2.0.0 release keeps
+//! both byte-identical. The journal records
+//! no writer-owned, identity, role, or sub-second timestamp fields. Those enter only through
 //! [`TrustedContext`] and [`WriterFields`]. This module mints no IDs, hashes, timestamps, or
 //! identities, and it refuses rather than guesses.
 

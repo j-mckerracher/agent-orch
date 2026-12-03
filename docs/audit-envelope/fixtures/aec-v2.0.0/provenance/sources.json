@@ -1,0 +1,92 @@
+{
+  "extracted_on": "2026-11-09",
+  "sources": [
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "docs/siem-event-format.md",
+      "sha256": "ade216f76186b22fd80e00ef4ae49ae23d9bf09f09bc32fb6d8d8834e70386fa",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/docs/siem-event-format.md"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "internal/ingest/canonical.go",
+      "sha256": "33296a7af3f2d352deb575b98a4283ab275af2f1b7f34675f0f979293d5256c6",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/canonical.go"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "internal/ingest/batch.go",
+      "sha256": "f86f57ff0854e354dd91dd1a03ab8242549641626439e10f878714987afec32d",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/batch.go"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "internal/ingest/event.go",
+      "sha256": "3ae6dab9651bf4d6aa8b8a5234afffb29749def9b29f8c43ee5b03b9a96cfb40",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/event.go"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "internal/ingest/service.go",
+      "sha256": "da93796f0bce9d09be9fc7a6da9301821ba5bdf808ffb37b0550e08c959840ed",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/service.go"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "internal/ingest/types.go",
+      "sha256": "561d39757962d2ce72d6c1ae452015791c9a9c83c4b809997ca7decfa18601e6",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/types.go"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/agentic-workflow-data-api",
+      "revision": "641589204da8f1b89ef099febe132cfac6169650",
+      "path": "api/openapi.yaml",
+      "sha256": "9f3453df4c9905a0d3e397c6dfeb33804cbe16085daba221e5506da91d483763",
+      "url": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/api/openapi.yaml"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator",
+      "revision": "1b3b333621ff51fc605910b15823cb27ea271b90",
+      "path": "docs/audit-envelope.v1.schema.json",
+      "sha256": "9f09c1918acace3f90031066ce1cc08f68350f02406db573132b5b73299992ab",
+      "url": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator/blob/1b3b333621ff51fc605910b15823cb27ea271b90/docs/audit-envelope.v1.schema.json"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator",
+      "revision": "1b3b333621ff51fc605910b15823cb27ea271b90",
+      "path": "docs/audit-envelope.md",
+      "sha256": "4b7d4a4b521ff64e234fd7674085213720b849cc626c2badcb0f661bbe6cf2fe",
+      "url": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator/blob/1b3b333621ff51fc605910b15823cb27ea271b90/docs/audit-envelope.md"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator",
+      "revision": "1b3b333621ff51fc605910b15823cb27ea271b90",
+      "path": "bin/fm-audit-activity-map.py",
+      "sha256": "6ebd5d0af188e9e619a52cfb360adbe5971319d31acd0c0f80cb78083dd997e6",
+      "url": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator/blob/1b3b333621ff51fc605910b15823cb27ea271b90/bin/fm-audit-activity-map.py"
+    },
+    {
+      "repository": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator",
+      "revision": "1b3b333621ff51fc605910b15823cb27ea271b90",
+      "path": "crates/mcao-cli/tests/fixtures/audit-activity-map/envelope-accepted.mapped.json",
+      "sha256": "f81b56f6e18ddf10623ba16e5ee30855a8dd7e1f74dd5ad523a7d09d7d70dba9",
+      "url": "https://github.com/mc-innersource/motif-hve-multi-agent-orchestrator/blob/1b3b333621ff51fc605910b15823cb27ea271b90/crates/mcao-cli/tests/fixtures/audit-activity-map/envelope-accepted.mapped.json"
+    }
+  ],
+  "verbatim_copies": {
+    "conformance/reference/canonical.go": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/internal/ingest/canonical.go",
+    "provenance/upstream/siem-event-format.md": "https://github.com/mc-innersource/agentic-workflow-data-api/blob/641589204da8f1b89ef099febe132cfac6169650/docs/siem-event-format.md"
+  },
+  "adaptations": [
+    "The upstream format document is preserved byte-for-byte, including its historical trailing spaces; a path-specific whitespace attribute permits that evidence copy.",
+    "Schemas encode producer shapes from SIEM prose, OpenAPI row allowlists, and activity mapping. They do not reproduce every permissive receiver behavior.",
+    "Activity event and PR regex escapes follow the source prose and mapper fixture; the upstream JSON Schema has double-escaped regexes for event/ts/pr.",
+    "The batch canonicalizer is copied verbatim for conformance testing only. No runtime ingest service is extracted."
+  ]
+}

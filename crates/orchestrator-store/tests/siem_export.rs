@@ -1329,7 +1329,7 @@ fn event_seqs(body: &[u8]) -> Vec<u64> {
 }
 
 fn aec_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v1.0.0")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
 }
 
 fn vendored_schema(relative: &str) -> Value {
@@ -1344,6 +1344,11 @@ fn batch_validator() -> Validator {
             vendored_schema("schemas/v1/event.schema.json"),
         )
         .expect("register siem event schema")
+        .add(
+            "urn:motif:audit-event-contracts:siem-event:v2",
+            vendored_schema("schemas/v2/event.schema.json"),
+        )
+        .expect("register siem event v2 schema")
         .add(
             "urn:motif:audit-event-contracts:application-cloud-event:v1",
             vendored_schema("schemas/application-cloud/v1/event.schema.json"),
