@@ -17,24 +17,24 @@ Method. The probe replays the argv and env that each adapter builds, in a scratc
 ## Sources
 
 | Source | Establishes | Location |
-|---|---|---|
-| Agent Skills spec | name, description, optional fields | https://agentskills.io/specification |
-| Agent Skills client guide | scan paths, collision rule | https://agentskills.io/client-implementation/adding-skills-support.md (lines 42-54, 83-89, 134-143) |
-| skills-ref validator at 83021e2 | rules enforced | https://raw.githubusercontent.com/agentskills/agentskills/83021e2be457a9b6679148719c1f6074f0ad975e/skills-ref/src/skills_ref/validator.py and `parser.py` in the same folder |
-| Claude Code skills docs | roots, collisions, frontmatter | https://code.claude.com/docs/en/skills |
-| Claude Code plugin docs | installed-plugin state, marketplace sources, pinning, auto-update | https://code.claude.com/docs/en/plugins/loading.md (lines 225-262), https://code.claude.com/docs/en/plugins/cli-reference.md (line 735), https://code.claude.com/docs/en/plugins/host-marketplace.md |
-| Claude Code env vars | `CLAUDE_CONFIG_DIR` | https://code.claude.com/docs/en/env-vars.md (line 457) |
-| Claude Agent SDK | init message fields | https://code.claude.com/docs/en/agent-sdk/typescript.md (`SDKSystemMessage`, line 2140) |
+| --- | --- | --- |
+| Agent Skills spec | name, description, optional fields | <https://agentskills.io/specification> |
+| Agent Skills client guide | scan paths, collision rule | <https://agentskills.io/client-implementation/adding-skills-support.md> (lines 42-54, 83-89, 134-143) |
+| skills-ref validator at 83021e2 | rules enforced | <https://raw.githubusercontent.com/agentskills/agentskills/83021e2be457a9b6679148719c1f6074f0ad975e/skills-ref/src/skills_ref/validator.py> and `parser.py` in the same folder |
+| Claude Code skills docs | roots, collisions, frontmatter | <https://code.claude.com/docs/en/skills> |
+| Claude Code plugin docs | installed-plugin state, marketplace sources, pinning, auto-update | <https://code.claude.com/docs/en/plugins/loading.md> (lines 225-262), <https://code.claude.com/docs/en/plugins/cli-reference.md> (line 735), <https://code.claude.com/docs/en/plugins/host-marketplace.md> |
+| Claude Code env vars | `CLAUDE_CONFIG_DIR` | <https://code.claude.com/docs/en/env-vars.md> (line 457) |
+| Claude Agent SDK | init message fields | <https://code.claude.com/docs/en/agent-sdk/typescript.md> (`SDKSystemMessage`, line 2140) |
 | Claude CLI help | `--bare`, `--restricted`, `--disable-slash-commands`, `--safe-mode`, `--setting-sources` | `/opt/homebrew/Caskroom/claude-code/2.1.323/claude --help` |
-| Codex skills docs | documented roots | https://developers.openai.com/codex/skills (redirects to https://learn.chatgpt.com/docs/build-skills) |
-| Codex source at tag rust-v0.171.0 | root list, scope rank, parser, bundled install | https://github.com/openai/codex/tree/rust-v0.171.0/codex-rs (`ext/skills/src/host_roots.rs`, `ext/skills/src/loader/host_merge.rs`, `skills/src/parser.rs`, `skills/src/lib.rs`) |
+| Codex skills docs | documented roots | <https://developers.openai.com/codex/skills> (redirects to <https://learn.chatgpt.com/docs/build-skills>) |
+| Codex source at tag rust-v0.171.0 | root list, scope rank, parser, bundled install | <https://github.com/openai/codex/tree/rust-v0.171.0/codex-rs> (`ext/skills/src/host_roots.rs`, `ext/skills/src/loader/host_merge.rs`, `skills/src/parser.rs`, `skills/src/lib.rs`) |
 | Codex CLI help | `--ignore-user-config`, `--add-dir`, `--approve-for-me` | `codex exec --help` |
 | Copilot CLI help (vendor, 1.0.116) | roots, precedence, `COPILOT_HOME`, `COPILOT_SKILLS_DIRS` | `copilot help skills`, `copilot help environment` |
-| Copilot CLI docs | roots, plugin loading order, sha pinning | https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference, https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference, https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills |
-| OMP source at tag v19.4.2 | user, project and provider roots, priorities, managed skills | https://github.com/can1357/oh-my-pi (tag v19.4.2): `packages/coding-agent/src/discovery/builtin.ts` (`loadSkills`, about line 311), `discovery/agents.ts`, `discovery/claude.ts` (lines 95-122), `discovery/helpers.ts` (lines 45-48, `scanSkillsFromDir` about line 380), `autolearn/managed-skills.ts`, `docs/skills.md`; npm `@oh-my-pi/pi-coding-agent@19.4.2` |
+| Copilot CLI docs | roots, plugin loading order, sha pinning | <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference>, <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference>, <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills> |
+| OMP source at tag v19.4.2 | user, project and provider roots, priorities, managed skills | <https://github.com/can1357/oh-my-pi> (tag v19.4.2): `packages/coding-agent/src/discovery/builtin.ts` (`loadSkills`, about line 311), `discovery/agents.ts`, `discovery/claude.ts` (lines 95-122), `discovery/helpers.ts` (lines 45-48, `scanSkillsFromDir` about line 380), `autolearn/managed-skills.ts`, `docs/skills.md`; npm `@oh-my-pi/pi-coding-agent@19.4.2` |
 | OMP CLI help | `--no-skills`, `--skills`, `--no-rules` | `omp --help` |
 | Daemon launch code | argv and env per harness, roots model | `crates/orchestrator-agents/src/catalog.rs` (`ClaudeCodeAdapter::args_for_task` line 1171, `args_for_session` line 1425, `conversation_level_flags` line 1457), `codex_adapter.rs` (`args_for_task` line 996), `copilot_adapter.rs` (`task_args` line 242, `base_args` line 586, `common_run_flags` line 463), `omp/args.rs` (`build_argv`), `omp/adapter.rs` (`PROVIDER_ENV` line 40, `perform_handshake` line 266), `omp/transport.rs` (`negotiate_v2_command` line 91), `workflow_agent.rs` (`locate` line 33, `resolve_for_mode` line 60, `stage` line 91), `task_session.rs` (`add_dir_args` line 81, `copilot_dir_args` line 90), `crates/orchestrator-daemon/src/executor.rs` (plugin dir line 2244, argv assembly lines 2980-3080), `crates/orchestrator-git/src/env_policy.rs` (`BASELINE` line 42), `crates/orchestrator-daemon/src/api_skills.rs` (`roots_from` line 93), `api_conversation_agent.rs` (`claude_home` line 199, `copilot_home` line 207), `docs/design/agent-permission-levels.md` |
-| Installers | vercel `skills` CLI | https://github.com/vercel-labs/skills (`docs/agents.md`, `src/agents/definitions.ts`, `src/lock/global.ts`, `src/lock/local.ts`), https://www.skills.sh/docs |
+| Installers | vercel `skills` CLI | <https://github.com/vercel-labs/skills> (`docs/agents.md`, `src/agents/definitions.ts`, `src/lock/global.ts`, `src/lock/local.ts`), <https://www.skills.sh/docs> |
 | Observation | canary matrix, collisions, costs | `scripts/skills/skills-root-probe.mjs`, runs of 2026-12-03 |
 
 Blog posts and memory are not sources for this doc.
@@ -122,7 +122,7 @@ Observed precedence. The project copy keeps the bare name, and the user copy is 
 Run of 2026-12-03 with `node scripts/skills/skills-root-probe.mjs`. Each cell says whether the harness's own record lists that root's canary. Copilot ran with `--model auto`, see Disagreements.
 
 | root | claude auto | claude full | codex auto | codex full | copilot auto | copilot full | omp auto | omp full |
-|---|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | user `~/.claude/skills` | no | yes | no | no | no | no | no | no |
 | user `~/.agents/skills` | no | no | yes | yes | yes | yes | yes | yes |
 | user `~/.codex/skills` | no | no | yes | yes | no | no | no | no |
@@ -150,7 +150,7 @@ Signals used. Claude uses the init event's `skills` array. Codex uses catalog en
 Collisions. Each row is one shared name in two roots.
 
 | harness | name | copies | what the record shows |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | claude (full) | `mcao-canary-coll-claude` | `~/.claude/skills`, `.claude/skills` | personal copy, read through the Skill tool |
 | claude (auto) | same | same | neither copy loads at Auto |
 | codex (auto, full) | `mcao-canary-coll-codex` | `~/.codex/skills`, repo `.agents/skills` | both listed |
@@ -162,7 +162,7 @@ Claude's init event lists a shared name once, so the copy comes from a Skill too
 Cost per launch, from the usage events of the same runs.
 
 | harness | level | cost and tokens | listed skills |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Claude | auto | $0.004 with 3.5K cache read and 0.6K cache write on a warm cache. $0.021 with 4.2K cache write in an earlier cold run | 61 names |
 | Claude | full | $0.049 with 18.8K cache write and 20.7K cache read | 247 names |
 | Codex | auto | 29.9K input tokens | 223 paths |
@@ -212,7 +212,7 @@ Command.
 uvx --from 'git+https://github.com/agentskills/agentskills@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref' skills-ref validate <dir>
 ```
 
-Output. `Valid skill: <path>` with exit 0. `Validation failed for <path>` followed by `  - <error>` lines with exit 1. A path that does not exist exits 2, as a Click usage error.
+Output. `Valid skill: <path>` with exit 0. `Validation failed for <path>` followed by one indented `- <error>` line per error with exit 1. A path that does not exist exits 2, as a Click usage error.
 
 Currency. The field list and length limits match the spec. The repository's default branch was at 83021e2 when the spike ran. PyPI also publishes `skills-ref` (0.1.1), under a different owner that documents an `agentskills` command, so this doc uses the repository.
 
@@ -221,7 +221,7 @@ Currency. The field list and length limits match the spec. The repository's defa
 Each real folder under the roots was validated once, in one process, with the pinned commit. Nine probe canary folders were excluded. Hidden folders are not validated. They are 4 in `~/.claude/skills`, 3 in `~/.agents/skills`, 3 in `~/.copilot/skills` and 1 in `~/.codex/skills`. `~/.claude/skills/.archived` holds its own `SKILL.md` and fails on its name.
 
 | root | folders | valid | invalid |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `~/.claude/skills` | 259 | 73 | 186 |
 | `~/.agents/skills` | 264 | 72 | 192 |
 | `~/.copilot/skills` | 133 | 22 | 111 |
@@ -312,7 +312,7 @@ A root is one folder in one scope. The daemon keeps a static table of root kinds
 All methods share a new `skills` capability. `skills.list` is open. The others are user-only.
 
 | Method | Params | Result |
-|---|---|---|
+| --- | --- | --- |
 | `skills.list` | none | `roots`, `skills` and `history`, shapes below |
 | `skills.stage` | `source` (`{kind: "folder", path}` or `{kind: "git", url, ref?, subpath?}`), `targets` (root ids) | `stage_id`, `name`, `description`, `commit`, `digest`, `files`, `errors`, `warnings`, `conflicts`, `expires_at_ms` |
 | `skills.install` | `stage_id`, `overwrite`, `idempotency_key` | `installed`, a list of `{root_id, path}` |
