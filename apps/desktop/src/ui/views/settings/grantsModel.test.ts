@@ -16,6 +16,7 @@ import {
   mergeOffered,
   mergeTermsOf,
   validateMerge,
+  kindLabel,
   offeredKinds,
   revokedText,
   statusChip,
@@ -134,7 +135,7 @@ describe("grants model", () => {
     expect(deleteFailureText(new DaemonError("grant-not-found", "x", -32024))).toMatch(/no longer exists/);
     expect(deleteFailureText(new DaemonError("method-unavailable", "x", -32601))).toMatch(/does not support deleting/);
     expect(deleteFailureText(new DaemonError("timeout", "x"))).toMatch(/did not answer/);
-    expect(deleteActiveConfirmText(GRANT)).toContain("Project motif-mcao");
+    expect(deleteActiveConfirmText(GRANT)).toContain("Repository motif-mcao");
     expect(deleteActiveConfirmText(GRANT)).toContain("grant-9f2c");
     expect(deleteActiveConfirmText(GRANT)).toMatch(/revokes it immediately/i);
   });
@@ -251,5 +252,16 @@ describe("unattended merge model", () => {
       confirmUnattendedMerge: true,
       branchPrefix: "mcao/",
     });
+  });
+});
+
+describe("repository kinds in the standing approval form", () => {
+  const REPOSITORY_KINDS = ["workstream.add_repository", "workstream.remove_repository"];
+
+  it("offers the repository kinds, labelled in plain words, once the daemon lists them as grantable", () => {
+    const policy = { ...POLICY, grantableKinds: [...POLICY.grantableKinds, ...REPOSITORY_KINDS] };
+    expect(offeredKinds(policy)).toEqual([...POLICY.grantableKinds, ...REPOSITORY_KINDS]);
+    expect(kindLabel("workstream.add_repository")).toBe("Add a repository to a workstream");
+    expect(kindLabel("workstream.remove_repository")).toBe("Remove a repository from a workstream");
   });
 });

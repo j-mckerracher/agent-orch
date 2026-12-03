@@ -29,10 +29,18 @@ const idWrites: Write[] = [
   { method: "link_task", run: (s, id) => s.linkTask("ws-1", "t-free", id) },
   { method: "unlink_task", run: (s, id) => s.unlinkTask(id, "t-run") },
   { method: "unlink_task", run: (s, id) => s.unlinkTask("ws-1", id) },
+  { method: "add_repository", run: (s, id) => s.addRepository({ id: "ws-1", revision: 2 }, id) },
+  { method: "add_repository", run: (s, id) => s.addRepository({ id, revision: 2 }, "/repos/alpha") },
+  { method: "remove_repository", run: (s, id) => s.removeRepository({ id: "ws-1", revision: 2 }, id) },
+  { method: "remove_repository", run: (s, id) => s.removeRepository({ id, revision: 2 }, "/repos/alpha") },
+  { method: "create", run: (s, id) => s.create("New workstream", undefined, [id]) },
 ];
 const writes: Write[] = [
   { method: "create", run: (s) => s.create("New workstream") },
   ...idWrites.filter((_, i) => [0, 1, 2, 3, 4, 7, 10].includes(i)),
+  { method: "create", run: (s) => s.create("New workstream", undefined, ["/repos/alpha"]) },
+  { method: "add_repository", run: (s) => s.addRepository({ id: "ws-1", revision: 2 }, "/repos/alpha") },
+  { method: "remove_repository", run: (s) => s.removeRepository({ id: "ws-1", revision: 2 }, "/repos/alpha") },
 ];
 
 describe("D9 mutation safety", () => {

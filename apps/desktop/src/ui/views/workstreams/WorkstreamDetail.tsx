@@ -22,6 +22,7 @@ import {
   type Controls,
   useGroupRunner,
 } from "./Manage";
+import { ARCHIVED_REPOSITORIES_REASON, RepositoriesPanel } from "./Repositories";
 import { taskLabelOf, taskListNotice, workstreamStatus, type WsGroup, type WsTask } from "./model";
 import { PlanEditing } from "./PlanEditing";
 import { STATE_TONE } from "./tone";
@@ -234,7 +235,7 @@ function OverviewTasks({ group }: { group: WsGroup }) {
         <thead>
           <tr>
             <th scope="col">Task</th>
-            <th scope="col">Project</th>
+            <th scope="col">Repository</th>
             <th scope="col">State</th>
             <th scope="col">Assignee</th>
           </tr>
@@ -376,7 +377,7 @@ export function WorkstreamDetail({
             <thead>
               <tr>
                 <th scope="col">Task</th>
-                <th scope="col">Objective / project</th>
+                <th scope="col">Objective / repository</th>
                 <th scope="col">Task state</th>
                 <th scope="col">Assignment</th>
                 <th scope="col">Required next evidence</th>
@@ -457,7 +458,7 @@ export function WorkstreamDetail({
           <p className="ws-subtle" data-testid="ws-summary">
             {group.summary}
             {group.summary !== "" && group.projectIds.length > 0 && " "}
-            {group.projectIds.length > 0 && `Projects: ${group.projectIds.map(basename).join(", ")}`}
+            {group.projectIds.length > 0 && `Repositories: ${group.projectIds.map(basename).join(", ")}`}
           </p>
         )}
         {!known && (
@@ -495,6 +496,11 @@ export function WorkstreamDetail({
                   <Stat label="Running" value={stateCount("Running")} />
                 </dl>
                 <ObjectivesPanel group={group} locked={locked} fixture={fixture} detailed={false} marker={null} reasonId={`${reasonId}-add`} />
+                <RepositoriesPanel
+                  group={group}
+                  lockedReason={fixture ? FIXTURE_REASON : group.state === "archived" ? ARCHIVED_REPOSITORIES_REASON : locked}
+                  reasonId={`${reasonId}-repositories`}
+                />
                 <Panel title="Tasks" headingLevel={2} className="ws-overview-tasks">
                   <OverviewTasks group={group} />
                 </Panel>

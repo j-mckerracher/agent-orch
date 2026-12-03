@@ -49,8 +49,8 @@ export function ProjectList() {
 
   return (
     <main className="ps-page">
-      <Crumbs items={[{ label: "Projects" }]} />
-      <h1>Projects</h1>
+      <Crumbs items={[{ label: "Repositories" }]} />
+      <h1>Repositories</h1>
       <form
         className="ps-inline-form"
         onSubmit={(event) => {
@@ -84,7 +84,7 @@ export function ProjectList() {
         {error && <ErrorNotice error={error} action="Registering the repository" />}
       </form>
       <LoadableRegion
-        what="projects"
+        what="repositories"
         loadable={projects}
         connected={gate.connected}
         isEmpty={(rows) => rows.length === 0}
@@ -98,14 +98,14 @@ export function ProjectList() {
             <>
               {filterable && (
                 <label>
-                  Filter projects
+                  Filter repositories
                   <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
                 </label>
               )}
               {shown.length === 0 ? (
-                <p role="status">No projects match “{filter.trim()}”.</p>
+                <p role="status">No repositories match “{filter.trim()}”.</p>
               ) : (
-                <ul aria-label="Projects" className="ps-list">
+                <ul aria-label="Repositories" className="ps-list">
                   {shown.map((row) => (
                     <li key={row.id} className="ps-project-row">
                       <strong>{basename(row.id)}</strong> <code>{row.id}</code>{" "}

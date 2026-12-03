@@ -129,20 +129,20 @@ describe("global routes in the shell", () => {
 });
 
 describe("legacy project routes in the shell", () => {
-  it.each(LEGACY_ROUTES)("%s resolves with exactly one main landmark and Projects selected", async (_name, route) => {
+  it.each(LEGACY_ROUTES)("%s resolves with exactly one main landmark and Repositories selected", async (_name, route) => {
     await mount(daemon(), { route });
     expect(screen.getAllByRole("main")).toHaveLength(1);
     const current = document.querySelectorAll('.shell [aria-current="page"]');
     expect(current.length).toBeGreaterThanOrEqual(1);
     const sidebarCurrent = document.querySelectorAll('.shell-sidebar [aria-current="page"]');
     expect(sidebarCurrent).toHaveLength(1);
-    expect(sidebarCurrent[0]).toHaveTextContent("Projects");
+    expect(sidebarCurrent[0]).toHaveTextContent("Repositories");
   });
 
-  it("leaves Projects unselected on a global view", async () => {
+  it("leaves Repositories unselected on a global view", async () => {
     await mount(daemon(), { route: { name: "global", view: "workstreams" } });
     const nav = screen.getByRole("navigation", { name: "Primary views" });
-    expect(within(nav).getByRole("link", { name: /^Projects/ })).not.toHaveAttribute("aria-current");
+    expect(within(nav).getByRole("link", { name: /^Repositories/ })).not.toHaveAttribute("aria-current");
     expect(within(nav).getByRole("link", { name: /^Workstreams/ })).toHaveAttribute("aria-current", "page");
   });
 });
@@ -235,7 +235,7 @@ describe("navigation", () => {
     const links = within(nav).getAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual([
       expect.stringContaining("Workspace"),
-      expect.stringContaining("Projects"),
+      expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
       expect.stringContaining("Review"),
@@ -253,7 +253,7 @@ describe("navigation", () => {
     const { user, services } = await mount(daemon(), { globalViews: workstreamsGlobalViews });
     await user.click(within(screen.getByRole("navigation", { name: "Primary views" })).getByRole("link", { name: /^Workstreams/ }));
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams" });
-    await chooseAction(user, "More actions", "Manage projects");
+    await chooseAction(user, "More actions", "Manage repositories");
     expect(services.router.getSnapshot()).toEqual({ name: "projects" });
     expect(await screen.findByText("repo")).toBeInTheDocument();
   });
@@ -266,7 +266,7 @@ describe("navigation", () => {
     expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("href", "#/agents");
     expect(within(nav).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "#/settings");
     expect(within(nav).getByRole("link", { name: /^Workstreams/ })).toHaveAttribute("href", "#/workstreams");
-    expect(within(nav).getByRole("link", { name: /^Projects/ })).toHaveAttribute("href", "#/projects");
+    expect(within(nav).getByRole("link", { name: /^Repositories/ })).toHaveAttribute("href", "#/projects");
   });
 
   it("has exactly seven persistent destinations, with no workstream tree", async () => {
@@ -274,7 +274,7 @@ describe("navigation", () => {
     const links = within(screen.getByRole("navigation", { name: "Primary views" })).getAllByRole("link");
     expect(links.map((link) => link.textContent?.trim())).toEqual([
       expect.stringContaining("Workspace"),
-      expect.stringContaining("Projects"),
+      expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
       expect.stringContaining("Agents"),
       expect.stringContaining("Review"),
@@ -285,16 +285,16 @@ describe("navigation", () => {
     expect(screen.queryByTestId("workstream-tree")).not.toBeInTheDocument();
   });
 
-  it("opens the project list from the Projects link", async () => {
+  it("opens the project list from the Repositories link", async () => {
     const { user, services } = await mount(daemon());
-    await user.click(within(screen.getByRole("navigation", { name: "Primary views" })).getByRole("link", { name: /^Projects/ }));
+    await user.click(within(screen.getByRole("navigation", { name: "Primary views" })).getByRole("link", { name: /^Repositories/ }));
     expect(services.router.getSnapshot()).toEqual({ name: "projects" });
     expect(await screen.findByText("repo")).toBeInTheDocument();
   });
 
-  it("still offers Manage projects in the Workstreams view", async () => {
+  it("still offers Manage repositories in the Workstreams view", async () => {
     const { user, services } = await mount(daemon(), { route: { name: "global", view: "workstreams" }, globalViews: workstreamsGlobalViews });
-    await chooseAction(user, "More actions", "Manage projects");
+    await chooseAction(user, "More actions", "Manage repositories");
     expect(services.router.getSnapshot()).toEqual({ name: "projects" });
     expect(await screen.findByText("repo")).toBeInTheDocument();
   });

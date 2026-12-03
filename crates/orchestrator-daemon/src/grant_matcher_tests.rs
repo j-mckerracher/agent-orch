@@ -16,7 +16,7 @@ use super::actions_task_tests::{
     proposed_task_id, register_project, submit_queued, task_count, ALPHA,
 };
 use super::actions_tests::{
-    call, create_workstream, new_api, proposal, propose, propose_in, resolve,
+    call, create_workstream, new_api, proposal, propose, propose_in, repository_action, resolve,
 };
 use super::grant_matcher::MatchReport;
 use super::*;
@@ -1186,4 +1186,57 @@ fn a_transient_grant_read_error_leaves_the_approved_proposal_for_a_retry() {
     assert_eq!(report.reconciled, 1);
     assert_eq!(state_of(&api, &first[0]), ProposalState::Executed);
     assert_eq!(task_count(&api), 1);
+}
+
+#[test]
+fn a_workstream_grant_covers_its_repository_changes_and_a_project_grant_does_not() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    register_project(&api, BETA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let project_grant = grant_with(
+        &api,
+        json!({"kind": "project", "id": project_code(ALPHA)}),
+        json!(["workstream.add_repository"]),
+        "g-project",
+        json!({}),
+    );
+    let refused = propose(
+        &api,
+        "t1",
+        &repository_action(
+            "workstream.add_repository",
+            &workstream,
+            &project_code(ALPHA),
+            1,
+        ),
+    );
+    assert_eq!(tick(&api).approved, 0);
+    assert_eq!(state_of(&api, &refused[0]), ProposalState::Pending);
+
+    let workstream_grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["workstream.add_repository"]),
+        "g-workstream",
+        json!({}),
+    );
+    let covered = propose(
+        &api,
+        "t2",
+        &repository_action(
+            "workstream.add_repository",
+            &workstream,
+            &project_code(BETA),
+            1,
+        ),
+    );
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &covered[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &workstream_grant), 1);
+    assert_eq!(uses_used(&api, &project_grant), 0);
+    assert_eq!(
+        api.store.get_workstream(&workstream).unwrap().repositories,
+        [BETA]
+    );
 }

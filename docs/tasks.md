@@ -4,28 +4,28 @@ A task is one unit of agent work that runs in its own Git worktree and branch. Y
 
 ## Submit a task
 
-Open a project and use the New task form. Fill in Objective, pick the Agent (`codex`, `claude-code`, or `github-copilot`, or leave it on the Settings default), and click Submit. The task is queued and starts when the scheduler has capacity.
+Open a repository and use the New task form. Fill in Objective, pick the Agent (`codex`, `claude-code`, or `github-copilot`, or leave it on the Settings default), and click Submit. The task is queued and starts when the scheduler has capacity.
 
 ## Form fields
 
 | Field | Options | Meaning |
 | --- | --- | --- |
 | Kind | Implement, Investigate | Implement writes code in the worktree. Investigate is read-only research that produces a report. |
-| Verification | Inherit, None, Commands | Inherit is the default and takes the project's or machine's checks. With Commands, one command per line runs against the finished work. |
-| Delivery | Inherit, ReportOnly, LocalReview, PullRequest | Inherit is the default and takes the project's or machine's delivery. ReportOnly never merges code. LocalReview waits for your authorization. PullRequest pushes a branch and opens a pull request. |
+| Verification | Inherit, None, Commands | Inherit is the default and takes the repository's or machine's checks. With Commands, one command per line runs against the finished work. |
+| Delivery | Inherit, ReportOnly, LocalReview, PullRequest | Inherit is the default and takes the repository's or machine's delivery. ReportOnly never merges code. LocalReview waits for your authorization. PullRequest pushes a branch and opens a pull request. |
 | Autonomy | WorkspaceWrites, ApprovalRequired | WorkspaceWrites lets the agent write inside the worktree. ApprovalRequired needs approval for consequential actions. |
 | Profile | Docs only, Small, Standard, High risk | The verification profile the task is admitted with. The form proposes Standard. See [Verification profile](#verification-profile). |
 | Max retries, Max repairs | numbers | Bounds on re-running a failed task and repairing a failed verification. |
 
 Parent task and Dependencies are optional task IDs. A task waits until its dependencies finish.
 
-See [Project defaults](project-defaults.md#which-default-a-task-gets) for which layer decides an Inherit field.
+See [Repository defaults](project-defaults.md#which-default-a-task-gets) for which layer decides an Inherit field.
 
 ## Verification profile
 
-Every task is admitted with a verification profile, and a task submitted without a valid one is refused. MCAO records the decision with the task: the profile, its stage, the reason codes, the evidence the profile requires, the policy version, and the digests of the policy and the task contract. It also pins the base commit that the work is measured against, resolved when the task is admitted. A task in the [home directory](settings.md#home-directory) runs in place and has no base commit; a task in a project whose base cannot be resolved is refused.
+Every task is admitted with a verification profile, and a task submitted without a valid one is refused. MCAO records the decision with the task: the profile, its stage, the reason codes, the evidence the profile requires, the policy version, and the digests of the policy and the task contract. It also pins the base commit that the work is measured against, resolved when the task is admitted. A task in the [home directory](settings.md#home-directory) runs in place and has no base commit; a task in a repository whose base cannot be resolved is refused.
 
-The task page and Review candidate show the stored decision under Assignment, Evidence required, Policy and Digests. Hover a digest to see its full value. A retry or relaunch keeps the stored profile and the pinned base, even if the project's branch has moved on. Revising, reassigning, splitting, or combining tasks copies the decision; combined tasks take the strictest profile of their sources. A task admitted before decisions were recorded has none, and its copies are admitted as a provisional Standard decision.
+The task page and Review candidate show the stored decision under Assignment, Evidence required, Policy and Digests. Hover a digest to see its full value. A retry or relaunch keeps the stored profile and the pinned base, even if the repository's branch has moved on. Revising, reassigning, splitting, or combining tasks copies the decision; combined tasks take the strictest profile of their sources. A task admitted before decisions were recorded has none, and its copies are admitted as a provisional Standard decision.
 
 The classification rules are in the [assignment profile policy](assignment-profile-policy-v1.md).
 
@@ -37,9 +37,21 @@ Submit stays disabled until you confirm every acceptance criterion. A criterion 
 
 ## Tasks from the global orchestrator
 
-A task the global orchestrator proposes joins the "Global tasks" workstream, which is made the first time it is needed. It joins another workstream only when you name that workstream. If it is not clear which project a task belongs to, the task runs in the [home directory](settings.md#home-directory) when you have set one. A task in the home directory runs in that folder itself, not in a worktree, and only reports.
+A task the global orchestrator proposes joins the "Global tasks" workstream, which is made the first time it is needed. It joins another workstream only when you name that workstream. If it is not clear which repository a task belongs to, the task runs in the [home directory](settings.md#home-directory) when you have set one. A task in the home directory runs in that folder itself, not in a worktree, and only reports.
 
 A task in a suspended workstream does not start. A queued task stays queued and a waiting task does not resume until you make the workstream active again. Suspending a workstream does not stop a task that is already running; cancel it if it should stop.
+
+## Workstream repositories
+
+A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
+
+- **Add.** Choose a registered repository under **Repository to add**, then click **Add repository**. The choice lists only registered repositories that the workstream does not declare yet. The **New workstream** dialog offers the same choice under **Repositories (optional)**.
+- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed.
+- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Click **Add to declared repositories** to declare it.
+- **Removed from this computer.** When you remove a repository from your registered repositories, each workstream that declared it keeps it listed, marked "(removed from this computer)". You can still remove it from the workstream.
+- **Archived workstreams.** An archived workstream cannot change its repositories. Its controls stay disabled with the reason "This workstream is archived, so its repositories cannot change."
+- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards.
+- **Limit.** A workstream declares at most 50 repositories.
 
 ## Task states
 
@@ -47,7 +59,7 @@ A task moves through Created, Queued, Running, and Verifying. It ends as Succeed
 
 A running task can also go to Waiting (shown as "Waiting for a reply"). Its agent stopped to ask for a decision only you can make, or reported that it is blocked. No agent runs while a task waits, so it uses no tokens and takes no worker slot, but its worktree stays reserved. A decision appears under Needs your decision in Review & Decisions. When you answer it, or when the orchestrator sends the task a message that you approve, the agent continues in the same session, in the same worktree, at the same permission level. Canceling a Waiting task ends it as Canceled at once. A Waiting task cannot be archived.
 
-An implementation task that delivers by pull request can also wait for the pull request its agent opened. The agent pushes its branch, opens the pull request itself, reports the URL and the branch, and ends its turn. The task then waits, and MCAO watches the pull request. The agent is told not to merge or close it, and MCAO never merges or closes a pull request. The pull request is adopted only when it is open, targets the project's base, is at the worktree's commit, and is in the project's repository and not a fork. Otherwise the agent gets a message that names the problem, and the task keeps waiting for a corrected report.
+An implementation task that delivers by pull request can also wait for the pull request its agent opened. The agent pushes its branch, opens the pull request itself, reports the URL and the branch, and ends its turn. The task then waits, and MCAO watches the pull request. The agent is told not to merge or close it, and MCAO never merges or closes a pull request. The pull request is adopted only when it is open, targets the repository's base, is at the worktree's commit, and is in the repository itself and not a fork. Otherwise the agent gets a message that names the problem, and the task keeps waiting for a corrected report.
 
 - **Merged:** the task ends as Succeeded. Its worktree goes back to the pool, and the agent's branch is deleted when it still points at the merged commit.
 - **Closed without merging:** the task ends as Failed with the reason "PR #n was closed without merging", and its worktree is kept. Needs your decision asks whether to Keep the work, Retry the task (its agent opens a new pull request), or Discard it. Keep changes nothing.
@@ -71,7 +83,7 @@ The agent reports these events by adding lines to a status file that MCAO keeps 
 
 ## Machine load
 
-New tasks wait while the machine is busy, and running tasks are never stopped. By default at most 10 tasks run at once, and at most 10 per project. Change these in [worker limits](settings.md#worker-limits) and the load limits in [machine load limits](settings.md#machine-load-limits).
+New tasks wait while the machine is busy, and running tasks are never stopped. By default at most 10 tasks run at once, and at most 10 per repository. Change these in [worker limits](settings.md#worker-limits) and the load limits in [machine load limits](settings.md#machine-load-limits).
 
 ## Archive finished tasks
 
@@ -101,7 +113,7 @@ Every task attempt runs as the pstack `workflow-agent` (Codex, Claude Code and G
 
 ## Where the work lives
 
-Task worktrees are in `worktrees/` inside the [data directory](configuration.md#data-directory). Task branches start with a prefix, `moa/` by default. See [Project defaults](project-defaults.md#branch-prefix).
+Task worktrees are in `worktrees/` inside the [data directory](configuration.md#data-directory). Task branches start with a prefix, `moa/` by default. See [Repository defaults](project-defaults.md#branch-prefix).
 
 ## Run a task from the terminal
 

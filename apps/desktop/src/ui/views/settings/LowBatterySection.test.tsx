@@ -7,7 +7,7 @@ import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
 
 const THRESHOLD = "Pause new dispatch below this battery percent";
-const PER_PROJECT = "Max workers per project";
+const PER_PROJECT = "Max workers per repository";
 const SAVE = "Save changes";
 const WORKER_SAVED = "Saved. New limits apply to tasks that start after this.";
 const ON_BATTERY: SettingsWire = {

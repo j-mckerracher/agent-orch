@@ -1,16 +1,16 @@
-# Project defaults
+# Repository defaults
 
-Each project has defaults that apply to its tasks. Edit them on the project page's Defaults tab, under "Defaults for this project", then click Save project defaults.
+Each repository has defaults that apply to its tasks. Edit them on the repository page's Defaults tab, under "Defaults for this repository", then click Save repository defaults.
 
-## Open a project's defaults
+## Open a repository's defaults
 
 Use any of these paths:
 
-- Click Projects in the sidebar, click Open on the project, then click the Defaults tab.
+- Click Repositories in the sidebar, click Open on the repository, then click the Defaults tab.
 - Click Settings in the sidebar, choose Repositories, then click Defaults on the repository's row.
-- In the Orchestrator Workspace, choose the project's coordinator and click Project settings under its name.
+- In the Orchestrator Workspace, choose the repository's coordinator and click Repository settings under its name.
 
-On the Projects page, a filter box appears when more than 10 projects are registered. It matches the project name or any part of its path.
+On the Repositories page, a filter box appears when more than 10 repositories are registered. It matches the repository name or any part of its path.
 
 ## Delivery mode
 
@@ -18,13 +18,13 @@ On the Projects page, a filter box appears when more than 10 projects are regist
 | --- | --- |
 | Review only (`local-only`) | It waits for your review on this machine. Nothing leaves it. |
 | Pull request, run checks (`direct-pr`) | It is checked, then offered as a pull request. You open it yourself, except a cloud run's result: you approve it, and the app opens the pull request. |
-| Pull request, full verification (`no-mistakes`) | Like `direct-pr`, but the project needs checks and every one must pass first. |
+| Pull request, full verification (`no-mistakes`) | Like `direct-pr`, but the repository needs checks and every one must pass first. |
 
 ## Who opens the pull request
 
-On a project whose delivery is a pull request, an implementation task opens its own pull request when its agent can keep working on it: Claude and Copilot at Auto or Full, and Codex at Full. The agent commits, pushes its branch, opens the pull request, and waits. MCAO watches the pull request and resumes the agent with what needs fixing ([Tasks](tasks.md)). Every other task keeps the old flow, in which MCAO opens the pull request after verification. The rule is not a setting. It does not apply to:
+On a repository whose delivery is a pull request, an implementation task opens its own pull request when its agent can keep working on it: Claude and Copilot at Auto or Full, and Codex at Full. The agent commits, pushes its branch, opens the pull request, and waits. MCAO watches the pull request and resumes the agent with what needs fixing ([Tasks](tasks.md)). Every other task keeps the old flow, in which MCAO opens the pull request after verification. The rule is not a setting. It does not apply to:
 
-- review-only projects (`local-only`), which never leave the machine;
+- review-only repositories (`local-only`), which never leave the machine;
 - tasks that are not implementation tasks, or whose delivery is not a pull request;
 - Codex at Auto, whose agent cannot be resumed at its level, and Restricted, which gives the worker no shell.
 
@@ -72,17 +72,17 @@ The agent that runs a task that names none. Choose Codex, Claude Code, or GitHub
 A task's own choice comes first. A field the task leaves on Inherit takes the first layer that sets it:
 
 1. The task's choice in the New task form.
-2. This project's delivery mode, checks, and agent, if the project has saved defaults.
-3. For the agent only: the Implement or Investigate role's choice under [Agent dispatch defaults](settings.md#agent-dispatch-defaults), if the project names none.
+2. This repository's delivery mode, checks, and agent, if the repository has saved defaults.
+3. For the agent only: the Implement or Investigate role's choice under [Agent dispatch defaults](settings.md#agent-dispatch-defaults), if the repository names none.
 4. The machine-wide default, if one is saved. Without one, a task is review only, with no checks. For the agent, this is the default provider in Settings.
 
-A project with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A project's saved defaults replace the machine-wide default in full, landing included.
+A repository with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A repository's saved defaults replace the machine-wide default in full, landing included.
 
 A task in the [home directory](#the-home-directory) only reports: an inherited delivery there is ReportOnly with no checks, and an explicit delivery other than ReportOnly, or any verification command, is refused.
 
 A work class that sets an agent counts as the task's own choice.
 
-The daemon refuses to save project defaults that are invalid, and says which rule failed. It never repeats back the branch prefix you entered.
+The daemon refuses to save repository defaults that are invalid, and says which rule failed. It never repeats back the branch prefix you entered.
 
 The New task form shows the delivery, verification, and agent a task would get, and the layer that decides each. The task page shows the delivery, verification, and agent the task was given, under "Effective policy". The app does not edit the machine-wide default yet; it is saved by the daemon's `settings.set` (`policy_defaults`).
 
@@ -95,7 +95,7 @@ DPES-692 stays In Progress. Two items are not in this slice:
 
 ## The home directory
 
-The [home directory](settings.md#home-directory) is a project whose tasks run in its folder, with no worktree and nothing to review or land. These defaults do not apply to it, and its tasks take ReportOnly delivery only.
+The [home directory](settings.md#home-directory) is a repository whose tasks run in its folder, with no worktree and nothing to review or land. These defaults do not apply to it, and its tasks take ReportOnly delivery only.
 
 ## When the form is locked
 

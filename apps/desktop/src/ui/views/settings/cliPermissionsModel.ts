@@ -238,7 +238,7 @@ export function cliStatusChip(grant: CliGrant, nowMs = Date.now()): CliStatusChi
 }
 
 export function cliScopeText(grant: CliGrant): string {
-  if (grant.scope.kind === "machine") return "All projects";
+  if (grant.scope.kind === "machine") return "All repositories";
   return grant.scope.label ?? grant.scope.id;
 }
 

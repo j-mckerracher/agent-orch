@@ -79,7 +79,7 @@ pub struct OrchestratorSettings {
     pub pr_resume_max_per_check: u32,
     /// Migration 0111: the most resumes a pull request may cause in all before the watch asks.
     pub pr_resume_max_per_pr: u32,
-    /// Migration 0125 (DPES-1273): dispatch pauses while the battery is below this percent on battery power. `None` is off.
+    /// Migration 0126 (DPES-1273): dispatch pauses while the battery is below this percent on battery power. `None` is off.
     pub low_battery_threshold: Option<LowBatteryThreshold>,
 }
 
@@ -385,7 +385,7 @@ pub struct SettingsPatch {
     pub pr_resume_max_per_check: Option<u32>,
     /// Migration 0111: the most resumes a pull request may cause in all. Each cap is 1 to 50.
     pub pr_resume_max_per_pr: Option<u32>,
-    /// Migration 0125 (DPES-1273): `Some(None)` turns the low-battery pause off.
+    /// Migration 0126 (DPES-1273): `Some(None)` turns the low-battery pause off.
     pub low_battery_threshold: Option<Option<LowBatteryThreshold>>,
 }
 

@@ -752,6 +752,8 @@ impl RpcHandler for DaemonApi {
             "workstreams.set_gate" => self.workstreams_set_gate(params),
             "workstreams.link_task" => self.workstreams_link_task(params),
             "workstreams.unlink_task" => self.workstreams_unlink_task(params),
+            "workstreams.add_repository" => self.workstreams_add_repository(params),
+            "workstreams.remove_repository" => self.workstreams_remove_repository(params),
             "workstreams.add_task" => self.workstreams_add_task(params),
             "workstreams.split_task" => self.workstreams_split_task(params),
             "workstreams.combine_tasks" => self.workstreams_combine_tasks(params),

@@ -40,8 +40,8 @@ function daemon() {
   fake.approvals = [mkApproval("a1", "t1"), mkApproval("a2", "t2", "approved")];
   const state = installFakeWorkstreams(fake, {
     workstreams: [
-      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1 },
-      { id: "ws-b", title: "Other stream", summary: "", state: "active", revision: 1 },
+      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1, repositories: [] },
+      { id: "ws-b", title: "Other stream", summary: "", state: "active", revision: 1, repositories: [] },
     ],
     links: [
       { task_id: "t1", workstream_id: "ws-a", objective_id: null },
@@ -215,7 +215,7 @@ describe("local search", () => {
   it("is a labeled search landmark with a visible loaded-records note", async () => {
     const { user } = await mount(daemon());
     expect(screen.getByRole("search", { name: "Search loaded records" })).toBeInTheDocument();
-    expect(search()).toHaveAttribute("placeholder", "Search projects, tasks, sessions, approvals");
+    expect(search()).toHaveAttribute("placeholder", "Search repositories, tasks, sessions, approvals");
     await user.click(search());
     expect(screen.getByTestId("top-search-note")).toHaveTextContent("Searches loaded records only");
   });
@@ -246,7 +246,7 @@ describe("local search", () => {
     expect(services.router.getSnapshot()).toMatchObject({ name: "task", taskId: "t3", projectId: "/work/other" });
   });
 
-  it("finds projects, sessions and approvals and routes each to its record", async () => {
+  it("finds repositories, sessions and approvals and routes each to its record", async () => {
     const { user, services } = await mount(daemon());
     await waitFor(() => expect(services.data.getSnapshot().tasks.status).toBe("ready"));
     await user.type(search(), "sess-alpha");

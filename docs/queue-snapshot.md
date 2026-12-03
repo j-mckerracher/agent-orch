@@ -41,7 +41,7 @@ limits.
   would otherwise get on that pass.
 - **`Verifying` tasks appear in neither list.** The snapshot models scheduler
   capacity, and the scheduler counts only `Running` tasks against the global
-  and per-project limits (and only `Running` tasks own a worktree for conflict
+  and per-repository limits (and only `Running` tasks own a worktree for conflict
   checks). A task whose agent has finished and whose candidate is being
   verified holds no worker slot, so it is not `running` here and it never makes
   a queued task wait. A client that compares this snapshot with `tasks.list`
@@ -53,14 +53,14 @@ limits.
 - `waiting_reason`: `dependency` | `decision` | `global_cap` | `project_cap` |
   `approval` | `load` | `other`. It is taken from a real scheduler pass with the daemon's real
   limits, so it equals the executor's decision. The global cap is reported
-  before the project cap, as the scheduler checks it first.
+  before the repository cap, as the scheduler checks it first.
   - `dependency`: `waiting_on` is the unfinished dependency's task id.
   - `decision`: the task has a question open for the user (DPES-1108 phase 3).
     `waiting_detail` is `open_question`. Only the user's answer or a reconcile
     lets it start.
   - `approval`: the scheduler's start authorization was withheld. Today the
-    daemon authorizes any task whose project is registered, and the store
-    cannot hold tasks for an unregistered project, so this value is produced
+    daemon authorizes any task whose repository is registered, and the store
+    cannot hold tasks for an unregistered repository, so this value is produced
     only if a future policy withholds authorization.
   - `load`: the machine-load gate is closed. `load` contains `meter`,
     `mean_percent`, `limit_percent`, and `reopen_percent`. Once closed, the
@@ -71,10 +71,15 @@ limits.
   - `other`: `waiting_detail` is `worktree_owned` (`waiting_on` is the owning
     task), `workstream_suspended` (the task serves a suspended workstream; it starts once the
     workstream is active again), `dispatch_pending` (scheduler-eligible, not proof of launch),
-    `dispatch_blocked` (the restart gate blocks all launches) or `not_queued`.
-  - Capacity reasons carry no `waiting_on`/`waiting_detail`.
+    `dispatch_blocked` (the restart gate blocks all launches), `work_paused` (a manual pause
+    holds new dispatch), `battery_low` (the [low-battery pause](settings.md#low-battery-pause)
+    holds new dispatch) or `not_queued`.
+  - Capacity reasons carry no `waiting_on`/`waiting_detail`, unless a manual or low-battery
+    pause also holds dispatch, in which case the category reports as `other` with
+    `waiting_detail` `work_paused` or `battery_low` instead of the capacity reason: the held
+    dispatch starts nothing, so the pause is the one worth reporting.
 - `position`: 1-based "up next" order. Tasks the next pass starts come first,
-  then capacity-blocked tasks in the fair round-robin order (across projects,
+  then capacity-blocked tasks in the fair round-robin order (across repositories,
   continuing from the executor's fairness cursor) a pass without limits would
   use. Tasks blocked for a non-capacity reason have `position: null`.
 - `as_of_sequence` / `epoch`: the event sequence and journal epoch the
@@ -105,7 +110,7 @@ launch.
 
 Task lists show a short wait reason beside each Queued task's state, so the
 explanation does not depend on opening the task or finding the activity
-sidebar: the project task list, the Coordinator's related tasks, the
+sidebar: the repository task list, the Coordinator's related tasks, the
 Workstreams task table and **Activity** tab, and the **Queued** tab of Agents &
 Sessions. Examples are "Waiting for disk space (89% used)", "All 2 worker slots
 in use", "Waiting for t-q" and "Restart gate blocking launches". A list reads

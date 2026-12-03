@@ -12,7 +12,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 Every step that sends a message and expects a card is **Model-dependent** (RUNNER.md rule 8). To reset a missed attempt, reject any card the reply made.
 
-In a local-only project, `ReportOnly` is below the project's default delivery, so every such task card also has the row "Below this project's default" reading "Project default: local review. This task: report only." It does not change these tests.
+In a local-only repository, `ReportOnly` is below the repository's default delivery, so every such task card also has the row "Below this repository's default" reading "Repository default: local review. This task: report only." It does not change these tests.
 
 ---
 
@@ -142,7 +142,7 @@ In a local-only project, `ReportOnly` is below the project's default delivery, s
 
 **Reset:** click **Reject** on the second card. Keep the workstream `Order test` for TC-D-14.
 
-## TC-D-08 Home directory is used when the project is unclear
+## TC-D-08 Home directory is used when the repository is unclear
 
 **Source:** `docs/settings.md` "Home directory".
 **Real agent:** Sonnet (alias), medium, for the chat turn and the task run. Cost: medium.
@@ -160,7 +160,7 @@ In a local-only project, `ReportOnly` is below the project's default delivery, s
 
 **Expected:**
 
-- The card's **Project** field names `manual-test-project`, the project at the home directory.
+- The card's **Repository** field names `manual-test-project`, the repository at the home directory.
 - **Delivery** reads `ReportOnly`.
 
 ## TC-D-09 No home directory: the orchestrator asks where to run
@@ -172,7 +172,7 @@ In a local-only project, `ReportOnly` is below the project's default delivery, s
 1. On the **Repositories** page, clear the **Home directory** field and click **Save changes**.
 2. Send the message of TC-D-08 step 1 to **Global orchestrator** again.
 
-**Expected:** The result reads `Cleared. A task with no clear project will ask where to run.` No card for a home-directory task appears. Either the proposal is refused with an error shown in the card, or the reply asks where to run. Quote what you saw. Both outcomes pass, so this step is not model-dependent.
+**Expected:** The result reads `Cleared. A task with no clear repository will ask where to run.` No card for a home-directory task appears. Either the proposal is refused with an error shown in the card, or the reply asks where to run. Quote what you saw. Both outcomes pass, so this step is not model-dependent.
 
 **Reset:** on the **Repositories** page, enter `~/agent-orch-manual-test/projects/manual-test-project` again and click **Save changes**.
 
@@ -233,7 +233,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 **Preconditions:** The switch **Let the orchestrator act on its own** is off. With it on, the task starts on its own first and the grant is never used.
 
 1. Open **Settings**, open the **Agent Permissions** page, and find the section **Standing approvals**.
-2. Click **Add**. In **Add a standing approval**, choose **One project** and **Project** `manual-test-project`. Under **Kinds of action**, tick **Propose task**. Set **Uses** to `3`.
+2. Click **Add**. In **Add a standing approval**, choose **One repository** and **Repository** `manual-test-project`. Under **Kinds of action**, tick **Propose task**. Set **Uses** to `3`.
 3. Click **Create standing approval**.
 4. Go to Workspace and choose **Global orchestrator**. Send the standard task message to **Global orchestrator**.
 5. Read the card.
@@ -270,16 +270,16 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 **Reset:** reject any pending card.
 
-## TC-D-15 A project coordinator proposes actions in its project
+## TC-D-15 A repository coordinator proposes actions in its repository
 
-**Source:** `docs/chat.md` "Work with a project coordinator" ("It proposes actions like Global does, but only inside its project").
+**Source:** `docs/chat.md` "Work with a repository coordinator" ("It proposes actions like Global does, but only inside its repository").
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** The switch **Let the orchestrator act on its own** is off. Add a coordinator for `manual-test-project`: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project` in the **Add a coordinator** dialog.
 
 1. Choose `manual-test-project` in the target picker. The header reads "Talking to: manual-test-project". Open the **Model settings** chip and set **Harness** to `Claude Code`, **Model** to `Sonnet (alias)` and **Effort** to `medium`. The chip reads `Claude Code · Sonnet (alias) · medium`.
 2. Send the standard task message.
 
-**Expected:** A card "Proposed: Create task" for `manual-test-project` appears under the reply, with **Approve** and **Reject**. Nothing runs until you approve. A message that names another project, or a `workstream.create`, is not accepted: see TC-C-04 in `09-coordinators.md`.
+**Expected:** A card "Proposed: Create task" for `manual-test-project` appears under the reply, with **Approve** and **Reject**. Nothing runs until you approve. A message that names another repository, or a `workstream.create`, is not accepted: see TC-C-04 in `09-coordinators.md`.
 
 **Reset:** click **Reject**.
 

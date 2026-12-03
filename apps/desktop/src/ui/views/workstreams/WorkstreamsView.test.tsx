@@ -35,6 +35,7 @@ function d9CountSurfaces(): SurfaceSources {
     state: "active",
     revision: 2,
     projectIds: [A],
+    repositories: [],
     tasks: [
       {
         id: "a2",
@@ -116,8 +117,8 @@ function daemon(extra: (fake: FakeDaemon, state: FakeWorkstreams) => void = () =
   ];
   const state = installFakeWorkstreams(fake, {
     workstreams: [
-      { id: "ws-a", title: "Alpha stream", summary: "Parser and CLI", state: "active", revision: 2 },
-      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1 },
+      { id: "ws-a", title: "Alpha stream", summary: "Parser and CLI", state: "active", revision: 2, repositories: [] },
+      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1, repositories: [] },
     ],
     objectives: [
       {
@@ -439,7 +440,7 @@ describe("list screen", () => {
   it("lists the Global tasks workstream first, in the order the daemon returns", async () => {
     await mount(
       daemon((_, state) => {
-        state.workstreams.unshift({ id: "ws-global", title: "Global tasks", summary: "", state: "active", revision: 1 });
+        state.workstreams.unshift({ id: "ws-global", title: "Global tasks", summary: "", state: "active", revision: 1, repositories: [] });
       }),
     );
     await screen.findAllByTestId("ws-row");
@@ -450,7 +451,7 @@ describe("list screen", () => {
     const { user } = await mount(
       daemon((_, state) => {
         state.workstreams[0]!.state = "suspended";
-        state.workstreams.push({ id: "ws-c", title: "Gamma stream", summary: "", state: "archived", revision: 1 });
+        state.workstreams.push({ id: "ws-c", title: "Gamma stream", summary: "", state: "archived", revision: 1, repositories: [] });
       }),
     );
     await screen.findAllByTestId("ws-row");
@@ -467,11 +468,11 @@ describe("list screen", () => {
     expect(within(screen.getByRole("tabpanel")).getByTestId("ws-row")).toHaveTextContent("Suspended");
   });
 
-  it("holds Manage projects, Archive finished and Refresh in the More actions menu", async () => {
+  it("holds Manage repositories, Archive finished and Refresh in the More actions menu", async () => {
     const { user } = await mount(daemon());
     await screen.findAllByTestId("ws-row");
     const menu = await openMenu(user, "More actions");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Manage projects", "Archive finished (1)", "Refresh"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Manage repositories", "Archive finished (1)", "Refresh"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Archive finished (1)" }));
     expect(await screen.findByRole("dialog", { name: "Archive 1 finished task?" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Keep" }));
@@ -775,7 +776,7 @@ describe("live mutations", () => {
     expect(screen.getAllByTestId("task-row")).toHaveLength(2);
     await backToList(user);
     const menu = await openMenu(user, "More actions");
-    expect(within(menu).getByRole("menuitem", { name: "Manage projects" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "Manage repositories" })).toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: /Archive finished/ })).not.toBeInTheDocument();
   });
 
@@ -820,7 +821,7 @@ describe("live mutations", () => {
       const fake = daemon();
       const { user } = await mountPlan(fake);
       const form = await open(user, "Add task", "Add task");
-      expect(within(form).getByLabelText("Project")).toHaveValue(A);
+      expect(within(form).getByLabelText("Repository")).toHaveValue(A);
       await user.type(within(form).getByLabelText("Task objective"), "Add a REPL");
       await user.selectOptions(within(form).getByLabelText("Agent"), "codex");
       await user.selectOptions(within(form).getByLabelText("Under objective"), "obj-a2");
@@ -1246,7 +1247,7 @@ describe("fixture mode", () => {
     const { user } = await mount(fake, { fixtureOverBridge: true });
     await screen.findAllByTestId("ws-row");
     const listMenu = await openMenu(user, "More actions");
-    expect(within(listMenu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Manage projects"]);
+    expect(within(listMenu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Manage repositories"]);
     await user.keyboard("{Escape}");
     await openWorkstream(user, "Auth hardening");
     const menu = await openMenu(user, "Workstream actions");

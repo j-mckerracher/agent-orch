@@ -78,7 +78,7 @@ describe("preferences model", () => {
     expect(REFUSED_TEXT).toMatch(/password or a token/);
     expect(REFUSED_TEXT).not.toMatch(/file path/);
     expect(changeFailureText(new DaemonError("forbidden", "forbidden", -32012))).toMatch(/Only the app that started the service/);
-    expect(changeFailureText(new DaemonError("not-found", "gone", -32010))).toMatch(/project or workstream is gone/);
+    expect(changeFailureText(new DaemonError("not-found", "gone", -32010))).toMatch(/repository or workstream is gone/);
     expect(changeFailureText(new DaemonError("conflict", "in use", -32011))).toMatch(/key is in use again, or it was already restored/);
     expect(changeFailureText(new DaemonError("timeout", "timed out"))).toMatch(/may or may not be saved/);
   });

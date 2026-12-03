@@ -4,18 +4,19 @@
  * edit is a daemon conflict that the runner answers by reloading, never by overwriting.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AppData } from "../../../daemon/appData";
+import type { AppData, Loadable } from "../../../daemon/appData";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
+import { MAX_WORKSTREAM_REPOSITORIES, type ProjectRow } from "../../../daemon/types";
 import type { GateState, WorkstreamGate, WorkstreamObjective } from "../../../sources/surfaces/types";
-import { canArchive, stateLabel } from "../../format";
+import { basename, canArchive, stateLabel } from "../../format";
 import { ActionStatus, useAction, type Action, type Outcome } from "../../action";
 import { useLastingAction } from "../../lastingAction";
 import { useGate, useServices, useStore } from "../../services";
 import { Button, Pill } from "../../theme";
 import { Dialog } from "../../Dialog";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { failureText } from "../../widgets";
-import { reloadWorkstreams, taskLabelOf, type WsGroup, type WsTask } from "./model";
+import { failureText, Notice } from "../../widgets";
+import { reloadWorkstreams, repositoryListState, taskLabelOf, type WsGroup, type WsTask } from "./model";
 
 export type Run = <T>(action: string, send: () => Promise<T>) => Promise<T | null>;
 
@@ -29,8 +30,9 @@ function writeFailureText(action: string, failure: DaemonError, reloaded: boolea
 /**
  * One control group's daemon writes, shown by the group's own Action. A success re-reads the workstream data; a stale
  * or vanished record is re-read too, and the failure says so. Resolves to the write's value, or null when it failed.
+ * `plainFailure` returns the wording for a failure it names, or null to keep the shared wording.
  */
-export function useGroupRunner(action: Action): Run {
+export function useGroupRunner(action: Action, plainFailure?: (failure: DaemonError) => string | null): Run {
   const { connected } = useGate();
   const wasConnected = useRef(connected);
   // A failure from before a lost connection is no longer current once the connection is back.
@@ -49,7 +51,7 @@ export function useGroupRunner(action: Action): Run {
         // A stale or vanished record is re-read so the operator sees the daemon's current state.
         const reloaded = failure.kind === "conflict" || failure.kind === "not-found";
         if (reloaded) reloadWorkstreams();
-        throw new Error(writeFailureText(text, failure, reloaded));
+        throw new Error(plainFailure?.(failure) ?? writeFailureText(text, failure, reloaded));
       }
       reloadWorkstreams();
       return { kind: "saved", text: `${text}: recorded by the daemon.` };
@@ -493,7 +495,7 @@ export function ListMenu({ controls, live, onRefresh }: { controls: Controls; li
   const { run, busy } = controls;
   const finished = (tasks.data ?? []).filter((task) => canArchive(task.state)).map((task) => task.contract.id);
   const busyReason = busy ? "Another change is still being recorded." : null;
-  const items: MenuItem[] = [{ label: "Manage projects", onSelect: () => router.navigate({ name: "projects" }) }];
+  const items: MenuItem[] = [{ label: "Manage repositories", onSelect: () => router.navigate({ name: "projects" }) }];
   if (live) {
     if (!archiveUnsupported) {
       items.push({
@@ -533,7 +535,7 @@ export function ListMenu({ controls, live, onRefresh }: { controls: Controls; li
   );
 }
 
-/** list header's "+ New workstream": a dialog for the title and summary, then `workstreams.create`. */
+/** list header's "+ New workstream": a dialog for the title, summary and repositories, then `workstreams.create`. */
 export function NewWorkstreamButton({
   run,
   busy,
@@ -545,24 +547,31 @@ export function NewWorkstreamButton({
   locked: string | null;
   onCreated: (id: string) => void;
 }) {
-  const { surfaces } = useServices();
+  const { surfaces, data } = useServices();
+  const { projects } = useStore(data);
   const reasonId = useId();
   const formId = useId();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
+  const [repositories, setRepositories] = useState<string[]>([]);
+  const registered = (projects.data ?? []).filter((row) => row.archived !== true);
   const close = () => {
     setOpen(false);
     setTitle("");
     setSummary("");
+    setRepositories([]);
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const name = title.trim();
     if (name === "") return;
     const text = summary.trim();
+    const chosen = [...repositories].sort();
     close();
-    const created = await run(`Create workstream "${name}"`, () => surfaces.workstreams.create(name, text === "" ? undefined : text));
+    const created = await run(`Create workstream "${name}"`, () =>
+      surfaces.workstreams.create(name, text === "" ? undefined : text, chosen.length === 0 ? undefined : chosen),
+    );
     if (created) onCreated(created.id);
   };
   const reason = locked ?? (busy ? "Another change is still being recorded." : null);
@@ -604,10 +613,58 @@ export function NewWorkstreamButton({
               Summary (optional)
               <textarea value={summary} rows={3} onChange={(event) => setSummary(event.target.value)} />
             </label>
+            <fieldset className="ws-checks">
+              <legend>Repositories (optional)</legend>
+              <RepositoryListNotice projects={projects} />
+              {projects.data === null ? (
+                repositoryListState(projects) === "loading" && <p className="ws-subtle">Repositories are loading.</p>
+              ) : registered.length === 0 ? (
+                <p className="ws-subtle">No repository is registered on this computer yet.</p>
+              ) : (
+                registered.map((row) => {
+                  const picked = repositories.includes(row.id);
+                  return (
+                    <label key={row.id}>
+                      <input
+                        type="checkbox"
+                        checked={picked}
+                        disabled={!picked && repositories.length >= MAX_WORKSTREAM_REPOSITORIES}
+                        onChange={(event) =>
+                          setRepositories(event.target.checked ? [...repositories, row.id] : repositories.filter((id) => id !== row.id))
+                        }
+                      />{" "}
+                      {basename(row.id)} <span className="ws-subtle">{row.id}</span>
+                    </label>
+                  );
+                })
+              )}
+            </fieldset>
           </form>
         </Dialog>
       )}
     </>
+  );
+}
+
+const LIST_FAILED = "The repository list could not be loaded.";
+const LIST_STALE = "The repository list could not be refreshed, so it may be out of date.";
+
+/**
+ * Says why a repository list did not load, and offers Retry, which reads the daemon data again. It shows nothing while
+ * the list loads and once it has loaded.
+ */
+export function RepositoryListNotice({ projects }: { projects: Loadable<ProjectRow[]> }) {
+  const { data } = useServices();
+  const { connected } = useGate();
+  const state = repositoryListState(projects);
+  if (state !== "failed" && state !== "stale") return null;
+  return (
+    <Notice tone={state === "failed" ? "bad" : "warn"} role="alert">
+      {state === "failed" ? LIST_FAILED : LIST_STALE}{" "}
+      <Button disabled={!connected} onClick={() => void data.refreshAll()}>
+        Retry
+      </Button>
+    </Notice>
   );
 }
 

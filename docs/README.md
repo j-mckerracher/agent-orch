@@ -10,7 +10,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Permission levels](permission-levels.md): what Restricted, Extended, Auto, and Full allow.
 - [Tasks](tasks.md): submit work that runs in an isolated worktree, then review it.
 - [Verification profiles](verification-profiles.md): what each profile runs, how escalation and evidence work, and how to read the regression matrix.
-- [Project defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
+- [Repository defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
 - [Settings](settings.md): worker and machine load limits, Agent Permissions and CLI permissions, standing approvals, orchestrator rules, preferences and learnings, and monitoring.
 - [SIEM export](siem-export.md): send audit events to a SIEM receiver with a durable spool and replay.
 

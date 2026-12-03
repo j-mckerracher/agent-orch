@@ -9,7 +9,7 @@ import type { SettingsModel } from "./useSettings";
 
 export const HOME_DIRECTORY_LABEL = "Home directory";
 export const HOME_DIRECTORY_EXAMPLE = "~/Code";
-export const HOME_DIRECTORY_INTRO = "Where a task runs when it is not clear which project it belongs to.";
+export const HOME_DIRECTORY_INTRO = "Where a task runs when it is not clear which repository it belongs to.";
 export const HOME_DIRECTORY_DETAIL =
   "For example a task you start from the global orchestrator. An Implement task that runs here writes to this folder directly: it gets no separate working copy, and nothing is reviewed or landed afterwards.";
 export const HOME_DIRECTORY_HINT = `Enter the full path of a folder on this machine, for example ${HOME_DIRECTORY_EXAMPLE}. Leave it empty to set none.`;
@@ -51,7 +51,7 @@ function HomeDirectoryForm({ model, snapshotPath, snapshotKey }: { model: Settin
       model.reload();
       return outcomeOf(
         { kind: "saved" },
-        path === null ? "Cleared. A task with no clear project will ask where to run." : `Saved. A task with no clear project now runs in ${path}.`,
+        path === null ? "Cleared. A task with no clear repository will ask where to run." : `Saved. A task with no clear repository now runs in ${path}.`,
       );
     } catch (error) {
       const daemonError = asDaemonError(error);

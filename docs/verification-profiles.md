@@ -1,8 +1,8 @@
 # Verification profiles
 
-A verification profile sets how many of a project's checks a task's run must execute, and whether that run can count as delivery evidence. The four profiles, from fewest checks to most, are `docs-only`, `small`, `standard`, and `high-risk`.
+A verification profile sets how many of a repository's checks a task's run must execute, and whether that run can count as delivery evidence. The four profiles, from fewest checks to most, are `docs-only`, `small`, `standard`, and `high-risk`.
 
-A task stores its profile at admission. Verification can raise the profile when the change needs more, but it never lowers it. Path classification rules are in the [assignment profile policy](assignment-profile-policy-v1.md). The task form and review screen are described in [Tasks](tasks.md#verification-profile), per-project check settings in [Project defaults](project-defaults.md), and the command-line flag in the [command-line client](cli.md).
+A task stores its profile at admission. Verification can raise the profile when the change needs more, but it never lowers it. Path classification rules are in the [assignment profile policy](assignment-profile-policy-v1.md). The task form and review screen are described in [Tasks](tasks.md#verification-profile), per-repository check settings in [Repository defaults](project-defaults.md), and the command-line flag in the [command-line client](cli.md).
 
 ## The four profiles
 
@@ -13,15 +13,15 @@ A task stores its profile at admission. Verification can raise the profile when 
 | `standard` | Every configured check | Changes that alter behavior |
 | `high-risk` | Every configured check | Workflow, dependency, policy, and authorization changes, and changes the classifier cannot resolve |
 
-Focused checks are marked per project with `focused_checks` in [Project defaults](project-defaults.md). `standard` and `high-risk` run the same checks. The difference is the recorded profile: a change set the classifier cannot resolve raises a run to `high-risk`.
+Focused checks are marked per repository with `focused_checks` in [Repository defaults](project-defaults.md). `standard` and `high-risk` run the same checks. The difference is the recorded profile: a change set the classifier cannot resolve raises a run to `high-risk`.
 
 ## How a task gets its profile
 
 In the desktop app, the New task dialog has a Profile select that proposes Standard. On the command line, `agent-orch run --profile <profile>` sets it, and the default is `standard`. The daemon refuses a submission with no profile, with the message "The task needs a verification profile: docs-only, small, standard, or high-risk."
 
-When the daemon admits a task, it resolves the project's base commit and stores a provisional decision with the task. The decision records the profile, the policy version, the digests of the policy and the task contract, and the full base commit. The store validates the decision before it saves the task. A retry or relaunch reads the stored decision back and never recomputes it.
+When the daemon admits a task, it resolves the repository's base commit and stores a provisional decision with the task. The decision records the profile, the policy version, the digests of the policy and the task contract, and the full base commit. The store validates the decision before it saves the task. A retry or relaunch reads the stored decision back and never recomputes it.
 
-An in-place project, which is the home directory, has no base commit to pin. The daemon refuses a verification gate for it, and it refuses any delivery other than report-only.
+An in-place repository, which is the home directory, has no base commit to pin. The daemon refuses a verification gate for it, and it refuses any delivery other than report-only.
 
 ## What escalation does
 
@@ -31,7 +31,7 @@ The effective profile is the higher of the stored profile and the profile the ch
 
 An escalated run records why. The escalation record holds its status, `classified` or `unresolved`. It also holds the profile the run raised from and to, the reason codes such as `NONTRIVIAL_BEHAVIOR` or `AUTHORIZATION_CHANGE`, and the paths that raised it. A path no rule recognizes gives the reason `UNKNOWN_SURFACE`. An empty change set, or one that cannot be read, gives `INCOMPLETE_DIFF_EVIDENCE`. In both cases the run is `high-risk`, and every check runs. For an unreadable change set, the read error is recorded in `unreadable_change_set`.
 
-An in-place project has no candidate commit to judge. Its stored profile stands, and nothing escalates.
+An in-place repository has no candidate commit to judge. Its stored profile stands, and nothing escalates.
 
 Escalation never lowers a profile. A run can execute more checks than its stored profile requires, never fewer.
 
@@ -90,19 +90,19 @@ The matrix configures two checks and marks the first as focused. A `small` row t
 - `standard` and `high-risk` run the same checks, as described under [The four profiles](#the-four-profiles).
 - Every decision is provisional. The `final` stage exists in the types and their validation, but no production path creates one.
 - The command-line run has its own admission in `orchestrator-cli`. It builds the assignment and stores the task itself, and it resolves `--base-ref`, which defaults to `main`, separately from the daemon. Verification still runs through the same engine path as daemon tasks, so the profile applies at verification. CLI tasks always deliver to local review.
-- The command-line run does not repeat three of the daemon's admission checks, and these are open gaps. It admits tasks for archived projects. It admits tasks for in-place projects with a non-report delivery or a verification gate. Such a project's verification runs report-only, so that gate cannot block delivery. It also skips the scheduler snapshot check over existing tasks.
-- An in-place project runs report-only. Its run records `reason` `in_place` and no candidate commit, so it never counts as delivery evidence.
+- The command-line run does not repeat three of the daemon's admission checks, and these are open gaps. It admits tasks for archived repositories. It admits tasks for in-place repositories with a non-report delivery or a verification gate. Such a repository's verification runs report-only, so that gate cannot block delivery. It also skips the scheduler snapshot check over existing tasks.
+- An in-place repository runs report-only. Its run records `reason` `in_place` and no candidate commit, so it never counts as delivery evidence.
 - A task admitted before decisions were recorded has none. Verification runs every check as a provisional `standard`, and its run counts as delivery evidence only if it executes at least one check.
 - The Rust reassessment mirrors the JavaScript classifier. Both copies are tested against the same change corpus, `docs/fixtures/assignment-change-corpus-v1.json`, so a change that makes one copy disagree with the corpus fails its test. The matrix's CI column runs the JavaScript classifier, so it compares the engine and CI only for its own rows.
 
 ## Unattended readiness
 
-Before an unattended run is admitted, the daemon checks that its selected verification commands can run. The check never runs the project's checks. For each selected command it:
+Before an unattended run is admitted, the daemon checks that its selected verification commands can run. The check never runs the repository's checks. For each selected command it:
 
-- resolves the program on the PATH the verifier launches with; a path such as `./tool` is resolved against the project root and never run;
-- checks that the project root exists;
+- resolves the program on the PATH the verifier launches with; a path such as `./tool` is resolved against the repository root and never run;
+- checks that the repository root exists;
 - for `cargo`, `rustc`, `npm`, `node` and `git` found by name on that PATH, runs `--version` under the verifier's environment, with 2 seconds per probe and 5 seconds for the whole admission.
 
-A command that fails a check makes the run not ready, and an unattended run is refused. The error names each failing command and its fix. An attended run is still admitted, and the finding is logged as `verification_not_ready`. A ready result is reused for 30 seconds for the same project and command set. A refusal is checked again on every submit, so a fixed tool passes at once.
+A command that fails a check makes the run not ready, and an unattended run is refused. The error names each failing command and its fix. An attended run is still admitted, and the finding is logged as `verification_not_ready`. A ready result is reused for 30 seconds for the same repository and command set. A refusal is checked again on every submit, so a fixed tool passes at once.
 
 Other tools are only resolved. A script whose interpreter is missing therefore passes this check and fails at launch.

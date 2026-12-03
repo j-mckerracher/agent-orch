@@ -8,7 +8,7 @@ import { money } from "./usageMoney";
 
 export const OPT_IN_LABEL = "Include usage from other AI tools on this machine";
 export const OPT_IN_STATEMENT =
-  "Reads usage counters (tokens and call counts) from Claude Code, Codex and GitHub Copilot session files in your home folder, on this machine only. Prompts, project names and file paths are not kept. Nothing is sent anywhere. Figures are estimates, never added to the reported figure above.";
+  "Reads usage counters (tokens and call counts) from Claude Code, Codex and GitHub Copilot session files in your home folder, on this machine only. Prompts, repository names and file paths are not kept. Nothing is sent anywhere. Figures are estimates, never added to the reported figure above.";
 export const ESTIMATE_LABEL = "Estimated from local session files";
 export const PRICE_BASIS = "List-price estimate, not a bill.";
 export const CHIP_TITLE = `${ESTIMATE_LABEL}. ${PRICE_BASIS} Not added to the reported figure.`;

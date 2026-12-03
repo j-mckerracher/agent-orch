@@ -262,7 +262,7 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
     nextStep: "Approve the proposal it depends on first, then try again.",
   },
   "grant-not-found": {
-    reason: "The standing approval or its project or workstream no longer exists.",
+    reason: "The standing approval or its repository or workstream no longer exists.",
     nextStep: "Refresh the list.",
   },
   "grant-invalid": {

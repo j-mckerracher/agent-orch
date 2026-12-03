@@ -439,7 +439,7 @@ function MemoryList({
           <select id={selectId} value={picker.value} onChange={(event) => picker.onChange(event.target.value)}>
             <option value={picker.options.first.value}>{picker.options.first.label}</option>
             {picker.options.projects.length > 0 && (
-              <optgroup label="Projects">
+              <optgroup label="Repositories">
                 {picker.options.projects.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
@@ -514,7 +514,7 @@ export function PreferencesSection() {
   // A daemon that has the capability but not these methods.
   if (shared.result.status === "unsupported") return null;
   const fixture = !live;
-  const nothingChosen = { value: "", label: projectOptions.length + workstreamOptions.length === 0 ? "No projects or workstreams to choose" : "Choose a project or workstream" };
+  const nothingChosen = { value: "", label: projectOptions.length + workstreamOptions.length === 0 ? "No repositories or workstreams to choose" : "Choose a repository or workstream" };
   return (
     <section aria-label={SECTION_TITLE} className="settings-section">
       <MemoryList copy={SHARED_LIST} doc={shared} fixture={fixture} scope={GLOBAL_SCOPE} />
@@ -523,7 +523,7 @@ export function PreferencesSection() {
         doc={local}
         fixture={fixture}
         scope={localScope === "" ? null : localScope}
-        emptyHint="Choose a project or workstream to see its preferences."
+        emptyHint="Choose a repository or workstream to see its preferences."
         picker={{
           label: "Preferences for",
           value: localScope,

@@ -29,7 +29,7 @@ function daemon() {
     }),
   ];
   installFakeWorkstreams(fake, {
-    workstreams: [{ id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 2 }],
+    workstreams: [{ id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 2, repositories: [] }],
     objectives: [],
     links: [
       { task_id: "a1", workstream_id: "ws-a", objective_id: null },
@@ -135,8 +135,8 @@ describe("workstream detail tabs (OX-W3)", () => {
     const { user } = await mountLive();
     await openTab(user, "Tasks");
     const headers = screen.getAllByRole("columnheader").map((header) => header.textContent);
-    expect(headers).toContain("Objective / project");
-    expect(headers).not.toContain("Project");
+    expect(headers).toContain("Objective / repository");
+    expect(headers).not.toContain("Repository");
     expect(screen.getByRole("row", { name: /Wire the CLI/ })).toHaveTextContent(/Workstream only \/ /);
   });
 });

@@ -650,6 +650,7 @@ fn report_wakes_recover_and_relay_one_bounded_report_per_turn() {
                 summary: String::new(),
                 state: WorkstreamState::Active,
                 revision: 1,
+                repositories: Vec::new(),
             },
             "test",
         )
@@ -1936,6 +1937,7 @@ fn a_workstream_event_also_notices_global() {
                 summary: String::new(),
                 state: WorkstreamState::Active,
                 revision: 1,
+                repositories: Vec::new(),
             },
             "test",
         )

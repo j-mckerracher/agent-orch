@@ -32,8 +32,8 @@ export function populate(fake: FakeDaemon): FakeDaemon {
     fake,
     installFakeWorkstreams(fake, {
       workstreams: [
-        { id: "ws-1", title: "Session hardening", summary: "Make sessions durable", state: "active", revision: 2 },
-        { id: "ws-2", title: "Docs refresh", summary: "", state: "suspended", revision: 1 },
+        { id: "ws-1", title: "Session hardening", summary: "Make sessions durable", state: "active", revision: 2, repositories: [] },
+        { id: "ws-2", title: "Docs refresh", summary: "", state: "suspended", revision: 1, repositories: [] },
       ],
       objectives: [
         {

@@ -44,13 +44,15 @@ pub const MAX_BRANCH_PREFIX_CHARS: usize = 64;
 /// names no project or workstream to bind a grant to. `delivery.merge` is listed, but a grant
 /// may name it only as the one kind, on a project, with the unattended-merge confirmation:
 /// [`GrantTerms::validate`] holds those rules.
-pub const GRANTABLE_KINDS: [ActionKind; 7] = [
+pub const GRANTABLE_KINDS: [ActionKind; 9] = [
     ActionKind::WorkstreamUpdate,
     ActionKind::ObjectiveAdd,
     ActionKind::ObjectiveRevise,
     ActionKind::TaskPropose,
     ActionKind::TaskRetry,
     ActionKind::WorkstreamLinkTask,
+    ActionKind::WorkstreamAddRepository,
+    ActionKind::WorkstreamRemoveRepository,
     ActionKind::DeliveryMerge,
 ];
 
@@ -648,6 +650,18 @@ mod tests {
         let stored = grant();
         assert!(stored.covers(ActionKind::TaskPropose));
         assert!(!stored.covers(ActionKind::TaskRetry));
+    }
+
+    #[test]
+    fn a_repository_change_is_grantable_like_a_workstream_update() {
+        assert_eq!(
+            check_kind_name("workstream.add_repository"),
+            Ok(ActionKind::WorkstreamAddRepository)
+        );
+        assert_eq!(
+            check_kind_name("workstream.remove_repository"),
+            Ok(ActionKind::WorkstreamRemoveRepository)
+        );
     }
 
     #[test]
