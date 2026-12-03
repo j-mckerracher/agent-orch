@@ -44,9 +44,9 @@ const PROPOSAL_BYTES: usize = 256 * 1024;
 const TARGET_TITLE_BYTES: usize = 80;
 /// Failure code for a proposal the daemon will not run as stored.
 const INVALID: &str = "invalid";
-/// The refusal of an orchestrator's `decision.ask` for an ordinary choice under "always decide and
-/// log" (DPES-1108 Section G).
-const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
+/// The refusal of an orchestrator's `decision.ask` for an ordinary choice, or of a card the autonomy
+/// pass would leave to the user, under "always decide and log" (DPES-1108 Section G).
+pub(super) const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
 /// What that refusal tells the orchestrator and the user.
 const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
