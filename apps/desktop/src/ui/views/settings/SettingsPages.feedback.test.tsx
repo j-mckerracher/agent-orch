@@ -21,6 +21,7 @@ const snapshot = (overrides: Partial<DecisionNotificationSnapshot> = {}): Decisi
   permission: "granted",
   pending_count: 2,
   error: null,
+  onboarding: false,
   ...overrides,
 });
 

@@ -65,6 +65,8 @@ npm --prefix apps/desktop run tauri dev
 
 The daemon inherits the app environment and exits about a minute after it goes idle. To change an environment variable, quit the app, wait two minutes, check that `pgrep -fl orchestrator-daemon` prints nothing, and start again ([configuration.md](../configuration.md)). A daemon with a running task is not idle and does not exit.
 
+If the first-run dialog for notifications appears on macOS, the runner clicks **Not now**, which records the answer, leaves notifications as they were saved, and does not ask macOS, or **Turn on notifications** when the scenario needs notifications, and then continues. The dialog returns on each launch until it is answered.
+
 Expected: the app window opens. The sidebar has Workspace, Workstreams, Agents, Review, and Settings. No page shows "Fixture data".
 
 ## 5. Register the projects

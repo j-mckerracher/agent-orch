@@ -7,6 +7,7 @@ import {
   type DecisionNotificationSettings,
   type DecisionNotificationSnapshot,
   type DecisionNotificationsClient,
+  type NotificationPermission,
 } from "../../../native/decisionNotifications";
 import { NotificationsSection } from "./NotificationsSection";
 
@@ -19,6 +20,7 @@ const snapshot = (overrides: Partial<DecisionNotificationSnapshot> = {}): Decisi
   permission: "prompt",
   pending_count: null,
   error: null,
+  onboarding: false,
   ...overrides,
 });
 
@@ -54,13 +56,21 @@ function clientFor(initial: DecisionNotificationSnapshot) {
   return { client, sets, notices, emit: (next: DecisionNotificationSnapshot) => listener?.(next) };
 }
 
+const PERMISSION_LABELS: ReadonlyArray<readonly [NotificationPermission, string]> = [
+  ["granted", "granted"],
+  ["denied", "denied"],
+  ["prompt", "not asked yet"],
+  ["unknown", "not reported by this computer"],
+  ["unavailable", "unavailable"],
+];
+
 describe("notifications settings section", () => {
   it("requests permission only after explicit enable and shows actual permission and count", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ pending_count: 2 }));
     render(<NotificationsSection client={fake.client} />);
 
-    expect(await screen.findByText(/Permission: prompt/)).toHaveTextContent("Decisions needing attention: 2");
+    expect(await screen.findByText(/Permission: not asked yet/)).toHaveTextContent("Decisions needing attention: 2");
     expect(fake.client.set).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Enable notifications" }));
 
@@ -79,6 +89,45 @@ describe("notifications settings section", () => {
     await waitFor(() => expect(fake.sets).toEqual([{ enabled: false, request_permission: false }]));
     expect(await screen.findByText("Notifications disabled. Your reminder interval is kept.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Disable notifications" })).not.toBeInTheDocument();
+  });
+
+  it("explains a blocked permission once, next to Retry permission", async () => {
+    render(<NotificationsSection client={clientFor(snapshot({ enabled: true, permission: "denied", pending_count: 1 })).client} />);
+
+    expect(await screen.findByRole("button", { name: "Retry permission" })).toBeInTheDocument();
+    expect(screen.getByText(/Notifications: enabled, but blocked by macOS/)).toBeInTheDocument();
+    expect(screen.getByText(/No alerts or reminders appear while macOS blocks them/)).toBeInTheDocument();
+    // The System Settings path is given once, in the explanation, and not repeated in an outcome.
+    expect(screen.getAllByText(/System Settings/)).toHaveLength(1);
+  });
+
+  it("says no alert appears until macOS allows notifications, and offers Enable notifications to ask again", async () => {
+    const fake = clientFor(snapshot({ enabled: true, permission: "prompt", pending_count: 1 }));
+    render(<NotificationsSection client={fake.client} />);
+
+    expect(await screen.findByText(/Notifications: enabled, but macOS has not allowed them yet/)).toBeInTheDocument();
+    expect(screen.getByText("No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable notifications" })).toBeInTheDocument();
+    act(() => fake.emit(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
+    expect(screen.queryByText(/No alert appears until macOS allows notifications/)).not.toBeInTheDocument();
+  });
+
+  it("hides the prompt paragraph while the Enable request is pending", async () => {
+    const user = userEvent.setup();
+    const fake = clientFor(snapshot({ enabled: true, permission: "prompt", pending_count: 1 }));
+    vi.mocked(fake.client.set).mockImplementationOnce(() => new Promise<DecisionNotificationSnapshot>(() => undefined));
+    render(<NotificationsSection client={fake.client} />);
+
+    expect(await screen.findByText(/No alert appears until macOS allows notifications/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Enable notifications" }));
+    expect(await screen.findByText("Enabling…")).toBeInTheDocument();
+    expect(screen.queryByText(/No alert appears until macOS allows notifications/)).not.toBeInTheDocument();
+  });
+
+  it.each(PERMISSION_LABELS)("labels a %s permission as %s", async (permission, label) => {
+    render(<NotificationsSection client={clientFor(snapshot({ enabled: true, permission })).client} />);
+
+    expect(await screen.findByText(new RegExp(`Permission: ${label}`))).toBeInTheDocument();
   });
 
   it("keeps Disable available while the permission query is unavailable and notifications are on", async () => {
@@ -533,7 +582,7 @@ describe("notifications settings section", () => {
     vi.mocked(fake.client.set).mockRejectedValueOnce(new Error("Unable to request OS notification permission."));
     render(<NotificationsSection client={fake.client} />);
 
-    await screen.findByText(/Permission: prompt/);
+    await screen.findByText(/Permission: not asked yet/);
     vi.mocked(fake.client.get).mockResolvedValueOnce(snapshot({ enabled: true, permission: "granted", pending_count: 1 }));
     await user.click(screen.getByRole("button", { name: "Enable notifications" }));
 
@@ -581,7 +630,7 @@ describe("notifications settings section", () => {
 
   it("renders no disabled owner, response-time, silence or audit controls", async () => {
     render(<NotificationsSection client={clientFor(snapshot()).client} />);
-    await screen.findByText(/Permission: prompt/);
+    await screen.findByText(/Permission: not asked yet/);
     const section = screen.getByRole("heading", { name: "Decision notifications" }).closest("section")!;
     expect(within(section).queryByText(/owner|response time|silence|audit/i)).toBeNull();
     for (const control of within(section).queryAllByRole("button")) expect(control).toBeEnabled();
@@ -682,7 +731,7 @@ describe("notifications settings section", () => {
       }),
     };
     const view = render(<NotificationsSection client={client} />);
-    await screen.findByText(/Permission: prompt/);
+    await screen.findByText(/Permission: not asked yet/);
     await user.click(screen.getByRole("button", { name: "Enable notifications" }));
 
     act(() => emit?.(snapshot({ enabled: true, permission: "granted", pending_count: 4 })));
@@ -700,7 +749,7 @@ describe("notifications settings section", () => {
     const fake = clientFor(snapshot());
     render(<NotificationsSection client={fake.client} />);
 
-    await screen.findByText(/Permission: prompt/);
+    await screen.findByText(/Permission: not asked yet/);
     expect(screen.getByLabelText("Reminder interval")).toHaveValue("240");
     expect(screen.getByRole("option", { name: "240 minutes" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "15 minutes" })).not.toBeInTheDocument();
@@ -869,15 +918,15 @@ describe("notifications settings section", () => {
       expect(screen.getByText("Not saved yet. Saved: every 4 hours.")).toBeInTheDocument();
     });
 
-    it("says whether Enable worked, and what to do when the system did not allow it", async () => {
+    it("says whether Enable worked, and offers Retry when macOS blocks it", async () => {
       const user = userEvent.setup();
       const fake = clientFor(snapshot({ permission: "prompt" }));
       vi.mocked(fake.client.set).mockResolvedValueOnce(snapshot({ enabled: true, permission: "denied" }));
       render(<NotificationsSection client={fake.client} />);
-      await screen.findByText(/Permission: prompt/);
+      await screen.findByText(/Permission: not asked yet/);
 
       await user.click(screen.getByRole("button", { name: "Enable notifications" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Allow them in System Settings → Notifications");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Notifications are blocked for MCAO.");
 
       await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
       expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
@@ -906,7 +955,7 @@ describe("notifications settings section", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Notification state could not be loaded.");
       await user.click(screen.getByRole("button", { name: "Retry" }));
-      expect(await screen.findByText(/Permission: prompt/)).toBeInTheDocument();
+      expect(await screen.findByText(/Permission: not asked yet/)).toBeInTheDocument();
     });
 
     it("says why nothing can be changed when notifications are unavailable", async () => {
@@ -928,6 +977,7 @@ describe("native decision notification client", () => {
       permission: "granted",
       pending_count: 1,
       error: null,
+      onboarding: false,
     });
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     try {
@@ -982,7 +1032,7 @@ describe("native decision notification client", () => {
     try {
       const client = createDecisionNotificationsClient();
       const settings = { enabled: true, reminder_interval_minutes: 240, request_permission: false };
-      const saved = { enabled: true, reminder_interval_minutes: 240, permission: "granted", pending_count: 0, error: null };
+      const saved = { enabled: true, reminder_interval_minutes: 240, permission: "granted", pending_count: 0, error: null, onboarding: false };
       invoke.mockResolvedValueOnce(7).mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
       await client.set(settings);
       await client.set(settings);
@@ -994,15 +1044,6 @@ describe("native decision notification client", () => {
     }
   });
 
-  it("does not claim a permission the system does not report", async () => {
-    const fake = clientFor(snapshot({ enabled: true, permission: "unknown", pending_count: 1 }));
-    render(<NotificationsSection client={fake.client} />);
-
-    expect(await screen.findByText(/Permission: not reported by this computer/)).toHaveTextContent("Decisions needing attention: 1");
-    expect(screen.queryByText(/Permission: granted/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Disable notifications" })).toBeEnabled();
-  });
-
   it("reports enabled, not granted, when the system does not report permission", async () => {
     const user = userEvent.setup();
     const fake = clientFor(snapshot({ permission: "unknown" }));
@@ -1012,5 +1053,24 @@ describe("native decision notification client", () => {
 
     expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
     expect(screen.queryByText(/Permission: granted/)).not.toBeInTheDocument();
+  });
+
+  it("reads whether the first-run step is still owed, and rejects a status that leaves it out", async () => {
+    invoke.mockClear();
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    try {
+      const client = createDecisionNotificationsClient();
+      const status = { enabled: false, reminder_interval_minutes: 240, permission: "prompt", pending_count: null, error: null };
+      invoke.mockResolvedValueOnce({ ...status, onboarding: true });
+      expect((await client.get()).onboarding).toBe(true);
+      invoke.mockResolvedValueOnce(status);
+      await expect(client.get()).rejects.toThrow("Notification state could not be loaded.");
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
+
+  it("previews without the first-run step", async () => {
+    expect((await createDecisionNotificationsClient().get()).onboarding).toBe(false);
   });
 });

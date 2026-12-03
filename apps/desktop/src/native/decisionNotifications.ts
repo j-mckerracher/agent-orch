@@ -11,6 +11,8 @@ export interface DecisionNotificationSnapshot {
   permission: NotificationPermission;
   pending_count: number | null;
   error: string | null;
+  /** True while the first-run step that asks for notifications is still owed. A turn-on or turn-off answers it. */
+  onboarding: boolean;
 }
 
 export interface DecisionNotificationSettings {
@@ -19,6 +21,8 @@ export interface DecisionNotificationSettings {
   /** Absent keeps the saved interval, so a turn-on or turn-off cannot overwrite one saved meanwhile. */
   reminder_interval_minutes?: number | null;
   request_permission: boolean;
+  /** Answers the first-run question. With `enabled: null` the host keeps its saved on or off state, so this cannot overwrite a choice. */
+  answer_first_run?: boolean;
 }
 
 /**
@@ -44,6 +48,7 @@ const PREVIEW_SNAPSHOT: DecisionNotificationSnapshot = {
   permission: "unavailable",
   pending_count: null,
   error: "Native notifications are unavailable in this preview.",
+  onboarding: false,
 };
 
 function validInterval(value: unknown): value is number | null {
@@ -58,7 +63,8 @@ function validSettings(value: unknown): value is DecisionNotificationSettings {
     (value.enabled === null || typeof value.enabled === "boolean") &&
     (!("reminder_interval_minutes" in value) || validInterval(value.reminder_interval_minutes)) &&
     "request_permission" in value &&
-    typeof value.request_permission === "boolean"
+    typeof value.request_permission === "boolean" &&
+    (!("answer_first_run" in value) || typeof value.answer_first_run === "boolean")
   );
 }
 
@@ -87,7 +93,9 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     !("pending_count" in value) ||
     !(value.pending_count === null || (typeof value.pending_count === "number" && Number.isInteger(value.pending_count) && value.pending_count >= 0)) ||
     !("error" in value) ||
-    !(value.error === null || (typeof value.error === "string" && value.error.length <= 240))
+    !(value.error === null || (typeof value.error === "string" && value.error.length <= 240)) ||
+    !("onboarding" in value) ||
+    typeof value.onboarding !== "boolean"
   ) {
     throw new Error("Native notifications returned invalid status.");
   }
@@ -101,6 +109,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     permission,
     pending_count: value.pending_count,
     error: value.error,
+    onboarding: value.onboarding,
   };
 }
 

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   MIN_FREE_BYTES,
   SMOKE_IDENTIFIER,
+  checkSocketPath,
   interpretPgrep,
   nearestExisting,
   overlaps,
@@ -19,6 +20,10 @@ const home = P("/home/dev");
 const realDefault = path.join(home, ".local", "share", "agent-orch");
 const dataDir = P("/tmp/mcao-smoke-data");
 const app = path.join(target, "release", "bundle", "macos", "MCAO.app");
+
+// The socket path is the data directory plus "/ipc/daemon.sock", which is 16 bytes.
+const dirWithSocketPath = (bytes) => `/${"d".repeat(bytes - "/ipc/daemon.sock".length - 1)}`;
+const socketBytes = (dir) => Buffer.byteLength(path.join(dir, "ipc", "daemon.sock"));
 
 const facts = (over = {}) => ({
   platform: "darwin",
@@ -163,4 +168,28 @@ test("a data directory option takes the next word only when it is a directory, s
   assert.throws(() => parseArgs(["--data-dir"]), /needs a directory, found nothing/);
   assert.throws(() => parseArgs(["--data-dir", "--dry-run"]), /needs a directory, found --dry-run/);
   assert.equal(parseArgs(["--data-dir", "./--odd"]).dataDir, "./--odd");
+});
+
+test("the daemon socket path is refused one byte over the platform limit and accepted at it", () => {
+  assert.equal(socketBytes(dirWithSocketPath(103)), 103);
+  assert.doesNotThrow(() => checkSocketPath(dirWithSocketPath(103), "darwin"));
+  assert.throws(
+    () => checkSocketPath(dirWithSocketPath(104), "darwin"),
+    /daemon socket path is 104 bytes; this platform allows at most 103\. Use a shorter data directory\./,
+  );
+  assert.doesNotThrow(() => checkSocketPath(dirWithSocketPath(107), "linux"));
+  assert.throws(() => checkSocketPath(dirWithSocketPath(108), "linux"), /is 108 bytes; this platform allows at most 107\./);
+});
+
+test("the socket path is counted in bytes, so accented letters can push it over at fewer characters", () => {
+  // 61 characters, 104 bytes: each é takes two bytes.
+  const dir = `/${"é".repeat(43)}d`;
+  assert.equal(socketBytes(dir), 104);
+  assert.throws(() => checkSocketPath(dir, "darwin"), /is 104 bytes/);
+});
+
+test("a data directory whose socket path is over the limit is refused when the plan is made, with or without a build", () => {
+  assert.throws(() => plan([], { dataDir: dirWithSocketPath(104) }), /daemon socket path is 104 bytes; this platform allows at most 103/);
+  assert.throws(() => plan(["--no-build", "--keep-data"], { dataDir: dirWithSocketPath(104) }), /daemon socket path is 104 bytes/);
+  assert.doesNotThrow(() => plan([], { dataDir: dirWithSocketPath(103) }));
 });

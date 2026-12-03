@@ -4,6 +4,7 @@ import { useLayoutSettings, type LayoutSettings } from "../layout/layoutSettings
 import type { Route } from "../router";
 import { SidebarSplitter } from "./SidebarSplitter";
 import { SidebarNav } from "./SidebarNav";
+import { NotificationsOnboarding } from "./NotificationsOnboarding";
 import type { ShellSlots } from "./slots";
 import { useShellTier } from "./useShellTier";
 import "./shell.css";
@@ -117,6 +118,8 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
       <div className="shell-version" data-testid="shell-version" aria-label={`Version ${APP_VERSION}`}>
         {`v${APP_VERSION}`}
       </div>
+      {/* Outside the main/div switch above, so a route change never remounts it and a pending answer survives navigation. */}
+      <NotificationsOnboarding />
     </div>
   );
 }

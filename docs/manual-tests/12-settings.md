@@ -11,6 +11,8 @@ How the settings save:
 - The values live in the daemon, so they stay across an app restart. **Theme** and **Background animation** live in the app's own storage instead. TC-ST-05 restarts the app and checks both.
 - The app has no reload control. To read a value back, open another page and come back. For a restart, quit, wait and start as `00-setup.md` section 4 says. Do not use the reset of section 9: it deletes the data folder.
 
+A step marked (manual) needs a person at a native macOS screen, such as the macOS permission prompt, System Settings, a notification banner or the Dock badge. A runner without that screen records the step as not run, with the reason. That is not a failure.
+
 ## Coverage matrix
 
 `sh docs/manual-tests/manual-test.sh settings-coverage` lists every page, every **Find a setting** entry, every settings group the app sends, every `settings.*` method and every `settings.set` field in the source. It prints a line for each one that is not written in backticks in this table. It must print nothing but `settings-coverage: ok`.
@@ -22,7 +24,7 @@ How the settings save:
 | | `Agent Permissions` | TC-ST-13, TC-ST-14, TC-ST-15 |
 | | `Repositories` | TC-ST-16, TC-ST-17 |
 | | `Orchestrator` | TC-ST-18, TC-ST-19 |
-| | `Notifications` | TC-ST-20 |
+| | `Notifications` | TC-ST-20, TC-ST-20A, TC-ST-20B, TC-ST-20C |
 | | `Appearance` | TC-ST-21 |
 | | `Storage` | TC-ST-23, TC-ST-24, TC-ST-25 |
 | Find a setting, page menu, page switching | **Find a setting** | TC-ST-01, TC-ST-02 |
@@ -44,7 +46,7 @@ How the settings save:
 | Preferences: shared, project, workstream; add, edit, remove, restore | `Preferences` | TC-ST-18, TC-ST-19 |
 | Learnings: remove, restore | `Learnings` | TC-ST-19 |
 | Standing brief and open commitments: add, remove, restore | `Standing brief`, `Open commitments` | TC-ST-26 |
-| Decision notifications | `Decision notifications` | TC-ST-20 |
+| Decision notifications | `Decision notifications` | TC-ST-20, TC-ST-20A, TC-ST-20B, TC-ST-20C |
 | Theme | `Theme` | TC-ST-21 |
 | Background animation | `Background animation` | TC-ST-21 |
 | The save bar: dirty, saving, saved, failed, discard | the **Save changes** bar | TC-ST-03 |
@@ -235,7 +237,7 @@ Before step 1, record and write into `ENVIRONMENT.md`: the **Dark mode** state (
   - **Appearance**: **Dark mode** is pressed. **Background** reads "Off".
   - **Notifications**: **Reminder interval** reads `120 minutes`.
 
-**Persistence:** this is the restart test. Step 8 quits and starts the app with the data folder kept. Step 9 reads the values back. The daemon values come from `settings.get`. The theme and background come from browser storage (`agent-orch.theme`, `agent-orch.ambient-background`). The reminder interval comes from the native notification state, whose file path is UNVERIFIED (`apps/desktop/src-tauri/src/notifications.rs`).
+**Persistence:** this is the restart test. Step 8 quits and starts the app with the data folder kept. Step 9 reads the values back. The daemon values come from `settings.get`. The theme and background come from browser storage (`agent-orch.theme`, `agent-orch.ambient-background`). The reminder interval comes from `decision-notifications.json` in the app's config folder (`~/Library/Application Support/com.agent-orch.desktop/` on macOS; `apps/desktop/src-tauri/src/notifications.rs`).
 
 **Reset:** restore the setup values and the recorded device values.
 
@@ -807,12 +809,12 @@ This step is **Model-dependent** (RUNNER.md rule 8). If the model does not creat
 - The picker's empty option reads "No projects or workstreams to choose" when no project or workstream exists. That case is not run here.
 - The card for the workstream step reads "Done on its own" only when **Let the orchestrator act on its own** is on. Setup section 6 leaves it on for the files it names.
 
-## TC-ST-20 Notifications: reminder interval and permission
+## TC-ST-20 Notifications: reminder interval and status
 
 Purpose: the reminder interval takes one of the preset values or a number from 5 to 1440 minutes. It keeps its value after a restart.
 **Source:** `apps/desktop/src/ui/views/settings/NotificationsSection.tsx`; `apps/desktop/src-tauri/src/notifications.rs` (interval 240 minutes and notifications off by default). `docs/settings.md` "Notifications".
 **Real agent:** none. Cost: low.
-**Preconditions:** Setup sections 5 and 6 done. The start values are the defaults: notifications disabled and the interval 240 minutes. The desktop app keeps these values in `decision-notifications.json`, not in the daemon data folder, so setup section 9 does not reset them. If they differ from the defaults, set them back first. This is the Reset of the previous run.
+**Preconditions:** Setup sections 5 and 6 done. The start values are the defaults: notifications disabled and the interval 240 minutes. The desktop app keeps these values in `decision-notifications.json` in its config folder (`~/Library/Application Support/com.agent-orch.desktop/` on macOS), not in the daemon data folder, so setup section 9 does not reset them. If they differ from the defaults, set them back first. This is the Reset of the previous run. Steps 1 to 7 run on the setup of `00-setup.md` section 4. The macOS permission steps are in TC-ST-20A to TC-ST-20C.
 
 1. Click **Settings**, then **Notifications**. Read **Decision notifications**.
 2. In **Reminder interval**, choose `60 minutes`. Click **Save reminder interval**. Open another settings page, then **Notifications** again. Read **Reminder interval**.
@@ -821,28 +823,129 @@ Purpose: the reminder interval takes one of the preset values or a number from 5
 5. Replace the field with `1441`. Click **Save reminder interval**. Read the alert.
 6. Replace the field with `5`. Click **Save reminder interval**. Replace the field with `1440`. Click **Save reminder interval**.
 7. Choose `60 minutes`. Click **Save reminder interval**. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Notifications** and read **Reminder interval**.
-8. Click **Enable notifications**. If macOS shows a notification prompt, allow it. Read the status line. Click **Disable notifications**. Read the status line.
+8. If **Disable notifications** is shown, click it and read the status line. Turning notifications on, with the macOS prompt, is in TC-ST-20B.
 
 **Expected:**
 
-- Step 1: the status line reads "Notifications: disabled · Permission: `<value>` · Decisions needing attention: `<number>`". On macOS the permission value is `granted`, `denied` or `prompt`. On Windows and Linux it reads `not reported by this computer`. Record it in `ENVIRONMENT.md`. **Reminder interval** shows `240 minutes`. **Enable notifications** is shown. The group **Local reminder actions** is not shown.
+- Step 1: the status line reads "Notifications: disabled · Permission: `<value>` · Decisions needing attention: `<number>`". Settings shows the macOS permission as one of the states in `docs/settings.md` "Notifications". Record it in `ENVIRONMENT.md`. **Reminder interval** shows `240 minutes`. **Enable notifications** is shown. The group **Local reminder actions** is not shown.
 - Step 2: the button shows a spinner and "Saving…" shows beside it. Then "Saved. Reminders repeat every hour." shows and clears after a few seconds. The line under the select reads "Saved: every hour." After the page is opened again, **Reminder interval** shows `60 minutes`. The value is read back from the native notifications state.
 - Step 3: after each save, the select shows the chosen value and the result reads "Saved. Reminders repeat every 2 hours.", "Saved. Reminders repeat every 4 hours." and "Saved. Reminders are off." After `Off` is saved and the page is opened again, the select shows `Off` and the custom field is not shown.
 - Step 4: before the click, the hint "Enter a whole number from 5 to 1440 minutes." shows under the field and the field is marked invalid. After the click, the same text is an alert tied to the field, and the field has focus. The typed `4` stays in the field. The line under the select reads "Not saved yet. Saved: every 4 hours." The setting does not change.
 - Step 5: the same alert shows for `1441`.
 - Step 6: `5` and `1440` save with the result "Saved. Reminders repeat every 5 minutes." and "Saved. Reminders repeat every 24 hours.", and no alert.
 - Step 7: after the restart, **Reminder interval** shows `60 minutes`.
-- Step 8: after **Enable notifications** and an allow, the status line reads "Notifications: enabled · Permission: granted · Decisions needing attention: `<number>`". The button now reads **Disable notifications**. If decisions are pending, one notice reads "`<number>` decisions are waiting for your review." It names no decision and is not repeated for the same decisions. After the click, the status line reads "Notifications: disabled" again. Beside the buttons, "Notifications enabled." and then "Notifications disabled. Your reminder interval is kept." show. If macOS refuses, an alert says to allow notifications in System Settings > Notifications, with a **Retry** button.
+- Step 8: if **Disable notifications** was shown, the status line begins "Notifications: disabled", and "Notifications disabled. Your reminder interval is kept." shows beside the buttons. If it was not shown, notifications were already off.
 
-**Reset:** Choose `240 minutes`. Click **Save reminder interval**. If notifications are enabled, click **Disable notifications**. Expected: the select shows `240 minutes`. The status line reads "Notifications: disabled".
+**Reset:** Choose `240 minutes`. Click **Save reminder interval**. If notifications are enabled, click **Disable notifications**. Expected: the select shows `240 minutes`. The status line begins "Notifications: disabled".
 
 **Known limitations:**
 
 - A save failure needs the notification state file to be read-only. It is not run in this test. If you force it, the alert shows "Unable to save notification settings." with **Retry**, and the select keeps your value.
-- The denied permission state, with the status "Permission: denied" and the button **Retry permission**, depends on the macOS prompt. It is not run in this test. Record it if it appears.
-- **Acknowledge reminders** and **Defer reminders 60 minutes** appear only when a decision is waiting. A waiting decision needs a task run (TC-Q-01, medium). Those two buttons are not checked here.
+- The denied state and **Retry permission** are in TC-ST-20B.
+- **Acknowledge reminders** and **Defer reminders 60 minutes** appear only when a decision is waiting. A waiting decision needs a task run (TC-Q-01, medium). Those two buttons are not checked here. They are local only: they never approve or reject anything.
 - The source of the number in "Decisions needing attention" is not confirmed. Record the number. Do not check it against Review & Decisions.
 - The preview build shows "Native notifications are unavailable in this preview." and hides the controls. The Tauri app used in this run does not show that.
+- Reminder timing is not checked here. The first reminder comes when a decision has waited for the interval, then one more every interval, and checks run every 30 seconds, so a reminder can be up to 30 seconds late. Checking it needs a waiting decision (TC-Q-01, medium) and a 5-minute interval.
+- The Dock badge on macOS and the Windows tray count track pending decisions whether notifications are on or off. Checking them needs a waiting decision (TC-Q-01, medium). Not run here.
+- The upgrade from the first builds needs an older state file. On macOS, a 15-minute interval becomes 240 minutes once, and any other interval is kept. On Windows and Linux every saved interval is kept. A user who had notifications on is not shown the first-run dialog. Not run here.
+
+## TC-ST-20A Notifications: the first-run dialog
+
+Purpose: on macOS, a dialog asks once whether to turn notifications on, and it comes back on each launch until it is answered. Escape closes it for this session. **Not now** records the answer, leaves notifications as they were saved, and does not ask macOS. A settings file that cannot be read does not show the dialog.
+**Source:** `docs/settings.md` "Notifications" ("First-run dialog"); `apps/desktop/src/ui/shell/NotificationsOnboarding.tsx`; `apps/desktop/src/native/decisionNotifications.ts`; `apps/desktop/src-tauri/src/notifications.rs` (`onboarding`, `onboarding_answered`, `load_state`).
+**Real agent:** none. Cost: low.
+**Preconditions:** Use a bundled build, not the `00-setup.md` section 4 run: `tauri dev` is not bundled, so macOS is never asked there. Start the smoke build from `build-from-source.md` ("Smoke test a build") with `CARGO_TARGET_DIR="$HOME/cargo-target/motif-mcao" node scripts/smoke/local-instance.mjs` from the repository root. Its identifier is `com.agent-orch.desktop.smoke`, so its state file is `~/Library/Application Support/com.agent-orch.desktop.smoke/decision-notifications.json`. Quit any running smoke instance, delete that file if it exists, and start the smoke build. macOS asks only once for each identifier, so this identifier must not have been answered yet. TC-ST-20B continues from this test.
+
+1. Start the smoke build. Read the dialog.
+2. Press Escape. Read the main window.
+3. Quit the app and start it again. Read the dialog.
+4. Click **Not now**. Check that no macOS permission prompt appears (manual).
+5. Click **Settings**, then **Notifications**. Read the status line and the permission.
+6. Quit the app and start it again. Open **Settings**, then **Notifications**. Read the status line. Check that the dialog does not come back.
+7. Quit the app. Run `chmod 000 "$HOME/Library/Application Support/com.agent-orch.desktop.smoke/decision-notifications.json"`. Start the app. Read the main window, then **Settings**, then **Notifications**. Quit the app, then restore the file with `chmod 600` on the same path.
+
+**Expected:**
+
+- Step 1: on macOS, a dialog opens over the main window and asks whether to turn notifications on. It has the buttons **Turn on notifications** and **Not now**.
+- Step 2: the dialog closes for this session. Notifications stay off, and nothing is saved.
+- Step 3: the dialog is back. It stays until it is answered.
+- Step 4: no macOS permission prompt appears (manual). The dialog closes at once, and the saved state does not change, so notifications stay off.
+- Step 5: the status line reads "Notifications: disabled · Permission: `<value>` · Decisions needing attention: `<number>`". **Enable notifications** is shown. For a new identifier, the permission reads `not asked yet`. If macOS answered this identifier on an earlier run, it shows that answer instead.
+- Step 6: no dialog. The status line still begins "Notifications: disabled".
+- Step 7: the dialog does not appear. Settings shows an alert with the error "Notification settings are unavailable." The status line begins "Notifications: disabled".
+
+**Persistence:** **Not now** records the answer in `decision-notifications.json` (step 4), and step 6 reads it back after a restart. Escape saves nothing, so step 3 shows the dialog again.
+
+**Reset:** to show the dialog again on this identifier, quit the app, delete `decision-notifications.json` in `~/Library/Application Support/com.agent-orch.desktop.smoke/`, and start the app. Step 7 restores the file mode with `chmod 600` first. macOS keeps its own answer, so the permission still reads what macOS holds.
+
+**Known limitations:**
+
+- Windows and Linux never show the dialog. Not run here.
+- **Turn on notifications** is not run here. It starts the first macOS prompt, which TC-ST-20C covers on an identifier macOS has not answered.
+- Step 7 covers the unreadable file only. Another load error, such as "Notification settings are not private." for a file with group or other permission bits, also hides the dialog. Not run here.
+- An upgraded install with notifications on is not shown the dialog. The upgrade rules, including the macOS-only 15-minute migration, are in `docs/settings.md` "Upgrade from the first builds". Not run here.
+- Not now with notifications already saved as on is not run here. Reaching it needs a hand-edited state file.
+
+## TC-ST-20B Notifications: the macOS permission prompt, the blocked explanation and Retry permission
+
+Purpose: **Enable notifications** asks macOS for permission once. A permission that macOS blocks is explained, and **Retry permission** checks again after MCAO is allowed in System Settings.
+**Source:** `docs/settings.md` "Notifications" ("Permission"); `apps/desktop/src/ui/views/settings/NotificationsSection.tsx` (**Enable notifications**, **Retry permission**); `apps/desktop/src-tauri/src/notifications.rs` (`os_permission`, `begin_os_permission`).
+**Real agent:** none. Cost: low.
+**Preconditions:** TC-ST-20A step 4 is done on the same smoke identifier: notifications are off and the permission reads `not asked yet`. This test takes the first macOS prompt for that identifier. If macOS already answered it, no prompt appears. Record what Settings shows, and mark the prompt steps not run, with the reason "macOS already answered".
+
+1. Click **Enable notifications**. The macOS prompt asks to allow notifications for MCAO (manual).
+2. Click **Allow** (manual). Read the status line and the permission.
+3. In System Settings > Notifications > MCAO, turn notifications off for MCAO (manual). In MCAO, open **Settings**, then **Notifications** again. Read the status line and the permission.
+4. In System Settings > Notifications > MCAO, allow notifications for MCAO (manual). In MCAO, click **Retry permission**. Watch for a new prompt.
+5. Click **Disable notifications**. Read the status line.
+
+**Expected:**
+
+- Step 1: beside the button, the text reads "Enabling…" until macOS answers. The explanation "No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again." does not show while the wait lasts. Record the status line at this point.
+- Step 2: the status line reads "Notifications: enabled · Permission: granted · Decisions needing attention: `<number>`". **Disable notifications** is shown. If decisions are waiting, one notice banner reads "`<number>` decisions are waiting for your review." It names no decision (manual).
+- Step 3: the status line begins "Notifications: enabled, but blocked by macOS", and the permission reads `denied`. The explanation says alerts and reminders do not appear until MCAO is allowed in System Settings > Notifications > MCAO, then **Retry permission** is chosen. **Retry permission** and **Disable notifications** are shown.
+- Step 4: no prompt appears, since macOS does not ask again once it has an answer. The status line begins "Notifications: enabled", and the permission reads `granted`. **Disable notifications** is shown, and **Retry permission** is not.
+- Step 5: the status line begins "Notifications: disabled". Beside the buttons, "Notifications disabled. Your reminder interval is kept." shows.
+
+**Reset:** MCAO stays allowed in System Settings > Notifications, as step 4 leaves it. Notifications stay off in the app. macOS keeps its answer for the identifier, so this test runs once per identifier.
+
+**Known limitations:**
+
+- The notice in step 2 needs waiting decisions, which need a task run (TC-Q-01, medium). With none, no notice appears. Not run here.
+- The status "Notifications: enabled, but macOS has not allowed them yet" shows when macOS has no answer for MCAO. Its explanation, "No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.", does not show while **Enable notifications** is waiting. It is not reached on demand here. Record what the screen shows if it appears.
+- Reminders, **Acknowledge reminders** and **Defer reminders 60 minutes** also need a waiting decision. Not run here.
+
+## TC-ST-20C Notifications: Turn on notifications from the dialog, and a refused prompt
+
+Purpose: the dialog's **Turn on notifications** asks macOS the same way **Enable notifications** does. A refused prompt gives the same explanation as TC-ST-20B step 3.
+**Source:** `docs/settings.md` "Notifications" ("First-run dialog", "Permission"); `apps/desktop/src/ui/shell/NotificationsOnboarding.tsx`; `apps/desktop/src/native/decisionNotifications.ts` (the `set` call).
+**Real agent:** none. Cost: low.
+**Preconditions:** A bundled build on an identifier that macOS has not answered. TC-ST-20A and TC-ST-20B use the smoke identifier and take its first prompt, so run this test only on a machine where that identifier has not been answered, such as a second Mac. Elsewhere, record the test as not run, with the reason "macOS already answered". Quit the app and delete `decision-notifications.json` in the identifier's folder (TC-ST-20A Reset), so the dialog shows.
+
+1. Start the smoke build. Read the dialog.
+2. Click **Turn on notifications**. The macOS prompt asks to allow notifications for MCAO (manual). Click **Don't Allow** (manual).
+3. Read the result in the dialog, then click **Close**. Open **Settings**, then **Notifications**. Read the status line and the permission.
+4. Quit the app and start it again. Open **Settings**, then **Notifications**. Read the status line. Check that no dialog appears.
+5. Click **Disable notifications**. Read the status line.
+
+**Expected:**
+
+- Step 1: a dialog opens over the main window, with **Turn on notifications** and **Not now**.
+- Step 2: while macOS asks, the dialog shows "Turning on…".
+- Step 3: the dialog shows the result as an alert. It says notifications are blocked for MCAO and points to System Settings and **Retry permission**. **Close** is shown. After **Close**, the dialog is gone. The status line begins "Notifications: enabled, but blocked by macOS", and the permission reads `denied`. The explanation says alerts and reminders do not appear until MCAO is allowed in System Settings > Notifications > MCAO, then **Retry permission** is chosen. **Retry permission** and **Disable notifications** are shown.
+- Step 4: no dialog. The status line still begins "Notifications: enabled, but blocked by macOS".
+- Step 5: the status line begins "Notifications: disabled".
+
+**Persistence:** step 4 reads the answer back after a restart.
+
+**Reset:** notifications are off after step 5. MCAO stays denied in System Settings > Notifications, and macOS keeps that answer for the identifier.
+
+**Known limitations:**
+
+- On Windows or Linux, run this test there if a machine is available. No dialog shows, the permission reads `not reported by this computer`, and **Enable notifications** gives "Notifications enabled." with no macOS prompt. Not run here.
+- A `tauri dev` build, which is not bundled, shows the dialog, but macOS is not asked, and the permission reads `not reported by this computer`. Not run here.
+- `unavailable` appears when MCAO cannot read the notification state, for example because macOS did not answer in time. It cannot be caused on demand; record it if it appears.
+- Escape while a turn-on waits for macOS is not run here. The dialog closes for this session, the request finishes in the background, and the dialog does not come back for that answer.
 
 ## TC-ST-21 Appearance: dark mode and background animation
 

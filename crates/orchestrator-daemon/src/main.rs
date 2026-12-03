@@ -122,6 +122,10 @@ fn run(stopping: Arc<AtomicBool>) -> Result<(), String> {
         None
     };
     let data_dir = configured.unwrap_or_else(default_data_dir);
+    // Checked before anything is created or started, so an unusable socket path opens no store
+    // and starts no worker.
+    orchestrator_ipc::check_socket_endpoint(&data_dir)
+        .map_err(|error| format!("daemon IPC failed: {error}"))?;
     // The IPC server writes the token after this point; the redactor reads the
     // file lazily, so it masks the token by value as soon as it exists.
     orchestrator_diagnostics::watch_secret_file(data_dir.join("daemon.token"));
