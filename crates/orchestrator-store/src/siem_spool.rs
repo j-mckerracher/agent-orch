@@ -487,7 +487,9 @@ pub(crate) async fn refuse_rotation_past_projection(
     Ok(())
 }
 
-/// One transaction: projects up to `PROJECT_PAGE` journal rows. When a row is refused and the
+/// One transaction: projects up to `PROJECT_PAGE` journal rows, unless the spool's newest record
+/// carries another key ID (see `spool_tail_has_another_key_id`), in which case it projects none and
+/// walks none. When a row is refused and the
 /// policy is `Stall`, or the store fails on it, the rows before it in the page are committed and
 /// the failure is returned in the outcome, so progress is kept and the next run stops at the same
 /// row again. Under `Quarantine`, a row refused for its own content is copied into
@@ -499,6 +501,14 @@ async fn project_page(
     on_refusal: OnRefusal,
 ) -> Result<PageOutcome, StoreError> {
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if spool_tail_has_another_key_id(&mut transaction, signing_key_id).await? {
+        return Ok(PageOutcome {
+            walked: 0,
+            appended: 0,
+            quarantined: Vec::new(),
+            failure: None,
+        });
+    }
     let mut state = load_state(&mut transaction).await?;
     let rows = journal_rows_after(&mut transaction, state.projected_through, PROJECT_PAGE).await?;
     let mut outcome = PageOutcome {
@@ -548,6 +558,26 @@ async fn project_page(
     }
     transaction.commit().await?;
     Ok(outcome)
+}
+
+/// Whether the newest unacknowledged record was written under a key ID other than
+/// `signing_key_id`. Projecting behind it would start a second run of the current key ID after a run
+/// of another one, so after a rotation back and forth the spool could hold `[old, new, old]`, and
+/// each restart would drain one more run and stop at the next. Projection waits instead until the
+/// spool is empty or its tail carries the key ID in force, and the journal rows stay unprojected,
+/// so the armed spool still stops audit rotation from dropping them.
+async fn spool_tail_has_another_key_id(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    signing_key_id: &str,
+) -> Result<bool, StoreError> {
+    let tail = sqlx::query("SELECT signing_key_id FROM siem_spool ORDER BY seq DESC LIMIT 1")
+        .fetch_optional(&mut **transaction)
+        .await?;
+    let Some(tail) = tail else {
+        return Ok(false);
+    };
+    let tail_key_id: Option<String> = tail.try_get("signing_key_id")?;
+    Ok(tail_key_id.as_deref() != Some(signing_key_id))
 }
 
 async fn quarantine_row(
@@ -1022,6 +1052,80 @@ mod tests {
         assert!(stamps[old..]
             .iter()
             .all(|stamp| stamp.as_deref() == Some("ed25519-new")));
+    }
+
+    #[test]
+    fn rows_are_not_spooled_behind_a_record_written_under_another_key_id() {
+        for quarantining in [false, true] {
+            let dir = TempDir::new().expect("temporary data directory");
+            let store = open(&dir.path().join("store.sqlite"));
+            seed_project(&store);
+            seed_running_session(&store, "task-a", "session-a");
+            store
+                .siem_project_pending(&context(), "ed25519-old")
+                .expect("project under the old key");
+            let old = store.siem_unacked(1000).expect("read the spool").len();
+            assert!(old > 0);
+            store
+                .add_session(
+                    "task-a",
+                    &Session {
+                        id: "session-b".into(),
+                        attempt_id: "task-a-attempt-1".into(),
+                        adapter: "codex".into(),
+                        state: SessionState::Spawning,
+                    },
+                )
+                .expect("add second session");
+
+            let held = if quarantining {
+                let report =
+                    store.siem_project_pending_quarantining(&context(), "ed25519-new", &mut |_| {});
+                assert!(report.failure.is_none());
+                report.appended
+            } else {
+                store
+                    .siem_project_pending(&context(), "ed25519-new")
+                    .expect("waiting is not a refusal")
+            };
+            assert_eq!(held, 0, "quarantining: {quarantining}");
+            assert_eq!(store.siem_unacked(1000).expect("read the spool").len(), old);
+
+            let resumed = if quarantining {
+                store
+                    .siem_project_pending_quarantining(&context(), "ed25519-old", &mut |_| {})
+                    .appended
+            } else {
+                store
+                    .siem_project_pending(&context(), "ed25519-old")
+                    .expect("project under the old key again")
+            };
+            assert!(resumed > 0, "quarantining: {quarantining}");
+
+            let records = store.siem_unacked(1000).expect("read the spool");
+            assert!(records
+                .iter()
+                .all(|record| record.signing_key_id.as_deref() == Some("ed25519-old")));
+            let drained = records.last().expect("records remain").seq;
+            store.siem_ack_through(drained).expect("acknowledge all");
+            store
+                .add_session(
+                    "task-a",
+                    &Session {
+                        id: "session-c".into(),
+                        attempt_id: "task-a-attempt-1".into(),
+                        adapter: "codex".into(),
+                        state: SessionState::Spawning,
+                    },
+                )
+                .expect("add third session");
+            assert!(
+                store
+                    .siem_project_pending(&context(), "ed25519-new")
+                    .expect("an empty spool takes the new key ID")
+                    > 0
+            );
+        }
     }
 
     #[test]
