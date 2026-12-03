@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
-  GateError, checkVersion, provenance, refusalsFor, scanTrivy, scanTruffleHog,
+  GateError, checkTrivyData, checkVersion, provenance, refusalsFor, scanTrivy, scanTruffleHog,
 } from "./gate.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
@@ -130,6 +130,23 @@ test("version: observed output must match the pin exactly", () => {
   assert.throws(() => checkVersion("trivy", "Version: 0.76.1"), GateError);
   assert.throws(() => checkVersion("trufflehog", "trufflehog 3.99.90"), GateError);
   assert.throws(() => checkVersion("trufflehog", "no version here"), GateError);
+});
+
+test("trivy data: a DB or checks bundle older than 24 h, dated in the future, or missing, refuses the scan", () => {
+  const cache = join(dir, "trivy-cache");
+  const downloaded = (part, at) => {
+    mkdirSync(join(cache, part), { recursive: true });
+    writeFileSync(join(cache, part, "metadata.json"), JSON.stringify({ DownloadedAt: at }));
+  };
+  const now = Date.parse("2026-12-03T20:00:00Z");
+  assert.throws(() => checkTrivyData(cache, now), GateError);
+  downloaded("db", "2026-12-03T08:00:00Z");
+  assert.throws(() => checkTrivyData(cache, now), GateError);
+  downloaded("policy", "2026-12-03T13:00:00-07:00");
+  assert.doesNotThrow(() => checkTrivyData(cache, now));
+  assert.throws(() => checkTrivyData(cache, Date.parse("2026-12-04T08:00:01Z")), GateError);
+  downloaded("policy", "2026-12-03T20:06:00Z");
+  assert.throws(() => checkTrivyData(cache, now), GateError);
 });
 
 test("provenance: refuses a head that is not HEAD and a dirty working tree", () => {

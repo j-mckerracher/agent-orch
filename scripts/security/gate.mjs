@@ -47,8 +47,30 @@ const VERSION_RE = { trivy: /^Version: (\S+)/m, trufflehog: /^trufflehog (\S+)/m
 const TRIVY_ARTIFACT_TYPES = new Set(["filesystem", "repository"]);
 // Trivy's vulnerability DB and checks bundle, fetched once by `install`. A download that falls back to another
 // mirror logs ERROR (trivy pkg/oci Artifacts.Download) after a complete fetch, and a scan must refuse every ERROR,
-// so scans never download.
+// so scans never download. `trivy fs` does not analyze Java archives (only image and rootfs scans do), so it never
+// needs the Java index DB; `--skip-java-db-update` makes a Trivy that starts to need it fail instead of download.
 const TRIVY_CACHE = "trivy-cache";
+// Trivy's own DB metadata marks the DB due for an update 24 h after it was built, so a scan refuses data older than
+// that, and a reused install cannot pass on stale data.
+const TRIVY_DATA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// A download time later than this ahead of the clock means the clock moved back, and the age cannot be trusted.
+const TRIVY_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/** Refuses a cache whose DB or checks bundle is missing, older than `TRIVY_DATA_MAX_AGE_MS`, or dated in the future. */
+export const checkTrivyData = (cacheDir, now = Date.now()) => {
+  for (const part of ["db", "policy"]) {
+    let downloaded = NaN;
+    try {
+      downloaded = Date.parse(JSON.parse(readFileSync(join(cacheDir, part, "metadata.json"), "utf8")).DownloadedAt);
+    } catch {
+      // Missing or unreadable metadata stays NaN and is refused below.
+    }
+    const age = now - downloaded;
+    if (!(age <= TRIVY_DATA_MAX_AGE_MS && age >= -TRIVY_CLOCK_SKEW_MS)) {
+      throw new GateError(`trivy ${part} is missing, older than 24 h or dated in the future; run install again`);
+    }
+  }
+};
 
 export class GateError extends Error {}
 
@@ -101,9 +123,11 @@ export const install = async (tool, dest) => {
   return { tool, version: checkVersion(tool, versionOf(bin)), archiveSha256: archive.sha256, binary: bin };
 };
 
-// The scan of an empty directory fetches the DB and the checks bundle into `<dest>/trivy-cache`.
+// The scan of an empty directory fetches the DB and the checks bundle into `<dest>/trivy-cache`. The cache is emptied
+// first, so data left by an earlier install cannot stand in for a fetch that failed over to Trivy's embedded checks.
 export const prefetchTrivyData = (bin, dest) => {
   const cacheDir = join(dest, TRIVY_CACHE);
+  rmSync(cacheDir, { recursive: true, force: true, maxRetries: 5 });
   const work = mkdtempSync(join(tmpdir(), "dpes1100-prefetch-"));
   try {
     const target = join(work, "empty");
@@ -113,13 +137,14 @@ export const prefetchTrivyData = (bin, dest) => {
       "--cache-dir", cacheDir, "--cache-backend", "memory", "--timeout", "15m", "--disable-telemetry",
       "--skip-version-check", "--no-progress", target,
     ], { encoding: "utf8", env: minimalEnv(), timeout: 900_000 });
-    if (r.error || r.status !== 0) throw new GateError("trivy DB and checks download failed");
+    if (r.error || r.status !== 0) {
+      const how = r.error?.code ?? (r.signal ? `signal ${r.signal}` : `exit ${r.status}`);
+      throw new GateError(`trivy DB and checks download failed (${how})`);
+    }
   } finally {
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }
-  if (!existsSync(join(cacheDir, "db", "trivy.db")) || !existsSync(join(cacheDir, "policy"))) {
-    throw new GateError("trivy DB or checks bundle missing after download");
-  }
+  checkTrivyData(cacheDir);
   return { tool: "trivy-data", cacheDir };
 };
 
@@ -163,6 +188,7 @@ export const trivyArgs = (cacheDir, outFile) => [
   "--format", "json", "--output", outFile,
   "--config", "", "--secret-config", "", "--ignorefile", "",
   "--cache-dir", cacheDir, "--cache-backend", "memory", "--skip-db-update", "--skip-check-update",
+  "--skip-java-db-update",
   "--timeout", "15m", "--disable-telemetry", "--skip-version-check", "--no-progress",
   ".",
 ];
@@ -286,6 +312,7 @@ export const runScan = async ({ repo, base, head, scanners, evidenceDir, timeout
   const refusals = refusalsFor(top);
   const prov = provenance(top, base, head);
   const trivyTool = scannerBin(scanners, "trivy");
+  checkTrivyData(join(scanners, TRIVY_CACHE));
   const truffleTool = scannerBin(scanners, "trufflehog");
   const workDir = mkdtempSync(join(tmpdir(), "dpes1100-gate-"));
   const parts = [];
