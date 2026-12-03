@@ -463,16 +463,15 @@ fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str
             "## Current ownership and publication rules\n\
              Keep the rest of your original brief (role, rules, checks, and summary), but these \
              publication rules supersede the original brief's push/PR instructions for this turn: \
-             you own this task's pull request. Commit your changes and push your branch. If no \
-             pull request is open yet, open one with {create_cmd}; if a pull request is already \
-             open for this task, update it with `git push origin HEAD:<name>`, where <name> is its \
-             head branch (do not run `gh pr create` again). If the repository's branch name rules \
-             need a different name, push with `git push origin HEAD:<name>`, pass `--head <name>` \
-             to `gh pr create` only when you open a new pull request, and name that branch in the \
-             `pr-opened` line. Then add a \
-             `pr-opened <url> <head-branch>` line to the status file and end your turn. Never \
-             merge a pull request, never force-push or rewrite pushed history, and never poll, \
-             sleep or run pr-watch.\n"
+             you own this task's pull request. Commit your changes. If no pull request \
+             is open yet, push your branch and open one with {create_cmd}; if a pull request \
+             is already open for this task, update it with `git push origin HEAD:<name>`, where \
+             <name> is its head branch (do not run `gh pr create` again). If the repository's \
+             branch name rules need a different name, push with `git push origin HEAD:<name>`, \
+             pass `--head <name>` to `gh pr create` only when you open a new pull request, and \
+             name that branch in the `pr-opened` line. Then add a `pr-opened <url> <head-branch>` \
+             line to the status file and end your turn. Never merge a pull request, never \
+             force-push or rewrite pushed history, and never poll, sleep or run pr-watch.\n"
         )
     } else {
         "## Current ownership and publication rules\n\
@@ -1479,6 +1478,11 @@ mod tests {
         ));
         assert!(owned.contains("`pr-opened <url> <head-branch>`"));
         assert!(owned.contains("`git push origin HEAD:<name>`"));
+        assert!(!owned.contains("Commit your changes and push your branch."));
+        assert!(owned.contains(
+            "If no pull request is open yet, push your branch and open one with \
+             `gh pr create --base release`"
+        ));
 
         let local = render_follow_up(&reply, false, None).unwrap();
         assert!(local.contains("Keep the rest of your original brief"));
