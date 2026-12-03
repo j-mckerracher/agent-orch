@@ -76,11 +76,14 @@ function LowBatteryFields({
   const parsed = thresholdOf(shown);
   const reason = lockReason ?? (parsed === undefined ? INVALID_REASON : null);
   const save = async (): Promise<Outcome> => {
-    // The draft is cleared only when it still equals the text this save sent, so an edit typed meanwhile is kept.
+    // The Save bar runs this section with its latest draft, which can turn invalid while an earlier section saves.
+    // An invalid draft fails here; it must not write the previous threshold and report success.
     const submitted = shown;
     const sent = thresholdOf(submitted);
-    const result = await groups.save({ lowBatteryThresholdPercent: sent === undefined ? saved : sent });
+    if (sent === undefined) return { kind: "failed", text: RANGE_ERROR };
+    const result = await groups.save({ lowBatteryThresholdPercent: sent });
     if (result.kind === "saved") {
+      // The draft is cleared only when it still equals the text this save sent, so an edit typed meanwhile is kept.
       setTyped((text) => (text === submitted ? null : text));
       onSaved();
     }
