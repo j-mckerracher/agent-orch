@@ -42,6 +42,7 @@
 
 use std::time::Instant;
 
+use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
@@ -145,6 +146,13 @@ struct SetParams {
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_paused: Option<bool>,
+    /// Migration 0125 (DPES-1273): the battery percent below which new dispatch pauses on battery power. `null` turns it off.
+    #[serde(
+        default,
+        deserialize_with = "present_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    low_battery_threshold_percent: Option<Option<u8>>,
     /// How orchestrators handle worker questions (from always deciding and logging to always asking the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     question_stance: Option<QuestionStance>,
@@ -454,6 +462,7 @@ impl DaemonApi {
             && request.worker_limits.is_none()
             && request.auto_create_pull_requests.is_none()
             && request.work_paused.is_none()
+            && request.low_battery_threshold_percent.is_none()
             && request.question_stance.is_none()
             && request.pr_resume_max_per_check.is_none()
             && request.pr_resume_max_per_pr.is_none()
@@ -463,6 +472,13 @@ impl DaemonApi {
         if let Some(load) = &request.load {
             load.validate()?;
         }
+        let low_battery_threshold = match request.low_battery_threshold_percent {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(percent)) => Some(Some(
+                LowBatteryThreshold::new(percent).ok_or(RpcError::InvalidParams)?,
+            )),
+        };
         if let Some(supervision) = &request.supervision {
             supervision.validate()?;
         }
@@ -626,6 +642,7 @@ impl DaemonApi {
                     worker_limits,
                     auto_create_pull_requests: request.auto_create_pull_requests,
                     work_paused: request.work_paused,
+                    low_battery_threshold,
                     question_stance: request.question_stance,
                     pr_resume_max_per_check: request.pr_resume_max_per_check,
                     pr_resume_max_per_pr: request.pr_resume_max_per_pr,
@@ -688,6 +705,13 @@ impl DaemonApi {
                 }
                 if let Some(value) = request.work_paused {
                     fields.push(("work_paused", value.to_string()));
+                }
+                if let Some(value) = low_battery_threshold {
+                    let text = value.map_or_else(
+                        || "off".to_owned(),
+                        |threshold| threshold.percent().to_string(),
+                    );
+                    fields.push(("low_battery_threshold_percent", text));
                 }
                 if let Some(value) = request.pr_resume_max_per_check {
                     fields.push(("pr_resume_max_per_check", value.to_string()));
@@ -791,13 +815,35 @@ impl DaemonApi {
             .info(LOG, "settings_changed", &fields);
     }
 
-    /// The limits, the live gate and the Phase 3 groups, as `settings.get` and `settings.set`
-    /// answer.
-    fn settings_body(&self) -> Result<Value, RpcError> {
+    /// The stored settings with the battery status for their threshold. Reporting takes no gate, so it never waits behind
+    /// a launch that holds the work-pause gate while provisioning (DPES-1273).
+    fn settings_and_battery(
+        &self,
+    ) -> Result<
+        (
+            orchestrator_store::OrchestratorSettings,
+            BatteryReading,
+            bool,
+        ),
+        RpcError,
+    > {
         let settings = self
             .store
             .orchestrator_settings()
             .map_err(map_store_error)?;
+        let (reading, paused) = self
+            .executor
+            .as_ref()
+            .map_or((BatteryReading::Unavailable, false), |executor| {
+                executor.low_battery_readout(settings.low_battery_threshold)
+            });
+        Ok((settings, reading, paused))
+    }
+
+    /// The limits, the live gate and the Phase 3 groups, as `settings.get` and `settings.set`
+    /// answer.
+    fn settings_body(&self) -> Result<Value, RpcError> {
+        let (settings, reading, paused) = self.settings_and_battery()?;
         let LoadReading { limits, status } = self.config.load.read(Instant::now());
         Ok(json!({
             "load": limits_wire(limits),
@@ -832,6 +878,8 @@ impl DaemonApi {
             },
             "auto_create_pull_requests": settings.auto_create_pull_requests,
             "work_paused": settings.work_paused,
+            "low_battery_threshold_percent": settings.low_battery_threshold.map(LowBatteryThreshold::percent),
+            "low_battery": crate::battery::status_wire(reading, paused),
             "question_stance": settings.question_stance.as_str(),
             "pr_resume_max_per_check": settings.pr_resume_max_per_check,
             "pr_resume_max_per_pr": settings.pr_resume_max_per_pr,

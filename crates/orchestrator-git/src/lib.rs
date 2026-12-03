@@ -27,7 +27,7 @@ pub mod github;
 pub mod github_fake;
 pub mod maintenance;
 pub mod pr_evidence;
-mod process;
+pub mod process;
 pub mod reconcile;
 mod repository;
 mod review;

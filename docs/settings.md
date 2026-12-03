@@ -39,6 +39,15 @@ Under **Limits**, two numbers cap how many tasks run at once:
 
 Each is a whole number from 1 to 64, and both save together. A task over either limit waits in the queue and starts when a slot opens; the Activity panel shows the slots in use. The machine load limits still apply on top of these.
 
+## Low-battery pause
+
+Under **Limits**, set **Pause new dispatch below this battery percent** to a whole number from 5 to 95 to hold new agent dispatch while this machine runs on battery power and its charge is below that number. Dispatch resumes once the charge reaches the threshold plus 5 points, or as soon as the machine is plugged in. The default is off; leave the field empty to turn the pause off.
+
+- Tasks already running continue. Only new starts wait, and the queue shows them as waiting for the low battery.
+- A manual pause (**Pause new dispatch** in the Activity panel) is separate. It stays until you resume dispatch, and lifting it does not lift a low-battery pause. The Activity panel shows which pause is in effect.
+- The daemon reads the battery with `pmset` on macOS and `GetSystemPowerStatus` on Windows. On a machine with no battery, or on another platform, the setting is read-only and the pause does not run.
+- Each pause start and end is written to the daemon's diagnostics log as `low_battery` `pause_started` and `pause_ended` lines.
+
 ## Pull request resume caps
 
 While a task waits for its pull request, MCAO resumes the agent when CI fails, a reviewer writes something new, or the head conflicts with its base. Two caps bound those resumes:

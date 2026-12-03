@@ -1004,6 +1004,8 @@ export interface GroupsPatch {
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. */
   workPaused?: boolean;
+  /** The battery percent below which new dispatch pauses on battery power. `null` turns the pause off; omitted leaves it alone. */
+  lowBatteryThresholdPercent?: number | null;
 }
 /** One provider and the model and effort it runs with. An empty `selection` means the provider's own defaults. */
 export interface AgentChoice {
@@ -1026,6 +1028,13 @@ export interface DispatchDefaults {
 export interface DispatchDefaultsPatch {
   value: DispatchDefaults;
   lastRead: DispatchDefaults;
+}
+/** The automatic low-battery pause (DPES-1273): whether the battery can be read, whether the pause holds, and the reading behind it. */
+export interface LowBatteryStatus {
+  supported: boolean;
+  paused: boolean;
+  percent: number | null;
+  onAcPower: boolean | null;
 }
 export interface SettingsSnapshot {
   limits: LoadLimits;
@@ -1059,6 +1068,10 @@ export interface SettingsSnapshot {
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from a daemon that cannot change it. */
   workPaused?: boolean;
+  /** Absent from a daemon that cannot change it. `null` while the pause is off. */
+  lowBatteryThresholdPercent?: number | null;
+  /** Absent from an older daemon. */
+  lowBattery?: LowBatteryStatus;
   gate: { state: "open" | "closed"; hold: LoadHold | null; readings: Record<LoadMeterName, LoadReading> };
   /** `disabled_by_environment` only on a test daemon: no load check runs there, so tasks start whatever the load. */
   feed: "sampler" | "disabled_by_environment";

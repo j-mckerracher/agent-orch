@@ -102,12 +102,13 @@ const WAITING_LABEL: Record<WaitingReason, { text: string; tone: Tone }> = {
 };
 
 /** What stops every queued task from starting. A full slot count or a per-task wait is not one. */
-type DispatchBlock = { kind: "load"; hold: LoadHold } | { kind: "paused" };
+type DispatchBlock = { kind: "load"; hold: LoadHold } | { kind: "paused" } | { kind: "battery" };
 
 const METER_LABEL: Record<LoadHold["meter"], string> = { cpu: "CPU", memory: "memory", disk: "disk" };
 
 function blockText(block: DispatchBlock): string {
   if (block.kind === "paused") return "Work is paused. Resume dispatch below to let agents start.";
+  if (block.kind === "battery") return "Dispatch is paused for low battery. It resumes when the battery recovers or the machine is plugged in.";
   const { meter, meanPercent, limitPercent, reopenPercent } = block.hold;
   const name = METER_LABEL[meter];
   // The daemon rounds the mean down, so a mean shown at the reopen level is still just over it.
@@ -416,6 +417,9 @@ export function ActivityPanel() {
         : "running"
       : "unknown"
     : workPauseStateOf(liveWorkPaused);
+  // The automatic low-battery pause also holds new dispatch; a manual pause is the one the user sees first.
+  const lowBatteryPaused = !fixture && settingsResult.status === "ok" && settingsResult.data.lowBattery?.paused === true;
+  const batteryHolds = lowBatteryPaused && workPauseState !== "paused";
   const canTogglePause = fixture || (gate.connected && gate.can("settings") && gate.connection.approver && daemonSupportsWorkPause);
   const toggleWorkPause = useCallback(async () => {
     setError(null);
@@ -594,6 +598,7 @@ export function ActivityPanel() {
     !settingsReadFailed && settingsResult.status === "ok" && settingsResult.data.gate.state === "closed" ? settingsResult.data.gate.hold : null;
   const blocks: DispatchBlock[] = [
     ...(workPauseState === "paused" ? [{ kind: "paused" } as const] : []),
+    ...(batteryHolds ? [{ kind: "battery" } as const] : []),
     ...(loadHold ? [{ kind: "load", hold: loadHold } as const] : []),
   ];
   const agentsBlocked = blocks.length > 0 && queued.length > 0;
@@ -733,18 +738,20 @@ export function ActivityPanel() {
             ) : (
               <p data-testid="activity-slots-value">Slots: not available{slotsReason ? ` (${slotsReason})` : ""}</p>
             )}
-            <div className="activity-work-status" data-work-state={workPauseState}>
+            <div className="activity-work-status" data-work-state={workPauseState} data-battery-pause={batteryHolds ? "true" : undefined}>
               <Pill
-                tone={workPauseState === "paused" ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
+                tone={workPauseState === "paused" || batteryHolds ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
                 role="status"
                 aria-live="polite"
-                aria-label={`Work status: ${workPauseState}`}
+                aria-label={`Work status: ${batteryHolds ? "paused for low battery" : workPauseState}`}
               >
                 {workPauseState === "paused"
                   ? "Work paused"
-                  : workPauseState === "running"
-                    ? "Work running"
-                    : "Work status unknown"}
+                  : batteryHolds
+                    ? "Paused: battery low"
+                    : workPauseState === "running"
+                      ? "Work running"
+                      : "Work status unknown"}
               </Pill>
             </div>
             {budget && (

@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
 use crate::api::skills::{project_dir, skill_roots, worker_message, STAGED_SKILLS_DIR};
+use crate::battery::{self, BatterySource, LowBatteryMonitor};
 use crate::health_audit::HealthBeat;
 use crate::provider_limits::{provider_limit, ProviderLimits};
 use crate::role_choices;
@@ -61,6 +62,7 @@ use orchestrator_cloud::limits::{
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::assignment_profile::AgentSource;
+use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
 use orchestrator_core::contract::{
     DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
@@ -172,6 +174,10 @@ pub(crate) struct ExecutorConfig {
     pub(crate) work_pause_gate: Arc<Mutex<()>>,
     /// Host-resource thresholds checked before each start; all off by default.
     pub(crate) admission: AdmissionConfig,
+    /// The battery the low-battery pause reads. `None` reads this machine's battery (see `battery`).
+    pub(crate) battery_source: Option<BatterySource>,
+    /// How long one battery reading serves the scheduler's decisions. Tests set it to zero to read on every decision.
+    pub(crate) battery_sample_ttl: Duration,
     pub(crate) poll: Duration,
     #[cfg(test)]
     pub(crate) wait_for_exit_before_identity: bool,
@@ -660,6 +666,8 @@ impl ExecutorConfig {
             limits: WorkerLimits::default(),
             // The daemon sets this from the validated environment at startup (main.rs).
             admission: AdmissionConfig::default(),
+            battery_source: None,
+            battery_sample_ttl: battery::SAMPLE_TTL,
             poll: Duration::from_millis(500),
             compatibility: Arc::default(),
             #[cfg(test)]
@@ -801,6 +809,10 @@ pub(crate) struct Inner {
     /// and the wake scheduler's stall check.
     board: Arc<ActivityBoard>,
     admission: AdmissionGate,
+    low_battery: LowBatteryMonitor,
+    /// What the last battery-held pass would start: whether queued work would start, the queue's pending count, and the
+    /// journal sequence both were read at. None when no held pass recorded it (see `Inner::record_battery_work`).
+    battery_work: Mutex<Option<(bool, usize, i64)>>,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
@@ -855,6 +867,14 @@ impl Executor {
             config.data_dir.clone(),
             config.diagnostics.clone(),
         );
+        let low_battery = LowBatteryMonitor::new(
+            config
+                .battery_source
+                .clone()
+                .unwrap_or_else(battery::platform_source),
+            config.diagnostics.clone(),
+            config.battery_sample_ttl,
+        );
         let treehouse = Treehouse::new(&config.treehouse_program, &config.data_dir)
             .map_err(|error| format!("cannot prepare treehouse: {error}"))?;
         let inner = Arc::new(Inner {
@@ -862,6 +882,8 @@ impl Executor {
             config,
             treehouse,
             admission,
+            low_battery,
+            battery_work: Mutex::default(),
             dirty: Mutex::new(true),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -1001,6 +1023,51 @@ impl Executor {
     /// deferred task ids.
     pub(crate) fn admission_json(&self) -> serde_json::Value {
         self.inner.admission.to_json()
+    }
+
+    /// Why new dispatch is held, given settings already read (see `Inner::dispatch_hold_for`).
+    pub(crate) fn dispatch_hold_for(
+        &self,
+        settings: &orchestrator_store::OrchestratorSettings,
+    ) -> Option<DispatchHold> {
+        self.inner.dispatch_hold_for(settings)
+    }
+
+    /// The battery reading and whether the automatic low-battery pause would hold for `threshold`, for reporting. Takes
+    /// no work-pause gate and moves no pause (DPES-1273).
+    pub(crate) fn low_battery_readout(
+        &self,
+        threshold: Option<LowBatteryThreshold>,
+    ) -> (BatteryReading, bool) {
+        self.inner.low_battery.readout(threshold, Instant::now())
+    }
+
+    /// Why new dispatch is held, for reporting. Takes no work-pause gate and moves no pause, so a report never waits
+    /// behind a launch that holds the gate while provisioning (see `Inner::reported_dispatch_hold`).
+    pub(crate) fn reported_dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        self.inner.reported_dispatch_hold()
+    }
+
+    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. Answers from the
+    /// record and the queue's counts only, never from the battery or the planner (see `Inner::battery_held_work_pending`).
+    pub(crate) fn battery_held_work_pending(&self) -> bool {
+        self.inner.battery_held_work_pending()
+    }
+
+    /// Whether the automatic low-battery pause holds, or may hold, for the current threshold. A manual pause is not the
+    /// battery's to hold, so it answers false. Reads the settings, never the battery, and never waits on a read in
+    /// progress; see `LowBatteryMonitor::may_hold`.
+    pub(crate) fn battery_may_hold(&self) -> bool {
+        self.inner
+            .store
+            .orchestrator_settings()
+            .map_or(true, |settings| {
+                !settings.work_paused
+                    && self
+                        .inner
+                        .low_battery
+                        .may_hold(settings.low_battery_threshold, Instant::now())
+            })
     }
 
     /// Recent output of a session, read-only; see `output_ring.rs`.
@@ -1148,6 +1215,23 @@ fn interrupted_between(before: Option<&[String]>, after: Option<&[String]>) -> O
 
 fn join_or_unknown(ids: Option<&[String]>) -> String {
     ids.map_or_else(|| "unknown".to_owned(), |ids| ids.join(","))
+}
+
+/// Why new dispatch is held. A manual pause is reported ahead of a low battery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DispatchHold {
+    Manual,
+    LowBattery,
+}
+
+impl DispatchHold {
+    /// The queue's `waiting_detail` for a task this hold keeps waiting.
+    pub(crate) fn waiting_detail(self) -> &'static str {
+        match self {
+            Self::Manual => "work_paused",
+            Self::LowBattery => "battery_low",
+        }
+    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1561,21 +1645,153 @@ impl Inner {
         }
     }
 
-    fn work_is_paused(&self) -> Result<bool, StoreError> {
-        self.store
-            .orchestrator_settings()
-            .map(|settings| settings.work_paused)
+    /// Why new dispatch is held now, if it is: a manual pause, or the automatic low-battery pause. The settings are
+    /// read under the work-pause gate, the lock every settings write takes, so a concurrent change is never judged
+    /// with a stale threshold. A manual pause is reported ahead of a low battery.
+    fn dispatch_hold_now(&self) -> Result<Option<DispatchHold>, StoreError> {
+        let _gate = lock(&self.config.work_pause_gate);
+        let settings = self.store.orchestrator_settings()?;
+        Ok(self.dispatch_hold_for(&settings))
+    }
+
+    /// Why new dispatch is held, given settings already read. The battery is observed even under a manual pause,
+    /// so its start and end are journaled as they happen.
+    pub(crate) fn dispatch_hold_for(
+        &self,
+        settings: &orchestrator_store::OrchestratorSettings,
+    ) -> Option<DispatchHold> {
+        let low_battery = self
+            .low_battery
+            .observe(settings.low_battery_threshold, Instant::now());
+        if settings.work_paused {
+            Some(DispatchHold::Manual)
+        } else {
+            low_battery.then_some(DispatchHold::LowBattery)
+        }
+    }
+
+    /// Why new dispatch is held, for reporting. Reads settings and the battery without the work-pause gate and without
+    /// moving the automatic pause, so a report never waits behind a launch that is provisioning under the gate.
+    fn reported_dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        let settings = self.store.orchestrator_settings()?;
+        if settings.work_paused {
+            return Ok(Some(DispatchHold::Manual));
+        }
+        let (_, low_battery) = self
+            .low_battery
+            .readout(settings.low_battery_threshold, Instant::now());
+        Ok(low_battery.then_some(DispatchHold::LowBattery))
+    }
+
+    /// Whether the scheduler would start or resume queued work with the battery pause lifted: the same inputs and gates
+    /// as a pass, with no launch, no hold change and no forced start taken, plus the queued cloud tasks that cloud
+    /// dispatch would claim. A manual pause, a failed dependency or a suspended workstream holds back work that battery
+    /// recovery cannot start, so it does not count.
+    fn queued_work_would_start(&self) -> Result<bool, StoreError> {
+        let tasks = local_scheduler_records(&self.store)?;
+        let workspaces = self.store.list_workspaces()?;
+        let projects = self.store.list_projects()?;
+        let open_questions = self.store.tasks_with_open_questions()?;
+        let resumable = self.store.tasks_ready_to_resume()?;
+        let suspended = self.store.tasks_in_suspended_workstreams()?;
+        let registered: BTreeSet<&str> =
+            projects.iter().map(|project| project.id.as_str()).collect();
+        let snapshots: Vec<_> = tasks
+            .iter()
+            .map(|task| TaskSnapshot {
+                contract: &task.contract,
+                state: local_scheduler_state(task),
+                workspace: workspaces
+                    .iter()
+                    .rev()
+                    .find(|workspace| workspace.task_id == task.contract.id),
+            })
+            .collect();
+        let local = match Scheduler::new(
+            SchedulerSnapshot {
+                tasks: &snapshots,
+                last_started_project: None,
+            },
+            self.config.limits.get(),
+        ) {
+            Ok(scheduler) => {
+                let authorization =
+                    |project_id: &str, _task_id: &str| registered.contains(project_id);
+                let no_forced: BTreeSet<String> = BTreeSet::new();
+                let scheduler = scheduler
+                    .with_start_gate(self.config.load.start_gate(Instant::now()))
+                    .with_open_questions(&open_questions)
+                    .with_suspended(&suspended)
+                    .with_resumable(&resumable)
+                    .with_forced(&no_forced);
+                !scheduler.schedule(Some(&authorization)).started.is_empty()
+            }
+            Err(_) => false,
+        };
+        Ok(local || self.cloud_work_startable())
+    }
+
+    /// The count a held pass's record is checked against: queued tasks plus tasks ready to resume.
+    fn battery_pending(&self) -> Result<usize, StoreError> {
+        Ok(self.store.count_tasks_in_states(&[TaskState::Queued])?
+            + self.store.tasks_ready_to_resume()?.len())
+    }
+
+    /// Records what a held pass would start, with the journal sequence and the pending count read before the plan, so a
+    /// change during the plan leaves the record older than the state it describes. An empty queue records "not startable"
+    /// without planning. An unreadable state records nothing, and the idle check then counts queued work as held.
+    fn record_battery_work(&self, hold: DispatchHold) {
+        let record = match hold {
+            DispatchHold::Manual => None,
+            DispatchHold::LowBattery => self.battery_record(),
+        };
+        *lock(&self.battery_work) = record;
+    }
+
+    /// One held pass's record: the journal sequence, the pending count, and whether that work would start.
+    fn battery_record(&self) -> Option<(bool, usize, i64)> {
+        let sequence = self.store.latest_event_sequence().ok()?;
+        let pending = self.battery_pending().ok()?;
+        if pending == 0 {
+            return Some((false, 0, sequence));
+        }
+        let startable = self.queued_work_would_start().ok()?;
+        Some((startable, pending, sequence))
+    }
+
+    /// Whether a battery pause holds work the scheduler would start, as the last held pass recorded it. The record holds
+    /// only while the pending count and the journal sequence are unchanged, so an eligibility change (a workstream
+    /// reactivated, a task unlinked) counts as held until the next held pass records it. A store that cannot be read
+    /// counts as held too.
+    pub(crate) fn battery_held_work_pending(&self) -> bool {
+        let (Ok(pending), Ok(sequence)) =
+            (self.battery_pending(), self.store.latest_event_sequence())
+        else {
+            return true;
+        };
+        match *lock(&self.battery_work) {
+            Some((startable, recorded, recorded_sequence))
+                if recorded == pending && recorded_sequence == sequence =>
+            {
+                startable
+            }
+            _ => pending > 0,
+        }
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {
         let diag = &self.config.diagnostics;
-        match self.work_is_paused() {
-            Ok(true) => {
+        match self.dispatch_hold_now() {
+            Ok(Some(hold)) => {
+                // What a held pass would start is recorded here, on the pass thread, for the idle check to read.
+                self.record_battery_work(hold);
                 // Running tasks and cloud reconciliation continue; no new local or cloud tasks are assigned.
                 self.reconcile_cloud_tasks();
                 return;
             }
-            Ok(false) => {}
+            Ok(None) => {
+                *lock(&self.battery_work) = None;
+            }
             Err(error) => {
                 diag.error(
                     LOG,
@@ -1683,12 +1899,16 @@ impl Inner {
                 .work_pause_gate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            match self.work_is_paused() {
-                Ok(true) => {
+            match self
+                .store
+                .orchestrator_settings()
+                .map(|settings| self.dispatch_hold_for(&settings))
+            {
+                Ok(Some(_)) => {
                     paused_mid_pass = true;
                     break;
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => {
                     diag.error(
                         LOG,

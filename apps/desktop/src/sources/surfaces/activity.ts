@@ -200,6 +200,10 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
         case "work_paused":
           return wait("paused", "Work paused", "Work assignment is paused by the user.",
             "Resume dispatch from Agent slots in Workspace activity when you are ready for agents to start queued tasks.");
+        case "battery_low":
+          return wait("paused", "Paused: battery low",
+            "The automatic low-battery pause holds new dispatch while the battery is below the threshold you set.",
+            "It lifts when the battery recovers or the machine is plugged in. Turn the threshold off under Settings > Limits to stop the pause.");
         case "not_queued":
           return wait("unknown", "No longer queued", "The daemon no longer lists this task as queued.",
             "Refresh task status to see its current state.");
