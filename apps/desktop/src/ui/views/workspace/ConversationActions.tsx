@@ -1,9 +1,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { DaemonError } from "../../../daemon/errors";
 import { Button } from "../../theme";
 import { Dialog } from "../../Dialog";
 import { usePopover } from "../../usePopover";
-import { ErrorNotice } from "../../widgets";
 import type { TargetOption } from "./targets";
 import "./ConversationActions.css";
 
@@ -217,63 +215,11 @@ export function ConversationActions({
           </p>
           <p>
             The repository, its tasks, the coordinator&apos;s scope sentence and the repository&apos;s preferences and learnings are
-            kept. You can add the coordinator back later; it starts with an empty conversation.
+            kept. A removed coordinator cannot be added back.
           </p>
           {fixtureNote}
         </Dialog>
       )}
     </>
-  );
-}
-
-export interface AddCoordinatorDialogProps {
-  /** Projects without a coordinator: never added, or removed. */
-  projects: readonly { id: string; label: string }[];
-  /** The project being added, while its request is in flight. */
-  busyId: string | null;
-  /** Why the last add failed; shown here, because the dialog covers the page. */
-  error?: DaemonError | null;
-  onAdd: (projectId: string) => void;
-  onClose: () => void;
-}
-
-/** Lists projects without a coordinator, with an "Add" action each (DPES-1105). An added coordinator starts with an empty conversation. */
-export function AddCoordinatorDialog({ projects, busyId, error = null, onAdd, onClose }: AddCoordinatorDialogProps) {
-  return (
-    <Dialog
-      title="Add a coordinator"
-      onClose={onClose}
-      footer={
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
-      }
-    >
-      {projects.length === 0 ? (
-        <p>Every repository already has an active coordinator.</p>
-      ) : (
-        <ul className="ws-add-list" aria-label="Repositories without a coordinator">
-          {projects.map((project) => (
-            <li key={project.id}>
-              <span>{project.label}</span>
-              <Button
-                variant="secondary"
-                pending={busyId === project.id}
-                disabled={busyId !== null && busyId !== project.id}
-                aria-label={`Add ${project.label}`}
-                onClick={() => onAdd(project.id)}
-              >
-                {busyId === project.id ? "Adding…" : "Add"}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {error && <ErrorNotice error={error} action="Adding the coordinator" />}
-      <p>
-        An added coordinator starts with an empty conversation. One you add back keeps its scope sentence and the
-        repository&apos;s preferences and learnings. The repository and its tasks are not changed.
-      </p>
-    </Dialog>
   );
 }

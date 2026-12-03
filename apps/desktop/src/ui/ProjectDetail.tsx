@@ -32,7 +32,7 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
 
   const row = projects.data?.find((project) => project.id === projectId);
   const known = projects.data ? row !== undefined : null;
-  // A registered project has no coordinator until the user adds one in the Workspace (DPES-1105).
+  // A registered project has no coordinator, and none can be added (DPES-1108). Its Coordinator tab is hidden.
   const hasCoordinator = row?.coordinator_active !== false;
   // A task of an in-place project (the home directory) has nothing to review or land, so only a report is possible.
   const inPlace = row?.in_place === true;

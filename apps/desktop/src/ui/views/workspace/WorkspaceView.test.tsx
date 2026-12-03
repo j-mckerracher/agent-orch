@@ -1478,7 +1478,7 @@ describe("registration", () => {
   });
 });
 
-// DPES-1105: clearing history and removing or adding project coordinators, as the user sees them.
+// DPES-1105 and DPES-1108: clearing history and removing repository coordinators, as the user sees them.
 describe("workspace view, history actions", () => {
   it("removing a coordinator deletes its conversation, drops it from the picker, switches to Global and discards its draft", async () => {
     const fake = liveDaemon();
@@ -1509,29 +1509,26 @@ describe("workspace view, history actions", () => {
     expect(screen.getByRole("radio", { name: /beta coordinator/ })).toBeInTheDocument();
   });
 
-  it("adds a removed coordinator back from the picker and selects it", async () => {
+  it("offers no way to add a repository coordinator, and an active one stays selectable", async () => {
     const fake = liveDaemon();
     fake.projects = [
       { id: ALPHA, coordinator_active: false },
       { id: BETA, coordinator_active: true },
     ];
-    fake.stub("coordinator.restore", () => {
-      fake.projects = fake.projects.map((p) => (p.id === ALPHA ? { ...p, coordinator_active: true } : p));
-      return { project_id: ALPHA, changed: true, removed: false, entries_deleted: 0, clear_generation: 1 };
-    });
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
     await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 });
 
     await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await user.click(screen.getByRole("button", { name: "Add coordinator…" }));
-    const dialog = screen.getByRole("dialog", { name: "Add a coordinator" });
-    await user.click(within(dialog).getByRole("button", { name: "Add alpha coordinator" }));
+    expect(screen.queryByRole("button", { name: "Add coordinator…" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /alpha coordinator/ })).toBeNull();
+    await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator", level: 2 })).toBeInTheDocument();
 
-    expect(fake.callsTo("coordinator.restore")[0].params).toMatchObject({ project_id: ALPHA });
-    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
+    await user.click(screen.getByRole("radio", { name: /beta coordinator/ }));
+    expect(await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 })).toBeInTheDocument();
   });
 
   it("removing_a_coordinator_that_owns_open_work_says_so_in_plain_words", async () => {

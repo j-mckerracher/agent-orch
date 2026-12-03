@@ -122,7 +122,6 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     "coordinator.get",
     "coordinator.clear",
     "coordinator.remove",
-    "coordinator.restore",
     "coordinator.set_scope",
   ]);
   const liveConversation = createLiveConversation(connection, prov("D10", LIVE_METHODS), keys, now);
@@ -220,8 +219,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
         throw error;
       }
     },
-    removeCoordinator: (projectId: string) => changeCoordinator(projectId, "remove"),
-    restoreCoordinator: (projectId: string) => changeCoordinator(projectId, "restore"),
+    removeCoordinator,
     setCoordinatorScope,
   };
 
@@ -245,31 +243,21 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     }
   }
 
-  /** Removes or restores a project coordinator (DPES-1105). The project itself is never changed. */
-  async function changeCoordinator(projectId: string, action: "remove" | "restore"): Promise<CoordinatorChangeReceipt> {
+  /** Removes a repository coordinator (DPES-1105). The repository itself is never changed. */
+  async function removeCoordinator(projectId: string): Promise<CoordinatorChangeReceipt> {
     if (isFixtureLikeId(projectId)) throw new DaemonError("invalid-params", "Fixture ids are never sent to the daemon.");
-    const scope = `${action}:${projectId}`;
-    const key = keys.keyFor(scope, action);
+    const scope = `remove:${projectId}`;
+    const key = keys.keyFor(scope, "remove");
     try {
-      const api = connection.api();
-      const result =
-        action === "remove"
-          ? await api.coordinatorRemove(projectId, key)
-          : await api.coordinatorRestore(projectId, key);
+      const result = await connection.api().coordinatorRemove(projectId, key);
       keys.settle(scope, null);
-      const removed = action === "remove";
       return {
         simulated: false,
         provenance: projectProvenance,
         changed: result.changed,
-        removed,
-        notice: removed
-          ? result.changed
-            ? "Coordinator removed. Its conversation was deleted; the repository and its tasks are unchanged."
-            : "That coordinator was already removed."
-          : result.changed
-            ? "Coordinator added. It starts with no conversation history."
-            : "That coordinator is already active.",
+        notice: result.changed
+          ? "Coordinator removed. Its conversation was deleted; the repository and its tasks are unchanged."
+          : "That coordinator was already removed.",
       };
     } catch (error) {
       keys.settle(scope, asDaemonError(error));

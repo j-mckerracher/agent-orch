@@ -363,15 +363,12 @@ describe("real daemon: M5-02b/M5-02c methods", () => {
     });
 
     await expect(api.coordinatorGet(projectId)).rejects.toMatchObject({ kind: "not-found" });
-    expect(await api.coordinatorRestore(projectId, "m502b-key-add")).toMatchObject({ changed: true });
-    const message = await api.coordinatorSendMessage(projectId, "hello coordinator", "m502b-key-msg");
-    expect(message).toMatchObject({ kind: "message", author: "user", body: "hello coordinator" });
-    const replay = await api.coordinatorSendMessage(projectId, "hello coordinator", "m502b-key-msg");
-    expect(replay.id).toBe(message.id);
-    const proposal = await api.coordinatorPropose(projectId, "{}", "m502b-key-prop");
-    expect(proposal).toMatchObject({ kind: "proposal", validation: { status: "invalid" } });
-    const page = await api.coordinatorGet(projectId);
-    expect(page.entries.map((e) => e.id)).toEqual([message.id, proposal.id]);
+    await expect(
+      session.request("coordinator.restore", { project_id: projectId, idempotency_key: "m502b-key-add" }),
+    ).rejects.toMatchObject({ kind: "invalid-params" });
+    await expect(api.coordinatorSendMessage(projectId, "hello coordinator", "m502b-key-msg")).rejects.toMatchObject({
+      kind: "not-found",
+    });
     await expect(api.coordinatorSendMessage("/no/such/project", "x", "m502b-key-msg-2")).rejects.toMatchObject({
       kind: "not-found",
     });

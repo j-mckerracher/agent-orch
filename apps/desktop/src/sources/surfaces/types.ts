@@ -327,7 +327,10 @@ export interface ProposalTarget {
   runningTasks?: number;
   /** Only on a `delivery.merge` card: the pull request as the daemon last read it. */
   pull?: PullFacts;
-  /** Only on a `coordinator.route` card (DPES-1108): whether the project has an active coordinator. */
+  /** Only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
+  workstreamId?: string;
+  workstreamTitle?: string;
+  /** Only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived, so its coordinator cannot take the work. */
   coordinatorActive?: boolean;
   /** Only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   requestWork?: string;
@@ -541,8 +544,6 @@ export interface ConversationSource {
   clear?(target: ConversationTarget): Promise<ClearReceipt>;
   /** DPES-1105. Removes a project's coordinator from the targets and deletes its log. The project stays. */
   removeCoordinator?(projectId: string): Promise<CoordinatorChangeReceipt>;
-  /** DPES-1105. Restores a removed coordinator; it starts empty. */
-  restoreCoordinator?(projectId: string): Promise<CoordinatorChangeReceipt>;
   /** DPES-1108. Sets or clears (null) a coordinator's scope sentence. User-only. Fixture: simulated. */
   setCoordinatorScope?(projectId: string, scopeSentence: string | null): Promise<ScopeReceipt>;
 }
@@ -556,14 +557,12 @@ export interface ClearReceipt {
   notice: string;
 }
 
-/** Outcome of a remove or restore. `simulated` receipts changed nothing. */
+/** Outcome of a coordinator removal. `simulated` receipts changed nothing. */
 export interface CoordinatorChangeReceipt {
   simulated: boolean;
   provenance: Provenance;
   /** False when the coordinator was already in the requested state. */
   changed: boolean;
-  /** True after a removal, false after a restore. */
-  removed: boolean;
   notice: string;
 }
 

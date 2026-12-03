@@ -66,6 +66,8 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
           runningTasks: wire.target.running_tasks,
           pull: wire.target.pull === undefined ? undefined : mapPullFacts(wire.target.pull),
           coordinatorActive: wire.target.coordinator_active,
+          workstreamId: wire.target.workstream_id,
+          workstreamTitle: wire.target.workstream_title,
           requestWork: wire.target.request_work,
           requestAnswered: wire.target.request_answered,
         }

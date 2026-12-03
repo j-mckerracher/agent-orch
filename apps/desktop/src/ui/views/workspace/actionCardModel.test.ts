@@ -390,18 +390,18 @@ describe("failure detail", () => {
 });
 
 describe("project folder", () => {
-  const routed = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Recover the tasks." } });
+  const named = proposal({ kind: "project.remove", params: { project: "p-3fa9c1d2" } });
 
   it("names the full folder of the project a card names, when a project row carries its code", () => {
-    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
+    expect(projectFolderField(named, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
       label: "Repository folder",
       value: "/work/alpha",
     });
   });
 
   it("names no folder when no project row carries the card's code, as an older daemon sends them", () => {
-    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha" }]))).toBeNull();
-    expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/beta", code: "p-00000000" }]))).toBeNull();
+    expect(projectFolderField(named, projectFoldersOf([{ id: "/work/alpha" }]))).toBeNull();
+    expect(projectFolderField(named, projectFoldersOf([{ id: "/work/beta", code: "p-00000000" }]))).toBeNull();
   });
 
   it("names no folder for a proposal that names no project", () => {
@@ -840,12 +840,12 @@ describe("cards the orchestrator ran on its own (DPES-1108)", () => {
   });
 });
 
-// DPES-1108 phase 7: the global orchestrator routes work to a coordinator, and a coordinator reports back.
+// DPES-1108 phase 7: the global orchestrator routes work to a workstream, and its coordinator reports back.
 const route = proposal({
   id: "proposal-11",
   kind: "coordinator.route",
-  params: { project: "p-3fa9c1d2", work: "Write the troubleshooting page.\nCover sign-in failures." },
-  target: { projectName: "alpha", coordinatorActive: true },
+  params: { workstream_id: "ws-1", work: "Write the troubleshooting page.\nCover sign-in failures." },
+  target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", coordinatorActive: true },
 });
 const report = proposal({
   id: "proposal-12",
@@ -856,24 +856,42 @@ const report = proposal({
 
 describe("coordinator route and report card copy", () => {
   it("phase7_names_both_kinds_headings_button_phrases_and_done_labels", () => {
-    expect(cardTitle("coordinator.route", route.params)).toBe("Proposed: Route work to the repository coordinator");
+    expect(cardTitle("coordinator.route", route.params)).toBe("Proposed: Route work to a workstream");
     expect(cardTitle("coordinator.report", report.params)).toBe("Proposed: Report to the orchestrator");
-    expect(actionPhrase(route, NAMES)).toBe("route work to the repository coordinator alpha");
-    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to the repository coordinator p-3fa9c1d2");
+    expect(actionPhrase(route, NAMES)).toBe("route work to a workstream Alpha stream");
+    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to a workstream ws-1");
     expect(actionPhrase(report, NAMES)).toBe("report to the orchestrator r-0123456789abcdef");
     const done = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text;
     expect([done(route), done(report)]).toEqual(["Routed", "Reported"]);
   });
 
-  it("phase7_route_card_shows_the_project_whether_its_coordinator_is_active_and_the_whole_work", () => {
+  it("phase7_route_card_shows_the_workstream_whether_its_coordinator_is_active_and_the_whole_work", () => {
     expect(fieldsOf(route, NAMES, null)).toEqual([
-      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
+      { label: "Workstream", value: "Alpha stream (ws-1)" },
       { label: "Coordinator", value: "Active" },
       { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
     ]);
-    const inactive = { ...route, target: { projectName: "alpha", coordinatorActive: false } };
-    expect(fieldsOf(inactive, NAMES, null)[1]!.value).toMatch(/^Not active/);
-    expect(fieldsOf({ ...route, target: null }, NAMES, null)[1]).toEqual({ label: "Coordinator", value: "(not available)" });
+    const archived = { ...route, target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", coordinatorActive: false } };
+    expect(fieldsOf(archived, NAMES, null)[1]).toEqual({ label: "Coordinator", value: "Archived. This work cannot be routed here." });
+    const gone = { ...route, target: null };
+    expect(fieldsOf(gone, NAMES, null)).toEqual([
+      { label: "Workstream", value: "ws-1" },
+      { label: "Coordinator", value: "(not available)" },
+      { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
+    ]);
+  });
+
+  it("phase7_route_by_reference_names_a_new_workstream_and_never_shows_the_proposal_id", () => {
+    const byRef = proposal({ id: "proposal-13", kind: "coordinator.route", params: { workstream_ref: "proposal-10", work: "Fix the build." } });
+    expect(fieldsOf(byRef, NAMES, null)[0]).toEqual({ label: "Workstream", value: "New workstream from this reply" });
+    expect(actionPhrase(byRef, NAMES)).toBe("route work to a workstream new workstream");
+    expect(JSON.stringify([fieldsOf(byRef, NAMES, null), actionPhrase(byRef, NAMES)])).not.toContain("proposal-10");
+  });
+
+  it("phase7_route_done_text_says_the_workstream_reports_back_here", () => {
+    expect(viewOf({ ...route, state: "executed" }, null, LIVE).message.text).toBe(
+      "Routed to the “Alpha stream” workstream, which reports back in this conversation.",
+    );
   });
 
   it("phase7_report_card_shows_the_verb_the_note_and_the_routed_request", () => {
@@ -905,7 +923,7 @@ describe("coordinator route and report card copy", () => {
       expect(failureText(failedWith(route, code))).toMatch(/Nothing was routed\./);
       expect(failureText(failedWith(report, code))).toMatch(/Nothing was reported\.$/);
     }
-    expect(failureText(failedWith(route, "not_found"))).toMatch(/no active coordinator/);
+    expect(failureText(failedWith(route, "not_found"))).toBe("The workstream is gone or archived. Nothing was routed.");
     expect(failureText(failedWith(report, "conflict"))).toMatch(/already answered/);
     expect(viewOf(route, null, { ...LIVE, approver: false }).approve).toMatchObject({ enabled: false, reason: APPROVER_REQUIRED_NOTICE });
   });
@@ -931,11 +949,14 @@ describe("Ask about this drafts", () => {
     expect(discussDraft(create, NAMES)).toBe('About your pending card "Create workstream: Post-MVP work" (proposal proposal-1): ');
   });
 
-  it("quotes a project proposal's card by the project it routes to", () => {
-    const route = proposal({ id: "proposal-7", kind: "coordinator.route", params: { project: "alpha", work: "Fix the login redirect" } });
-    expect(discussDraft(route, NAMES)).toBe(
-      'About your pending card "Route work to the repository coordinator: alpha" (proposal proposal-7): ',
-    );
+  it("quotes a route's card by the workstream it routes to", () => {
+    const routed = proposal({
+      id: "proposal-7",
+      kind: "coordinator.route",
+      params: { workstream_id: "ws-1", work: "Fix the login redirect" },
+      target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", coordinatorActive: true },
+    });
+    expect(discussDraft(routed, NAMES)).toBe('About your pending card "Route work to a workstream: Alpha stream" (proposal proposal-7): ');
   });
 
   it("names a workstream update by its workstream's title", () => {
