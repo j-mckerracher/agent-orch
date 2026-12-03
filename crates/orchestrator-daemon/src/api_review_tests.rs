@@ -1184,6 +1184,9 @@ fn receipt(session: &str, key: &str, at: u64) -> orchestrator_store::UsageReceip
         reasoning_tokens: None,
         cost: None,
         model: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
 }
 

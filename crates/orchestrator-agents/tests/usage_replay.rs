@@ -52,6 +52,9 @@ fn claude_recorded_stream_reports_tokens_and_cost() {
     assert_eq!(report.cache_read_tokens, Some(2_254));
     assert_eq!(report.output_tokens, Some(69));
     assert_eq!(report.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(report.api_calls, Some(1));
+    assert_eq!(report.first_prompt_tokens, Some(2 + 2_254 + 1_360));
+    assert_eq!(report.peak_prompt_tokens, Some(2 + 2_254 + 1_360));
     assert_eq!(
         report.cost,
         Some(ReportedCost {

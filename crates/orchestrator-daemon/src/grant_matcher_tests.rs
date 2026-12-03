@@ -778,6 +778,9 @@ fn a_grant_stops_when_its_token_budget_is_spent_and_cancels_nothing() {
             reasoning_tokens: None,
             cost: None,
             model: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
         })
         .unwrap();
     let second = propose(&api, "t2", &task_action(&code, "Second."));

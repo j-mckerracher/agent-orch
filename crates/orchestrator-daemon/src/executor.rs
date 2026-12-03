@@ -3526,6 +3526,9 @@ fn record_usage(
             reasoning_tokens: report.reasoning_tokens,
             cost: report.cost.map(|cost| (cost.nanos, cost.currency)),
             model: report.model.or_else(|| requested_model.map(str::to_owned)),
+            api_calls: report.api_calls,
+            first_prompt_tokens: report.first_prompt_tokens,
+            peak_prompt_tokens: report.peak_prompt_tokens,
         };
         if let Err(error) = store.record_usage_receipt(&receipt) {
             eprintln!(
