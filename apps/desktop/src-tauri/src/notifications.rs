@@ -728,10 +728,14 @@ fn onboarding_owed(state: &DurableState, platform_asks: bool, readable: bool) ->
     readable && platform_asks && state.onboarding_answered != Some(true)
 }
 
-/// The error the status shows. A settings-file failure comes first, because defaults are in use; a connection error
-/// that comes and goes must not hide it.
+/// The error the status shows. A settings-file failure comes first and a runtime failure follows, one space apart,
+/// so neither hides the other. The settings failure stays until a restart.
 fn shown_error(settings_error: Option<&str>, runtime_error: Option<&str>) -> Option<String> {
-    settings_error.or(runtime_error).map(str::to_owned)
+    match (settings_error, runtime_error) {
+        (Some(settings), Some(runtime)) => Some(format!("{settings} {runtime}")),
+        (Some(message), None) | (None, Some(message)) => Some(message.to_owned()),
+        (None, None) => None,
+    }
 }
 
 fn status(inner: &Inner) -> Status {
@@ -2555,10 +2559,14 @@ mod tests {
 
     #[test]
     fn a_settings_load_failure_stays_visible_over_a_connection_error() {
-        // The settings error wins over a connection error, because defaults are in use.
-        let shown = shown_error(Some("settings"), Some("offline"));
-        assert_eq!(shown.as_deref(), Some("settings"));
-        // No settings error: a connection error shows. No error at all: none shows.
+        // Both show, the settings failure first, so a later runtime failure cannot hide it.
+        let delivery = "Unable to deliver OS notification.";
+        let both = shown_error(Some("settings"), Some(delivery));
+        let expected = "settings Unable to deliver OS notification.";
+        assert_eq!(both.as_deref(), Some(expected));
+        // Either one alone shows as it is, and with no error at all none shows.
+        let settings = shown_error(Some("settings"), None);
+        assert_eq!(settings.as_deref(), Some("settings"));
         let connection = shown_error(None, Some("offline"));
         assert_eq!(connection.as_deref(), Some("offline"));
         assert_eq!(shown_error(None, None), None);
