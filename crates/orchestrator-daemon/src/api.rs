@@ -123,6 +123,8 @@ pub(crate) struct DaemonApi {
     /// Absent for API-only use (tests); `main` always starts one.
     executor: Option<Executor>,
     idempotency_gate: Mutex<()>,
+    /// The treehouse slots `projects.list` already read. Locked inside the idempotency gate.
+    treehouse_slots: Mutex<treehouse_projects::SettledSlots>,
     /// Recent verification readiness results per project (DPES-782).
     readiness_cache: Mutex<verification_readiness::ReadinessCache>,
     approval_actor: Actor,
@@ -416,8 +418,13 @@ impl DaemonApi {
         );
         home_directory::clear_stale_in_place_flags(&store)
             .map_err(|_| "cannot clear stale in-place flags".to_owned())?;
-        treehouse_projects::register_treehouse_projects(&store, &config.treehouse_pools)
-            .map_err(|_| "cannot register treehouse projects".to_owned())?;
+        let mut treehouse_slots = treehouse_projects::SettledSlots::new();
+        treehouse_projects::register_treehouse_projects(
+            &store,
+            &config.treehouse_pools,
+            &mut treehouse_slots,
+        )
+        .map_err(|_| "cannot register treehouse projects".to_owned())?;
         // The saved limits apply before anything can start a task.
         let settings = store
             .orchestrator_settings()
@@ -480,6 +487,7 @@ impl DaemonApi {
             config,
             executor: None,
             idempotency_gate: Mutex::new(()),
+            treehouse_slots: Mutex::new(treehouse_slots),
             pr_create: Mutex::new(pr_create::PrCreateState::default()),
             local_pr: Mutex::new(HashMap::new()),
             readiness_cache: Mutex::new(verification_readiness::ReadinessCache::default()),
@@ -785,6 +793,12 @@ impl RpcHandler for DaemonApi {
             "memory.set" => self.memory_set(params),
             "memory.remove" => self.memory_remove(params),
             "memory.restore" => self.memory_restore(params),
+            "knowledge.list" => self.knowledge_list(params),
+            "knowledge.get" => self.knowledge_get(params),
+            "knowledge.set" => self.knowledge_set(params),
+            "knowledge.confirm" => self.knowledge_confirm(params),
+            "knowledge.remove" => self.knowledge_remove(params),
+            "knowledge.restore" => self.knowledge_restore(params),
             "reports.list" => self.reports_list(params),
             "reports.get" => self.reports_get(params),
             "reports.inventory" => self.reports_inventory(params),
@@ -918,6 +932,10 @@ impl DaemonApi {
             treehouse_projects::register_treehouse_projects(
                 &self.store,
                 &self.config.treehouse_pools,
+                &mut self
+                    .treehouse_slots
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
             )
             .map_err(map_store_error)?;
         }
@@ -2180,6 +2198,16 @@ impl DaemonApi {
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
         value["waiting_on"] = self.waiting_on(record)?;
+        let workstream_bytes = self
+            .store
+            .workstream_bytes_by_attempt(&record.contract.id)
+            .map_err(map_store_error)?;
+        for attempt in value["attempts"].as_array_mut().into_iter().flatten() {
+            let measured = attempt["id"]
+                .as_str()
+                .and_then(|id| workstream_bytes.get(id));
+            attempt["workstream_context_bytes"] = json!(measured);
+        }
         Ok(value)
     }
 
@@ -3720,6 +3748,8 @@ mod home_directory;
 mod host;
 #[path = "api_intake.rs"]
 mod intake;
+#[path = "api_knowledge.rs"]
+mod knowledge;
 #[path = "landing.rs"]
 mod landing;
 #[path = "api_landing.rs"]
@@ -3857,6 +3887,9 @@ mod grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;
+#[cfg(test)]
+#[path = "api_knowledge_tests.rs"]
+mod knowledge_tests;
 #[cfg(test)]
 #[path = "landing_feedback_tests.rs"]
 mod landing_feedback_tests;

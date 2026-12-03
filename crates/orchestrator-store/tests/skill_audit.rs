@@ -1,4 +1,4 @@
-//! The skill audit (DPES-940, migration 0130): history reads newest first, the newest row of a path
+//! The skill audit (DPES-940, migration 0132): history reads newest first, the newest row of a path
 //! is the one that counts, and the database refuses to change or remove a row.
 
 use std::path::Path;

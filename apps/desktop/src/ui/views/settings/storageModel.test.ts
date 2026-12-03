@@ -30,6 +30,7 @@ const CLEANUP: StorageCleanup = {
   decisionRowsRemoved: 0,
   handoffsRemoved: 0,
   briefVersionsRemoved: 0,
+  knowledgeVersionsRemoved: 0,
   tasksPruned: 0,
   depsDirsRemoved: 4,
   worktreeSlotsRemoved: 2,
@@ -111,5 +112,11 @@ describe("storage model", () => {
     expect(cleanupText({ ...CLEANUP, freedWorktreeBytes: 0, transcriptRowsRemoved: 0, depsDirsRemoved: 0, worktreeSlotsRemoved: 0 })).toBe(
       "Freed 0 bytes. Nothing was old enough to remove.",
     );
+  });
+
+  it("cleanup_text_does_not_say_nothing_was_removed_when_only_replaced_document_versions_were", () => {
+    const versionsOnly = { ...CLEANUP, freedWorktreeBytes: 0, transcriptRowsRemoved: 0, depsDirsRemoved: 0, worktreeSlotsRemoved: 0 };
+    expect(cleanupText({ ...versionsOnly, knowledgeVersionsRemoved: 2 })).toBe("Freed 0 bytes. Removed 2 replaced document versions.");
+    expect(cleanupText({ ...versionsOnly, knowledgeVersionsRemoved: 1 })).toBe("Freed 0 bytes. Removed 1 replaced document version.");
   });
 });

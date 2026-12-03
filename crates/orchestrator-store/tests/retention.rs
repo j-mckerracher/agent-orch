@@ -7,12 +7,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orchestrator_core::knowledge::DocumentKind;
 use orchestrator_core::memory::{MemoryKind, MemoryScope};
 use orchestrator_core::retention::{RetentionSettings, DAY_MS};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_core::Project;
 use orchestrator_store::{
-    ConversationTarget, DecisionRecord, MemoryWriter, MessageAuthor, NewAttachment, SessionHandoff,
-    SettingsPatch, SqliteStore, StoreError, TurnOutcome, TurnTrigger, WaitError,
+    ConversationTarget, DecisionRecord, DocumentInput, DocumentWriter, MemoryWriter, MessageAuthor,
+    NewAttachment, SessionHandoff, SettingsPatch, SqliteStore, StoreError, TurnOutcome,
+    TurnTrigger, WaitError,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
@@ -837,4 +840,130 @@ fn retention_settings_are_saved_read_back_and_bad_values_are_refused() {
         StoreError::Io(cause) if cause.kind() == std::io::ErrorKind::InvalidInput
     ));
     assert_eq!(store.orchestrator_settings().unwrap().retention, custom);
+}
+
+fn write_knowledge(store: &SqliteStore, key: &str, body: &str, now_ms: u64) {
+    store
+        .set_workstream_document(
+            "w1",
+            DocumentInput {
+                key: key.to_owned(),
+                kind: DocumentKind::Reference,
+                title: format!("Title of {key}"),
+                summary: format!("Summary of {key}"),
+                body: body.to_owned(),
+            },
+            DocumentWriter::User,
+            now_ms,
+        )
+        .unwrap();
+}
+
+#[test]
+fn replaced_knowledge_versions_beyond_the_newest_ten_go_and_removed_documents_never_do() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    store
+        .create_workstream(&Workstream::new("w1", "Release", "").unwrap(), "user")
+        .unwrap();
+    store
+        .create_workstream(&Workstream::new("w2", "Other", "").unwrap(), "user")
+        .unwrap();
+    for version in 1..=14 {
+        write_knowledge(&store, "notes", &format!("Version {version}."), version);
+    }
+    for version in 1..=11 {
+        store
+            .set_workstream_document(
+                "w2",
+                DocumentInput {
+                    key: "notes".to_owned(),
+                    kind: DocumentKind::Reference,
+                    title: "Title".to_owned(),
+                    summary: "Summary".to_owned(),
+                    body: format!("Other {version}."),
+                },
+                DocumentWriter::User,
+                version,
+            )
+            .unwrap();
+    }
+    for number in 0..12 {
+        let key = format!("scratch-{number}");
+        write_knowledge(&store, &key, "Scratch.", number + 1);
+        store
+            .remove_workstream_document("w1", &key, DocumentWriter::User, number + 1)
+            .unwrap();
+    }
+
+    let now = db_now_ms(&path);
+    let preview = store
+        .preview_retention(&RetentionSettings::default(), now, &[])
+        .unwrap();
+    let memory = preview.items.iter().find(|i| i.kind == "memory").unwrap();
+    assert_eq!(memory.rows_to_remove, 3);
+
+    let report = store.storage_cleanup(now, &[]).unwrap();
+    assert_eq!(report.knowledge_versions_removed, 3);
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM workstream_document_archive \
+             WHERE workstream_id = 'w1' AND key = 'notes' AND reason = 'replaced'"
+        ),
+        10
+    );
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM workstream_document_archive \
+             WHERE workstream_id = 'w2' AND key = 'notes' AND reason = 'replaced'"
+        ),
+        10
+    );
+    assert_eq!(
+        strings(
+            &path,
+            "SELECT body FROM workstream_document_archive \
+             WHERE workstream_id = 'w1' AND reason = 'replaced' ORDER BY id"
+        ),
+        (4..=13)
+            .map(|version| format!("Version {version}."))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM workstream_document_archive WHERE reason = 'removed'"
+        ),
+        12
+    );
+    assert!(try_sql(
+        &path,
+        "DELETE FROM workstream_document_archive WHERE reason = 'removed'"
+    )
+    .is_err());
+    assert_eq!(
+        store
+            .storage_cleanup(now, &[])
+            .unwrap()
+            .knowledge_versions_removed,
+        0
+    );
+}
+
+#[test]
+fn knowledge_documents_and_their_archived_versions_count_as_memory_in_the_storage_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    store
+        .create_workstream(&Workstream::new("w1", "Release", "").unwrap(), "user")
+        .unwrap();
+    write_knowledge(&store, "notes", "First.", 1);
+    write_knowledge(&store, "notes", "Second.", 2);
+    let now = db_now_ms(&path);
+
+    let usage = store.storage_usage(now, &[]).unwrap();
+    let memory = usage.by_kind.iter().find(|k| k.kind == "memory").unwrap();
+    assert_eq!(memory.rows, 2);
 }

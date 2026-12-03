@@ -686,6 +686,14 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "memory.list" | "memory.set" | "memory.remove" | "memory.restore" => {
             Some(Capability::StandingApprovals)
         }
+        // DPES-1108: workstream knowledge shares the grants capability. The reads are open; the four
+        // writes are user-only (approver.rs), because a document reaches later prompts and workers.
+        "knowledge.list"
+        | "knowledge.get"
+        | "knowledge.set"
+        | "knowledge.confirm"
+        | "knowledge.remove"
+        | "knowledge.restore" => Some(Capability::StandingApprovals),
         "cli_permissions.list" | "cli_permissions.grant" | "cli_permissions.revoke" => {
             Some(Capability::CliPermissions)
         }

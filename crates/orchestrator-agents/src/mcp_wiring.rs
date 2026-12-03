@@ -17,7 +17,7 @@ use crate::catalog::toml_basic_string;
 pub const MCP_SERVER_NAME: &str = "mcao";
 
 /// The read-only tools the server offers.
-pub const MCP_TOOLS: [&str; 10] = [
+pub const MCP_TOOLS: [&str; 12] = [
     "task_detail",
     "session_events",
     "task_report",
@@ -28,6 +28,8 @@ pub const MCP_TOOLS: [&str; 10] = [
     "conversation_messages",
     "pending_attention",
     "recent_proposals",
+    "knowledge_list",
+    "knowledge_get",
 ];
 
 /// What a CLI needs to start the relay. Debug redacts the environment values.
@@ -333,7 +335,9 @@ mod tests {
                 "mcp__mcao__reports_list",
                 "mcp__mcao__conversation_messages",
                 "mcp__mcao__pending_attention",
-                "mcp__mcao__recent_proposals"
+                "mcp__mcao__recent_proposals",
+                "mcp__mcao__knowledge_list",
+                "mcp__mcao__knowledge_get"
             ]
         );
     }
@@ -352,7 +356,9 @@ mod tests {
                 "mcao(reports_list)",
                 "mcao(conversation_messages)",
                 "mcao(pending_attention)",
-                "mcao(recent_proposals)"
+                "mcao(recent_proposals)",
+                "mcao(knowledge_list)",
+                "mcao(knowledge_get)"
             ]
         );
     }

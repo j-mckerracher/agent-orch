@@ -33,6 +33,7 @@ import { createLiveGrants, GRANTS_METHODS } from "./grants";
 import { CLI_PERMISSIONS_METHODS, createLiveCliPermissions } from "./cliPermissions";
 import { createLiveMcpServers, MCP_SERVERS_METHODS } from "./mcpServers";
 import { createLiveMemory, MEMORY_METHODS } from "./memory";
+import { createLiveKnowledge, KNOWLEDGE_METHODS } from "./knowledge";
 import { createLivePulls, PULLS_METHODS } from "./pulls";
 import { createLiveHolds, HOLDS_METHODS } from "./holds";
 import { createLiveQuestions, QUESTIONS_METHODS } from "./questions";
@@ -334,6 +335,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
   const cliPermissions = createLiveCliPermissions(connection, prov("D17", CLI_PERMISSIONS_METHODS), keys, now);
   const mcpServers = createLiveMcpServers(connection, prov("D17", MCP_SERVERS_METHODS), keys, now);
   const memory = createLiveMemory(connection, prov("D17", MEMORY_METHODS), keys, now);
+  const knowledge = createLiveKnowledge(connection, prov("D9", KNOWLEDGE_METHODS), keys, now);
   const storage = createLiveStorage(connection, prov("D17", STORAGE_METHODS), now);
   const skills = createLiveSkills(connection, prov("D17", SKILLS_METHODS), now);
 
@@ -357,6 +359,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     cliPermissions,
     mcpServers,
     memory,
+    knowledge,
     storage,
     skills,
   };

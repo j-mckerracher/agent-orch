@@ -77,6 +77,7 @@ const CLEANUP: StorageCleanupReport = {
   decision_rows_removed: 0,
   handoffs_removed: 0,
   brief_versions_removed: 0,
+  knowledge_versions_removed: 0,
   tasks_pruned: 0,
   deps_dirs_removed: 4,
   worktree_slots_removed: 2,
@@ -188,6 +189,20 @@ describe("Storage section", () => {
     await waitFor(() => expect(fake.callsTo("storage.cleanup")).toHaveLength(1));
     expect(fake.callsTo("storage.cleanup")[0]!.params).toEqual({});
     expect(await screen.findByText("Freed 1.5 GB. Removed 340 messages, 4 dependency folders, 2 worktree slots.")).toBeInTheDocument();
+  });
+
+  it("a_clean_up_that_removed_only_replaced_document_versions_says_so", async () => {
+    const { fake, user } = await storagePage();
+    fake.stub("storage.cleanup", {
+      ...CLEANUP,
+      freed_worktree_bytes: 0,
+      transcript_rows_removed: 0,
+      deps_dirs_removed: 0,
+      worktree_slots_removed: 0,
+      knowledge_versions_removed: 2,
+    });
+    await user.click(await screen.findByRole("button", { name: "Clean up now" }));
+    expect(await screen.findByText("Freed 0 bytes. Removed 2 replaced document versions.")).toBeInTheDocument();
   });
 
   it("a_person_who_is_not_the_approver_can_neither_save_nor_clean_up", async () => {

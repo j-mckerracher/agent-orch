@@ -17,6 +17,7 @@ These test cases check documented behaviors of the Global Orchestrator through t
 | 11 | An older database upgrades without losing data | [11-upgrade.md](11-upgrade.md) |
 | 12 | Every operation in Settings | [12-settings.md](12-settings.md) |
 | 13 | The Skills view lists skill roots, installs and removes skills, and a worker uses an installed one | [13-skills.md](13-skills.md) |
+| 13 | Workstream knowledge: documents, instructions, limits, stale marks and restore | [13-knowledge.md](13-knowledge.md) |
 
 Start with [00-setup.md](00-setup.md). Every test file starts from that setup. To run the tests, paste the prompt in [RUNNER.md](RUNNER.md) into a computer-use agent; a human tester follows the same rules.
 
@@ -39,7 +40,7 @@ The docs describe these behaviors differently from the plain-language names abov
 
 Each test case has:
 
-- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings).
+- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings), `TC-K-nn` (workstream knowledge).
 - **Source.** The doc and the line the expected behavior comes from.
 - **Preconditions.** State that must be true before step 1, and the worker objectives or triggers it needs (`00-setup.md` section 8).
 - **Steps.** Numbered. Each step names the control to use and gives every message to send, word for word.
@@ -107,6 +108,7 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Worker brief per task kind; workers never address the user | `firstmate-behavior-plan.md` 5.2 | TC-B-01, TC-B-02 |
 | Waiting for a decision or help; no spend, no slot; no stall notice | `docs/tasks.md` "Task states"; Phase 4 | TC-B-03, TC-B-06, TC-B-07 |
 | Answer and `task.message` resume the same session | Phase 4 items 13 to 20 | TC-B-04, TC-B-05, TC-B-08 |
+| Workers start with their workstream's instructions and a knowledge index; unchanged outside a workstream | `docs/tasks.md` "What a worker gets from its workstream" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13 |
 | Scope sentence and routing from Global | `docs/chat.md` "Work with a repository coordinator" | TC-C-01, TC-C-02, TC-C-08 |
 | Coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-03, TC-C-04 |
 | Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-05 |
@@ -115,6 +117,12 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Pull request links from records only | same; Phase 8 items 4 to 7 | TC-E-02, TC-E-03 |
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |
 | Upgrade keeps notes, tasks, cards; migrations 0064 to 0074 | Integration I0, I1 | TC-M-01 |
+| Workstream knowledge: add, edit, archive and restore | `docs/chat.md` "Workstream knowledge" | TC-K-01, TC-K-02, TC-K-06 |
+| Knowledge budget, size refusal, secret screen and hidden characters | `docs/chat.md` "Workstream knowledge" | TC-K-03, TC-K-04 |
+| Stale documents are marked and kept | `docs/chat.md` "Workstream knowledge" | TC-K-05 |
+| Instructions: one per workstream | `docs/chat.md` "Workstream knowledge" | TC-K-07 |
+| Orchestrator saves a reference document on its own; instructions and removal wait for the user | `docs/security.md` section 6 | TC-K-08, TC-K-09, TC-K-10 |
+| Archived workstream knowledge is readable and refuses changes | `docs/chat.md` "Workstream knowledge" | TC-K-11 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
 | Skills list, counts against find, and search | `docs/design/skills-inventory.md` "Design" (Methods, Data shape); `skills-acceptance.mjs counts` | TC-SK-01, TC-SK-02 |
 | Install review, name clash and replace, git pin, uninstall | `docs/design/skills-inventory.md` "Install rules" and "Definition" | TC-SK-03, TC-SK-04, TC-SK-05 |

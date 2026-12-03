@@ -1,4 +1,4 @@
-//! The record of skill installs and uninstalls (DPES-940, migration 0130). The table is
+//! The record of skill installs and uninstalls (DPES-940, migration 0132). The table is
 //! append-only: the schema refuses an update or a delete, and reads return the newest rows first.
 
 use sqlx::sqlite::SqliteRow;

@@ -151,6 +151,7 @@ something happen instead of only making a card the user can refuse.
 `task.message`, `memory.set` of a
 learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered repository
 whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
+A `knowledge.set` of a reference document follows the rule for a learning: it runs on its own only from a turn with the user's words.
 
 **Worker questions.** A worker's question text is untrusted, and with a question stance other
 than "Always ask me" an orchestrator may answer it without the user seeing it. The default is
@@ -178,6 +179,7 @@ worker caps and the load gate (`tasks.force_start`, a user-only method, never an
 and Codex has no Extended task, so that case is refused when stored), a `task.propose` with a work
 item (its criteria are confirmed only by the user's approval), and every settings, grant,
 credential, permission-level and approval write (user-only methods, never actions).
+A `knowledge.set` of an instructions document and a `knowledge.remove` always wait as well, because a workstream's standing instructions, and what it keeps, are the user's decisions. Workstream knowledge is reference material only: it never changes the verification gate, the bounds, the grants or the settings.
 
 **Containment.**
 

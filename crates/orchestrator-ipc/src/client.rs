@@ -701,6 +701,42 @@ impl Client {
         self.call_feature(Capability::StandingApprovals, "memory.restore", params)
     }
 
+    /// `knowledge.list`: one workstream's documents as the index lists them, with the archive and
+    /// the limits, from `params` (`workstream_id`). Never a body.
+    pub fn knowledge_list(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.list", params)
+    }
+
+    /// `knowledge.get`: one document with its body, from `params` (`workstream_id`, `key`).
+    pub fn knowledge_get(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.get", params)
+    }
+
+    /// `knowledge.set`: writes one document, from `params` (`workstream_id`, `key`, `kind`, `title`,
+    /// `summary`, `body`, an idempotency key). The daemon refuses a session that did not prove the
+    /// approver secret.
+    pub fn knowledge_set(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.set", params)
+    }
+
+    /// `knowledge.confirm`: marks one document as confirmed now, from `params` (`workstream_id`,
+    /// `key`, an idempotency key). User-only.
+    pub fn knowledge_confirm(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.confirm", params)
+    }
+
+    /// `knowledge.remove`: moves one document to the archive, from `params` (`workstream_id`,
+    /// `key`, an idempotency key). User-only.
+    pub fn knowledge_remove(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.remove", params)
+    }
+
+    /// `knowledge.restore`: puts an archived document back, from `params` (`archive_id`, an
+    /// idempotency key). User-only.
+    pub fn knowledge_restore(&mut self, params: Value) -> Result<Value, IpcError> {
+        self.call_feature(Capability::StandingApprovals, "knowledge.restore", params)
+    }
+
     /// `holds.list`: the holds in place.
     pub fn holds_list(&mut self) -> Result<Value, IpcError> {
         self.call_feature(Capability::Holds, "holds.list", json!({}))

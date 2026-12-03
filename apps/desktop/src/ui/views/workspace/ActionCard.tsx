@@ -18,10 +18,25 @@ import {
   projectFolderField,
   requestErrorText,
   viewOf,
+  type Field,
   type ProjectFolders,
   type WorkstreamNames,
 } from "./actionCardModel";
 import "./ActionCard.css";
+
+/** A field's value: text as it is, a body with its whitespace kept, or one item per line of a list. */
+export function FieldValue({ field }: { field: Field }) {
+  if (typeof field.value !== "string") {
+    return (
+      <ul>
+        {field.value.map((line, index) => (
+          <li key={index}>{line}</li>
+        ))}
+      </ul>
+    );
+  }
+  return field.preformatted ? <pre className="ui-preformatted">{field.value}</pre> : field.value;
+}
 
 export interface ActionCardProps {
   proposal: ActionProposal;
@@ -202,15 +217,7 @@ export function ActionCard({
             <div key={item.label} className="ws-action-field">
               <dt>{item.label}</dt>
               <dd>
-                {typeof item.value === "string" ? (
-                  item.value
-                ) : (
-                  <ul>
-                    {item.value.map((line, index) => (
-                      <li key={index}>{line}</li>
-                    ))}
-                  </ul>
-                )}
+                <FieldValue field={item} />
               </dd>
             </div>
           ))}

@@ -1071,3 +1071,85 @@ describe("repository card copy", () => {
     expect(failureText(failedWith(removeRepository, "not_found"))).toBe("The workstream is gone. Nothing was changed.");
   });
 });
+
+describe("knowledge cards", () => {
+  const save = (document: string, over: Partial<ActionProposal> = {}) =>
+    proposal({
+      kind: "knowledge.set",
+      params: {
+        kind: "knowledge.set",
+        workstream_id: "ws-1",
+        document,
+        key: "rate-limits",
+        title: "Rate limits",
+        summary: "Requests are capped per minute",
+        body: "The API allows 100 requests a minute.",
+      },
+      ...over,
+    });
+  const remove = (over: Partial<ActionProposal> = {}) =>
+    proposal({ kind: "knowledge.remove", params: { kind: "knowledge.remove", workstream_id: "ws-1", key: "rate-limits" }, ...over });
+
+  it("names the document in the heading and the key in the subject", () => {
+    expect(cardTitle("knowledge.set", save("reference").params)).toBe("Proposed: Save a reference document");
+    expect(cardTitle("knowledge.set", save("instructions").params)).toBe("Proposed: Save standing instructions");
+    expect(cardTitle("knowledge.remove", remove().params)).toBe("Proposed: Remove a workstream document");
+    expect(actionPhrase(save("reference"), NAMES)).toBe("save a reference document rate-limits");
+  });
+
+  it("shows the workstream, the kind of document, and its text", () => {
+    expect(fieldsOf(save("reference"), NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Saves as", value: "Reference document" },
+      { label: "Key", value: "rate-limits" },
+      { label: "Title", value: "Rate limits" },
+      { label: "Summary", value: "Requests are capped per minute" },
+      { label: "Body", value: "The API allows 100 requests a minute.", preformatted: true },
+    ]);
+    expect(fieldsOf(remove(), NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Key", value: "rate-limits" },
+    ]);
+  });
+
+  it("shows a knowledge body as written, so bodies that differ only in blank lines or indentation stay different", () => {
+    const params = save("reference").params;
+    expect(fieldsOf(save("reference", { params: { ...params, body: "Plan:\n\n  run tests\n  - then review" } }), NAMES, null).at(-1)).toEqual({
+      label: "Body",
+      value: "Plan:\n\n  run tests\n  - then review",
+      preformatted: true,
+    });
+    expect(fieldsOf(save("reference", { params: { ...params, body: "Plan:\nrun tests\n- then review" } }), NAMES, null).at(-1)).toEqual({
+      label: "Body",
+      value: "Plan:\nrun tests\n- then review",
+      preformatted: true,
+    });
+  });
+
+  it("says what approving does for standing instructions, a reference document and a removal", () => {
+    expect(briefOf(save("instructions")).approve).toBe(
+      "These standing instructions replace the current ones for this workstream. The old text goes under Removed documents.",
+    );
+    expect(briefOf(save("reference")).approve).toBe(
+      "The document is saved to this workstream. Its old text, if it had any, goes under Removed documents.",
+    );
+    expect(briefOf(remove()).approve).toBe("The document is archived and leaves this workstream. Restore brings it back from Removed documents.");
+  });
+
+  it("reads a refused save or removal in plain words by its code, and a denial it does not know generically", () => {
+    expect(failureText(save("reference", { state: "failed", errorCode: "looks_sensitive" }))).toBe(
+      "The text looks like a password, a token or another secret, so it was not saved. Remove the secret and try again. Nothing was saved.",
+    );
+    expect(failureText(remove({ state: "failed", errorCode: "workstream_archived" }))).toBe(
+      "This workstream is archived, so its knowledge cannot change. Nothing was changed.",
+    );
+    expect(failureText(save("reference", { state: "failed", errorCode: "action_denied", denial: "something_new" }))).toBe(
+      "The app refused this change. Nothing was changed.",
+    );
+  });
+
+  it("opens the workstream the document belongs to once the change has run", () => {
+    expect(openWorkstreamId(save("reference"), null, null)).toBe("ws-1");
+    expect(openWorkstreamId(remove(), null, null)).toBe("ws-1");
+  });
+});

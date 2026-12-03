@@ -10,6 +10,8 @@ import type { Tone } from "../../theme";
 import { formatHoldDay } from "../review/holdDates";
 import { agoText, checkLine, mergeMethodText, mergeVerdict, plainRemote, shortSha } from "../review/pullsModel";
 import { verbText } from "./coordinatorModel";
+import { CORE_KNOWLEDGE_LIMITS } from "../../../sources/surfaces/knowledge";
+import { isRefusalCode, refusalText } from "../workstreams/knowledgeModel";
 
 export type CardState = "pending" | "approved" | "executed" | "rejected" | "failed" | "superseded" | "expired" | "unknown";
 
@@ -45,6 +47,9 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "task.archive": { heading: "Archive task", done: "Archived" },
   "task.discard": { heading: "Discard task", done: "Discarded" },
   "memory.remove": { heading: "Remove a saved entry", done: "Removed" },
+  // The heading names the document: see `KNOWLEDGE_HEADINGS`.
+  "knowledge.set": { heading: "Save a reference document", done: "Saved" },
+  "knowledge.remove": { heading: "Remove a workstream document", done: "Removed" },
   "workstream.unlink_task": { heading: "Take a task out of a workstream", done: "Taken out" },
   "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "workstream.add_repository": { heading: "Add repository to workstream", done: "Added" },
@@ -67,6 +72,15 @@ const MEMORY_DOCUMENTS: Readonly<Record<string, string>> = {
   local: "This conversation's preferences",
   learnings: "Learnings",
 };
+
+/** A `knowledge.set` heading by its `document` param. */
+const KNOWLEDGE_HEADINGS: Readonly<Record<string, string>> = {
+  reference: "Save a reference document",
+  instructions: "Save standing instructions",
+};
+
+/** The kinds that save or remove a workstream document. Their card copy and refusals read in document words. */
+const KNOWLEDGE_KINDS: readonly string[] = ["knowledge.set", "knowledge.remove"];
 
 /** The kinds that act on a task. Their failures read in task words. */
 const TASK_KINDS: readonly string[] = ["task.propose", "task.cancel", "task.retry", "workstream.link_task"];
@@ -210,6 +224,7 @@ const DENIAL_TEXT: Readonly<Record<string, string>> = {
 const DENIAL_FALLBACK = "The app refused this task. Nothing was created.";
 const MERGE_DENIAL_FALLBACK = "The app refused this merge. Nothing was merged.";
 const MEMORY_DENIAL_FALLBACK = "The app refused this entry. Nothing was saved.";
+const KNOWLEDGE_DENIAL_FALLBACK = "The app refused this change. Nothing was changed.";
 
 const REVISE_EFFECT =
   "The current attempt stops. Its work is kept. A new task starts with the old objective plus this instruction.";
@@ -225,6 +240,11 @@ const REPORT_EFFECT = "The global orchestrator reads this report. An answer clos
 
 const REMOVE_EFFECT =
   "The repository leaves the repository list. Its folder, worktrees and branches are not touched. Register the folder again to bring it back.";
+
+const REFERENCE_EFFECT = "The document is saved to this workstream. Its old text, if it had any, goes under Removed documents.";
+const INSTRUCTIONS_EFFECT =
+  "These standing instructions replace the current ones for this workstream. The old text goes under Removed documents.";
+const KNOWLEDGE_REMOVE_EFFECT = "The document is archived and leaves this workstream. Restore brings it back from Removed documents.";
 
 /** What approving does, for each kind whose card says it above its details (DPES-1105). */
 const EFFECT_OF: Readonly<Record<string, string>> = {
@@ -242,7 +262,14 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
   "task.archive": "The finished task is hidden from the task lists.",
   "task.discard": "The task's work is marked as not wanted.",
   "memory.remove": "The entry is archived and leaves its document.",
+  "knowledge.remove": KNOWLEDGE_REMOVE_EFFECT,
 };
+
+/** What approving does, in card words. A `knowledge.set` names the document it saves, so its effect depends on that. */
+function effectOf(p: ActionProposal): string | null {
+  if (p.kind === "knowledge.set") return text(p.params.document) === "instructions" ? INSTRUCTIONS_EFFECT : REFERENCE_EFFECT;
+  return lookup(EFFECT_OF, p.kind);
+}
 
 /** The reason a card shows while it waits, when the orchestrator gave none. */
 const NO_REASON = "The orchestrator gave no reason.";
@@ -275,6 +302,8 @@ export type WorkstreamNames = ReadonlyMap<string, string>;
 export interface Field {
   label: string;
   value: string | string[];
+  /** Shown as written, with its whitespace and blank lines kept (a knowledge body), instead of one list item per line. */
+  preformatted?: boolean;
 }
 
 export interface ViewContext {
@@ -314,6 +343,7 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>): str
   const copy = copyOf(kind);
   if (copy === null) return null;
   if (kind === "memory.set") return lookup(MEMORY_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
+  if (kind === "knowledge.set") return lookup(KNOWLEDGE_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
   return copy.heading;
 }
 
@@ -377,7 +407,8 @@ function isDenied(p: ActionProposal): boolean {
 
 function denialText(p: ActionProposal): string {
   if (p.kind === "delivery.merge") return lookup(KIND_FAILURE_TEXT["delivery.merge"], p.denial) ?? MERGE_DENIAL_FALLBACK;
-  return lookup(DENIAL_TEXT, p.denial) ?? (p.kind === "memory.set" ? MEMORY_DENIAL_FALLBACK : DENIAL_FALLBACK);
+  const fallback = p.kind === "memory.set" ? MEMORY_DENIAL_FALLBACK : KNOWLEDGE_KINDS.includes(p.kind) ? KNOWLEDGE_DENIAL_FALLBACK : DENIAL_FALLBACK;
+  return lookup(DENIAL_TEXT, p.denial) ?? fallback;
 }
 
 /**
@@ -407,7 +438,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   if (p.kind === "decision.answer" || p.kind === "decision.escalate") return text(p.params.question_id);
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
-  if (p.kind === "memory.set") return shorten(text(p.params.key));
+  if (p.kind === "memory.set" || KNOWLEDGE_KINDS.includes(p.kind)) return shorten(text(p.params.key));
   if (p.kind === "project.remove" || p.kind === "coordinator.route") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
   // The number and the commit name the merge in a button, so the title (remote text) stays out of it.
@@ -445,7 +476,7 @@ export function stateOf(p: ActionProposal): CardState {
  * did not give reads as unknown while the card waits, and as nothing once the card is settled.
  */
 export function briefOf(p: ActionProposal): { why: string | null; approve: string | null } {
-  return { why: p.why || (stateOf(p) === "pending" ? NO_REASON : null), approve: lookup(EFFECT_OF, p.kind) };
+  return { why: p.why || (stateOf(p) === "pending" ? NO_REASON : null), approve: effectOf(p) };
 }
 
 /** The later of the transcript's record and the daemon's answer to a decision, by `updatedAt`. */
@@ -676,6 +707,19 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
         field("Text", text(x.text)),
       ];
     }
+    case "knowledge.set": {
+      const document = text(x.document);
+      return [
+        field("Workstream", workstreamOf(text(x.workstream_id), names, parent)),
+        field("Saves as", document === "instructions" ? "Standing instructions" : "Reference document"),
+        field("Key", text(x.key)),
+        field("Title", text(x.title)),
+        field("Summary", text(x.summary)),
+        { ...field("Body", text(x.body)), preformatted: true },
+      ];
+    }
+    case "knowledge.remove":
+      return [field("Workstream", workstreamOf(text(x.workstream_id), names, parent)), field("Key", text(x.key))];
     case "delivery.merge": {
       const pull = p.target?.pull;
       const verdict = mergeVerdict(pull, p.denial);
@@ -738,6 +782,7 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
 export function failureText(p: ActionProposal): string {
   const code = p.errorCode;
   if (code === "action_denied") return denialText(p);
+  if (isRefusalCode(code) && KNOWLEDGE_KINDS.includes(p.kind)) return refusalText(code, null, CORE_KNOWLEDGE_LIMITS, null, null);
   const own = Object.prototype.hasOwnProperty.call(KIND_FAILURE_TEXT, p.kind) ? lookup(KIND_FAILURE_TEXT[p.kind], code) : null;
   if (own !== null) return own;
   if (code === "stale_revision" && p.kind === "objective.revise") {
@@ -821,6 +866,9 @@ export function openWorkstreamId(p: ActionProposal, parent: ActionProposal | nul
       return text(p.params.workstream_id) || parent?.resultRef || null;
     case "workstream.link_task":
       return text(p.params.workstream_id) || null;
+    case "knowledge.set":
+    case "knowledge.remove":
+      return text(p.params.workstream_id) || parent?.resultRef || null;
     default:
       return null;
   }
@@ -890,6 +938,12 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return text(p.params.document) === "learnings"
         ? `Recorded the learning “${subjectOf(p, names)}”.`
         : `Saved the preference “${subjectOf(p, names)}”.`;
+    case "knowledge.set":
+      return text(p.params.document) === "instructions"
+        ? `Saved the standing instructions “${subjectOf(p, names)}”.`
+        : `Saved the document “${subjectOf(p, names)}”.`;
+    case "knowledge.remove":
+      return `Removed the document “${subjectOf(p, names)}” from the workstream. It is under Removed documents.`;
     case "coordinator.route":
       return `Routed the work to the “${subjectOf(p, names)}” coordinator. It reports back in this conversation.`;
     case "coordinator.report":
