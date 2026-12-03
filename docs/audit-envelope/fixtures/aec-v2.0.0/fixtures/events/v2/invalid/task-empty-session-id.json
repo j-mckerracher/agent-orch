@@ -1,0 +1,39 @@
+{
+  "schema": "mcao.siem.event/v2",
+  "event_type": "audit.activity",
+  "event_id": "audit.activity:0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e04",
+  "occurred_at_utc": "2026-01-03T00:00:00.000Z",
+  "source_route": "mcao.audit-envelope.v1",
+  "lineage": {
+    "event_id": "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e04",
+    "seq": 4,
+    "prev_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "data": {
+    "event": "task.stalled",
+    "category": "status",
+    "outcome": "not_applicable",
+    "platform": "mcao",
+    "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+    "day_key": "2026-01-03",
+    "scope": "task",
+    "session_id": "",
+    "task_id": "example-task-1",
+    "agent": {
+      "role": "firstmate",
+      "harness": "example-harness",
+      "model": null
+    },
+    "actor": {
+      "type": "system",
+      "id": "synthetic-watchdog-1"
+    },
+    "repo": "example-org/example-repo",
+    "pr": null,
+    "commit": null,
+    "user": {
+      "id": "hmac-sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "identity_source": "github_login"
+    }
+  }
+}

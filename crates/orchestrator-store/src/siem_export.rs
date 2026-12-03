@@ -688,4 +688,49 @@ mod tests {
     fn each_batch_gets_its_own_id() {
         assert_ne!(new_batch_id(), new_batch_id());
     }
+
+    fn released_batches(relative: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/batches/v2/{relative}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"))
+    }
+
+    #[test]
+    fn released_receipt_checksum_is_the_digest_this_exporter_computes() {
+        let mut members = audit_canonical::decode_object(&released_batches("receipt.json"))
+            .expect("released receipt decodes");
+        let Some(Json::String(checksum)) = members.remove("receipt_sha256") else {
+            panic!("released receipt has a checksum");
+        };
+        let unsigned = audit_canonical::canonical_members(&members);
+        assert_eq!(unsigned, released_batches("receipt.payload.json"));
+        assert_eq!(sha256_hex(&unsigned), checksum);
+    }
+
+    #[test]
+    fn released_receipt_that_quarantines_and_rejects_records_leaves_the_cursor_in_place() {
+        let raw = released_batches("receipt.json");
+        let receipt: Value = serde_json::from_slice(&raw).expect("released receipt is JSON");
+        let event_ids: Vec<&str> = receipt["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|result| result["event_id"].as_str().expect("event_id"))
+            .collect();
+        let outcome = verify_receipt(
+            &raw,
+            receipt["batch_id"].as_str().expect("batch_id"),
+            receipt["batch_sha256"].as_str().expect("batch_sha256"),
+            &event_ids,
+        );
+        assert!(
+            matches!(
+                outcome,
+                Err(ExportError::Receipt("receipt does not accept every record"))
+            ),
+            "{outcome:?}"
+        );
+    }
 }

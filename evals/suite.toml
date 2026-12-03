@@ -1,5 +1,7 @@
 # Declared before any candidate is scored. A rule change here is an explicit edit.
 id = "mcao-coding-workflow"
+# The Claude Code version the live tier was declared against. A live run on any other version is refused.
+agent_cli_version = "2.1.323"
 regression = [
   "bugfix-boundary",
   "feature-flag",
@@ -23,6 +25,24 @@ confidence = 0.95
 seed = 1249
 
 [judge]
-# No judge model is pinned before PR 2. Both placeholders must be replaced before a live run.
-model = "unpinned-until-pr2"
-prompt_sha256 = "unpinned-until-pr2"
+# The judge is the live tier's pinned model. Its prompt is evals/judge/prompt.txt, and the hash pins that file's bytes.
+model = "claude-haiku-5-5"
+prompt_sha256 = "d2ebc6ca5b8b64a9b4287c797dee97e6502da9ca5b9ecaed9c0f14ed6f5e22d9"
+
+[live]
+# The live tier runs the real Claude Code agent with the pinned haiku model. Dollar figures are price-table estimates, not bills
+# (DESIGN section 9).
+agent = "claude-code"
+model = "claude-haiku-5-5"
+# The real binary. The PATH `claude` can be a shim, so this path is canonicalized and never searched for.
+claude_program = "/opt/homebrew/bin/claude"
+# The macOS keychain item that holds the owner's Anthropic API key. The harness reads it into memory at run start and never writes it.
+# The agent can, so after each trial the controller overwrites every copy left in the trial root (DESIGN section 6).
+keychain_service = "Claude Code"
+budget_usd = 30.0
+per_trial_cap_usd = 0.60
+judge_reserve_usd = 1.50
+judge_call_cap_usd = 0.25
+# The proxy's allowlist. One reason per host:
+#   api.anthropic.com:443  inference with the pinned model, for the agent and the judge.
+allowed_hosts = ["api.anthropic.com:443"]

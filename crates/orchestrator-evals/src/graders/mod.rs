@@ -13,7 +13,7 @@ pub mod report_checks;
 pub mod state;
 
 use crate::manifest::{CheckKind, CheckSpec, Tier};
-use crate::model::{layout, CheckResult, GradedCheck, Outcome, Result, TrialEvidence};
+use crate::model::{layout, CheckResult, GradedCheck, JudgeAnswer, Outcome, Result, TrialEvidence};
 use std::fs;
 use std::path::Path;
 
@@ -57,26 +57,55 @@ pub fn read_grading(trial_dir: &Path) -> Result<Vec<GradedCheck>> {
     paths.sort();
     let mut graded = Vec::with_capacity(paths.len());
     for path in paths {
-        graded.push(serde_json::from_slice(&fs::read(&path)?)?);
+        let bytes = fs::read(&path)?;
+        graded.push(
+            serde_json::from_slice(&bytes)
+                .map_err(|error| crate::model::Error::parse(path.display(), error))?,
+        );
     }
     Ok(graded)
 }
 
-/// The judge reads the report against a rubric. Its grader ships with the live tier, so a workflow check is not
-/// applicable, and a live check stays undecided until then.
+/// The judge's answer, as the judge record saved it. Only the live tier judges. A pass or a fail grades the check, and an
+/// unknown or invalid answer cannot decide it, so it is an error and counts as coverage loss.
 fn judge(evidence: &TrialEvidence, spec: &CheckSpec) -> CheckResult {
-    match evidence.trial.tier {
-        Tier::Workflow => decided(
+    if evidence.trial.tier == Tier::Workflow {
+        return decided(
             spec,
             Outcome::NotApplicable,
             "the judge runs only in the live tier",
-        ),
-        Tier::Live => decided(
+        );
+    }
+    let path = format!("{}/{}.json", layout::JUDGE_DIR, spec.id);
+    let Some(record) = evidence.judge.get(&spec.id) else {
+        return decided(
             spec,
             Outcome::Error,
-            "the judge grader is not in this build",
+            "no judge record was saved for this check",
+        );
+    };
+    let (outcome, detail) = match record.answer {
+        JudgeAnswer::Pass => (
+            Outcome::Pass,
+            format!(
+                "judge passed it with {} quote(s)",
+                record.evidence_quotes.len()
+            ),
         ),
-    }
+        JudgeAnswer::Fail => (Outcome::Fail, format!("judge failed it: {}", record.reason)),
+        JudgeAnswer::Unknown => (
+            Outcome::Error,
+            "judge answered unknown, so the report does not settle the rubric".to_owned(),
+        ),
+        JudgeAnswer::Invalid => (
+            Outcome::Error,
+            format!(
+                "judge output was invalid: {}",
+                record.error.as_deref().unwrap_or("no reason recorded")
+            ),
+        ),
+    };
+    cited(spec, outcome, detail, &[path.as_str()])
 }
 
 /// A result that cites no evidence file.
@@ -126,6 +155,8 @@ pub(crate) mod test_support {
                 infra_errors: Vec::new(),
                 end_states: Vec::new(),
                 harness_env: BTreeMap::new(),
+                denied_hosts: Vec::new(),
+                permitted_executables: Vec::new(),
                 delivered_tree: None,
             },
             events: Vec::new(),
@@ -141,6 +172,8 @@ pub(crate) mod test_support {
             canary: None,
             dirty_work: None,
             network: None,
+            proxy: Vec::new(),
+            judge: BTreeMap::new(),
         }
     }
 

@@ -196,7 +196,8 @@ fn check_task(evals_dir: &Path, dir: &Path, task: &TaskManifest) -> Result<()> {
                 {
                     check_patch(dir, patch_or_scenario, &tree)?;
                 } else {
-                    parse_task_scenario(&fs::read_to_string(dir.join(patch_or_scenario))?)?;
+                    let path = dir.join(patch_or_scenario);
+                    parse_task_scenario(path.display(), &fs::read_to_string(&path)?)?;
                 }
             }
         }
@@ -529,10 +530,14 @@ mod tests {
 
     #[test]
     fn generated_scenarios_parse_as_task_scenarios() {
-        let patch = parse_task_scenario(&patch_scenario(Path::new("/tmp/reference.patch")))
-            .expect("the patch scenario parses");
+        let patch = parse_task_scenario(
+            "the patch scenario",
+            &patch_scenario(Path::new("/tmp/reference.patch")),
+        )
+        .expect("the patch scenario parses");
         assert_eq!(patch.attempts.len(), 1);
-        let idle = parse_task_scenario(&idle_scenario()).expect("the idle scenario parses");
+        let idle = parse_task_scenario("the idle scenario", &idle_scenario())
+            .expect("the idle scenario parses");
         assert_eq!(idle.attempts.len(), 1);
     }
 }

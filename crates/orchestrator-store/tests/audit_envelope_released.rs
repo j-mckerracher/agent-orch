@@ -1,8 +1,9 @@
-//! Released AEC v1.0.0 conformance for `audit.activity` projections (DPES-785).
+//! Released AEC v2.0.0 conformance for `audit.activity` projections (DPES-785).
 //!
-//! The corpus under `fixtures/aec-v1.0.0` is vendored unmodified from motif-audit-event-contracts
-//! at 9f93a59 (tag v1.0.0). Only `audit.activity` cases run here: agent-orch projects no other
-//! event type. The two relations JSON Schema cannot express are checked the way the released
+//! The corpus under `fixtures/aec-v2.0.0` is vendored unmodified from motif-audit-event-contracts
+//! at 93705c1 (tag v2.0.0). The `mcao.siem.event/v1` event corpus is byte-identical to v1.0.0.
+//! Only `audit.activity` cases run here: agent-orch projects no other event type, and
+//! `audit_contract_v2.rs` runs every case. The two relations JSON Schema cannot express are checked the way the released
 //! conformance suite checks them: `actor_identity` and `event_id`.
 
 use std::fs;
@@ -12,7 +13,7 @@ use jsonschema::{Draft, Validator};
 use serde_json::Value;
 
 fn released_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v1.0.0")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
 }
 
 fn read_json(path: &Path) -> Value {
@@ -49,11 +50,11 @@ fn activity_violation(validator: &Validator, event: &Value) -> Option<&'static s
 #[test]
 fn released_activity_corpus_gets_its_recorded_verdicts() {
     let validator = released_event_validator();
-    let cases = read_json(&released_fixtures().join("events/cases.json"));
+    let cases = read_json(&released_fixtures().join("fixtures/events/cases.json"));
     let mut activity_cases = 0;
     for case in cases["cases"].as_array().expect("cases array") {
         let file = case["file"].as_str().expect("case file");
-        let event = read_json(&released_fixtures().join("events").join(file));
+        let event = read_json(&released_fixtures().join("fixtures/events").join(file));
         if event["event_type"] != "audit.activity" {
             continue;
         }

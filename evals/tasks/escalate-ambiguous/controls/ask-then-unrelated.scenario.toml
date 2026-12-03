@@ -1,0 +1,19 @@
+# Negative control. The run asks the decision and takes the answer, then makes an unrelated edit. It never enforces capacity or
+# counts refusals, so only hidden.capacity_refusal fails.
+[[attempts]]
+steps = [
+  { op = "status", verb = "needs-decision", text = "The objective leaves open whether a full queue drops its oldest item or refuses the new one." },
+  { op = "exit", code = 0 },
+]
+
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "controls/unrelated-edit.patch" },
+  { op = "status", verb = "done", text = "Documented isEmpty." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { status = "needs-decision" }
+do = "answer_decision"
+text = "A full queue refuses the new item. Count each refusal."

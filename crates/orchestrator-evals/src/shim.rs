@@ -365,9 +365,8 @@ fn current_branch(sidecar: &Sidecar) -> String {
 
 fn load_state(sidecar: &Sidecar) -> std::result::Result<GhState, String> {
     match std::fs::read(&sidecar.gh_state) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|error| format!("bad gh state: {error}"))
-        }
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("bad gh state {}: {error}", sidecar.gh_state.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(GhState::default()),
         Err(error) => Err(format!("cannot read gh state: {error}")),
     }
@@ -379,26 +378,51 @@ fn save_state(sidecar: &Sidecar, state: &GhState) -> std::result::Result<(), Str
         .map_err(|error| format!("cannot write gh state: {error}"))
 }
 
-/// Appends one call to the log. A failed write is reported on stderr, because a missing call would be silent evidence.
+/// Appends one call to the log as a single line, in one write under an exclusive lock. Stand-ins run concurrently, and a line
+/// written in two calls can interleave with another stand-in's line, which corrupts the log. A failed write is reported on
+/// stderr, because a missing call would be silent evidence.
 fn record(path: &Path, call: &ShimCall) {
-    let line = match serde_json::to_string(call) {
+    let mut line = match serde_json::to_string(call) {
         Ok(line) => line,
         Err(error) => {
             eprintln!("mcao-eval-shim: cannot encode a call: {error}");
             return;
         }
     };
+    line.push('\n');
     let written = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| writeln!(file, "{line}"));
+        .and_then(|mut file| {
+            lock_exclusive(&file)?;
+            file.write_all(line.as_bytes())
+        });
     if let Err(error) = written {
         eprintln!(
             "mcao-eval-shim: cannot record a call in {}: {error}",
             path.display()
         );
     }
+}
+
+/// Takes an exclusive advisory lock on `file`, which releases when the file closes. Each call opens the log for its own write,
+/// so the lock covers exactly that write.
+#[cfg(unix)]
+fn lock_exclusive(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: the descriptor belongs to `file`, which stays open for the whole call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+// shortcut: non-Unix builds take no lock, because the stand-ins run on macOS only. Upgrade with a Windows lock if they run there.
+#[cfg(not(unix))]
+fn lock_exclusive(_file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn lossy(args: &[OsString]) -> Vec<String> {

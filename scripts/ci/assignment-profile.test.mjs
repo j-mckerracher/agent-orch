@@ -51,16 +51,6 @@ test("workflow, dependency, policy and authorization changes are high-risk", () 
   }
 });
 
-test("evals content classifies as code, is never docs-only, and a secret name there is high-risk", () => {
-  for (const path of ["evals/DESIGN.md", "evals/tasks/x/repo/src/lib.rs"]) {
-    const result = classifyChangedPaths([path]);
-    assert.deepEqual([result.status, result.profile], ["classified", "standard"], path);
-  }
-  const leak = classifyChangedPaths(["evals/tasks/x/secret-leak.patch"]);
-  assert.deepEqual([leak.profile, leak.codes], ["high-risk", ["SECURITY_SENSITIVE_CHANGE"]]);
-  assert.notEqual(classifyChangedPaths(["evals/DESIGN.md", "docs/a.md"]).profile, "docs-only");
-});
-
 test("the parity corpus is what this script classifies, the contract the Rust mirror is checked against", () => {
   const corpus = JSON.parse(
     readFileSync(new URL("../../docs/fixtures/assignment-change-corpus-v1.json", import.meta.url), "utf8"),

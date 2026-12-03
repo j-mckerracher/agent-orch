@@ -5,6 +5,14 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.89](https://github.com/mc-innersource/motif-mcao/compare/v0.1.88...v0.1.89) (2026-12-03)
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1105 - Let grants try cards before always-decide refusals ([1685dc2](https://github.com/mc-innersource/motif-mcao/commit/1685dc2c4bba87f994b5a7bbdbd149ce168cd7b6))
+* **daemon:** DPES-1105 - Refuse cards back to orchestrators under always-decide ([a110739](https://github.com/mc-innersource/motif-mcao/commit/a11073960c0cdc7c6dc33906fe3365746606302f))
+
 ## [0.1.88](https://github.com/mc-innersource/motif-mcao/compare/v0.1.87...v0.1.88) (2026-12-03)
 
 

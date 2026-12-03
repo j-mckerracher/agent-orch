@@ -6,7 +6,8 @@ DPES-736. Repository contract as of 2026-11-16 UTC.
 `audit.activity` in the released [AEC v1.0.0 event contract](https://github.com/mc-innersource/motif-audit-event-contracts/blob/9f93a59cccde8ec2165e785a0b64a5f03de26713/spec/siem-event-v1.md#mcao-activity-projection).
 That release, commit `9f93a59cccde8ec2165e785a0b64a5f03de26713`, owns the wire schema and its closed
 `data` and `lineage` objects. This document defines the repository's sources and correlation rules.
-It does not change the released wire contract.
+It does not change the released wire contract. The repository now pins the
+[v2.0.0 release](#contract-release-pin), which leaves that contract byte-identical.
 
 ## Fields and provenance
 
@@ -163,28 +164,73 @@ Operational diagnostics and traces are not durable audit delivery evidence.
 
 ## Verification
 
-Use the immutable AEC release checkout or verified release bundle. Its `requirements-test.txt`
-provides the validator dependencies. From this repository root:
+Use the vendored v2.0.0 release tree, `docs/audit-envelope/fixtures/aec-v2.0.0`, or an immutable AEC
+release checkout. From this repository root:
 
 ```sh
 cargo test --locked -p orchestrator-store
 python docs/audit-envelope/validate_released_v1.py \
-  --release /absolute/path/to/motif-audit-event-contracts-v1.0.0 \
+  --release docs/audit-envelope/fixtures/aec-v2.0.0 \
   --fixtures docs/audit-envelope/fixtures
 ```
 
-Also run the released AEC conformance suite using its own documented invocation. The fixture check
+The release's own conformance suites run over the vendored tree in the `aec-contract` workflow,
+with the invocation the release documents (`spec/release-process.md`). Its `requirements-test.txt`
+provides the validator dependencies.
+
+The fixture check
 validates native positive and negative fixtures, checks rejection on the intended field, and validates
 SIEM fixtures with both the released JSON Schema and the release's semantic validator. Each SIEM
 fixture must also equal the allowlisted projection of its same-named source fixture. The native
 `repo-pr-commit-present` fixture exercises the source schema for future trusted producers; the
 current Rust journal mapper intentionally emits null for those references. The Rust test
-compares projections of recorded session rows with those SIEM fixtures. The `batches/v2` and
-`canonical` fixtures are vendored byte-for-byte from the same AEC release; the store's
-`audit_batch` and `audit_canonical` tests check signatures and CanonicalJSON against them. Midnight fixtures cross the
+compares projections of recorded session rows with those SIEM fixtures. The `batches` and
+`canonical` fixtures are part of the vendored AEC release; the store's `audit_batch` and
+`audit_canonical` tests check signatures and CanonicalJSON against them. Midnight fixtures cross the
 local day boundary in America/Chicago; UTC batch-day behavior remains independent.
 
 `cargo test --locked -p orchestrator-store --test audit_envelope_released` checks the vendored
-`fixtures/aec-v1.0.0/events` corpus (`audit.activity` cases) and the SIEM goldens against
-`fixtures/aec-v1.0.0/schemas/v1/event.schema.json`, using the released rejection reasons. The events
-corpus and schema are vendored from motif-audit-event-contracts 9f93a59 (v1.0.0).
+`fixtures/events` corpus (`audit.activity` cases) and the SIEM goldens against
+`schemas/v1/event.schema.json`, using the released rejection reasons. `--test audit_contract_v2`
+runs every case in the v1 and v2 event corpora and requires its recorded verdict, checks that
+signed-batch framing admits exactly the valid `mcao.siem.event/v2` events and still rejects
+application/cloud v2 events, and checks the vendored tree against the release manifest.
+The `audit_batch` tests check every signing vector, and a unit test signs the released batch with
+the vectors' key (Ed25519 seed `0..31`) and requires the released bytes exactly.
+
+## Contract release pin
+
+The repository pins motif-audit-event-contracts `v2.0.0` (source commit
+`93705c18140168b73a983dc1bd4e898091c25377`, published 2026-11-27), archive
+`motif-audit-contracts-v2.0.0-merged.tar.gz`. `fixtures/aec-v2.0.0.SHA256SUMS` is the release's
+`SHA256SUMS-merged` verbatim, and `fixtures/aec-v2.0.0.pin.json` records the tag, commit and archive
+digest. `fixtures/aec-v2.0.0` is the extracted archive, byte for byte, and `.gitattributes` keeps
+every platform from rewriting it. The `audit_contract_v2` test compares the tree with the
+release's `manifest.json`, so any edit or missing file fails CI.
+
+Reproduce the pin with an account that can read the release:
+
+```sh
+gh release download v2.0.0 -R mc-innersource/motif-audit-event-contracts \
+  -p motif-audit-contracts-v2.0.0-merged.tar.gz -p SHA256SUMS-merged
+shasum -a 256 -c SHA256SUMS-merged
+mkdir extracted && tar -xzf motif-audit-contracts-v2.0.0-merged.tar.gz -C extracted
+diff -r extracted docs/audit-envelope/fixtures/aec-v2.0.0
+```
+
+Exporter impact of v2.0.0:
+
+- **Emission is unchanged.** The exporter emits only `mcao.siem.event/v1` `audit.activity` events
+  in `motif.audit.signed-batch/v2` frames. v1 is byte-identical in v2.0.0, and the v1 corpus,
+  canonical cases and batch vectors are unchanged. The exporter's signed bytes match the vectors.
+- **Chain semantics already hold.** The spool hashes the exact stored canonical bytes of the
+  previous entry, with a `sha256:` prefix and no domain prefix, from `seq` 0 with a null `prev_hash`.
+  That is the hash input the v2 specification states for both versions.
+- **Batch verification admits `mcao.siem.event/v2`.** v2.0.0 registers the profile in signed-batch
+  framing, so `audit_batch::verify_signed_batch` and `signing_payload` now accept it and enforce the
+  scope presence rules (`session`, `task`, `policy`). Without this change a conformant batch with a
+  v2 event fails frame validation. Application/cloud v2 events are still refused, as the release
+  states.
+- **Not required, not done.** Emitting v2 events needs a journal mapping for `approval.*`,
+  `policy.changed` and `task.stalled` that the contract leaves to the producer, and the release's
+  reader-first adoption sequence says producers enable only after a deployed accepting reader.

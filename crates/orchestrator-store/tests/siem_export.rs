@@ -2,7 +2,7 @@
 //! receipt, batch schema and signature checks, the rotation guard, and the disabled-by-default
 //! contract.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -667,6 +667,249 @@ fn required_is_read_from_the_config_file() {
     assert!(config.required);
 }
 
+const OUTAGE: Duration = Duration::from_secs(60 * 60);
+const RETRY_SECONDS: u64 = 30;
+
+/// Simulated time. `Exporter::run_once` never sleeps: it returns the delay it wants, so the test
+/// advances this clock by that delay and an hour of outage costs no wall-clock time.
+struct FakeClock {
+    elapsed: Duration,
+}
+
+impl FakeClock {
+    fn start() -> Self {
+        Self {
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    fn advance(&mut self, delay: Duration) {
+        self.elapsed += delay;
+    }
+
+    fn has_passed(&self, span: Duration) -> bool {
+        self.elapsed >= span
+    }
+}
+
+/// What the store durably remembers about delivery: the last acknowledged spool `seq`, and how
+/// many spooled records still wait for an acknowledgement.
+#[derive(Debug, PartialEq, Eq)]
+struct Checkpoint {
+    acked_seq: i64,
+    unacked_rows: i64,
+}
+
+#[test]
+fn a_one_hour_outage_and_a_restart_replay_every_source_event_to_the_receiver_exactly_once() {
+    let site = Site::new();
+    let database = site.dir.path().join("store.sqlite");
+    let outage_attempts = usize::try_from(OUTAGE.as_secs() / RETRY_SECONDS).expect("attempts");
+    let mut replies = vec![Reply::Accept];
+    replies.extend(std::iter::repeat_n(Reply::Unavailable, outage_attempts));
+    let receiver = FakeReceiver::listen(site.port, replies);
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let mut source = Vec::new();
+    let exporter = site.exporter(Arc::clone(&store));
+
+    record_session(&store, &database, &mut source, "session-before-outage-1");
+    record_session(&store, &database, &mut source, "session-before-outage-2");
+    assert_eq!(
+        exporter.run_once().expect("send before the outage"),
+        Step::Acked(2)
+    );
+    let acknowledged = Checkpoint {
+        acked_seq: 1,
+        unacked_rows: 0,
+    };
+    assert_eq!(checkpoint(&database), acknowledged);
+
+    let mut clock = FakeClock::start();
+    let mut attempts = 0;
+    while !clock.has_passed(OUTAGE) {
+        if attempts % 10 == 0 {
+            record_session(
+                &store,
+                &database,
+                &mut source,
+                &format!("session-offline-{attempts}"),
+            );
+        }
+        match exporter.run_once().expect("attempt during the outage") {
+            Step::RetryAfter(delay) => clock.advance(delay),
+            other => panic!("the receiver is down, yet the step was {other:?}"),
+        }
+        attempts += 1;
+    }
+    assert_eq!(attempts, outage_attempts);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 1,
+            unacked_rows: 12
+        },
+        "an hour of refusals acknowledges nothing and drops nothing"
+    );
+
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 1,
+            unacked_rows: 12
+        },
+        "the checkpoint and the unacknowledged records survive the restart"
+    );
+    record_session(&store, &database, &mut source, "session-after-restart");
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        exporter.run_once().expect("replay after the restart"),
+        Step::Acked(13)
+    );
+    assert_eq!(exporter.run_once().expect("drained spool"), Step::Idle);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 14,
+            unacked_rows: 0
+        }
+    );
+
+    let accepted = receiver.accepted_batches();
+    assert_eq!(accepted.len(), 2, "one batch before the outage, one replay");
+    let destination: Vec<String> = accepted.iter().flat_map(|batch| event_ids(batch)).collect();
+    assert_eq!(
+        destination.iter().collect::<BTreeSet<_>>(),
+        source.iter().collect::<BTreeSet<_>>(),
+        "the destination holds exactly the source event IDs"
+    );
+    assert_eq!(destination.len(), source.len(), "no event arrives twice");
+    assert_eq!(destination, source, "events arrive in journal order");
+    let seqs: Vec<u64> = accepted
+        .iter()
+        .flat_map(|batch| event_seqs(batch))
+        .collect();
+    assert_eq!(seqs, (0..15).collect::<Vec<u64>>());
+}
+
+#[test]
+fn the_acknowledged_checkpoint_survives_a_restart_and_acknowledged_events_are_not_sent_again() {
+    let site = Site::new();
+    let database = site.dir.path().join("store.sqlite");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let mut source = Vec::new();
+    let exporter = site.exporter(Arc::clone(&store));
+    for index in 0..3 {
+        record_session(&store, &database, &mut source, &format!("session-{index}"));
+    }
+    assert_eq!(exporter.run_once().expect("first send"), Step::Acked(3));
+    let acknowledged = Checkpoint {
+        acked_seq: 2,
+        unacked_rows: 0,
+    };
+    assert_eq!(checkpoint(&database), acknowledged);
+
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    assert_eq!(
+        checkpoint(&database),
+        acknowledged,
+        "the acknowledgement is on disk before the exporter runs again"
+    );
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("nothing new"), Step::Idle);
+    assert_eq!(
+        receiver.batches().len(),
+        1,
+        "acknowledged events stay acknowledged"
+    );
+
+    record_session(&store, &database, &mut source, "session-after-restart");
+    assert_eq!(
+        exporter.run_once().expect("send the new event"),
+        Step::Acked(1)
+    );
+    let batches = receiver.accepted_batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(event_ids(&batches[1]), vec![source[3].clone()]);
+    assert_eq!(event_seqs(&batches[1]), vec![3]);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 3,
+            unacked_rows: 0
+        }
+    );
+    let destination: Vec<String> = batches.iter().flat_map(|batch| event_ids(batch)).collect();
+    assert_eq!(destination, source, "acknowledged events are not lost");
+}
+
+/// Journals one session event and remembers the writer-minted event ID the journal gave it, which
+/// is the source ID the receiver's copy must carry.
+fn record_session(
+    store: &SqliteStore,
+    database: &Path,
+    source: &mut Vec<String>,
+    session_id: &str,
+) {
+    add_session(store, session_id);
+    let mut ids = journal_event_ids(database, session_id);
+    assert_eq!(ids.len(), 1, "one journal row per session event");
+    source.append(&mut ids);
+}
+
+fn journal_event_ids(database: &Path, session_id: &str) -> Vec<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM durable_events WHERE session_id = ? ORDER BY sequence",
+        )
+        .bind(session_id)
+        .fetch_all(&mut connection)
+        .await
+        .expect("read the journal event IDs")
+    })
+}
+
+fn checkpoint(database: &Path) -> Checkpoint {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        let acked_seq =
+            sqlx::query_scalar::<_, i64>("SELECT acked_seq FROM siem_export_state WHERE id = 1")
+                .fetch_one(&mut connection)
+                .await
+                .expect("read the acknowledged cursor");
+        let unacked_rows = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM siem_spool")
+            .fetch_one(&mut connection)
+            .await
+            .expect("count the spooled records");
+        Checkpoint {
+            acked_seq,
+            unacked_rows,
+        }
+    })
+}
+
 fn open_store_in(dir: &Path) -> Arc<SqliteStore> {
     Arc::new(SqliteStore::new(&dir.join("store.sqlite")).expect("open store"))
 }
@@ -908,32 +1151,54 @@ enum Reply {
 struct FakeReceiver {
     port: u16,
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    accepted: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl FakeReceiver {
     fn listen(port: u16, replies: Vec<Reply>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind fake receiver");
         let bodies = Arc::new(Mutex::new(Vec::new()));
+        let accepted = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&bodies);
+        let shared_accepted = Arc::clone(&accepted);
         let mut replies = VecDeque::from(replies);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let reply = replies.pop_front().unwrap_or(Reply::Accept);
-                serve(stream, reply, &shared);
+                serve(stream, reply, &shared, &shared_accepted);
             }
         });
-        Self { port, bodies }
+        Self {
+            port,
+            bodies,
+            accepted,
+        }
     }
 
+    /// Every batch the receiver read, whatever it answered.
     fn batches(&self) -> Vec<Vec<u8>> {
         self.bodies.lock().expect("received bodies").clone()
     }
+
+    /// Only the batches the receiver acknowledged with an `accepted` receipt: what a real
+    /// destination would have ingested.
+    fn accepted_batches(&self) -> Vec<Vec<u8>> {
+        self.accepted.lock().expect("accepted bodies").clone()
+    }
 }
 
-fn serve(stream: TcpStream, reply: Reply, bodies: &Mutex<Vec<Vec<u8>>>) {
+fn serve(
+    stream: TcpStream,
+    reply: Reply,
+    bodies: &Mutex<Vec<Vec<u8>>>,
+    accepted: &Mutex<Vec<Vec<u8>>>,
+) {
     let mut reader = BufReader::new(stream);
     let body = read_request_body(&mut reader);
     bodies.lock().expect("received bodies").push(body.clone());
+    if matches!(reply, Reply::Accept) {
+        accepted.lock().expect("accepted bodies").push(body.clone());
+    }
     let (status, extra_headers, payload) = match reply {
         Reply::Accept => ("200 OK", String::new(), receipt(&body, "accepted")),
         Reply::Retryable => ("200 OK", String::new(), receipt(&body, "retryable")),
@@ -1064,7 +1329,7 @@ fn event_seqs(body: &[u8]) -> Vec<u64> {
 }
 
 fn aec_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v1.0.0")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
 }
 
 fn vendored_schema(relative: &str) -> Value {
@@ -1079,6 +1344,11 @@ fn batch_validator() -> Validator {
             vendored_schema("schemas/v1/event.schema.json"),
         )
         .expect("register siem event schema")
+        .add(
+            "urn:motif:audit-event-contracts:siem-event:v2",
+            vendored_schema("schemas/v2/event.schema.json"),
+        )
+        .expect("register siem event v2 schema")
         .add(
             "urn:motif:audit-event-contracts:application-cloud-event:v1",
             vendored_schema("schemas/application-cloud/v1/event.schema.json"),

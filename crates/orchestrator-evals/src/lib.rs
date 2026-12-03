@@ -10,6 +10,8 @@
 pub mod archive;
 #[cfg(target_os = "macos")]
 pub mod boundary;
+pub mod budget;
+pub mod claude;
 #[cfg(target_os = "macos")]
 pub mod cleanup;
 pub mod cli;
@@ -20,10 +22,12 @@ pub mod daemon;
 pub mod driver;
 pub mod evidence;
 pub mod graders;
+pub mod judge;
 pub mod manifest;
 #[cfg(target_os = "macos")]
 pub mod materialize;
 pub mod model;
+pub mod netproxy;
 pub mod regrade;
 pub mod report;
 pub mod rpc;

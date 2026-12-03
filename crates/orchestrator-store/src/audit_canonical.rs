@@ -422,11 +422,11 @@ mod tests {
     #[test]
     fn matches_the_released_canonical_fixtures() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docs/audit-envelope/fixtures/aec-v1.0.0/canonical/cases.json"
+            "../../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/canonical/cases.json"
         ))
         .expect("parse canonical cases");
         let numbers: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docs/audit-envelope/fixtures/aec-v1.0.0/batches/v2/canonical-numbers.json"
+            "../../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/batches/v2/canonical-numbers.json"
         ))
         .expect("parse canonical numbers");
         let released = cases["cases"]

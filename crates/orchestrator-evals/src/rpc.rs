@@ -21,6 +21,8 @@ pub struct Journal {
     pub events: Vec<IpcEvent>,
     /// Pushed frames that were not valid events. A non-zero count means the journal is incomplete.
     pub malformed: usize,
+    /// The first pushed frame that was not a valid event, named by its RPC method.
+    pub first_malformed: Option<String>,
 }
 
 impl Journal {
@@ -102,6 +104,14 @@ fn exchange(
     }
 }
 
+/// The JSON-RPC code of the daemon's `Conflict` answer.
+const CONFLICT_CODE: i64 = -32011;
+
+/// Whether `error` is the daemon's `Conflict` answer to an RPC call.
+pub fn is_conflict(error: &Error) -> bool {
+    matches!(error, Error::Message(text) if text.contains(&format!("\"code\":{CONFLICT_CODE}")))
+}
+
 /// The daemon's health reply. It fails when no daemon answers on `data_dir`.
 pub fn health(data_dir: &Path) -> Result<Value> {
     call(data_dir, "health", Value::Null, None)
@@ -181,6 +191,11 @@ fn record(journal: &Mutex<Journal>, event: &Value) {
     match serde_json::from_value::<IpcEvent>(event.clone()) {
         Ok(event) if event.sequence > journal.cursor() => journal.events.push(event),
         Ok(_) => {}
-        Err(_) => journal.malformed += 1,
+        Err(error) => {
+            journal.malformed += 1;
+            journal
+                .first_malformed
+                .get_or_insert_with(|| format!("events.event: {error}"));
+        }
     }
 }
