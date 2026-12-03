@@ -4266,6 +4266,9 @@ mod usage_paths {
                 currency: "USD".into(),
             }),
             occurred_at_ms,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
         }
     }
 
@@ -4455,6 +4458,9 @@ mod usage_paths {
             reasoning_tokens: None,
             cost: None,
             occurred_at_ms: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
         }
     }
 

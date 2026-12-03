@@ -258,8 +258,8 @@ fn refuses_connections(port: u16) -> bool {
 }
 
 /// Whether anything on `port` still serves this turn's secret. A freed port can be taken by a
-/// listener of a parallel test or answered by a loopback self-connect, so a bare connect says
-/// nothing about our server; only a valid `ping` reply does.
+/// listener of a parallel test, or answered by a loopback self-connect, so a bare connect says
+/// nothing about our server; only a valid `ping` reply does, and a reset connection gives none.
 pub(crate) fn still_serves_turn(port: u16, secret: &str) -> bool {
     let Ok(stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
         return false;
@@ -269,8 +269,13 @@ pub(crate) fn still_serves_turn(port: u16, secret: &str) -> bool {
         writer: stream.try_clone().unwrap(),
         reader: BufReader::new(stream),
     };
-    client.hello(secret);
-    client.send_raw(&json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}).to_string());
+    let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+    // A parallel test's listener can reset the connection before we write: that is no reply.
+    if writeln!(client.writer, "{}", json!({ HELLO_KEY: secret })).is_err()
+        || writeln!(client.writer, "{ping}").is_err()
+    {
+        return false;
+    }
     client
         .recv()
         .is_some_and(|reply| reply["result"] == json!({}))

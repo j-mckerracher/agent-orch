@@ -99,6 +99,10 @@ pub struct UsageReceipt {
     pub cost: Option<(u64, String)>,
     /// Provider text; stored cut to `MAX_MODEL_BYTES`.
     pub model: Option<String>,
+    /// Claude Code turn call telemetry; see `UsageReport`. `None` is unknown, never zero.
+    pub api_calls: Option<u64>,
+    pub first_prompt_tokens: Option<u64>,
+    pub peak_prompt_tokens: Option<u64>,
 }
 
 /// What `record_usage_receipt` did.
@@ -356,6 +360,9 @@ impl SqliteStore {
         let cache_write = optional_i64(receipt.cache_write_tokens)?;
         let output = optional_i64(receipt.output_tokens)?;
         let reasoning = optional_i64(receipt.reasoning_tokens)?;
+        let api_calls = optional_i64(receipt.api_calls)?;
+        let first_prompt_tokens = optional_i64(receipt.first_prompt_tokens)?;
+        let peak_prompt_tokens = optional_i64(receipt.peak_prompt_tokens)?;
         let (cost_nanos, currency) = match &receipt.cost {
             Some((nanos, currency)) => (Some(to_i64(*nanos)?), Some(currency.clone())),
             None => (None, None),
@@ -387,7 +394,7 @@ impl SqliteStore {
             let outcome = match existing {
                 None => {
                     sqlx::query(
-                        "INSERT INTO usage_receipts (task_id, session_id, source, receipt_key, window_start_ms, window_end_ms, reported_at_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO usage_receipts (task_id, session_id, source, receipt_key, window_start_ms, window_end_ms, reported_at_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model, api_calls, first_prompt_tokens, peak_prompt_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     )
                     .bind(&receipt.task_id)
                     .bind(&receipt.session_id)
@@ -404,13 +411,16 @@ impl SqliteStore {
                     .bind(cost_nanos)
                     .bind(&currency)
                     .bind(&receipt.model)
+                    .bind(api_calls)
+                    .bind(first_prompt_tokens)
+                    .bind(peak_prompt_tokens)
                     .execute(&mut *transaction)
                     .await?;
                     ReceiptOutcome::Inserted
                 }
                 Some(row) if row.try_get::<i64, _>("reported_at_ms")? < reported_at => {
                     let updated = sqlx::query(
-                        "UPDATE usage_receipts SET window_start_ms = ?, window_end_ms = ?, reported_at_ms = ?, input_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, currency = ?, model = ? WHERE sequence = ? AND (window_start_ms, window_end_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model) IS NOT (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "UPDATE usage_receipts SET window_start_ms = ?, window_end_ms = ?, reported_at_ms = ?, input_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cost_nanos = ?, currency = ?, model = ?, api_calls = ?, first_prompt_tokens = ?, peak_prompt_tokens = ? WHERE sequence = ? AND (window_start_ms, window_end_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model, api_calls, first_prompt_tokens, peak_prompt_tokens) IS NOT (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     )
                     .bind(window_start)
                     .bind(window_end)
@@ -423,6 +433,9 @@ impl SqliteStore {
                     .bind(cost_nanos)
                     .bind(&currency)
                     .bind(&receipt.model)
+                    .bind(api_calls)
+                    .bind(first_prompt_tokens)
+                    .bind(peak_prompt_tokens)
                     .bind(row.try_get::<i64, _>("sequence")?)
                     .bind(window_start)
                     .bind(window_end)
@@ -434,6 +447,9 @@ impl SqliteStore {
                     .bind(cost_nanos)
                     .bind(&currency)
                     .bind(&receipt.model)
+                    .bind(api_calls)
+                    .bind(first_prompt_tokens)
+                    .bind(peak_prompt_tokens)
                     .execute(&mut *transaction)
                     .await?
                     .rows_affected();
@@ -456,7 +472,7 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let rows = sqlx::query(
-                "SELECT session_id, receipt_key, window_start_ms, window_end_ms, reported_at_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model FROM usage_receipts WHERE task_id = ? AND source = 'provider_reported' ORDER BY reported_at_ms, sequence",
+                "SELECT session_id, receipt_key, window_start_ms, window_end_ms, reported_at_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model, api_calls, first_prompt_tokens, peak_prompt_tokens FROM usage_receipts WHERE task_id = ? AND source = 'provider_reported' ORDER BY reported_at_ms, sequence",
             )
             .bind(&task_id)
             .fetch_all(&pool)
@@ -485,6 +501,9 @@ impl SqliteStore {
                         reasoning_tokens: optional_u64(row, "reasoning_tokens")?,
                         cost,
                         model: row.try_get("model")?,
+                        api_calls: optional_u64(row, "api_calls")?,
+                        first_prompt_tokens: optional_u64(row, "first_prompt_tokens")?,
+                        peak_prompt_tokens: optional_u64(row, "peak_prompt_tokens")?,
                     })
                 })
                 .collect()
@@ -731,6 +750,9 @@ mod tests {
             reasoning_tokens: None,
             cost: None,
             model: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
         }
     }
 
@@ -814,6 +836,51 @@ mod tests {
                 .unwrap(),
             ReceiptOutcome::Unchanged
         );
+    }
+
+    #[test]
+    fn call_telemetry_reads_back_as_written_and_stays_unknown_when_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let mut measured = receipt("s-claude", "result", NOON, 1);
+        measured.api_calls = Some(2);
+        measured.first_prompt_tokens = Some(1500);
+        measured.peak_prompt_tokens = Some(1700);
+        store.record_usage_receipt(&measured).unwrap();
+        store
+            .record_usage_receipt(&receipt("s-pi", "response:r1", NOON, 1))
+            .unwrap();
+        let receipts = store.usage_receipts_for_task("t1").unwrap();
+        let claude = receipts
+            .iter()
+            .find(|r| r.session_id == "s-claude")
+            .unwrap();
+        assert_eq!(claude.api_calls, Some(2));
+        assert_eq!(claude.first_prompt_tokens, Some(1500));
+        assert_eq!(claude.peak_prompt_tokens, Some(1700));
+        let pi = receipts.iter().find(|r| r.session_id == "s-pi").unwrap();
+        assert_eq!(pi.api_calls, None);
+        assert_eq!(pi.first_prompt_tokens, None);
+        assert_eq!(pi.peak_prompt_tokens, None);
+    }
+
+    #[test]
+    fn a_revised_call_count_replaces_the_stored_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let mut first = receipt("s-claude", "result", NOON, 100);
+        first.api_calls = Some(2);
+        store.record_usage_receipt(&first).unwrap();
+        let mut revised = first.clone();
+        revised.reported_at_ms = 200;
+        revised.api_calls = Some(3);
+        assert_eq!(
+            store.record_usage_receipt(&revised).unwrap(),
+            ReceiptOutcome::Replaced
+        );
+        let receipts = store.usage_receipts_for_task("t1").unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].api_calls, Some(3));
     }
 
     #[test]
@@ -1413,7 +1480,7 @@ mod tests {
                 sqlx::query("DROP TABLE usage_receipts")
                     .execute(&pool)
                     .await?;
-                sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 20")
+                sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (20, 125)")
                     .execute(&pool)
                     .await?;
                 Ok(())

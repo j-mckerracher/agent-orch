@@ -94,6 +94,9 @@ fn receipt(session: &str, key: &str, end_ms: u64) -> UsageReceipt {
         reasoning_tokens: None,
         cost: None,
         model: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
 }
 

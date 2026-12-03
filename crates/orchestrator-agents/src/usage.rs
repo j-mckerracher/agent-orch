@@ -18,6 +18,9 @@
 //! - `cost` is the provider's or CLI's own USD figure in integer nano-USD. A
 //!   reported cost of zero is treated as unknown, because local or unpriced
 //!   models report 0 for "no price".
+//! - `api_calls`, `first_prompt_tokens` and `peak_prompt_tokens` describe the API
+//!   calls of one Claude Code turn. A prompt size is input plus cache reads plus
+//!   cache writes of one call. No other adapter reports them.
 //!
 //! Adapter coverage (spike result): Codex reports tokens only. Claude Code
 //! reports tokens and a CLI-computed USD cost on its terminal `result` event.
@@ -72,6 +75,14 @@ pub struct UsageReport {
     pub cost: Option<ReportedCost>,
     /// Provider timestamp in Unix milliseconds, when the record carries one.
     pub occurred_at_ms: Option<u64>,
+    /// API calls the turn made, counted from its top-level assistant messages. Claude
+    /// Code only: `None` when no call was observed.
+    pub api_calls: Option<u64>,
+    /// Prompt size of the turn's first API call, which holds the startup context.
+    /// `None` when that call's size is unknown.
+    pub first_prompt_tokens: Option<u64>,
+    /// Largest prompt size among the turn's calls. `None` when any call's size is unknown.
+    pub peak_prompt_tokens: Option<u64>,
 }
 
 impl UsageReport {
@@ -122,6 +133,9 @@ pub fn codex_turn_usage(record: &Value, turn: u64) -> Option<UsageReport> {
         reasoning_tokens: count(usage, "reasoning_output_tokens"),
         cost: None,
         occurred_at_ms: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
     .keep()
 }
@@ -150,6 +164,9 @@ pub fn claude_result_usage(record: &Value) -> Option<UsageReport> {
             .and_then(Value::as_f64)
             .and_then(ReportedCost::from_usd),
         occurred_at_ms: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
     .keep()
 }
@@ -192,6 +209,9 @@ pub fn pi_message_end_usage(record: &Map<String, Value>) -> Option<UsageReport> 
             .and_then(Value::as_f64)
             .and_then(ReportedCost::from_usd),
         occurred_at_ms: timestamp,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
     .keep()
 }
@@ -208,6 +228,14 @@ pub fn claude_context_window(record: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
+/// Prompt size of one Claude Code API call: fresh input plus cache reads plus cache writes.
+/// `None` unless all three counts are present, so a partial sum is never reported.
+pub fn claude_prompt_tokens(usage: &Map<String, Value>) -> Option<u64> {
+    count(usage, "input_tokens")?
+        .checked_add(count(usage, "cache_read_input_tokens")?)?
+        .checked_add(count(usage, "cache_creation_input_tokens")?)
+}
+
 /// A Copilot ACP `session/prompt` response, read whole. Its `usage` counts map the way the CLI's
 /// own usage file maps them (`copilot_usage`). A response without `usage` reports nothing.
 pub fn copilot_prompt_usage(message: &Value, receipt_key: &str) -> Option<UsageReport> {
@@ -222,6 +250,9 @@ pub fn copilot_prompt_usage(message: &Value, receipt_key: &str) -> Option<UsageR
         reasoning_tokens: None,
         cost: None,
         occurred_at_ms: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
     .keep()
 }
