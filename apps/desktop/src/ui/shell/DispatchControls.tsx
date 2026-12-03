@@ -21,6 +21,7 @@ import { canCancel } from "../format";
 import { useGate, useServices, useStore, useSurface } from "../services";
 import { Button, Pill } from "../theme";
 import { ErrorNotice, SimulatedReceipts } from "../widgets";
+import { usePopover } from "../usePopover";
 import { useRetained } from "../views/workspace/useRetained";
 import "./topbar.css";
 
@@ -79,7 +80,8 @@ export function DispatchControls() {
   const appData = useStore(data);
   const gate = useGate();
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  const popover = usePopover();
+  const { open: menuOpen, setOpen: setMenuOpen } = popover;
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const lastStopScopeRef = useRef<BulkStopScope | null>(null);
 
@@ -89,7 +91,6 @@ export function DispatchControls() {
   const stopConfirmId = useId();
   const stopScopeBaseId = useId();
 
-  const [menuOpen, setMenuOpen] = useState(false);
   const [stopConfirmScope, setStopConfirmScope] = useState<BulkStopScope | null>(null);
   const [bulkStopping, setBulkStopping] = useState(false);
   const [pauseNonce, setPauseNonce] = useState(0);
@@ -113,7 +114,11 @@ export function DispatchControls() {
   }, [noticeFocus]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      lastStopScopeRef.current = null;
+      setStopConfirmScope(null);
+      return;
+    }
     if (stopConfirmScope !== null) {
       lastStopScopeRef.current = stopConfirmScope;
       document.getElementById(stopConfirmId)?.focus();
@@ -123,17 +128,6 @@ export function DispatchControls() {
       document.getElementById(`${stopScopeBaseId}-${prior}`)?.focus();
     }
   }, [menuOpen, stopConfirmScope, stopConfirmId, stopScopeBaseId]);
-
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      if (!containerRef.current?.contains(event.target as Node | null)) {
-        setMenuOpen(false);
-        setStopConfirmScope(null);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, []);
 
   const source = surfaces.activity;
   const fixture = source.provenance.kind === "fixture";
@@ -280,14 +274,22 @@ export function DispatchControls() {
                 : null;
 
   const stopMenuReason = fixture
-    ? cancellableAll.length === 0
-      ? "No running or queued tasks to stop."
-      : null
+    ? activity.status === "loading"
+      ? "Loading queue status…"
+      : !snapshot
+        ? "Queue status could not be read."
+        : cancellableAll.length === 0
+          ? "No running or queued tasks to stop."
+          : null
     : !gate.can("tasks")
       ? "Stopping tasks needs a live daemon connection."
-      : cancellableAll.length === 0
-        ? "No running or queued tasks to stop."
-        : null;
+      : activity.status === "loading"
+        ? "Loading queue status…"
+        : !snapshot
+          ? "Queue status could not be read from the daemon."
+          : cancellableAll.length === 0
+            ? "No running or queued tasks to stop."
+            : null;
 
   const statusText = batteryHolds
     ? "Paused: battery low"
@@ -299,7 +301,7 @@ export function DispatchControls() {
 
   return (
     <div
-      ref={containerRef}
+      ref={popover.rootRef}
       className="top-dispatch"
       role="group"
       aria-label="Dispatch controls"
@@ -317,6 +319,7 @@ export function DispatchControls() {
           document.getElementById(menuTriggerId)?.focus();
         }
       }}
+      onBlur={popover.onBlur}
     >
       <span
         className="top-sr"
@@ -440,7 +443,7 @@ export function DispatchControls() {
       </div>
       )}
 
-      {hasFeedback && (
+      {hasFeedback && !menuOpen && (
         <div className="top-dispatch-feedback" data-testid="top-dispatch-feedback">
           {notice && (
             <p
