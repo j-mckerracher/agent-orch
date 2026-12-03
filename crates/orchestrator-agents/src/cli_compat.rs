@@ -145,6 +145,7 @@ fn takes_value(agent: &str, flag: &str) -> bool {
                 | "--log-level"
                 | "--usage-output-file"
                 | "-C"
+                | "--additional-mcp-config"
                 | "--allow-tool"
                 | "--deny-tool"
                 | "--model"

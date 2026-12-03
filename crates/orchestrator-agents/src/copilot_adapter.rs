@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use orchestrator_core::cli_permission::CliGuardProjection;
+use orchestrator_core::mcp_server::McpServerRecord;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent, SupervisorError};
 use uuid::Uuid;
@@ -39,7 +40,7 @@ use crate::contract::{
 use crate::copilot_parser::CopilotParser;
 use crate::copilot_sign_in::{record_for_exit, SignInRecord};
 use crate::copilot_usage::read_usage;
-use crate::mcp_wiring::McpWiring;
+use crate::mcp_wiring::{copilot_mcp_allow_rules, copilot_mcp_config_json, McpWiring};
 use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::task_session::TaskFlags;
@@ -248,6 +249,7 @@ impl CopilotAdapter {
         agent: Option<&WorkflowAgent>,
         cli_guard: &CliGuardProjection,
         task: TaskFlags,
+        external: &[McpServerRecord],
     ) -> Vec<String> {
         let write_rule = format!("write({}/**)", path_text(worktree));
         let flags = match level {
@@ -297,6 +299,7 @@ impl CopilotAdapter {
         };
         let mut args = base_args(objective, usage_file, worktree, level, credit_cap);
         args.extend(flags);
+        args.extend(Self::mcp_args(None, external));
         if let Some(agent) = agent {
             let plugin_dir = path_text(&agent.plugin_dir);
             args.extend(pairs(&[
@@ -321,14 +324,14 @@ impl CopilotAdapter {
         args
     }
 
-    /// The flags that give a conversation run the read-only MCP server: the server config and
-    /// one allow rule per tool, because `-p` denies any tool no rule allows. Every level takes them.
-    pub fn mcp_args(wiring: &McpWiring) -> Vec<String> {
-        let mut args = vec![
-            "--additional-mcp-config".to_owned(),
-            wiring.copilot_config_json(),
-        ];
-        for rule in McpWiring::copilot_allow_rules() {
+    /// The flags that give a run its MCP servers: the server config and one allow rule per tool
+    /// or server, because `-p` denies any tool no rule allows. Empty when there are no servers.
+    pub fn mcp_args(internal: Option<&McpWiring>, external: &[McpServerRecord]) -> Vec<String> {
+        let Some(config) = copilot_mcp_config_json(internal, external) else {
+            return Vec::new();
+        };
+        let mut args = vec!["--additional-mcp-config".to_owned(), config];
+        for rule in copilot_mcp_allow_rules(internal.is_some(), external) {
             args.extend(["--allow-tool".to_owned(), rule]);
         }
         args
@@ -771,10 +774,10 @@ mod tests {
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
         };
         assert_eq!(
-            CopilotAdapter::mcp_args(&wiring),
+            CopilotAdapter::mcp_args(Some(&wiring), &[]),
             vec![
                 "--additional-mcp-config".to_owned(),
-                wiring.copilot_config_json(),
+                copilot_mcp_config_json(Some(&wiring), &[]).unwrap(),
                 "--allow-tool".to_owned(),
                 "mcao(task_detail)".to_owned(),
                 "--allow-tool".to_owned(),
@@ -797,6 +800,46 @@ mod tests {
                 "mcao(recent_proposals)".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn task_args_run_external_servers_at_auto_and_full() {
+        use orchestrator_core::mcp_server::{McpServerScope, McpTransport};
+        let server = McpServerRecord {
+            id: "id-jira".to_owned(),
+            name: "jira".to_owned(),
+            transport: McpTransport::Stdio {
+                command: "/bin/jira".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+            },
+            scope: McpServerScope::Machine,
+            enabled: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            let argv = CopilotAdapter::task_args(
+                "do it",
+                Path::new("usage.json"),
+                Path::new("worktree"),
+                level,
+                false,
+                None,
+                &CliGuardProjection::default(),
+                TaskFlags::default(),
+                std::slice::from_ref(&server),
+            );
+            assert!(
+                argv.contains(&"--additional-mcp-config".to_owned()),
+                "{level:?}"
+            );
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair[0] == "--allow-tool" && pair[1] == "jira"),
+                "{level:?}"
+            );
+        }
     }
 
     #[test]
