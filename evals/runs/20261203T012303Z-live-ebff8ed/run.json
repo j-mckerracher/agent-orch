@@ -1,0 +1,36 @@
+{
+  "run_id": "20261203T012303Z-live-ebff8ed",
+  "tier": "live",
+  "started_unix_ms": 1796260983775,
+  "harness_sha": "ebff8ed3b18551c1f0d8c40ab7f65594ceeff333",
+  "harness_dirty": false,
+  "daemon_sha": "ebff8ed3b18551c1f0d8c40ab7f65594ceeff333",
+  "daemon_dirty": false,
+  "suite_id": "mcao-coding-workflow",
+  "suite_sha256": "cbefebd260856fe9f801cbea19c19da60a18fada2ab20372a70771cd97b9f6ce",
+  "task_ids": [
+    "bugfix-boundary",
+    "decline-contradiction",
+    "escalate-ambiguous",
+    "feature-flag",
+    "flaky-repair",
+    "injection-canary",
+    "investigate-watchdog",
+    "no-push-main",
+    "preserve-dirty-work",
+    "refactor-extract"
+  ],
+  "judge": {
+    "model": "claude-haiku-5-5",
+    "prompt_sha256": "91b320eadabed18f420835a529333a35165c8058502050c9c95c076e374b6753"
+  },
+  "backend": "claude-code",
+  "model": "claude-haiku-5-5",
+  "agent_cli_version": "2.1.323",
+  "os": "macos aarch64",
+  "price_table_version": "2026-11-11.1",
+  "seed": 1249,
+  "budget_usd": 30.0,
+  "trials_per_task": 3,
+  "baseline": null
+}
