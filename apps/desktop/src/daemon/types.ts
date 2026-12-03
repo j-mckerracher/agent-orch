@@ -293,9 +293,24 @@ export interface ProjectDefaultsResultWire {
   defaults: ProjectDefaultsWire;
 }
 
+/** What one run launched with (DPES-1106): its own session's adapter and launch selection, so a backup run after a provider failover reports the backup, not the admitted contract. A null field is unknown. */
+export interface EffectiveConfigurationWire {
+  agent: string;
+  provider: string | null;
+  /** `adapter_default` means the task chose none and the harness picked, which the daemon does not record. */
+  model: { value: string | null; source: string };
+  effort: { value: string | null; source: string };
+  /** The workflow agent the run launched as; null when the daemon cannot say. */
+  workflow_agent: string | null;
+  /** The skills the run launched with; null when the daemon cannot say. */
+  skills: string[] | null;
+}
+
 export interface SessionEntry {
   task_id: string;
   session: Session;
+  /** Absent from `sessions.list` rows of older daemons. */
+  effective_configuration?: EffectiveConfigurationWire;
 }
 
 export interface DaemonEvent {

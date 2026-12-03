@@ -500,12 +500,24 @@ fn text_delta(text: &str) -> String {
 
 /// A successful `result` carrying the usage Claude reports for one turn.
 fn result_with_usage(text: &str, input: u64, cache_read: u64, cache_write: u64) -> String {
+    result_with_cost(text, input, cache_read, cache_write, 0.01)
+}
+
+/// A successful `result` carrying one turn's usage. `total_cost_usd` is the session's running
+/// total, which Claude reports on every result.
+fn result_with_cost(
+    text: &str,
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    total_cost_usd: f64,
+) -> String {
     json!({
         "type": "result",
         "subtype": "success",
         "is_error": false,
         "result": text,
-        "total_cost_usd": 0.01,
+        "total_cost_usd": total_cost_usd,
         "usage": {
             "input_tokens": input,
             "cache_read_input_tokens": cache_read,
@@ -613,6 +625,44 @@ async fn each_turn_reports_its_own_usage_and_the_context_window() {
     assert_eq!(second[0].receipt_key, "result:2");
     assert_eq!(second[0].input_tokens, Some(5));
     assert_eq!(second[0].cache_read_tokens, Some(1500));
+    handle.wait().await.expect("wait");
+}
+
+/// Claude reports `total_cost_usd` for the whole session on every result. A turn costs the rise
+/// over the previous total. A total that falls means the CLI restarted its count, and a turn that
+/// adds nothing has no cost.
+#[tokio::test]
+async fn each_turn_costs_the_rise_in_the_session_total() {
+    let script = reactive(vec![
+        vec![],
+        vec![INIT.to_owned()],
+        vec![text_delta("one"), result_with_cost("one", 3, 0, 0, 0.01)],
+        vec![text_delta("two"), result_with_cost("two", 3, 0, 0, 0.025)],
+        vec![
+            text_delta("three"),
+            result_with_cost("three", 3, 0, 0, 0.004),
+        ],
+        vec![text_delta("four"), result_with_cost("four", 3, 0, 0, 0.004)],
+    ]);
+    let (_dir, mut handle) = session_with_args(&script, session_argv(PermissionLevel::Auto)).await;
+    next(&mut handle).await;
+
+    let mut costs = Vec::new();
+    for prompt in ["first", "second", "third", "fourth"] {
+        handle.send_turn(prompt, &[]).await.expect("turn");
+        next(&mut handle).await;
+        next(&mut handle).await;
+        costs.extend(handle.take_usage().into_iter().map(|report| report.cost));
+    }
+    assert_eq!(
+        costs,
+        [
+            ReportedCost::from_usd(0.01),
+            ReportedCost::from_usd(0.015),
+            ReportedCost::from_usd(0.004),
+            None,
+        ]
+    );
     handle.wait().await.expect("wait");
 }
 

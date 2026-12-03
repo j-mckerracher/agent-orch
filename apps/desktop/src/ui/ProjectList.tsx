@@ -4,12 +4,9 @@ import type { DaemonError } from "../daemon/errors";
 import { Crumbs } from "./ConnectionStrip";
 import { basename } from "./format";
 import { useGate, useServices, useStore } from "./services";
+import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "./repositoryPath";
 import { ErrorNotice, LoadableRegion } from "./widgets";
 import { Button } from "./theme";
-
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}
 
 /** Short lists are scanned by eye; the filter appears only once they outgrow that. */
 const FILTER_THRESHOLD = 10;
@@ -33,8 +30,9 @@ export function ProjectList() {
     if (busy) return;
     const path = registerPath.trim();
     setError(null);
-    if (!isAbsolutePath(path)) {
-      setLocalError("Enter an absolute repository path.");
+    const problem = repositoryPathProblem(path);
+    if (problem) {
+      setLocalError(problem);
       return;
     }
     setLocalError(null);
@@ -61,13 +59,17 @@ export function ProjectList() {
         }}
       >
         <label>
-          Register repository: absolute path
+          {REPOSITORY_PATH_LABEL}
           <input
             value={registerPath}
             onChange={(event) => drafts.setRegisterPath(event.target.value)}
-            placeholder="/path/to/repository"
+            placeholder={REPOSITORY_PATH_EXAMPLE}
+            aria-describedby="register-path-hint"
+            autoComplete="off"
+            spellCheck={false}
           />
         </label>
+        <p id="register-path-hint" className="muted ps-inline-full">{REPOSITORY_PATH_HINT}</p>
         <Button type="submit" variant="primary" pending={busy} disabled={!gate.can("projects") || registerPath.trim() === ""}>
           Register
         </Button>

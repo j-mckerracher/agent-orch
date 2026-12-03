@@ -7,10 +7,7 @@ import { useGate, useServices, useStore } from "../../services";
 import { Dialog } from "../../Dialog";
 import { Button, Pill } from "../../theme";
 import { LoadableRegion } from "../../widgets";
-
-function isAbsolutePath(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}
+import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "../../repositoryPath";
 
 const ROOT_STATE_LABEL: Record<NonNullable<ProjectRow["root_state"]>, string> = {
   missing: "Folder missing",
@@ -35,6 +32,7 @@ export function RepositoriesSection() {
   const { registerPath } = useStore(drafts);
   const gate = useGate();
   const inputId = useId();
+  const hintId = useId();
   const headingId = useId();
   const formId = useId();
   const [localError, setLocalError] = useState<string | null>(null);
@@ -56,8 +54,9 @@ export function RepositoriesSection() {
 
   const submit = () => {
     const path = registerPath.trim();
-    if (!isAbsolutePath(path)) {
-      setLocalError("Enter an absolute repository path.");
+    const problem = repositoryPathProblem(path);
+    if (problem) {
+      setLocalError(problem);
       return;
     }
     setLocalError(null);
@@ -184,7 +183,7 @@ export function RepositoriesSection() {
             }}
           >
             <div className="settings-row">
-              <label htmlFor={inputId}>Repository path</label>
+              <label htmlFor={inputId}>{REPOSITORY_PATH_LABEL}</label>
               <input
                 id={inputId}
                 type="text"
@@ -194,11 +193,12 @@ export function RepositoriesSection() {
                   drafts.setRegisterPath(event.target.value);
                   setLocalError(null);
                 }}
-                placeholder="/path/to/repository"
+                placeholder={REPOSITORY_PATH_EXAMPLE}
+                aria-describedby={hintId}
                 autoComplete="off"
                 spellCheck={false}
               />
-              <p className="settings-hint">Enter the full path of a Git repository on this machine.</p>
+              <p id={hintId} className="settings-hint">{REPOSITORY_PATH_HINT}</p>
             </div>
             {!gate.connected && <p className="settings-hint">Registration is unavailable while offline; the draft is kept.</p>}
             {localError && <p role="alert" className="settings-error">{localError}</p>}

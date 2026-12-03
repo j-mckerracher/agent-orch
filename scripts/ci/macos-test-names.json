@@ -1374,7 +1374,7 @@
    "api::conversation_session::tests::session_catch_up_starts_after_the_last_seen_exchange",
    "api::conversation_session::tests::session_copilot_state_removal_refuses_anything_but_a_session_id",
    "api::conversation_session::tests::session_project_folder_is_named_as_claude_names_it",
-   "api::conversation_session::tests::session_rotation_uses_three_quarters_of_the_window_then_the_default_then_bytes",
+   "api::conversation_session::tests::session_rotation_uses_three_quarters_of_a_window_up_to_a_ceiling_then_default_then_bytes",
    "api::conversation_session::tests::session_sweep_removes_leftover_session_directories_and_their_cli_state",
    "api::conversation_snapshot::tests::a_full_standing_brief_keeps_every_line_when_the_tasks_are_cut",
    "api::conversation_snapshot::tests::a_standing_brief_and_open_commitments_are_in_the_snapshot",
