@@ -28,6 +28,7 @@ pub mod decomposition;
 pub mod execution_guard;
 pub mod identity;
 pub mod interval;
+pub mod knowledge;
 pub mod landing;
 pub mod load_gate;
 pub mod mcp_server;

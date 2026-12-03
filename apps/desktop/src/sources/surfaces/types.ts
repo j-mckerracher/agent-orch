@@ -1782,6 +1782,156 @@ export interface MemorySource {
   restore(archiveId: number): Promise<MemoryReceipt<MemoryRestoreResult>>;
 }
 
+// Workstream knowledge (DPES-1108). Derived: knowledge.list / get / set / confirm / remove / restore (capability `standing_approvals`).
+export type KnowledgeKind = "reference" | "instructions";
+export type KnowledgeAuthor = "user" | "orchestrator";
+/** A refusal's stable code, as the core names it. The app words it; no text comes from the daemon. */
+export type KnowledgeRefusalCode =
+  | "bad_key"
+  | "empty_title"
+  | "title_too_long"
+  | "empty_summary"
+  | "summary_too_long"
+  | "empty_body"
+  | "body_too_long"
+  | "instructions_too_long"
+  | "control_character"
+  | "looks_sensitive"
+  | "over_budget"
+  | "too_many_documents"
+  | "instructions_exists"
+  | "workstream_archived"
+  | "key_in_use"
+  | "already_restored";
+export type KnowledgeField = "key" | "title" | "summary" | "body";
+
+/** One document in the index. No body. `stale` is the daemon's: listed as stale, never deleted. */
+export interface KnowledgeEntry {
+  key: string;
+  kind: KnowledgeKind;
+  title: string;
+  summary: string;
+  writtenBy: KnowledgeAuthor;
+  createdAtMs: number;
+  confirmedAtMs: number;
+  stale: boolean;
+  bytes: number;
+}
+
+/** A replaced or removed document. Nothing is deleted: a row can be restored once. No body. */
+export interface KnowledgeArchived {
+  id: number;
+  key: string;
+  kind: KnowledgeKind;
+  title: string;
+  summary: string;
+  writtenBy: KnowledgeAuthor;
+  archivedAtMs: number;
+  reason: "removed" | "replaced";
+  archivedBy: KnowledgeAuthor;
+  restored: boolean;
+  bytes: number;
+}
+
+export interface KnowledgeLimits {
+  maxKeyBytes: number;
+  maxTitleChars: number;
+  maxSummaryBytes: number;
+  maxBodyBytes: number;
+  maxInstructionsBytes: number;
+  staleAfterDays: number;
+}
+
+/** One workstream's knowledge: the index (instructions first), the archive and the limits. */
+export interface KnowledgeSnapshot {
+  workstreamId: string;
+  workstreamArchived: boolean;
+  documents: KnowledgeEntry[];
+  bytes: number;
+  budget: number;
+  count: number;
+  maxDocuments: number;
+  archived: KnowledgeArchived[];
+  /** True when older removed rows exist below the last row of `archived`; list again with that row's id to read them. */
+  archiveHasMore: boolean;
+  limits: KnowledgeLimits;
+}
+
+/** One document with its body. */
+export interface KnowledgeDocument {
+  workstreamId: string;
+  key: string;
+  kind: KnowledgeKind;
+  title: string;
+  summary: string;
+  body: string;
+  writtenBy: KnowledgeAuthor;
+  createdAtMs: number;
+  confirmedAtMs: number;
+  stale: boolean;
+}
+
+export interface KnowledgeInput {
+  key: string;
+  kind: KnowledgeKind;
+  title: string;
+  summary: string;
+  body: string;
+}
+
+export interface KnowledgeSetResult {
+  key: string;
+  outcome: "created" | "updated" | "confirmed" | "refused";
+  /** Set when `outcome` is `refused`. */
+  refusal: KnowledgeRefusalCode | null;
+  /** Set for a refusal about the content of one field. */
+  field: KnowledgeField | null;
+  /** The workstream's total after the write, or the size it would have had for `over_budget`. */
+  bytes: number;
+  budget: number;
+}
+
+export interface KnowledgeConfirmResult {
+  key: string;
+  outcome: "confirmed" | "refused";
+  refusal: KnowledgeRefusalCode | null;
+}
+
+export interface KnowledgeRemoveResult {
+  key: string;
+  outcome: "removed" | "refused";
+  refusal: KnowledgeRefusalCode | null;
+}
+
+export interface KnowledgeRestoreResult {
+  archiveId: number;
+  outcome: "restored" | "refused";
+  refusal: KnowledgeRefusalCode | null;
+  bytes: number | null;
+  budget: number | null;
+}
+
+/** A change's answer. A fixture receipt sent nothing and saved nothing, and says so. */
+export type KnowledgeReceipt<T> =
+  | { simulated: true; provenance: Provenance; notice: string }
+  | { simulated: false; provenance: Provenance; notice: null; result: T };
+
+export interface KnowledgeSource {
+  readonly provenance: Provenance;
+  /** Derived: `knowledge.list`. Fixture: sample documents, or none for the `empty` scenario. `archiveBeforeId` reads the removed rows below it. */
+  list(workstreamId: string, archiveBeforeId?: number): Promise<SurfaceResult<KnowledgeSnapshot>>;
+  /** Derived: `knowledge.get`, one document with its body. */
+  get(workstreamId: string, key: string): Promise<SurfaceResult<KnowledgeDocument>>;
+  /** Derived: `knowledge.set`, user-only. A refusal is an outcome; the call rejects only on failure. Fixture: saves nothing. */
+  set(workstreamId: string, input: KnowledgeInput): Promise<KnowledgeReceipt<KnowledgeSetResult>>;
+  /** Derived: `knowledge.confirm`, user-only. Fixture: saves nothing. */
+  confirm(workstreamId: string, key: string): Promise<KnowledgeReceipt<KnowledgeConfirmResult>>;
+  /** Derived: `knowledge.remove`, user-only. The document moves to the archive. Fixture: saves nothing. */
+  remove(workstreamId: string, key: string): Promise<KnowledgeReceipt<KnowledgeRemoveResult>>;
+  /** Derived: `knowledge.restore`, user-only. Fixture: saves nothing. */
+  restore(archiveId: number): Promise<KnowledgeReceipt<KnowledgeRestoreResult>>;
+}
+
 // Storage and record retention (DPES-1220). Derived: storage.usage, storage.usage.refresh, storage.preview and storage.cleanup (capability `settings`).
 /** How long each kind of record is kept. `null` is Forever, Off or Never, as each control's choices say. */
 export interface RetentionSettings {
@@ -1860,6 +2010,7 @@ export interface StorageCleanup {
   decisionRowsRemoved: number;
   handoffsRemoved: number;
   briefVersionsRemoved: number;
+  knowledgeVersionsRemoved: number;
   tasksPruned: number;
   depsDirsRemoved: number;
   worktreeSlotsRemoved: number;
@@ -1901,5 +2052,6 @@ export interface SurfaceSources {
   cliPermissions: CliPermissionsSurface;
   mcpServers: McpServersSurface;
   memory: MemorySource;
+  knowledge: KnowledgeSource;
   storage: StorageSource;
 }

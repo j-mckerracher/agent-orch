@@ -25,6 +25,7 @@ import {
 import { ARCHIVED_REPOSITORIES_REASON, RepositoriesPanel } from "./Repositories";
 import { taskLabelOf, taskListNotice, workstreamStatus, type WsGroup, type WsTask } from "./model";
 import { PlanEditing } from "./PlanEditing";
+import { KnowledgeSection } from "./KnowledgeSection";
 import { STATE_TONE } from "./tone";
 import { WsTabs } from "./WsTabs";
 
@@ -528,6 +529,7 @@ export function WorkstreamDetail({
             ),
           },
           { id: "activity", label: "Activity", content: <ActivityPane group={group} waits={waits} /> },
+          { id: "knowledge", label: "Knowledge", content: <KnowledgeSection workstreamId={group.id} locked={locked} /> },
         ]}
       />
       <TechnicalDetails group={group} fixture={fixture} stale={stale} taskList={taskList} />

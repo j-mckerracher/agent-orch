@@ -128,6 +128,7 @@ function mapCleanup(wire: StorageCleanupReport): StorageCleanup {
     decisionRowsRemoved: wire.decision_rows_removed,
     handoffsRemoved: wire.handoffs_removed,
     briefVersionsRemoved: wire.brief_versions_removed,
+    knowledgeVersionsRemoved: wire.knowledge_versions_removed,
     tasksPruned: wire.tasks_pruned,
     depsDirsRemoved: wire.deps_dirs_removed,
     worktreeSlotsRemoved: wire.worktree_slots_removed,

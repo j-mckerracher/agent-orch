@@ -785,6 +785,12 @@ impl RpcHandler for DaemonApi {
             "memory.set" => self.memory_set(params),
             "memory.remove" => self.memory_remove(params),
             "memory.restore" => self.memory_restore(params),
+            "knowledge.list" => self.knowledge_list(params),
+            "knowledge.get" => self.knowledge_get(params),
+            "knowledge.set" => self.knowledge_set(params),
+            "knowledge.confirm" => self.knowledge_confirm(params),
+            "knowledge.remove" => self.knowledge_remove(params),
+            "knowledge.restore" => self.knowledge_restore(params),
             "reports.list" => self.reports_list(params),
             "reports.get" => self.reports_get(params),
             "reports.inventory" => self.reports_inventory(params),
@@ -3719,6 +3725,8 @@ mod home_directory;
 mod host;
 #[path = "api_intake.rs"]
 mod intake;
+#[path = "api_knowledge.rs"]
+mod knowledge;
 #[path = "landing.rs"]
 mod landing;
 #[path = "api_landing.rs"]
@@ -3854,6 +3862,9 @@ mod grants_tests;
 #[cfg(test)]
 #[path = "api_home_directory_tests.rs"]
 mod home_directory_tests;
+#[cfg(test)]
+#[path = "api_knowledge_tests.rs"]
+mod knowledge_tests;
 #[cfg(test)]
 #[path = "landing_feedback_tests.rs"]
 mod landing_feedback_tests;

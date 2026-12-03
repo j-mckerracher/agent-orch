@@ -7,6 +7,7 @@ import { Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
 import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
+import { FieldValue } from "../workspace/ActionCard";
 import {
   approvedByText,
   briefOf,
@@ -108,15 +109,7 @@ function FieldList({ proposal, names, folders }: { proposal: ActionProposal; nam
         <div key={field.label}>
           <dt>{field.label}</dt>
           <dd>
-            {typeof field.value === "string" ? (
-              field.value
-            ) : (
-              <ul>
-                {field.value.map((line, index) => (
-                  <li key={index}>{line}</li>
-                ))}
-              </ul>
-            )}
+            <FieldValue field={field} />
           </dd>
         </div>
       ))}
