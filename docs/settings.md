@@ -151,7 +151,7 @@ Saving and **Clean up now** need the app to be the approver, as described in "Wh
 
 ### First-run dialog
 
-On macOS, a dialog opens over the main window and asks whether to turn notifications on. It stays until you answer it. **Turn on notifications** turns them on and asks macOS for permission. The dialog then shows the result until you choose **Close**. **Not now** keeps them off, does not ask macOS, and closes the dialog at once. Escape closes the dialog for this session only, and it opens again on the next launch until it is answered. Turning notifications on or off from **Settings** also answers it; saving only the reminder interval does not. If the saved notification settings file cannot be read, the dialog does not appear, and **Settings** shows the error. Windows and Linux never show the dialog.
+On macOS, a dialog opens over the main window and asks whether to turn notifications on. It comes back on each launch until you answer it. **Turn on notifications** turns them on and asks macOS for permission. The dialog then shows the result until you choose **Close**. **Not now** records the answer and leaves notifications as they were saved. It never switches them off, and it does not ask macOS. The dialog closes at once. Escape closes the dialog for this session, including while a turn-on is waiting for macOS. While a turn-on is waiting, the request still finishes in the background, and the dialog does not come back for that answer. Turning notifications on or off from **Settings** also answers it; saving only the reminder interval does not. If the saved notification settings file cannot be read, the dialog does not appear, and **Settings** shows the error. Windows and Linux never show the dialog.
 
 ### Permission
 
@@ -159,7 +159,7 @@ Settings shows the macOS permission as one of the states below. The status line 
 
 - **granted**, macOS lets MCAO show alerts and reminders. The state text is "Notifications: enabled".
 - **denied**, alerts and reminders do not appear until you allow them in System Settings > Notifications > MCAO, then choose **Retry permission**. The state text is "Notifications: enabled, but blocked by macOS".
-- **not asked yet**, macOS has no answer for MCAO yet. Turning notifications on asks macOS. While notifications are on, the state text is "Notifications: enabled, but macOS has not allowed them yet", and its explanation reads "No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again."
+- **not asked yet**, macOS has no answer for MCAO yet. Turning notifications on asks macOS. While notifications are on, the state text is "Notifications: enabled, but macOS has not allowed them yet", and its explanation reads "No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again." The explanation does not show while **Enable notifications** is waiting for macOS.
 - **not reported by this computer**, Windows and Linux do not report an app's notification permission, so none is claimed and no macOS prompt appears. A macOS build that runs outside an app bundle, such as a `tauri dev` run, reports the same and does not ask macOS. The state text is "Notifications: enabled".
 - **unavailable**, MCAO could not read the state, for example because macOS did not answer in time. The state text is "Notifications: unavailable".
 
