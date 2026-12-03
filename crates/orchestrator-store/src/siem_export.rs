@@ -32,15 +32,15 @@ use crate::audit_canonical::{self, Json};
 use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
-use crate::siem_spool::{AssumedKeyRows, QuarantinedEvent};
+use crate::siem_spool::{AssumedKeyRows, QuarantinedEvent, SpooledEvent};
 use crate::{AuditChainBreak, SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
 /// Records per signed batch, well under the receiver's 1000-event limit.
 const BATCH_EVENTS: usize = 500;
-/// Bytes the frame's fixed members can take: two 256-character identifiers, the timestamps, the
-/// day, the 88-character signature, and the member names. Records fill the rest of the body.
+/// Bytes the frame's fixed members and one array separator per record can take: about 1 KiB of
+/// identifiers, timestamps, day, signature and member names, plus one separator for each record.
 const FRAME_OVERHEAD_BYTES: usize = 4096;
 /// Canonical record bytes one batch may carry, so its signed body stays within the contract's
 /// 4 MiB limit. A record is never split to fit.
@@ -389,27 +389,13 @@ impl Exporter {
     }
 
     fn send_oldest_batch(&self) -> Result<Step, ExportError> {
-        let spooled = self.store.siem_unacked(BATCH_EVENTS)?;
-        let Some(oldest) = spooled.first() else {
+        let spooled = self.store.siem_unacked(BATCH_EVENTS, BATCH_BODY_BUDGET)?;
+        if spooled.is_empty() {
             return Ok(Step::Idle);
-        };
-        let in_force = spooled
-            .iter()
-            .take_while(|record| record.signing_key_id.as_deref() == Some(&self.signing_key_id))
-            .count();
-        if in_force == 0 {
-            return Err(ExportError::SigningKeyMismatch { seq: oldest.seq });
         }
-        let fitting = records_within_body_budget(
-            spooled[..in_force]
-                .iter()
-                .map(|record| record.event_json.len()),
-        );
-        let Some(last) = spooled[..fitting].last() else {
-            return Err(ExportError::RecordTooLarge { seq: oldest.seq });
-        };
-        let last_seq = last.seq;
-        let pending = &spooled[..fitting];
+        let in_force = batch_head(&spooled, &self.signing_key_id)?;
+        let pending = &spooled[..in_force];
+        let last_seq = spooled[in_force - 1].seq;
         let batch_id = new_batch_id();
         let created_at_utc = crate::instant::observed_now();
         let header = BatchHeader {
@@ -640,19 +626,24 @@ fn retry_after(headers: &ureq::http::HeaderMap) -> Duration {
     Duration::from_secs(seconds.clamp(1, MAX_RETRY_SECONDS))
 }
 
-/// How many leading records fit one signed batch body. Each record adds its canonical bytes and
-/// one array separator, so the frame's fixed members stay inside the reserve.
-fn records_within_body_budget(sizes: impl IntoIterator<Item = usize>) -> usize {
-    let mut used = 0;
-    let mut fitting = 0;
-    for size in sizes {
-        used += size + 1;
-        if used > BATCH_BODY_BUDGET {
-            break;
-        }
-        fitting += 1;
+/// The oldest records one batch carries: the leading run written under the configured key. Signing
+/// stops at a run that starts under another key ID, and export pauses at an oldest record that no
+/// batch body can hold. Such a record is never split or skipped. An empty spool carries nothing.
+fn batch_head(spooled: &[SpooledEvent], signing_key_id: &str) -> Result<usize, ExportError> {
+    let Some(oldest) = spooled.first() else {
+        return Ok(0);
+    };
+    let run = spooled
+        .iter()
+        .take_while(|record| record.signing_key_id.as_deref() == Some(signing_key_id))
+        .count();
+    if run == 0 {
+        return Err(ExportError::SigningKeyMismatch { seq: oldest.seq });
     }
-    fitting
+    if oldest.event_json.len() > BATCH_BODY_BUDGET {
+        return Err(ExportError::RecordTooLarge { seq: oldest.seq });
+    }
+    Ok(run)
 }
 
 /// Accepts a receipt only when it names this batch's ID and digest, carries a matching checksum,
@@ -873,19 +864,41 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn batch_takes_records_until_the_body_budget_is_full() {
-        let one_mib = 1 << 20;
-        assert_eq!(records_within_body_budget(vec![one_mib; 10]), 3);
-        assert_eq!(
-            records_within_body_budget(vec![1024; BATCH_EVENTS]),
-            BATCH_EVENTS
-        );
+    fn spooled_record(seq: i64, signing_key_id: Option<&str>, bytes: usize) -> SpooledEvent {
+        SpooledEvent {
+            seq,
+            event_id: format!("event-{seq}"),
+            event_json: vec![b'{'; bytes],
+            signing_key_id: signing_key_id.map(str::to_owned),
+        }
     }
 
     #[test]
-    fn record_larger_than_the_body_budget_fits_no_batch() {
-        assert_eq!(records_within_body_budget([BATCH_BODY_BUDGET + 1]), 0);
+    fn batch_is_the_leading_run_under_the_configured_key() {
+        let records = [
+            spooled_record(0, Some("key-1"), 10),
+            spooled_record(1, Some("key-1"), 10),
+            spooled_record(2, Some("key-2"), 10),
+        ];
+        assert_eq!(batch_head(&records, "key-1").expect("leading run"), 2);
+    }
+
+    #[test]
+    fn oldest_record_under_another_key_stops_signing() {
+        let records = [spooled_record(4, Some("key-2"), 10)];
+        assert!(matches!(
+            batch_head(&records, "key-1"),
+            Err(ExportError::SigningKeyMismatch { seq: 4 })
+        ));
+    }
+
+    #[test]
+    fn oldest_record_larger_than_a_batch_body_is_refused_not_split() {
+        let records = [spooled_record(7, Some("key-1"), BATCH_BODY_BUDGET + 1)];
+        assert!(matches!(
+            batch_head(&records, "key-1"),
+            Err(ExportError::RecordTooLarge { seq: 7 })
+        ));
     }
 
     #[test]
