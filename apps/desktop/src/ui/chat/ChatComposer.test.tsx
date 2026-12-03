@@ -291,7 +291,7 @@ describe("ChatComposer", () => {
     render(
       <Harness
         attachments={[
-          { id: "img-1", kind: "image", name: "shot.png", mimeType: "image/png", byteSize: 3, previewUrl: "data:image/png;base64,YWJj" },
+          { id: "img-1", kind: "image", name: "shot.png", mimeType: "image/png", byteSize: 3, previewUrl: "data:image/png;base64,YWJj", base64: "YWJj" },
         ]}
         onRemoveAttachment={onRemoveAttachment}
       />,
