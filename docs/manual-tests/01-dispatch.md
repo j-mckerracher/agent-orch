@@ -46,7 +46,7 @@ In a local-only project, `ReportOnly` is below the project's default delivery, s
 **Expected:**
 
 - Step 3: the **Agent** field reads `(none)`. The card does not name the default.
-- Step 5: the **Agent** row reads `Claude Code (claude-code)`.
+- Step 5: the **Harness** row reads `Claude Code (claude-code)`.
 
 **Reset:** none. The task ends `Failed`, as in TC-D-05.
 
