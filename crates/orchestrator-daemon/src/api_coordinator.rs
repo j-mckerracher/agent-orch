@@ -6,9 +6,10 @@
 //! per method and is never read from the wire.
 //!
 //! DPES-1105: `coordinator.clear` deletes a log, and `coordinator.remove` deletes it
-//! and hides the coordinator. `coordinator.restore` adds a coordinator, empty. A project
-//! has none until it is added: registration does not create one. The idempotency
-//! record for a send keeps references only, so a cleared message leaves no text behind.
+//! and hides the coordinator. Registration creates no coordinator. DPES-1108 E0:
+//! `coordinator.restore` is refused, so a repository coordinator is never added again and work
+//! is routed to workstreams only. The idempotency record for a send keeps references only, so a
+//! cleared message leaves no text behind.
 //!
 //! DPES-1108 phase 7: `coordinator.set_scope` stores the scope sentence a coordinator's
 //! charter is rendered from, and `coordinator.remove` is refused (`conflict`) while the
@@ -28,6 +29,9 @@ const COORDINATOR_PAGE_SIZE: usize = 100;
 const MAX_ERROR_CHARS: usize = 512;
 /// Newest routed requests and reports a coordinator view lists.
 const COORDINATOR_WIRE_ROWS: usize = 20;
+/// `coordinator.restore`'s refusal, since DPES-1108 E0 adds no repository coordinator.
+const REPOSITORY_COORDINATOR_REFUSED: &str =
+    "Repository coordinators can no longer be added. Work is routed to workstreams.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -194,25 +198,12 @@ impl DaemonApi {
         )
     }
 
-    /// Adds a coordinator to a project that has none, never added or removed. It starts
-    /// empty. Idempotent.
-    pub(super) fn coordinator_restore(&self, params: Value) -> Result<Value, RpcError> {
-        let request: CoordinatorHistoryParams = parse_params(params)?;
-        let key = request.idempotency_key.clone();
-        idempotency::run(
-            &self.store,
-            &self.idempotency_gate,
-            "coordinator.restore",
-            &key,
-            &request,
-            || {
-                let change = self
-                    .store
-                    .restore_coordinator(&request.project_id)
-                    .map_err(map_store_error)?;
-                Ok(coordinator_change_json(&request.project_id, &change))
-            },
-        )
+    /// Refused (DPES-1108 E0): a repository coordinator is never added again, so nothing is
+    /// written. The method stays registered, so a caller gets this refusal, not method-not-found.
+    pub(super) fn coordinator_restore(&self, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::InvalidParamsDetail(
+            REPOSITORY_COORDINATOR_REFUSED.to_owned(),
+        ))
     }
 
     /// Sets or clears the scope sentence of an active coordinator (DPES-1108 phase 7). The

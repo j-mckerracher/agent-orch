@@ -377,13 +377,15 @@ fn project_coordinator_replies_keep_history_selection_and_lifecycle() {
     let beta = json!({"kind": "project", "project_id": "/private/projects/beta"});
     let missing = chat.call("conversations.get", json!({"target": beta}));
     assert_eq!(missing["error"]["code"], -32010, "{missing}");
-    chat.call(
+    let refused = chat.call(
         "coordinator.restore",
         json!({
             "project_id": "/private/projects/beta", "idempotency_key": "add-beta"
         }),
     );
-    assert_eq!(chat.get(&beta, 0)["entries"], json!([]));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let missing = chat.call("conversations.get", json!({"target": beta}));
+    assert_eq!(missing["error"]["code"], -32010, "{missing}");
     let before_restart = page["entries"].clone();
     chat.assert_no_authority();
     stop(&layout, daemon, chat);
@@ -452,11 +454,13 @@ fn project_coordinator_replies_keep_history_selection_and_lifecycle() {
     assert_eq!(removed["result"]["removed"], true, "{removed}");
     let missing = chat.call("conversations.get", json!({"target": target}));
     assert_eq!(missing["error"]["code"], -32010, "{missing}");
-    chat.call(
+    let refused = chat.call(
         "coordinator.restore",
         json!({"project_id": project_id, "idempotency_key": "project-restore"}),
     );
-    assert_eq!(chat.get(&target, 0)["entries"], json!([]));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let missing = chat.call("conversations.get", json!({"target": target}));
+    assert_eq!(missing["error"]["code"], -32010, "{missing}");
     chat.assert_no_authority();
     stop(&layout, daemon, chat);
 }

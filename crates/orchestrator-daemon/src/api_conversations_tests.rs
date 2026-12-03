@@ -1234,7 +1234,7 @@ fn a_cleared_coordinator_message_replays_as_cleared_and_leaves_no_text_on_disk()
 }
 
 #[test]
-fn removing_a_coordinator_hides_it_persists_across_a_restart_and_restores_empty() {
+fn removing_a_coordinator_hides_it_and_persists_across_a_restart() {
     let (directory, api) = pinned(TestRuntime::new(Mode::Hold));
     register_coordinator_project(&api, "project-1");
     coordinator_note(&api, "project-1", "a note", "n1").unwrap();
@@ -1263,30 +1263,19 @@ fn removing_a_coordinator_hides_it_persists_across_a_restart_and_restores_empty(
 
     let api = DaemonApi::new(directory.path()).unwrap();
     assert_eq!(api.dispatch("projects.list", Value::Null).unwrap(), listed);
-    let restored = api
-        .dispatch(
+    // A removed coordinator is never added back (DPES-1108 E0), so it stays hidden across restarts.
+    assert!(matches!(
+        api.dispatch(
             "coordinator.restore",
             json!({"project_id": "project-1", "idempotency_key": "r2"}),
-        )
-        .unwrap();
-    assert_eq!(restored["changed"], true);
+        ),
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
+    assert_eq!(api.dispatch("projects.list", Value::Null).unwrap(), listed);
     assert_eq!(
-        api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": "project-1", "code": super::super::actions::project_code("project-1"), "coordinator_active": true}])
+        api.dispatch("coordinator.get", json!({"project_id": "project-1"})),
+        Err(RpcError::NotFound)
     );
-    assert!(api
-        .dispatch("coordinator.get", json!({"project_id": "project-1"}))
-        .unwrap()["entries"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    let again = api
-        .dispatch(
-            "coordinator.restore",
-            json!({"project_id": "project-1", "idempotency_key": "r3"}),
-        )
-        .unwrap();
-    assert_eq!(again["changed"], false);
 }
 
 #[test]

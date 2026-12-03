@@ -507,8 +507,8 @@ impl Client {
         )
     }
 
-    /// `coordinator.restore`: adds a coordinator to a project that has none. A
-    /// registered project has no coordinator until this is called.
+    /// `coordinator.restore`: refused since DPES-1108 E0, which adds no repository coordinator.
+    /// Work is routed to workstreams.
     pub fn coordinator_restore(
         &mut self,
         project_id: &str,

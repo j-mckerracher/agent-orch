@@ -353,10 +353,11 @@ impl ActionKind {
     /// cancels a stalled or drifting worker without asking.
     ///
     /// `memory.set` is autonomous only for a learning; [`Action::authority`] makes a preference
-    /// the user's word. `coordinator.report` only informs Global. `coordinator.route` creates
-    /// work for a coordinator, like `task.propose` creates a task: the parser lets only the global
-    /// conversation route, and the daemon runs it on its own only to a registered project whose
-    /// coordinator is active (DPES-1108 integration).
+    /// the user's word. `coordinator.report` only informs Global. `coordinator.route` hands work
+    /// to a workstream's coordinator, like `task.propose` creates a task: the parser lets only the
+    /// global conversation route, and the daemon runs it on its own only to a workstream that is
+    /// not archived. Work that fits no workstream is routed by `workstream_ref` to a
+    /// `workstream.create` earlier in the same block.
     pub const fn authority(self) -> ActionAuthority {
         match self {
             Self::WorkstreamCreate
@@ -825,20 +826,22 @@ pub struct SetMemory {
     pub text: String,
 }
 
-/// `coordinator.route` (DPES-1108 phase 7). The global orchestrator hands work to the coordinator
-/// of the project the work belongs to. The daemon records a routed request whose id is the
-/// correlation id, and the coordinator owns the tasks made for it. Only the global conversation
-/// may route, so a coordinator never routes to another one (depth stays two).
+/// `coordinator.route` (DPES-1108 phase 7). The global orchestrator hands work to a workstream's
+/// coordinator. The daemon records a routed request whose id is the correlation id, and the
+/// coordinator owns the tasks made for it. Only the global conversation may route, so a
+/// coordinator never routes to another one (depth stays two).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteWork {
-    /// The `p-xxxxxxxx` code, as in [`ProposeTask::project`]. Exactly one of `project` or
-    /// `workstream_id` must be set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    /// The workstream id to route work to. Exactly one of `project` or `workstream_id` must be set.
+    /// The workstream id to route work to. Exactly one of `workstream_id` or `workstream_ref` is
+    /// set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workstream_id: Option<String>,
+    /// The `ref` of an earlier `workstream.create` in the block, which the work goes to. Its
+    /// canonical form holds that create's proposal id. Exactly one of `workstream_id` or
+    /// `workstream_ref` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_ref: Option<String>,
     /// What the coordinator is asked to do. See [`crate::charter::check_routed_work`].
     pub work: String,
 }
@@ -1262,6 +1265,13 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
                     (None, Some(reference)) => resolve(reference, index),
                     _ => Err(BlockError::InvalidField("workstream")),
                 },
+                Action::CoordinatorRoute(route) => {
+                    match (&route.workstream_id, &route.workstream_ref) {
+                        (Some(_), None) => Ok(None),
+                        (None, Some(reference)) => resolve(reference, index),
+                        _ => Err(BlockError::InvalidField("workstream")),
+                    }
+                }
                 // A task names no workstream, an existing one, or one created earlier in the block.
                 Action::TaskPropose(task) => match (&task.workstream_id, &task.workstream_ref) {
                     (_, None) => Ok(None),
@@ -1464,17 +1474,8 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             crate::memory::check_text(&set.text).map_err(|_| BlockError::InvalidField("text"))
         }
         Action::CoordinatorRoute(route) => {
-            match (&route.project, &route.workstream_id) {
-                (Some(project), None) => {
-                    if !is_project_code(project) {
-                        return Err(BlockError::InvalidField("project"));
-                    }
-                }
-                (None, Some(workstream_id)) => {
-                    check(validate_id("workstream_id", workstream_id), "workstream_id")?;
-                }
-                (Some(_), Some(_)) => return Err(BlockError::InvalidField("workstream_id")),
-                (None, None) => return Err(BlockError::InvalidField("project")),
+            if let Some(workstream_id) = &route.workstream_id {
+                check(validate_id("workstream_id", workstream_id), "workstream_id")?;
             }
             if !crate::charter::check_routed_work(&route.work) {
                 return Err(BlockError::InvalidField("work"));
@@ -2024,15 +2025,16 @@ impl Action {
             Self::TaskMessage(message) => format!("task.message:{}", message.task_id),
             // A newer write to the same entry replaces one the user has not approved yet.
             Self::MemorySet(set) => format!("memory.set:{}:{}", set.document.as_str(), set.key),
-            // The same work routed to the same project again is the same card.
+            // The same work routed to the same workstream again is the same card. A ref names the
+            // workstream by the proposal of its create, as an objective or task does.
             Self::CoordinatorRoute(route) => {
                 let digest = Sha256::digest(normalize(&route.work).as_bytes());
-                let target = match (route.project.as_deref(), route.workstream_id.as_deref()) {
-                    (Some(project), None) => project.to_owned(),
-                    (None, Some(workstream)) => format!("workstream:{workstream}"),
-                    _ => String::new(),
-                };
-                format!("coordinator.route:{target}:{}", hex(&digest))
+                let workstream = route
+                    .workstream_id
+                    .as_deref()
+                    .or(parent)
+                    .unwrap_or_default();
+                format!("coordinator.route:workstream:{workstream}:{}", hex(&digest))
             }
             // A request has one answer, so a newer answer replaces a pending one. Other reports
             // are their text.
@@ -2330,7 +2332,7 @@ mod tests {
                 | "task.message"
                 // A preference narrows to the user's word in `Action::authority`.
                 | "memory.set"
-                // Only the global conversation may route; the daemon adds the project bound.
+                // Only the global conversation may route; the daemon adds the workstream bound.
                 | "coordinator.route"
                 | "coordinator.report"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
@@ -2412,8 +2414,8 @@ mod tests {
     }
 
     /// A coordinator's wake turn may report up and start a task for an open routed request: the
-    /// request is the origin. Global may also route to an active coordinator from a wake turn;
-    /// `inside_bounds` still checks that the target project and coordinator are active.
+    /// request is the origin. Global may also route to a workstream from a wake turn;
+    /// `inside_bounds` still checks that the workstream is not archived.
     #[test]
     fn a_coordinator_wake_may_report_and_serve_a_routed_request_and_global_wake_may_route() {
         let report = action(
@@ -2428,7 +2430,7 @@ mod tests {
             Err(AutonomyRefusal::NoUserOrigin)
         );
         let route = action(
-            r#"{"kind":"coordinator.route","project":"p-3fa9c1d2","work":"Fix the build."}"#,
+            r#"{"kind":"coordinator.route","workstream_id":"ws-1","work":"Fix the build."}"#,
         );
         assert_eq!(autonomy_check(&route, true, 0), Ok(()));
         assert_eq!(autonomy_check(&route, false, 0), Ok(()));
@@ -3624,6 +3626,52 @@ mod tests {
             Err(BlockError::BadReference)
         );
         assert_eq!(parse(&block(&by_ref)), Err(BlockError::BadReference));
+    }
+
+    #[test]
+    fn coordinator_route_names_a_workstream_by_id_or_by_an_earlier_create_ref() {
+        let by_id =
+            r#"{"kind":"coordinator.route","workstream_id":"ws-1","work":"Fix the build."}"#;
+        assert!(parse(&block(by_id)).is_ok());
+
+        let by_ref = r#"{"kind":"coordinator.route","workstream_ref":"a","work":"Fix the build."}"#;
+        let parsed = parse(&block(&format!("{CREATE},{by_ref}"))).expect("valid block");
+        assert_eq!(parsed.parent(0), None);
+        assert_eq!(parsed.parent(1), Some(0));
+        let first = parsed.actions()[1].canonical(Some("proposal-1"));
+        assert!(
+            first.json.contains(r#""workstream_ref":"proposal-1""#),
+            "{}",
+            first.json
+        );
+        assert!(first
+            .subject
+            .starts_with("coordinator.route:workstream:proposal-1:"));
+
+        let forward = format!("{by_ref},{CREATE}");
+        assert_eq!(parse(&block(&forward)), Err(BlockError::BadReference));
+        let unknown = by_ref.replace(r#""a""#, r#""zz""#);
+        assert_eq!(
+            parse(&block(&format!("{CREATE},{unknown}"))),
+            Err(BlockError::BadReference)
+        );
+        let both = r#"{"kind":"coordinator.route","workstream_id":"ws-1","workstream_ref":"a","work":"Fix the build."}"#;
+        assert_eq!(
+            parse(&block(&format!("{CREATE},{both}"))),
+            Err(BlockError::InvalidField("workstream"))
+        );
+        let neither = r#"{"kind":"coordinator.route","work":"Fix the build."}"#;
+        assert_eq!(
+            parse(&block(neither)),
+            Err(BlockError::InvalidField("workstream"))
+        );
+    }
+
+    #[test]
+    fn a_route_naming_a_repository_refuses_the_whole_block_as_malformed() {
+        let route =
+            r#"{"kind":"coordinator.route","project":"p-3fa9c1d2","work":"Fix the build."}"#;
+        assert_eq!(parse(&block(route)), Err(BlockError::Malformed));
     }
 
     #[test]
@@ -4989,7 +5037,7 @@ mod coordinator_tests {
     }
 
     const ROUTE: &str =
-        r#"{"kind":"coordinator.route","project":"p-3fa9c1d2","work":"Fix the nightly export."}"#;
+        r#"{"kind":"coordinator.route","workstream_id":"ws-1","work":"Fix the nightly export."}"#;
     const ANSWER: &str = r#"{"kind":"coordinator.report","verb":"answer","request":"r-0a1b2c","note":"The export runs again."}"#;
     const OWN_TASK: &str = r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Fix the export.","request":"r-0a1b2c"}"#;
 
@@ -5045,11 +5093,11 @@ mod coordinator_tests {
     fn coordinator_fields_are_checked() {
         let refused = [
             (
-                r#"{"kind":"coordinator.route","project":"billing","work":"X."}"#,
-                "project",
+                r#"{"kind":"coordinator.route","workstream_id":"ws 1","work":"X."}"#,
+                "workstream_id",
             ),
             (
-                r#"{"kind":"coordinator.route","project":"p-3fa9c1d2","work":" "}"#,
+                r#"{"kind":"coordinator.route","workstream_id":"ws-1","work":" "}"#,
                 "work",
             ),
             (
@@ -5116,10 +5164,12 @@ mod coordinator_tests {
             .unwrap()
             .actions()[0]
             .canonical(None);
-        assert!(route.subject.starts_with("coordinator.route:p-3fa9c1d2:"));
+        assert!(route
+            .subject
+            .starts_with("coordinator.route:workstream:ws-1:"));
         assert!(route.json.contains(r#""work":"Fix the nightly export.""#));
         let ws_route = parse_block(
-            &block(r#"{"kind":"coordinator.route","workstream_id":"p-3fa9c1d2","work":"Fix the nightly export."}"#),
+            &block(r#"{"kind":"coordinator.route","workstream_id":"ws-2","work":"Fix the nightly export."}"#),
             BlockScope::Global,
         )
         .unwrap()
@@ -5127,7 +5177,7 @@ mod coordinator_tests {
             .canonical(None);
         assert!(ws_route
             .subject
-            .starts_with("coordinator.route:workstream:p-3fa9c1d2:"));
+            .starts_with("coordinator.route:workstream:ws-2:"));
         assert_ne!(route.subject, ws_route.subject);
     }
 

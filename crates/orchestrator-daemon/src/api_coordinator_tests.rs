@@ -1,24 +1,27 @@
-//! Project coordinators as domain orchestrators (DPES-1108 phase 7): routing, ownership, the
-//! parent channel and the retirement guard, through the daemon's own methods.
+//! Project coordinators (DPES-1108 phase 7) and routing to workstreams (DPES-1108 E0): the
+//! routed request, ownership, the parent channel and the retirement guard, through the daemon's
+//! own methods.
 
 use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_store::{
-    ActionProposal, ConversationTarget, ProposalState, TurnBlock, TurnPermission,
+    ActionProposal, ConversationTarget, ProposalState, TurnBlock, TurnPermission, TurnTrigger,
 };
 
 use super::actions::project_code;
-use super::actions_tests::{call, new_api, proposal, resolve};
+use super::actions_tests::{call, create_workstream, new_api, proposal, resolve};
 use super::*;
 
 const PROJECT: &str = "/repo/billing";
+/// The open request a repository coordinator is seeded with.
+const REQUEST: &str = "r-0a1b2c";
 
 fn project_target() -> ConversationTarget {
     ConversationTarget::Project(PROJECT.into())
 }
 
-/// Registers the project and adds its coordinator.
-fn with_coordinator(api: &DaemonApi) -> String {
+/// Registers the project. It has no coordinator until one is seeded.
+fn register_project(api: &DaemonApi) {
     api.store
         .register_project(&orchestrator_core::records::Project {
             id: PROJECT.into(),
@@ -26,12 +29,13 @@ fn with_coordinator(api: &DaemonApi) -> String {
             settings: json!({}),
         })
         .unwrap();
-    call(
-        api,
-        "coordinator.restore",
-        json!({"project_id": PROJECT, "idempotency_key": "add"}),
-    )
-    .unwrap();
+}
+
+/// Registers the project and seeds its coordinator, as one added before DPES-1108 E0 is stored.
+/// `coordinator.restore` no longer adds one.
+fn with_coordinator(api: &DaemonApi) -> String {
+    register_project(api);
+    api.store.restore_coordinator(PROJECT).unwrap();
     project_code(PROJECT)
 }
 
@@ -69,31 +73,43 @@ fn approve(api: &DaemonApi, id: &str, key: &str) -> ActionProposal {
     proposal(api, id)
 }
 
-fn route(api: &DaemonApi, code: &str, turn: &str) -> String {
-    let ids = propose(
+/// The `coordinator.route` action that hands `workstream` the nightly export work.
+fn route_block(workstream: &str) -> String {
+    format!(
+        r#"{{"kind": "coordinator.route", "workstream_id": "{workstream}", "work": "Fix the nightly export."}}"#
+    )
+}
+
+/// Routes the export to `workstream` from a Restricted user turn and approves the card, which runs
+/// it. Returns the card's id, the origin of the request it made.
+fn route_to(api: &DaemonApi, workstream: &str, turn: &str) -> String {
+    let ids = global_user_turn_at(
         api,
-        &ConversationTarget::Global,
-        BlockScope::Global,
         turn,
-        &format!(
-            r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}"#
-        ),
+        PermissionLevel::Restricted,
+        &route_block(workstream),
     );
     let routed = approve(api, &ids[0], &format!("{turn}-approve"));
     assert_eq!(routed.state, ProposalState::Executed, "{routed:?}");
-    routed
-        .result_ref
-        .unwrap()
-        .strip_prefix("request:")
-        .unwrap()
-        .to_owned()
+    ids[0].clone()
+}
+
+/// Stores an open request for the project's coordinator. Routing to a repository is refused now, so
+/// the request is written directly, with an executed route to a workstream as its origin.
+fn open_request(api: &DaemonApi, turn: &str) -> String {
+    let workstream = create_workstream(api, "Exports", &format!("{turn}-exports"));
+    let origin = route_to(api, &workstream, turn);
+    api.store
+        .create_routed_request(REQUEST, PROJECT, "Fix the nightly export.", &origin)
+        .unwrap();
+    REQUEST.to_owned()
 }
 
 #[test]
-fn routed_work_runs_under_its_coordinator_and_returns_only_through_reports() {
+fn an_open_request_of_an_existing_repository_coordinator_is_served_and_answered_by_it() {
     let (_directory, api) = new_api();
     let code = with_coordinator(&api);
-    let request = route(&api, &code, "g1");
+    let request = open_request(&api, "g1");
     assert!(
         orchestrator_core::charter::is_request_id(&request),
         "{request}"
@@ -182,7 +198,8 @@ fn routed_work_runs_under_its_coordinator_and_returns_only_through_reports() {
 fn a_coordinator_never_routes_and_the_global_conversation_never_reports() {
     let (_directory, api) = new_api();
     let code = with_coordinator(&api);
-    let request = route(&api, &code, "g1");
+    let request = open_request(&api, "g1");
+    let workstream = create_workstream(&api, "Billing", "billing-ws");
     // A route stored under a coordinator's conversation (parsed as global, as a forged store
     // row would be) fails closed at execution: depth stays two.
     let ids = propose(
@@ -190,12 +207,20 @@ fn a_coordinator_never_routes_and_the_global_conversation_never_reports() {
         &project_target(),
         BlockScope::Global,
         "c1",
-        &format!(r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Again."}}"#),
+        &route_block(&workstream),
     );
     let refused = approve(&api, &ids[0], "c1-approve");
     assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
     assert_eq!(refused.error_code.as_deref(), Some("invalid"));
     assert_eq!(api.store.routed_requests(PROJECT, 10).unwrap().len(), 1);
+    assert!(api
+        .store
+        .routed_requests_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(workstream),
+            10
+        )
+        .unwrap()
+        .is_empty());
 
     // A report stored under the global conversation fails closed too.
     let ids = propose(
@@ -219,25 +244,42 @@ fn a_coordinator_never_routes_and_the_global_conversation_never_reports() {
 }
 
 #[test]
-fn work_routed_to_a_project_without_a_coordinator_fails_as_not_found() {
+fn a_route_to_an_archived_workstream_stays_a_card_and_routes_nothing() {
     let (_directory, api) = new_api();
-    let code = with_coordinator(&api);
-    call(
-        &api,
-        "coordinator.remove",
-        json!({"project_id": PROJECT, "idempotency_key": "remove"}),
-    )
-    .unwrap();
+    let workstream = create_workstream(&api, "Old", "old-ws");
+    archive(&api, &workstream);
     let ids = propose(
         &api,
         &ConversationTarget::Global,
         BlockScope::Global,
         "g1",
-        &format!(r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Work."}}"#),
+        &route_block(&workstream),
     );
-    let failed = approve(&api, &ids[0], "g1-approve");
-    assert_eq!(failed.state, ProposalState::Failed, "{failed:?}");
-    assert_eq!(failed.error_code.as_deref(), Some("not_found"));
+    assert_eq!(
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        0
+    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+    assert!(api
+        .store
+        .routed_requests_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(workstream.clone()),
+            10
+        )
+        .unwrap()
+        .is_empty());
+    // Approved by hand, the store refuses the route as it refuses any target that is not active.
+    let refused = approve(&api, &ids[0], "g1-approve");
+    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+    assert_eq!(refused.error_code.as_deref(), Some("not_found"));
+    assert!(api
+        .store
+        .routed_requests_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(workstream),
+            10
+        )
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -284,17 +326,23 @@ fn the_scope_sentence_is_set_by_the_user_and_shown_in_the_coordinator_view() {
     assert_eq!(unknown.unwrap_err(), RpcError::NotFound);
 }
 
-/// Stores one block of a completed coordinator wake turn (no user words), as a finished reply
-/// to a routed-request wake does. Returns the proposal ids.
-fn coordinator_wake(api: &DaemonApi, code: &str, turn: &str, actions: &str) -> Vec<String> {
+/// Stores one block of a completed wake turn of `target` (no user words), as a finished reply to a
+/// routed-request wake does. Returns the proposal ids.
+fn wake_turn(
+    api: &DaemonApi,
+    target: &ConversationTarget,
+    scope: BlockScope<'_>,
+    turn: &str,
+    actions: &str,
+) -> Vec<String> {
     api.store
         .begin_conversation_turn_as(
-            &project_target(),
+            target,
             turn,
             "Work was routed to you.",
             "test-runtime",
             "1.0.0",
-            orchestrator_store::TurnTrigger::Wake,
+            TurnTrigger::Wake,
             Vec::new(),
         )
         .unwrap();
@@ -308,37 +356,33 @@ fn coordinator_wake(api: &DaemonApi, code: &str, turn: &str, actions: &str) -> V
         )
         .unwrap();
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{actions}]}}\n```");
-    let block = parse_block(&held, BlockScope::Project(code)).unwrap();
+    let block = parse_block(&held, scope).unwrap();
     api.store
         .complete_conversation_turn(turn, TurnBlock::Accepted(block))
         .unwrap()
         .unwrap()
 }
 
-/// With the authority model (DPES-1108 integration), Global routes work on its own from the
-/// user's turn, but only to a project whose coordinator is active. The coordinator, woken with
-/// no user words, starts the task for the open request on its own: the request is the task's
-/// origin. It reports on its own too. A task with no request stays a card.
+/// With the authority model (DPES-1108 integration), a Restricted user turn routes work on its own,
+/// to a workstream that is not archived. Its coordinator, woken with no user words, starts the task
+/// for the open request on its own: the request is the task's origin. It reports on its own too. A
+/// task with no request stays its own work, origin the wake turn.
 #[test]
-fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators_task() {
+fn routed_work_runs_on_its_own_and_its_request_originates_the_workstream_coordinators_task() {
     let (_directory, api) = new_api();
-    let code = with_coordinator(&api);
-    const OTHER: &str = "/repo/other";
-    api.store
-        .register_project(&orchestrator_core::records::Project {
-            id: OTHER.into(),
-            root_path: OTHER.into(),
-            settings: json!({}),
-        })
-        .unwrap();
+    register_project(&api);
+    let code = project_code(PROJECT);
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let archived = create_workstream(&api, "Old", "old-ws");
+    archive(&api, &archived);
     let ids = propose(
         &api,
         &ConversationTarget::Global,
         BlockScope::Global,
         "g1",
         &format!(
-            r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}, {{"kind": "coordinator.route", "project": "{}", "work": "No coordinator here."}}"#,
-            project_code(OTHER)
+            r#"{{"kind": "coordinator.route", "workstream_id": "{workstream}", "work": "Fix the nightly export."}}, {}"#,
+            route_block(&archived)
         ),
     );
     assert_eq!(
@@ -357,33 +401,38 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
         .strip_prefix("request:")
         .unwrap()
         .to_owned();
-    // The project without an active coordinator keeps its route a card for the user.
+    // The route to the archived workstream keeps its card for the user.
     assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Pending);
 
-    let ids = coordinator_wake(
+    let target = ConversationTarget::Workstream(workstream.clone());
+    let ids = wake_turn(
         &api,
-        &code,
-        "c1",
+        &target,
+        BlockScope::Workstream(&workstream),
+        "w1",
         &format!(
-            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}, {{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Work of my own.", "agent": "codex"}}, {{"kind": "coordinator.report", "verb": "caveat", "request": "{request}", "note": "CI is slow today."}}"#
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "workstream_id": "{workstream}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}, {{"kind": "task.propose", "execution_target": "local", "project": "{code}", "workstream_id": "{workstream}", "objective": "Work of my own.", "agent": "codex"}}, {{"kind": "coordinator.report", "verb": "caveat", "request": "{request}", "note": "CI is slow today."}}"#
         ),
     );
     assert_eq!(
-        api.run_autonomous("c1", &ids, crate::executor::unix_now_ms()),
+        api.run_autonomous("w1", &ids, crate::executor::unix_now_ms()),
         3
     );
     let made = proposal(&api, &ids[0]);
     assert_eq!(made.state, ProposalState::Executed, "{made:?}");
     let task_id = made.result_ref.unwrap();
     assert_eq!(
-        api.store.task_coordinator(&task_id).unwrap(),
-        Some((PROJECT.to_owned(), Some(request.clone())))
+        api.store.task_supervisor(&task_id).unwrap(),
+        Some((
+            orchestrator_store::CoordinatorTarget::Workstream(workstream.clone()),
+            Some(request.clone())
+        ))
     );
     let origin = api.store.task_origin(&task_id).unwrap().unwrap();
     assert_eq!(origin.kind, orchestrator_store::OriginKind::RoutedRequest);
     assert_eq!(origin.origin_ref, request);
     assert_eq!(origin.proposal_id, ids[0]);
-    // A wake turn starts its own work too, and cites the wake turn as that task's origin (DPES-1108 C).
+    // A wake turn starts its own work too, and cites the wake turn as that task's origin.
     assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Executed);
     let own = proposal(&api, &ids[1]).result_ref.unwrap();
     assert_eq!(
@@ -391,7 +440,13 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
         orchestrator_store::OriginKind::WakeTurn
     );
     assert_eq!(proposal(&api, &ids[2]).state, ProposalState::Executed);
-    let reports = api.store.coordinator_reports(PROJECT, 10).unwrap();
+    let reports = api
+        .store
+        .coordinator_reports_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(workstream),
+            10,
+        )
+        .unwrap();
     assert!(
         reports.iter().any(|report| report.verb == "caveat"),
         "{reports:?}"
@@ -399,9 +454,9 @@ fn routed_work_runs_on_its_own_and_the_request_is_the_origin_of_the_coordinators
 }
 
 #[test]
-fn global_wake_turn_routes_autonomously_to_active_coordinator() {
+fn global_wake_turn_routes_autonomously_to_an_active_workstream() {
     let (_directory, api) = new_api();
-    let code = with_coordinator(&api);
+    let workstream = create_workstream(&api, "Alpha", "alpha");
     api.store
         .begin_conversation_turn_as(
             &ConversationTarget::Global,
@@ -423,7 +478,8 @@ fn global_wake_turn_routes_autonomously_to_active_coordinator() {
         )
         .unwrap();
     let held = format!(
-        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"coordinator.route\", \"project\": \"{code}\", \"work\": \"Report why the task failed.\"}}]}}\n```"
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{}]}}\n```",
+        route_block(&workstream)
     );
     let block = parse_block(&held, BlockScope::Global).unwrap();
     let ids = api
@@ -713,21 +769,14 @@ fn global_user_turn_at(
         .unwrap()
 }
 
-/// A Full or Extended user turn routes its work to an active coordinator on its own, as a
+/// A Full or Extended user turn routes its work to an active workstream on its own, as a
 /// Restricted or Auto turn does (DPES-1108 Section G).
 #[test]
 fn a_full_or_extended_user_turn_routes_its_work_on_its_own() {
     for level in [PermissionLevel::Extended, PermissionLevel::Full] {
         let (_directory, api) = new_api();
-        let code = with_coordinator(&api);
-        let ids = global_user_turn_at(
-            &api,
-            "g-1",
-            level,
-            &format!(
-                r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}"#
-            ),
-        );
+        let workstream = create_workstream(&api, "Alpha", "alpha");
+        let ids = global_user_turn_at(&api, "g-1", level, &route_block(&workstream));
         assert_eq!(
             api.run_autonomous("g-1", &ids, crate::executor::unix_now_ms()),
             1,
@@ -739,4 +788,215 @@ fn a_full_or_extended_user_turn_routes_its_work_on_its_own() {
             "{level:?}"
         );
     }
+}
+
+#[test]
+fn a_restricted_user_turn_routes_to_an_active_workstream_on_its_own() {
+    let (_directory, api) = new_api();
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let ids = global_user_turn_at(
+        &api,
+        "g1",
+        PermissionLevel::Restricted,
+        &route_block(&workstream),
+    );
+    assert_eq!(
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        1
+    );
+    let routed = proposal(&api, &ids[0]);
+    assert_eq!(routed.state, ProposalState::Executed, "{routed:?}");
+    let request = routed
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+    let stored = api.store.routed_request(&request).unwrap().unwrap();
+    assert_eq!(
+        stored.target,
+        orchestrator_store::CoordinatorTarget::Workstream(workstream.clone())
+    );
+    assert!(!stored.answered);
+    // The request is what wakes the workstream's coordinator: the wake scan writes it into that
+    // workstream's conversation.
+    let unwoken = api.store.unwoken_routed_requests(10).unwrap();
+    assert!(
+        unwoken.iter().any(|open| open.id == request
+            && open.target.scope_id() == format!("conversation:workstream:{workstream}")),
+        "{unwoken:?}"
+    );
+}
+
+#[test]
+fn a_block_that_creates_a_workstream_and_routes_to_it_runs_end_to_end() {
+    let (_directory, api) = new_api();
+    let block = r#"{"kind": "workstream.create", "ref": "a", "title": "Exports"}, {"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}"#;
+    let ids = global_user_turn_at(&api, "g1", PermissionLevel::Restricted, block);
+    assert_eq!(
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        2
+    );
+    let created = proposal(&api, &ids[0]);
+    assert_eq!(created.state, ProposalState::Executed, "{created:?}");
+    let workstream = created.result_ref.unwrap();
+    assert!(api.store.get_workstream(&workstream).is_ok());
+    let routed = proposal(&api, &ids[1]);
+    assert_eq!(routed.state, ProposalState::Executed, "{routed:?}");
+    let request = routed
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+    let stored = api.store.routed_request(&request).unwrap().unwrap();
+    assert_eq!(
+        stored.target,
+        orchestrator_store::CoordinatorTarget::Workstream(workstream.clone())
+    );
+    assert_eq!(stored.origin_proposal_id, ids[1]);
+    let unwoken = api.store.unwoken_routed_requests(10).unwrap();
+    assert!(
+        unwoken.iter().any(|open| open.id == request
+            && open.target.scope_id() == format!("conversation:workstream:{workstream}")),
+        "{unwoken:?}"
+    );
+}
+
+#[test]
+fn a_stored_repository_route_is_refused_at_execution_and_runs_nothing() {
+    let (directory, api) = new_api();
+    register_project(&api);
+    let code = project_code(PROJECT);
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let ids = global_user_turn_at(
+        &api,
+        "g1",
+        PermissionLevel::Restricted,
+        &route_block(&workstream),
+    );
+    // The card as an earlier build stored it: it names a repository, which no longer parses.
+    store_params_before_e0(
+        directory.path(),
+        &ids[0],
+        &format!(
+            r#"{{"kind": "coordinator.route", "project": "{code}", "work": "Fix the nightly export."}}"#
+        ),
+    );
+    let refused = approve(&api, &ids[0], "g1-approve");
+    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("repository_route_refused")
+    );
+    assert_eq!(
+        refused.error_detail.as_deref(),
+        Some(
+            "Work is routed only to workstreams now. This request named a repository, so it did not run. Route it to a workstream instead."
+        )
+    );
+    assert!(api.store.routed_requests(PROJECT, 10).unwrap().is_empty());
+    assert!(api
+        .store
+        .routed_requests_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(workstream),
+            10
+        )
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn coordinator_restore_is_refused_and_a_project_never_gains_a_coordinator() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    assert_eq!(
+        call(
+            &api,
+            "coordinator.restore",
+            json!({"project_id": PROJECT, "idempotency_key": "add"}),
+        ),
+        Err(RpcError::InvalidParamsDetail(
+            "Repository coordinators can no longer be added. Work is routed to workstreams."
+                .to_owned()
+        ))
+    );
+    assert!(api.store.coordinator_scope(PROJECT).unwrap().removed);
+    for (method, params) in [
+        (
+            "coordinator.set_scope",
+            json!({"project_id": PROJECT, "scope_sentence": "Payments.", "idempotency_key": "s1"}),
+        ),
+        (
+            "coordinator.propose",
+            json!({"project_id": PROJECT, "proposal": "Plan it.", "idempotency_key": "p1"}),
+        ),
+        (
+            "coordinator.send_message",
+            json!({"project_id": PROJECT, "text": "Plan it.", "idempotency_key": "m1"}),
+        ),
+    ] {
+        assert_eq!(
+            call(&api, method, params),
+            Err(RpcError::NotFound),
+            "{method}"
+        );
+    }
+    assert!(api
+        .store
+        .coordinator_entries_after(PROJECT, 0, 10)
+        .unwrap()
+        .is_empty());
+    assert!(api.store.coordinator_scope(PROJECT).unwrap().removed);
+}
+
+/// Archives an empty workstream, as the user does. The store refuses an archive while work is open.
+fn archive(api: &DaemonApi, workstream: &str) {
+    let revision = api.store.get_workstream(workstream).unwrap().revision;
+    api.store
+        .update_workstream(
+            workstream,
+            revision,
+            None,
+            None,
+            Some(orchestrator_core::workstream::WorkstreamState::Archived),
+            "user",
+        )
+        .unwrap();
+}
+
+/// Rewrites a stored proposal's parameters to `params`, as a card an earlier build stored reads.
+/// The fixed-parameters trigger refuses any UPDATE of them, so it is lifted for this transaction
+/// alone and put back before the commit.
+fn store_params_before_e0(directory: &std::path::Path, proposal: &str, params: &str) {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("DROP TRIGGER action_proposals_fixed_parameters")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE action_proposals SET params_json = ? WHERE id = ?")
+            .bind(params)
+            .bind(proposal)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER action_proposals_fixed_parameters \
+             BEFORE UPDATE OF id, scope, turn_id, idx, kind, params_json, digest, subject, \
+             depends_on, created_at ON action_proposals \
+             BEGIN SELECT RAISE(ABORT, 'action proposal parameters never change'); END",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+    });
 }

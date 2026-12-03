@@ -1175,24 +1175,18 @@ fn registering_a_project_only_makes_it_available_and_adds_no_coordinator() {
     );
     assert!(api.store.list_workstreams(None).unwrap().is_empty());
 
-    // The user adds a coordinator explicitly.
-    let added = api
-        .dispatch(
+    // A coordinator is never added now (DPES-1108 E0): the restore is refused, and nothing is sent.
+    assert!(matches!(
+        api.dispatch(
             "coordinator.restore",
-            json!({"project_id": id, "idempotency_key": "a1"}),
-        )
-        .unwrap();
-    assert_eq!(added["changed"], true);
+            json!({"project_id": id, "idempotency_key": "a1"})
+        ),
+        Err(RpcError::InvalidParamsDetail(_))
+    ));
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": id, "code": actions::project_code(&id), "coordinator_active": true}])
+        json!([{"id": id, "code": actions::project_code(&id), "coordinator_active": false}])
     );
-    assert!(api
-        .dispatch(
-            "coordinator.send_message",
-            json!({"project_id": id, "text": "hi", "idempotency_key": "n2"})
-        )
-        .is_ok());
 }
 
 #[test]
