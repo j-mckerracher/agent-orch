@@ -13,7 +13,7 @@ node scripts/security/gate.mjs scan --repo . --base <sha> --head <sha> --scanner
 node --test scripts/security/gate.test.mjs
 ```
 
-`install` downloads each pinned release archive, checks its SHA-256 against the pin in `scripts/security/gate.mjs`, extracts it, and checks `--version` against the pin. It then empties `<scanners-dir>/trivy-cache` and fetches Trivy's vulnerability DB and checks bundle into it once. When a mirror fails and Trivy falls back to another one, Trivy logs an ERROR line even though the fetch completes. A scan refuses every ERROR, so scans never download. A scan is ERROR when the DB or checks bundle is missing or was downloaded more than 24 h ago; run `install` again. The Java index DB is not fetched: `trivy fs` does not analyze JAR, WAR, PAR or EAR files (only image and rootfs scans do), and `--skip-java-db-update` makes a Trivy that starts to need it fail instead of download.
+`install` downloads each pinned release archive, checks its SHA-256 against the pin in `scripts/security/gate.mjs`, extracts it, and checks `--version` against the pin. It then empties `<scanners-dir>/trivy-cache` and fetches Trivy's vulnerability DB and checks bundle into it once. When a mirror fails and Trivy falls back to another one, Trivy logs an ERROR line even though the fetch completes. A scan refuses every ERROR, so scans never download. A scan is ERROR when the DB or checks bundle is missing, was downloaded more than 24 h ago, or is dated more than 5 minutes ahead of the clock; run `install` again. The Java index DB is not fetched: `trivy fs` does not analyze JAR, WAR, PAR or EAR files (only image and rootfs scans do), and `--skip-java-db-update` makes a Trivy that starts to need it fail instead of download.
 
 ## Pins
 

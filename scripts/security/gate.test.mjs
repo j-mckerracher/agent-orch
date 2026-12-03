@@ -132,7 +132,7 @@ test("version: observed output must match the pin exactly", () => {
   assert.throws(() => checkVersion("trufflehog", "no version here"), GateError);
 });
 
-test("trivy data: a DB or checks bundle older than 24 h, or missing, refuses the scan", () => {
+test("trivy data: a DB or checks bundle older than 24 h, dated in the future, or missing, refuses the scan", () => {
   const cache = join(dir, "trivy-cache");
   const downloaded = (part, at) => {
     mkdirSync(join(cache, part), { recursive: true });
@@ -145,6 +145,8 @@ test("trivy data: a DB or checks bundle older than 24 h, or missing, refuses the
   downloaded("policy", "2026-12-03T13:00:00-07:00");
   assert.doesNotThrow(() => checkTrivyData(cache, now));
   assert.throws(() => checkTrivyData(cache, Date.parse("2026-12-04T08:00:01Z")), GateError);
+  downloaded("policy", "2026-12-03T20:06:00Z");
+  assert.throws(() => checkTrivyData(cache, now), GateError);
 });
 
 test("provenance: refuses a head that is not HEAD and a dirty working tree", () => {

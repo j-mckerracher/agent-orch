@@ -53,8 +53,10 @@ const TRIVY_CACHE = "trivy-cache";
 // Trivy's own DB metadata marks the DB due for an update 24 h after it was built, so a scan refuses data older than
 // that, and a reused install cannot pass on stale data.
 const TRIVY_DATA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// A download time later than this ahead of the clock means the clock moved back, and the age cannot be trusted.
+const TRIVY_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
-/** Refuses a cache whose DB or checks bundle is missing or older than `TRIVY_DATA_MAX_AGE_MS`, by Trivy's own record. */
+/** Refuses a cache whose DB or checks bundle is missing, older than `TRIVY_DATA_MAX_AGE_MS`, or dated in the future. */
 export const checkTrivyData = (cacheDir, now = Date.now()) => {
   for (const part of ["db", "policy"]) {
     let downloaded = NaN;
@@ -63,8 +65,9 @@ export const checkTrivyData = (cacheDir, now = Date.now()) => {
     } catch {
       // Missing or unreadable metadata stays NaN and is refused below.
     }
-    if (!(now - downloaded <= TRIVY_DATA_MAX_AGE_MS)) {
-      throw new GateError(`trivy ${part} is missing or older than 24 h; run install again`);
+    const age = now - downloaded;
+    if (!(age <= TRIVY_DATA_MAX_AGE_MS && age >= -TRIVY_CLOCK_SKEW_MS)) {
+      throw new GateError(`trivy ${part} is missing, older than 24 h or dated in the future; run install again`);
     }
   }
 };
