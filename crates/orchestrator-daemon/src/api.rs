@@ -455,6 +455,13 @@ impl DaemonApi {
             config.provider_limits.clone(),
         );
         conversations.recover()?;
+        // A stage that expired while the daemon was down is removed before any request runs.
+        let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
+        if let Err(error) = crate::skill_install::sweep_stale(data_dir, now) {
+            config
+                .diagnostics
+                .warn("skills", "stage_sweep_failed", &[("cause", &format!("{error:?}"))]);
+        }
         let feed = config.load_feed.then(|| config.load.clone());
         let host = host::HostService::new(data_dir, feed);
         let stop_gate = StopGate::default();
@@ -618,6 +625,7 @@ impl RpcHandler for DaemonApi {
             Capability::Landing,
             Capability::CliPermissions,
             Capability::Cloud,
+            Capability::Skills,
             Capability::McpServers,
         ]
     }
@@ -786,6 +794,11 @@ impl RpcHandler for DaemonApi {
             "pulls.list" => self.pulls_list(params),
             "pulls.refresh" => self.pulls_refresh(params),
             "pulls.feedback" => self.pulls_feedback(params),
+            "skills.list" => self.skills_list(params),
+            "skills.stage" => self.skills_stage(params),
+            "skills.install" => self.skills_install(params),
+            "skills.uninstall" => self.skills_uninstall(params),
+            "skills.discard" => self.skills_discard(params),
             _ => Err(RpcError::InvalidParams),
         });
         // Only the method and the error class are reported, never parameters.
@@ -3758,6 +3771,8 @@ pub(crate) mod project_root;
 mod settings;
 #[path = "api_skills.rs"]
 pub(crate) mod skills;
+#[path = "api_skills_manage.rs"]
+mod skills_manage;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]

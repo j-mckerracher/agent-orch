@@ -102,6 +102,10 @@ pub enum Capability {
     /// `cloud.*` (DPES-881): submit, status, logs, cancel, fetch, source export, and result
     /// import for motif-mcao-cloud runs. Not advertised by an older daemon.
     Cloud,
+    /// `skills.list` (open) and the user-only `skills.stage`, `skills.install`,
+    /// `skills.uninstall` and `skills.discard` (DPES-940): the agent skills on this machine,
+    /// and the person's adds and removes of them. Not advertised by an older daemon.
+    Skills,
     /// User-only `mcp_servers.list`, `mcp_servers.discover`, `mcp_servers.add`,
     /// `mcp_servers.set_enabled` and `mcp_servers.remove`: external MCP servers that agent
     /// launches run. Not advertised by an older daemon.
@@ -109,7 +113,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -138,6 +142,7 @@ impl Capability {
         Self::Landing,
         Self::CliPermissions,
         Self::Cloud,
+        Self::Skills,
         Self::McpServers,
     ];
 
@@ -171,6 +176,7 @@ impl Capability {
             Self::Landing => "landing",
             Self::CliPermissions => "cli_permissions",
             Self::Cloud => "cloud",
+            Self::Skills => "skills",
             Self::McpServers => "mcp_servers",
         }
     }
