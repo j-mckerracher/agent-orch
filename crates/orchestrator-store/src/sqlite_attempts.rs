@@ -165,38 +165,31 @@ impl SqliteStore {
         })
     }
 
-    /// The bytes a workstream added to the attempt's first brief, or `None` for an attempt
-    /// recorded before this was measured. An unknown attempt returns `NoAttempt`.
-    pub fn attempt_workstream_bytes(
+    /// The bytes a workstream added to each attempt's first brief, by attempt id. An attempt
+    /// recorded before this was measured has no entry, so unknown never reads as zero.
+    pub fn workstream_bytes_by_attempt(
         &self,
         task_id: &str,
-        attempt_id: &str,
-    ) -> Result<Option<u64>, StoreError> {
+    ) -> Result<std::collections::BTreeMap<String, u64>, StoreError> {
         let task_id = task_id.to_owned();
-        let attempt_id = attempt_id.to_owned();
         self.call(move |pool| async move {
-            let row = sqlx::query(
-                "SELECT workstream_context_bytes FROM attempts WHERE task_id = ? AND id = ?",
+            let rows = sqlx::query(
+                "SELECT id, workstream_context_bytes FROM attempts \
+                 WHERE task_id = ? AND workstream_context_bytes IS NOT NULL",
             )
             .bind(&task_id)
-            .bind(&attempt_id)
-            .fetch_optional(&pool)
+            .fetch_all(&pool)
             .await?;
-            match row {
-                Some(row) => row
-                    .try_get::<Option<i64>, _>("workstream_context_bytes")?
-                    .map(|bytes| {
-                        u64::try_from(bytes).map_err(|_| StoreError::Corrupt {
-                            task_id: task_id.clone(),
-                            detail: "workstream context bytes are negative".to_owned(),
-                        })
-                    })
-                    .transpose(),
-                None => Err(StoreError::NoAttempt {
-                    attempt_id,
-                    task_id,
-                }),
-            }
+            rows.iter()
+                .map(|row| {
+                    let bytes = u64::try_from(row.try_get::<i64, _>("workstream_context_bytes")?)
+                        .map_err(|_| StoreError::Corrupt {
+                        task_id: task_id.clone(),
+                        detail: "workstream context bytes are negative".to_owned(),
+                    })?;
+                    Ok((row.try_get::<String, _>("id")?, bytes))
+                })
+                .collect()
         })
     }
 }

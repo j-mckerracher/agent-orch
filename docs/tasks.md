@@ -63,7 +63,7 @@ Instructions and knowledge never outrank the brief. The brief says so, and the c
 
 MCAO reads the instructions and copies the documents when an attempt starts. An edit you make later does not reach a worker that is already running, and a worker that resumes after a reply is not sent them again. A new attempt, such as a retry, reads the current text. If MCAO cannot read the workstream's text or copy its documents, the task does not start: it fails with a reason that starts "cannot_start" and can be retried.
 
-The added text is part of every attempt's first prompt, so it costs tokens each time. MCAO records how many bytes the workstream added to each attempt's first brief, 0 when the task has no workstream text. The desktop app does not show that figure yet.
+The added text is part of every attempt's first prompt, so it costs tokens each time. MCAO records how many bytes the workstream added to each attempt's first brief, 0 when the task has no workstream text. The task API reports it per attempt as `workstream_context_bytes`, null for an attempt that started before MCAO measured it. The desktop app does not show that figure yet.
 
 A task that is not in a workstream, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
 

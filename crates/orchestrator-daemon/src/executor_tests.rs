@@ -6738,10 +6738,8 @@ fn a_linked_task_launches_with_instructions_and_staged_knowledge_and_later_edits
         !staged.starts_with(&workspace.path),
         "staged knowledge is outside the working copy"
     );
-    let attempt = &store.attempts_for_task(&task_id).unwrap()[0];
-    let added = store
-        .attempt_workstream_bytes(&task_id, &attempt.id)
-        .unwrap()
+    let added = task(&api, &task_id)["attempts"][0]["workstream_context_bytes"]
+        .as_u64()
         .unwrap() as usize;
     assert!(added > "Prefer small commits.".len() && added < first_argv.len());
 
@@ -6796,27 +6794,19 @@ fn tasks_outside_a_workstream_or_in_an_empty_one_launch_with_an_unchanged_brief(
     assert!(!worker_status::status_dir(&fixture.data(), &task_id, 1)
         .join("knowledge")
         .exists());
-    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
-    let attempt = &store.attempts_for_task(&task_id).unwrap()[0];
     assert_eq!(
-        store
-            .attempt_workstream_bytes(&task_id, &attempt.id)
-            .unwrap(),
-        Some(0)
+        task(&api, &task_id)["attempts"][0]["workstream_context_bytes"],
+        json!(0)
     );
     api.shutdown();
 
-    let (fixture, api, task_id, first, _resumed) =
+    let (_fixture, api, task_id, first, _resumed) =
         launch_waiting_with(|store, task_id| workstream_with(store, task_id, None, &[]));
     let first_argv = fs::read_to_string(&first).unwrap();
     assert!(!first_argv.contains("Workstream"), "{first_argv}");
-    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
-    let attempt = &store.attempts_for_task(&task_id).unwrap()[0];
     assert_eq!(
-        store
-            .attempt_workstream_bytes(&task_id, &attempt.id)
-            .unwrap(),
-        Some(0)
+        task(&api, &task_id)["attempts"][0]["workstream_context_bytes"],
+        json!(0)
     );
     api.shutdown();
 }
