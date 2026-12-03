@@ -175,6 +175,8 @@ function AttachedImage({
   const [figureRef, near] = useNearViewport<HTMLElement>();
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
+    // The Retry button is replaced by the loading text, so focus moves to the image's figure first.
+    figureRef.current?.focus();
     setLoad({ status: "loading" });
     setAttempt((count) => count + 1);
   };
@@ -198,7 +200,7 @@ function AttachedImage({
   }, [attachment.id, fetchAttachment, near, attempt]);
 
   return (
-    <figure ref={figureRef} className="ws-chat-image">
+    <figure ref={figureRef} className="ws-chat-image" tabIndex={-1} aria-label={alt}>
       {load.status === "loaded" ? (
         <img src={`data:${attachment.mimeType};base64,${load.base64}`} alt={alt} />
       ) : (
@@ -208,7 +210,7 @@ function AttachedImage({
           ) : (
             <>
               <span>Image unavailable</span>
-              <button type="button" className="ws-chat-image-retry" onClick={retry}>
+              <button type="button" className="ws-chat-image-retry" aria-label={`Retry ${alt}`} onClick={retry}>
                 Retry
               </button>
             </>
