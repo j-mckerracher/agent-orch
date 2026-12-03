@@ -434,7 +434,7 @@ describe("responsive behavior", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(nav).toBeVisible();
     expect(screen.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
-    expect(within(nav).getAllByRole("link")).toHaveLength(6);
+    expect(within(nav).getAllByRole("link")).toHaveLength(7);
 
     const agents = within(nav).getByRole("link", { name: /^Agents/ });
     agents.focus();
