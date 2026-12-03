@@ -1473,7 +1473,9 @@ mod tests {
         assert!(owned.contains("Keep the rest of your original brief"));
         assert!(owned.contains("supersede the original brief's push/PR instructions"));
         assert!(owned.contains("`gh pr create --base release`"));
-        assert!(owned.contains("update it by pushing to its existing head branch"));
+        assert!(owned.contains(
+            "update it with `git push origin HEAD:<name>`, where <name> is its head branch"
+        ));
         assert!(owned.contains("`pr-opened <url> <head-branch>`"));
         assert!(owned.contains("`git push origin HEAD:<name>`"));
 
