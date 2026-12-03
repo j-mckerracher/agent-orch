@@ -1381,6 +1381,7 @@ dependencies = [
  "orchestrator-diagnostics",
  "orchestrator-fake-agent",
  "orchestrator-ipc",
+ "orchestrator-store",
  "serde",
  "serde_json",
  "sha2 0.10.9",

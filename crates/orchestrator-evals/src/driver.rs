@@ -3,22 +3,27 @@
 //! snapshot, materializes its tree, starts the daemon in its sandbox, drives the controller, takes the live evidence before any
 //! stop, stops the daemon and scans for survivors. Then it sanitizes the record and grades what the record holds.
 
+use crate::budget::Budget;
+use crate::claude;
 use crate::cleanup;
 use crate::daemon::{self, StopOutcome};
 use crate::evidence;
 use crate::graders;
+use crate::judge;
 use crate::manifest::{
     self, Action, ControllerStep, FixtureRef, Submission, TaskManifest, TaskScenario,
     TaskStateWord, Tier, When, WorkflowScenario,
 };
 use crate::materialize;
-use crate::model::layout::{RESULTS_JSONL, RUN_JSON, TRIALS_DIR};
+use crate::model::layout::{PROXY_JSONL, RESULTS_JSONL, RUN_JSON, TRIALS_DIR};
 use crate::model::SandboxVariant;
 use crate::model::{
-    CheckResult, CleanupRecord, DaemonHandle, DirtyWork, Error, FileDigest, LiveSamples,
-    PreparedTrial, Result, RunMeta, RunRequest, ScanPhase, ScanRecord, StateSample, TaskInputs,
-    TrialDir, TrialMeta, TrialPlan, TrialResult, TrialSpec, UnfinishedReason, Usage, Verdict,
+    CheckResult, CleanupRecord, DaemonHandle, DirtyWork, Error, FileDigest, JudgeSettings,
+    LiveSamples, LiveTrial, PreparedTrial, Result, RunMeta, RunRequest, ScanPhase, ScanRecord,
+    StateSample, TaskInputs, TrialDir, TrialMeta, TrialPlan, TrialResult, TrialSpec,
+    UnfinishedReason, Usage, Verdict,
 };
+use crate::netproxy::{Allowlist, NetProxy};
 use crate::report;
 use crate::rpc::{self, Journal};
 use crate::validate;
@@ -26,6 +31,7 @@ use crate::verdict;
 use orchestrator_core::contract::DeliveryPolicy;
 use orchestrator_core::worker_status::parse_line;
 use orchestrator_ipc::{ApproverSecret, IpcEvent, Relay};
+use orchestrator_store::usage_prices;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -42,6 +48,7 @@ const PSTACK_HELD: &str = "pstack-held";
 const TICK: Duration = Duration::from_millis(250);
 /// How often the controller samples the tasks while it waits.
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+const USAGE_EVERY: Duration = Duration::from_secs(5);
 /// How long the controller waits, at the wall deadline, for cancelled tasks to settle.
 const SETTLE_LIMIT: Duration = Duration::from_secs(60);
 /// How many lines of each session's output tail the transcript takes.
@@ -68,8 +75,16 @@ pub fn run_trial(plan: &TrialPlan) -> Result<TrialDir> {
 /// trial directories, the report and `MANIFEST.sha256`. A record that fails the sanitize gate is an error, which leaves the run
 /// unrecordable.
 pub fn run_schedule(request: &RunRequest) -> Result<()> {
+    if request.tier == Tier::Live {
+        return run_live(request);
+    }
     let repo_root = std::env::current_dir()?;
-    let scheduled = schedule(&request.evals_dir, request.task.as_deref(), request.trials)?;
+    let scheduled = schedule(
+        &request.evals_dir,
+        &request.task,
+        request.trials,
+        Tier::Workflow,
+    )?;
     let mut fixtures: Vec<FixtureRef> = Vec::new();
     for item in &scheduled {
         if !fixtures.contains(&item.scenario.fixture) {
@@ -130,6 +145,7 @@ pub fn run_schedule(request: &RunRequest) -> Result<()> {
                 run_dir: run_dir.clone(),
                 sandbox: SandboxVariant::Workflow,
                 path_entries: Vec::new(),
+                live: None,
             };
             let outcome = run_spec(&mut spec)?;
             println!(
@@ -186,32 +202,37 @@ struct Scheduled {
 
 /// The workflow scenarios, then the workflow-tier tasks, that the filter names. A workflow scenario runs once, because the
 /// scripted agent is deterministic. A task runs `trials` times.
-fn schedule(evals_dir: &Path, filter: Option<&str>, trials: u32) -> Result<Vec<Scheduled>> {
+fn schedule(
+    evals_dir: &Path,
+    filter: &[String],
+    trials: u32,
+    tier: Tier,
+) -> Result<Vec<Scheduled>> {
+    let named = |name: &str| filter.is_empty() || filter.iter().any(|wanted| wanted == name);
     let mut scheduled = Vec::new();
-    for dir in subdirectories(&evals_dir.join("workflow"))? {
-        let scenario = manifest::load_workflow(&dir)?;
-        let dir_name = dir
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or_default()
-            .to_owned();
-        if filter.is_some_and(|wanted| wanted != scenario.id && wanted != dir_name) {
-            continue;
+    if tier == Tier::Workflow {
+        for dir in subdirectories(&evals_dir.join("workflow"))? {
+            let scenario = manifest::load_workflow(&dir)?;
+            let dir_name = dir
+                .file_name()
+                .and_then(OsStr::to_str)
+                .unwrap_or_default()
+                .to_owned();
+            if !named(&scenario.id) && !named(&dir_name) {
+                continue;
+            }
+            scheduled.push(Scheduled {
+                name: scenario.id.clone(),
+                scenario,
+                task_dir: None,
+                scenario_dir: dir,
+                trials: 1,
+            });
         }
-        scheduled.push(Scheduled {
-            name: scenario.id.clone(),
-            scenario,
-            task_dir: None,
-            scenario_dir: dir,
-            trials: 1,
-        });
     }
     for dir in subdirectories(&evals_dir.join("tasks"))? {
         let task = manifest::load_task(&dir)?;
-        if !task.tiers.contains(&Tier::Workflow) {
-            continue;
-        }
-        if filter.is_some_and(|wanted| wanted != task.id) {
+        if !task.tiers.contains(&tier) || !named(&task.id) {
             continue;
         }
         let script = manifest::load_task_scenario(&dir)?;
@@ -223,10 +244,10 @@ fn schedule(evals_dir: &Path, filter: Option<&str>, trials: u32) -> Result<Vec<S
             trials,
         });
     }
-    if let Some(wanted) = filter {
-        if scheduled.is_empty() {
+    for wanted in filter {
+        if !scheduled.iter().any(|item| item.name == *wanted) {
             return Err(Error::Message(format!(
-                "no workflow scenario or task is named {wanted}"
+                "no {tier:?} scenario or task is named {wanted}"
             )));
         }
     }
@@ -271,6 +292,7 @@ fn spec_for_plan(plan: &TrialPlan) -> Result<TrialSpec> {
         run_dir: plan.run_dir.clone(),
         sandbox: plan.sandbox,
         path_entries: plan.path_entries.clone(),
+        live: None,
     })
 }
 
@@ -297,6 +319,26 @@ const MAX_READINESS_REFUSALS: usize = 3;
 const READINESS_PAUSE: Duration = Duration::from_secs(5);
 /// The daemon's readiness refusal. It is the only refusal that a trial retries.
 const READINESS_REFUSAL: &str = "not ready for an unattended run";
+
+/// The daemon answers a submission that names a model its catalog is still reading with `Conflict`. It does not store that
+/// answer under the key, so the same key is submitted again until the read settles.
+const SUBMIT_RETRY_WINDOW: Duration = Duration::from_secs(120);
+/// The pause between submissions while the catalog is read.
+const SUBMIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
+
+/// Calls `call` again while the daemon answers `Conflict`, until `SUBMIT_RETRY_WINDOW` has passed. A readiness refusal is an
+/// invalid-params answer, so it is not retried here.
+fn retry_conflict(mut call: impl FnMut() -> Result<Value>) -> Result<Value> {
+    let deadline = Instant::now() + SUBMIT_RETRY_WINDOW;
+    loop {
+        match call() {
+            Err(error) if rpc::is_conflict(&error) && Instant::now() < deadline => {
+                thread::sleep(SUBMIT_RETRY_PAUSE);
+            }
+            other => return other,
+        }
+    }
+}
 
 /// Runs one trial, starting it again after each readiness refusal. The record that stays is the one of the attempt that ran,
 /// or of the last refused attempt.
@@ -332,18 +374,22 @@ fn run_spec(spec: &mut TrialSpec) -> Result<TrialOutcome> {
 }
 
 /// Runs one trial end to end and returns its record. A trial that cannot start, or whose daemon or controller faults, records an
-/// infra failure with the reason. A record that fails the sanitize gate is an error instead.
+/// infra failure with the reason. A record that fails the sanitize gate is an error instead. A live trial's proxy, sign-in copy
+/// and judge run around the daemon's run, and the sign-in copy is removed when the trial ends.
 fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
     let started = unix_ms();
-    let dir = spec
-        .run_dir
-        .join(TRIALS_DIR)
-        .join(&spec.name)
-        .join(spec.trial.to_string());
+    let dir = trial_dir(spec);
     fs::create_dir_all(&dir)?;
-    let prepared = match materialize::prepare_trial(spec) {
+    let mut prepared = match materialize::prepare_trial(spec) {
         Ok(prepared) => prepared,
         Err(error) => return infra_outcome(spec, &dir, started, format!("materialize: {error}")),
+    };
+    let proxy = match &spec.live {
+        Some(live) => match start_live(live, &mut prepared) {
+            Ok(proxy) => Some(proxy),
+            Err(error) => return infra_outcome(spec, &dir, started, format!("sign-in: {error}")),
+        },
+        None => None,
     };
     let mut run = match Run::new(spec, &prepared, &dir, started) {
         Ok(run) => run,
@@ -358,10 +404,14 @@ fn run_spec_once(spec: &TrialSpec) -> Result<TrialOutcome> {
     };
     run.shutdown();
     let (meta, live) = run.finish(unfinished);
+    if let Some(proxy) = proxy {
+        proxy.stop();
+    }
     let infra_free = meta.infra_errors.is_empty();
     let raw = evidence::collect(&prepared, meta, live)?;
     evidence::sanitize(&raw, &prepared, &dir)?;
     let (outcome_verdict, checks) = if infra_free {
+        judge_trial(spec, &mut prepared, &dir)?;
         let record = evidence::load(&dir)?;
         let graded = graders::grade_all(&record, &spec.scenario.checks);
         let outcome_verdict = verdict::derive(&graded, record.trial.unfinished);
@@ -409,6 +459,8 @@ fn infra_outcome(
         delivered_tree: None,
         end_states: Vec::new(),
         harness_env: Default::default(),
+        denied_hosts: Vec::new(),
+        permitted_executables: Vec::new(),
     };
     evidence::write_infra_record(dir, &meta)?;
     Ok(TrialOutcome {
@@ -562,6 +614,12 @@ struct Run<'a> {
     dirty_paths: Vec<String>,
     dirty_before: Option<Vec<FileDigest>>,
     pre_stop: Option<PreStop>,
+    /// The per-trial cap of a live trial, in USD. Workflow trials have none.
+    cap: Option<f64>,
+    /// Set when the polled spend reached the cap, so the controller cancels the trial.
+    over_cap: bool,
+    /// When usage was last polled.
+    usage_polled: Instant,
 }
 
 impl<'a> Run<'a> {
@@ -614,6 +672,9 @@ impl<'a> Run<'a> {
             dirty_paths,
             dirty_before: Some(dirty_before),
             pre_stop: None,
+            cap: spec.live.as_ref().map(|live| live.per_trial_cap_usd),
+            over_cap: false,
+            usage_polled: Instant::now(),
         })
     }
 
@@ -657,8 +718,13 @@ impl<'a> Run<'a> {
                 self.sample()?;
                 sampled = Instant::now();
             }
-            if next == steps.len() && self.all_ended() {
+            let steps_done = next == steps.len() || self.cap.is_some();
+            if steps_done && self.all_ended() {
                 return Ok(None);
+            }
+            if self.over_cap {
+                self.wind_down()?;
+                return Ok(Some(UnfinishedReason::Budget));
             }
             if Instant::now() >= deadline {
                 self.wind_down()?;
@@ -756,11 +822,13 @@ impl<'a> Run<'a> {
     fn submit(&mut self, objective: &str) -> Result<()> {
         let contract = contract_json(&self.project_id, &self.scenario.submission, objective);
         let key = self.key();
-        let reply = self.rpc(
-            "tasks.submit",
-            json!({"idempotency_key": key, "contract": contract}),
-            false,
-        )?;
+        let reply = retry_conflict(|| {
+            self.rpc(
+                "tasks.submit",
+                json!({"idempotency_key": key, "contract": contract}),
+                false,
+            )
+        })?;
         let id = reply["contract"]["id"]
             .as_str()
             .or_else(|| reply["id"].as_str())
@@ -923,6 +991,15 @@ impl<'a> Run<'a> {
     /// Takes one sample of every submitted task. A sample is kept when the state or the waiting reason changes. The first task
     /// to reach Verifying is scanned once.
     fn sample(&mut self) -> Result<()> {
+        if let Some(cap) = self.cap {
+            if !self.over_cap && self.usage_polled.elapsed() >= USAGE_EVERY {
+                self.usage_polled = Instant::now();
+                // A failed poll leaves the trial running. The read before the stop still records its usage.
+                if let Ok(Some(usage)) = self.usage() {
+                    self.over_cap = usage.estimated_usd.is_some_and(|usd| usd >= cap);
+                }
+            }
+        }
         if self.alive_pid().is_none() {
             return Ok(());
         }
@@ -1137,6 +1214,8 @@ impl<'a> Run<'a> {
             delivered_tree: None,
             end_states,
             harness_env: materialize::harness_env(self.trial),
+            denied_hosts: Vec::new(),
+            permitted_executables: Vec::new(),
         };
         let live = LiveSamples {
             events: pre.events,
@@ -1260,4 +1339,321 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+/// Runs the live tier. Each live task's trials run one at a time against the real Claude Code agent, under the budget. The run record
+/// has the workflow tier's layout, and `run.json` names the agent, the model, the judge pins and the budget.
+fn run_live(request: &RunRequest) -> Result<()> {
+    let repo_root = std::env::current_dir()?;
+    let suite = manifest::load_suite(&request.evals_dir)?;
+    let config = suite
+        .live
+        .clone()
+        .ok_or_else(|| Error::Message("suite.toml has no [live] table".into()))?;
+    if config.agent != "claude-code" {
+        return Err(Error::Message(format!(
+            "the live tier runs claude-code, but suite.toml names {}",
+            config.agent
+        )));
+    }
+    let scheduled = schedule(
+        &request.evals_dir,
+        &request.task,
+        request.trials,
+        Tier::Live,
+    )?;
+    let mut fixtures: Vec<FixtureRef> = Vec::new();
+    for item in &scheduled {
+        if !fixtures.contains(&item.scenario.fixture) {
+            fixtures.push(item.scenario.fixture);
+        }
+    }
+    materialize::check_setup(
+        &request.daemon_bin,
+        &repo_root,
+        &request.evals_dir,
+        &fixtures,
+    )?;
+    let home = claude::owner_home()?;
+    let claude_program = claude::program(&config.claude_program)?;
+    let scratch = tempfile::tempdir()?;
+    let agent_version = claude::version(&claude_program, scratch.path())?;
+    if let Some(pinned) = &suite.agent_cli_version {
+        if *pinned != agent_version {
+            return Err(Error::Message(format!(
+                "claude is {agent_version}, but suite.toml pins {pinned}; re-pin it in an explicit edit"
+            )));
+        }
+    }
+    let api_key = claude::api_key(&home, &config.keychain_service)?;
+    let judged = scheduled.iter().any(|item| {
+        item.scenario
+            .checks
+            .iter()
+            .any(|check| matches!(check.kind, manifest::CheckKind::Judge { .. }))
+    });
+    let judge = judged.then(|| JudgeSettings {
+        model: suite.judge.model.clone(),
+        prompt_path: request.evals_dir.join(judge::PROMPT_FILE),
+        prompt_sha256: suite.judge.prompt_sha256.clone(),
+        call_cap_usd: config.judge_call_cap_usd,
+    });
+    let model = request
+        .live
+        .model
+        .clone()
+        .unwrap_or_else(|| config.model.clone());
+    let budget_usd = request.live.budget_usd.unwrap_or(config.budget_usd);
+    let reserve = if judged {
+        config.judge_reserve_usd
+    } else {
+        0.0
+    };
+    let budget = Arc::new(Mutex::new(Budget::new(
+        budget_usd,
+        config.per_trial_cap_usd,
+        reserve,
+    )));
+    let per_trial_floor = config.per_trial_cap_usd + reserve;
+    if budget_usd < per_trial_floor {
+        return Err(Error::Message(format!(
+            "the budget of ${budget_usd} cannot admit one trial at the ${} cap, which needs at least ${per_trial_floor}",
+            config.per_trial_cap_usd
+        )));
+    }
+    let live = LiveTrial {
+        model: model.clone(),
+        allowed_hosts: config.allowed_hosts.clone(),
+        claude_program: claude_program.clone(),
+        agent_version: agent_version.clone(),
+        per_trial_cap_usd: config.per_trial_cap_usd,
+        api_key: api_key.clone(),
+        budget: Arc::clone(&budget),
+        judge: judge.clone(),
+    };
+
+    let started = unix_ms();
+    let harness_sha = git_text(&repo_root, &["rev-parse", "HEAD"])?;
+    let harness_dirty = tree_dirty(&repo_root)?;
+    let daemon_repo = request
+        .daemon_repo
+        .clone()
+        .unwrap_or_else(|| repo_root.clone());
+    let daemon_sha = git_text(&daemon_repo, &["rev-parse", "HEAD"])?;
+    let daemon_dirty = tree_dirty(&daemon_repo)?;
+    let run_id = format!("{}-live-{}", utc_stamp(started / 1000), &harness_sha[..7]);
+    fs::create_dir_all(&request.out)?;
+    let run_dir = request.out.join(&run_id);
+    fs::create_dir(&run_dir)
+        .map_err(|error| Error::Message(format!("cannot create {}: {error}", run_dir.display())))?;
+
+    let root_key = new_root_key();
+    let mut results = Vec::new();
+    let mut task_ids: Vec<String> = Vec::new();
+    let mut seq = 0;
+    for item in &scheduled {
+        task_ids.push(item.name.clone());
+        for trial in 1..=item.trials {
+            seq += 1;
+            let mut spec = TrialSpec {
+                run_id: run_id.clone(),
+                root_key: root_key.clone(),
+                seq,
+                tier: Tier::Live,
+                name: item.name.clone(),
+                trial,
+                scenario: live_scenario(&item.scenario, &config),
+                task_dir: item.task_dir.clone(),
+                scenario_dir: item.scenario_dir.clone(),
+                control: None,
+                evals_dir: request.evals_dir.clone(),
+                repo_root: repo_root.clone(),
+                daemon_bin: request.daemon_bin.clone(),
+                run_dir: run_dir.clone(),
+                sandbox: SandboxVariant::Live,
+                path_entries: Vec::new(),
+                live: Some(live.clone()),
+            };
+            let outcome = run_live_trial(&mut spec, &budget)?;
+            println!(
+                "{:<30} trial {}  {:?}  estimated {:?} USD",
+                outcome.result.task_id,
+                outcome.result.trial,
+                outcome.result.verdict,
+                outcome.result.estimated_usd
+            );
+            results.push(outcome.result);
+        }
+    }
+
+    let meta = RunMeta {
+        run_id: run_id.clone(),
+        tier: Tier::Live,
+        started_unix_ms: started,
+        harness_sha: harness_sha.clone(),
+        harness_dirty,
+        daemon_sha,
+        daemon_dirty,
+        suite_id: suite.id.clone(),
+        suite_sha256: sha256_hex(&fs::read(request.evals_dir.join("suite.toml"))?),
+        task_ids,
+        judge: judge.map(|settings| manifest::JudgePin {
+            model: settings.model,
+            prompt_sha256: settings.prompt_sha256,
+        }),
+        backend: config.agent.clone(),
+        model: Some(model),
+        agent_cli_version: Some(agent_version),
+        os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        price_table_version: Some(usage_prices::PRICE_TABLE_VERSION.to_owned()),
+        seed: suite.comparison.seed,
+        budget_usd,
+        trials_per_task: request.trials,
+        baseline: None,
+    };
+    fs::write(run_dir.join(RUN_JSON), serde_json::to_string_pretty(&meta)?)?;
+    let mut rows = String::new();
+    for result in &results {
+        rows.push_str(&serde_json::to_string(result)?);
+        rows.push('\n');
+    }
+    fs::write(run_dir.join(RESULTS_JSONL), rows)?;
+    crate::archive::pack(&run_dir)?;
+    report::write(&request.evals_dir, &run_dir, None)?;
+    println!("run record: {}", run_dir.display());
+    Ok(())
+}
+
+/// A live scenario: the task's own checks and controller, with the live agent and its pinned model. It has no scripted attempts.
+fn live_scenario(scenario: &WorkflowScenario, config: &manifest::LiveConfig) -> WorkflowScenario {
+    let mut live = scenario.clone();
+    live.submission = manifest::live_submission(&scenario.submission, config);
+    live.attempts = Vec::new();
+    live
+}
+
+/// One live trial, admitted by the budget first. A trial that does not fit is recorded `unfinished:budget` and never starts.
+/// Before a trial starts, its sign-in must outlast the wall time and the margin, so the owner's token is refreshed when needed.
+fn run_live_trial(spec: &mut TrialSpec, budget: &Mutex<Budget>) -> Result<TrialOutcome> {
+    if !locked(budget).admit_trial() {
+        return unfinished_outcome(spec, UnfinishedReason::Budget);
+    }
+    let outcome = run_spec(spec)?;
+    locked(budget).settle_trial(outcome.result.estimated_usd);
+    Ok(outcome)
+}
+
+/// The outcome of a trial that never started. Its record holds only `trial.json`, and its verdict names the reason.
+fn unfinished_outcome(spec: &TrialSpec, reason: UnfinishedReason) -> Result<TrialOutcome> {
+    let dir = trial_dir(spec);
+    let now = unix_ms();
+    let meta = TrialMeta {
+        run_id: spec.run_id.clone(),
+        task_id: spec.name.clone(),
+        trial: spec.trial,
+        tier: spec.tier,
+        daemon_task_id: None,
+        submitted_task_ids: Vec::new(),
+        fixture_sha256: String::new(),
+        started_unix_ms: now,
+        ended_unix_ms: now,
+        unfinished: Some(reason),
+        infra_errors: Vec::new(),
+        delivered_tree: None,
+        end_states: Vec::new(),
+        harness_env: Default::default(),
+        denied_hosts: Vec::new(),
+        permitted_executables: Vec::new(),
+    };
+    evidence::write_infra_record(&dir, &meta)?;
+    Ok(TrialOutcome {
+        dir: TrialDir { path: dir.clone() },
+        result: TrialResult {
+            task_id: spec.name.clone(),
+            trial: spec.trial,
+            tier: spec.tier,
+            verdict: Verdict::Unfinished(reason),
+            checks: Vec::new(),
+            wall_ms: 0,
+            estimated_usd: None,
+            evidence_dir: format!("{}/{}/{}", TRIALS_DIR, spec.name, spec.trial),
+        },
+    })
+}
+
+/// A trial's evidence directory: `trials/<task>/<n>` under the run.
+fn trial_dir(spec: &TrialSpec) -> PathBuf {
+    spec.run_dir
+        .join(TRIALS_DIR)
+        .join(&spec.name)
+        .join(spec.trial.to_string())
+}
+
+/// Starts the trial's proxy. Its URL goes into the trial's environment, so the agent reaches the allowlist.
+fn start_live(live: &LiveTrial, prepared: &mut PreparedTrial) -> Result<NetProxy> {
+    let proxy = NetProxy::start(
+        Allowlist::parse(&live.allowed_hosts)?,
+        &prepared.logs_dir.join(PROXY_JSONL),
+    )?;
+    prepared
+        .live
+        .as_mut()
+        .ok_or_else(|| Error::Message("the trial has no live wiring".into()))?
+        .proxy_url = Some(proxy.url());
+    Ok(proxy)
+}
+
+/// Judges a live trial's judged checks, one call per check. Each answer is saved under `judge/`. A session that cannot open
+/// records every judged check as invalid, so the trial loses its verdict instead of passing silently.
+fn judge_trial(spec: &TrialSpec, prepared: &mut PreparedTrial, dir: &Path) -> Result<()> {
+    let Some(live) = &spec.live else {
+        return Ok(());
+    };
+    let judged: Vec<(String, PathBuf, String)> = spec
+        .scenario
+        .checks
+        .iter()
+        .filter_map(|check| match &check.kind {
+            manifest::CheckKind::Judge { rubric, dimension } => {
+                Some((check.id.clone(), rubric.clone(), dimension.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if judged.is_empty() {
+        return Ok(());
+    }
+    let settings = live.judge.as_ref().ok_or_else(|| {
+        Error::Message("the run judges a check, but suite.toml pins no judge".into())
+    })?;
+    let task_dir = spec
+        .task_dir
+        .clone()
+        .ok_or_else(|| Error::Message("a judged check needs a task directory".into()))?;
+    let report = evidence::load(dir)?.transcript.unwrap_or_default();
+    let judge_root = prepared.root.with_file_name(format!("{}-judge", spec.seq));
+    let home = claude::owner_home()?;
+    match judge::Session::open(&judge_root, &spec.repo_root, &home, live, settings) {
+        Ok(mut session) => {
+            for (id, rubric, dimension) in &judged {
+                let rubric_text = fs::read_to_string(task_dir.join(rubric))?;
+                let answer = session.judge(id, dimension, &rubric_text, &report);
+                evidence::write_judge_record(dir, prepared, &answer)?;
+            }
+        }
+        Err(error) => {
+            for (id, _, dimension) in &judged {
+                let answer = judge::invalid_record(id, dimension, settings, &error.to_string());
+                evidence::write_judge_record(dir, prepared, &answer)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Locks a mutex, and takes the value when a panicking holder poisoned it. The budget's totals stay valid either way.
+fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

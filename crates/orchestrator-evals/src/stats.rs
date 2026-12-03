@@ -5,7 +5,7 @@
 use crate::compare;
 use crate::manifest::ComparisonRules;
 use crate::model::{Decision, Error, Interval, Result, TaskCounts};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The prior count that each outcome gets, so a task with no failures keeps a bounded interval.
@@ -93,6 +93,46 @@ pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Interval
         draws.push(total / tasks.len() as f64);
     }
     interval(point, draws, rules.confidence)
+}
+
+/// A single unit's pass probability as the posterior mean of Beta(passes + 1/2, fails + 1/2), with its percentile
+/// interval. The `rules.reps` draws use `rules.seed`, so the same counts give the same interval.
+pub fn beta_interval(passes: u32, fails: u32, rules: &ComparisonRules) -> Interval {
+    let (alpha, beta) = (f64::from(passes) + PRIOR, f64::from(fails) + PRIOR);
+    let point = alpha / (alpha + beta);
+    let mut rng = Rng::new(rules.seed);
+    let mut draws = Vec::with_capacity(rules.reps as usize);
+    for _ in 0..rules.reps {
+        draws.push(rng.beta(alpha, beta));
+    }
+    interval(point, draws, rules.confidence)
+}
+
+/// The median and 90th percentile of a sample, with its size. `spread` computes them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Spread {
+    /// The number of values in the sample.
+    pub n: usize,
+    /// The median.
+    pub median: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+}
+
+/// The median and 90th percentile of `values`, or `None` when it is empty. The median is the middle value, or the mean
+/// of the two middle values when the count is even. The 90th percentile interpolates linearly at rank `0.9 * (n - 1)` of
+/// the sorted values.
+pub fn spread(values: &[f64]) -> Option<Spread> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    Some(Spread {
+        n: sorted.len(),
+        median: quantile(&sorted, 0.5),
+        p90: quantile(&sorted, 0.9),
+    })
 }
 
 /// The macro difference, candidate minus baseline, over paired tasks. Both arms resample the same task indices.
@@ -331,5 +371,28 @@ mod tests {
         let draws = 20_000;
         let mean = (0..draws).map(|_| rng.beta(3.5, 0.5)).sum::<f64>() / f64::from(draws);
         assert!((mean - 0.875).abs() < 0.01);
+    }
+
+    #[test]
+    fn spread_takes_the_middle_value_and_the_interpolated_90th_percentile() {
+        let odd = spread(&[5.0, 1.0, 3.0]);
+        assert!(odd.is_some_and(|s| s.n == 3 && s.median == 3.0 && (s.p90 - 4.6).abs() < 1e-9));
+        let even = spread(&[4.0, 1.0, 3.0, 2.0]);
+        assert!(even.is_some_and(|s| s.n == 4 && s.median == 2.5 && (s.p90 - 3.7).abs() < 1e-9));
+        assert!(spread(&[]).is_none());
+    }
+
+    #[test]
+    fn beta_interval_has_width_and_a_point_below_one_after_three_passes() {
+        let rules = ComparisonRules {
+            margin: 0.05,
+            min_coverage: 0.8,
+            reps: 2_000,
+            confidence: 0.95,
+            seed: 7,
+        };
+        let ci = beta_interval(3, 0, &rules);
+        assert!(ci.high - ci.low > 0.0);
+        assert!(ci.point < 1.0);
     }
 }

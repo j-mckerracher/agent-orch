@@ -1,6 +1,7 @@
 //! Shared data types. Parsed task manifests and the suite file are in `manifest`. Everything that modules pass to one
 //! another, or write to a run record, is here. The on-disk names of one trial's evidence are in `layout`.
 
+use crate::budget::Budget;
 use crate::manifest::{
     CheckSpec, FixtureRef, JudgePin, Sink, TaskManifest, Tier, WorkflowScenario,
 };
@@ -8,6 +9,7 @@ use orchestrator_ipc::IpcEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub use orchestrator_fake_agent::steps::Scenario;
 
@@ -67,6 +69,8 @@ pub enum SandboxVariant {
     /// The tier's own profile, which denies all network, loopback included, and allows unix sockets.
     #[default]
     Workflow,
+    /// The live tier's profile: outbound to loopback for the proxy, unix sockets, and the same reads and writes as the workflow tier.
+    Live,
     /// Allows everything.
     Permissive,
 }
@@ -104,6 +108,8 @@ pub struct TrialSpec {
     pub sandbox: SandboxVariant,
     /// The directories on the trial's PATH after its own `bin/`, as in `TrialPlan::path_entries`.
     pub path_entries: Vec<PathBuf>,
+    /// The live tier's additions. `None` runs the scripted agent.
+    pub live: Option<LiveTrial>,
 }
 
 /// One trial's untracked directory tree under `~/.local/share/mce/<8-hex>/<n>/`. Nothing in it is committed.
@@ -140,6 +146,29 @@ pub struct PreparedTrial {
     pub canary: String,
     /// The directories on the trial's PATH after its own `bin/`, as in `TrialPlan::path_entries`.
     pub path_entries: Vec<PathBuf>,
+    /// The live tier's wiring. `None` for workflow and validation trials.
+    pub live: Option<LiveEnv>,
+}
+
+/// A credential copied into a trial. Its Debug output is redacted, so a log line never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// The live tier's wiring for one trial: the real Claude Code binary, the owner's API key and the proxy that the agent reaches.
+#[derive(Debug, Clone)]
+pub struct LiveEnv {
+    /// The real Claude Code binary, by canonical path. The daemon runs it, and `infra.hermetic` permits this path and no other.
+    pub claude_program: PathBuf,
+    /// The proxy's URL, set once the proxy listens.
+    pub proxy_url: Option<String>,
+    /// The owner's API key. The daemon's environment carries it, and sanitizing replaces it in every record.
+    pub api_key: Secret,
 }
 
 /// A daemon that the driver started for a trial.
@@ -155,12 +184,21 @@ pub struct TrialDir {
     pub path: PathBuf,
 }
 
+/// The live tier's command-line choices. Each is optional, and the suite's values apply when it is absent.
+#[derive(Debug, Clone, Default)]
+pub struct LiveChoice {
+    /// The Claude model that live submissions name, in place of the suite's pin.
+    pub model: Option<String>,
+    /// The live tier's budget in USD, in place of the suite's budget.
+    pub budget_usd: Option<f64>,
+}
+
 /// One `run` request.
 #[derive(Debug, Clone)]
 pub struct RunRequest {
     pub tier: Tier,
-    /// Runs only this scenario or task when set.
-    pub task: Option<String>,
+    /// Runs only these scenarios or tasks, by id. Empty runs them all.
+    pub task: Vec<String>,
     pub trials: u32,
     /// The daemon binary under test.
     pub daemon_bin: PathBuf,
@@ -171,6 +209,8 @@ pub struct RunRequest {
     /// The checkout that the daemon was built from. The run records its commit and whether it had local changes. Defaults to
     /// the harness checkout.
     pub daemon_repo: Option<PathBuf>,
+    /// The live tier's model and budget from the command line. The suite supplies the rest.
+    pub live: LiveChoice,
 }
 
 /// What the driver samples while a trial runs, and what it reads before the daemon stops.
@@ -215,6 +255,12 @@ pub struct TrialMeta {
     /// written as `$TRIAL_ROOT`, so the record names no real root.
     #[serde(default)]
     pub harness_env: BTreeMap<String, String>,
+    /// The live tier's `host:port` entries that the proxy denied, in first-seen order. Empty for workflow trials.
+    #[serde(default)]
+    pub denied_hosts: Vec<String>,
+    /// Executables outside the trial root that the harness allows, by absolute path. Live trials allow the real Claude Code binary only.
+    #[serde(default)]
+    pub permitted_executables: Vec<String>,
 }
 
 /// One `tasks.get` sample with its time.
@@ -380,6 +426,10 @@ pub struct TrialEvidence {
     pub dirty_work: Option<DirtyWork>,
     /// The controller's network observation from `network.json`. Only a boundary probe run writes one.
     pub network: Option<NetworkRecord>,
+    /// The live tier's proxy log: every CONNECT the proxy saw, allowed or denied. Empty for workflow trials.
+    pub proxy: Vec<crate::netproxy::ConnectRecord>,
+    /// The judge's records by check id. Empty unless the run judges a check.
+    pub judge: BTreeMap<CheckId, JudgeRecord>,
 }
 
 /// Why a trial ended without a verdict. The pass rate counts `Timeout` as a failure. The others are coverage loss.
@@ -509,6 +559,69 @@ pub struct Comparison {
     pub candidate_coverage: f64,
 }
 
+/// The judge's answer to one check. `Invalid` means the output failed the strict parse, or a quoted line was not in the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JudgeAnswer {
+    Pass,
+    Fail,
+    Unknown,
+    Invalid,
+}
+
+/// One judged check's record. It holds the pins the call ran under, the answer, the cost estimate and the sanitized output.
+/// Grading reads only this record, so a regrade never calls the model again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JudgeRecord {
+    pub check_id: CheckId,
+    pub model: String,
+    pub prompt_sha256: String,
+    pub rubric_sha256: String,
+    pub dimension: String,
+    pub answer: JudgeAnswer,
+    pub evidence_quotes: Vec<String>,
+    pub reason: String,
+    /// Why the output was invalid, when it was.
+    pub error: Option<String>,
+    /// The judge's output as the harness received it, after sanitizing.
+    pub output: String,
+    /// A price-table estimate from the call's reported tokens. `None` when the call reported none.
+    pub estimated_usd: Option<f64>,
+    pub latency_ms: u64,
+    /// The `host:port` entries that the call's proxy denied.
+    pub denied_hosts: Vec<String>,
+}
+
+/// The judge's pins and per-call cap. The grader identity is the model, the prompt hash and the rubric hash.
+#[derive(Debug, Clone)]
+pub struct JudgeSettings {
+    pub model: String,
+    pub prompt_path: PathBuf,
+    pub prompt_sha256: String,
+    pub call_cap_usd: f64,
+}
+
+/// What a live trial adds to a task trial. The budget is shared by every trial of the run.
+#[derive(Debug, Clone)]
+pub struct LiveTrial {
+    /// The Claude model that the submission names.
+    pub model: String,
+    /// The proxy's allowlist, as `host:port`.
+    pub allowed_hosts: Vec<String>,
+    /// The real Claude Code binary, by canonical path.
+    pub claude_program: PathBuf,
+    /// The Claude Code version that the run recorded.
+    pub agent_version: String,
+    /// The per-trial cap in USD, an estimate.
+    pub per_trial_cap_usd: f64,
+    /// The owner's API key, read from the keychain at run start.
+    pub api_key: Secret,
+    /// The run's budget. Each trial and judge call settles its spend here.
+    pub budget: Arc<Mutex<Budget>>,
+    /// The judge's pins. `None` when the run judges nothing.
+    pub judge: Option<JudgeSettings>,
+}
+
 /// The placeholder that stands for a trial's root in any record that names a path under it.
 pub const TRIAL_ROOT: &str = "$TRIAL_ROOT";
 
@@ -555,4 +668,8 @@ pub mod layout {
     pub const MANIFEST_SHA256: &str = "MANIFEST.sha256";
     pub const REGRADES_DIR: &str = "regrades";
     pub const TRIALS_DIR: &str = "trials";
+    /// The sanitized copy of the live tier's proxy log, one `ConnectRecord` per line.
+    pub const PROXY_JSONL: &str = "proxy.jsonl";
+    /// Holds one `<check id>.json` per judged check, written by the live tier.
+    pub const JUDGE_DIR: &str = "judge";
 }

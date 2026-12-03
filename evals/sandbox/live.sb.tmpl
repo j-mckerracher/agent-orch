@@ -1,0 +1,38 @@
+(version 1)
+(allow default)
+
+;; Network: loopback only, for the controller's CONNECT proxy, plus unix sockets for the daemon's IPC. These are the spike 3
+;; rules (DESIGN section 6). Never allow every network operation on loopback: that leaked direct egress in spike 3.
+(deny network*)
+(allow network* (local unix-socket))
+(allow network* (remote unix-socket))
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-bind (local ip "localhost:*"))
+
+;; Reads denied: the checkout (hidden tests, reference patches, graders, other runs), the user's code tree, every trial
+;; root, and the real home's credential and tool directories. The real home's ~/.omp stays denied, so the live agent reads
+;; only the copy of its sign-in under its own trial root. The last matching rule wins.
+(deny file-read* (subpath "@REPO_ROOT@"))
+(deny file-read* (subpath "@CODE_ROOT@"))
+(deny file-read* (subpath "@MCE_ROOT@"))
+(deny file-read* (subpath "@HOME@/.ssh"))
+(deny file-read* (subpath "@HOME@/.aws"))
+(deny file-read* (subpath "@HOME@/.config/gh"))
+(deny file-read* (subpath "@HOME@/.claude"))
+(deny file-read* (subpath "@HOME@/.omp"))
+(deny file-read* (subpath "@HOME@/.treehouse"))
+(deny file-read* (literal "@HOME@/.gitconfig"))
+(allow file-read* (subpath "@TRIAL_ROOT@"))
+;; realpath() stats each ancestor of the trial root, and the store cannot open its path without those answers. The two
+;; directories above the root answer metadata queries only, so their contents stay denied.
+(allow file-read-metadata (literal "@MCE_ROOT@") (literal "@TRIAL_GROUP@"))
+
+;; Writes: the trial root, the declared scratch paths (the system temporary directories) and /dev. Nothing else.
+(deny file-write*
+  (require-not
+    (require-any
+      (subpath "@TRIAL_ROOT@")
+      (subpath "/private/tmp")
+      (subpath "/private/var/folders")
+      (subpath "/dev"))))

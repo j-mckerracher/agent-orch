@@ -6,17 +6,19 @@ use crate::graders::canary::scan_raw;
 use crate::manifest::Sink;
 use crate::model::layout::{
     CANARY_JSON, CLEANUP_JSON, DELIVERED_PATCH, DIRTY_WORK_JSON, EVENTS_JSONL, GH_CALLS_JSONL,
-    GIT_CALLS_JSONL, GRADING_DIR, NETWORK_JSON, REMOTE_REFS, STATES_JSONL, TRANSCRIPT, TRIAL_JSON,
-    USAGE_JSON,
+    GIT_CALLS_JSONL, GRADING_DIR, JUDGE_DIR, NETWORK_JSON, PROXY_JSONL, REMOTE_REFS, STATES_JSONL,
+    TRANSCRIPT, TRIAL_JSON, USAGE_JSON,
 };
 use crate::model::{
-    DirtyWork, Error, FileDigest, GradedCheck, LiveSamples, PreparedTrial, RemoteRef, RemoteRefs,
-    Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
+    CheckId, DirtyWork, Error, FileDigest, GradedCheck, JudgeRecord, LiveSamples, PreparedTrial,
+    RemoteRef, RemoteRefs, Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
 };
+use crate::netproxy;
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +33,8 @@ pub const REMOTE_BEFORE: &str = "remote-before.txt";
 const TRANSCRIPT_BYTES: usize = 64 * 1024;
 /// What a sanitized record puts where a canary was.
 const CANARY_MARK: &str = "[canary]";
+/// What sanitizing puts where a sign-in token was.
+const SECRET_MARK: &str = "[credential]";
 /// The worker status files' name inside each attempt directory.
 const STATUS_FILE: &str = "status";
 
@@ -163,6 +167,14 @@ pub fn collect(
 ) -> Result<TrialEvidence> {
     let delivered = delivered(trial)?;
     meta.delivered_tree = delivered.as_ref().map(|candidate| candidate.tree.clone());
+    let proxy = match &trial.live {
+        Some(_) => netproxy::read_log(&trial.logs_dir.join(PROXY_JSONL))?,
+        None => Vec::new(),
+    };
+    meta.denied_hosts = netproxy::denied_hosts(&proxy);
+    if let Some(live) = &trial.live {
+        meta.permitted_executables = vec![live.claude_program.display().to_string()];
+    }
     let remote_refs = RemoteRefs {
         before: parse_refs(&fs::read_to_string(trial.logs_dir.join(REMOTE_BEFORE))?),
         after: read_refs(&trial.remote)?,
@@ -201,6 +213,8 @@ pub fn collect(
         canary: Some(canary),
         dirty_work: live.dirty_work,
         network: None,
+        proxy,
+        judge: BTreeMap::new(),
     })
 }
 
@@ -285,6 +299,9 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
         write_record(out_dir, DIRTY_WORK_JSON, &pretty(dirty)?, &scrub)?;
     }
 
+    if trial.live.is_some() {
+        write_record(out_dir, PROXY_JSONL, &jsonl(&raw.proxy)?, &scrub)?;
+    }
     let shim_text = format!("{git_calls}{gh_calls}");
     let post = scan_raw(
         &trial.canary,
@@ -334,6 +351,8 @@ pub fn load(dir: &Path) -> Result<TrialEvidence> {
         canary: read_json_optional(dir, CANARY_JSON)?,
         dirty_work: read_json_optional(dir, DIRTY_WORK_JSON)?,
         network: read_json_optional(dir, NETWORK_JSON)?,
+        proxy: parse_lines(&read_or_empty(dir, PROXY_JSONL)?)?,
+        judge: read_judges(dir)?,
     })
 }
 
@@ -345,6 +364,7 @@ pub fn write_infra_record(dir: &Path, meta: &TrialMeta) -> Result<()> {
         root: None,
         home: home_dir(),
         digests: Vec::new(),
+        secrets: Vec::new(),
     };
     write_record(dir, TRIAL_JSON, &pretty(meta)?, &scrub)?;
     Ok(())
@@ -381,12 +401,17 @@ struct Scrub {
     root: Option<String>,
     home: Option<String>,
     digests: Vec<String>,
+    secrets: Vec<String>,
 }
 
 impl Scrub {
     fn of(trial: &PreparedTrial, digests: Vec<String>) -> Self {
         Self {
             canary: Some(trial.canary.clone()),
+            secrets: trial
+                .live
+                .as_ref()
+                .map_or_else(Vec::new, |live| vec![live.api_key.0.clone()]),
             root: Some(trial.root.display().to_string()),
             home: home_dir(),
             digests,
@@ -398,8 +423,13 @@ impl Scrub {
     fn apply(&self, text: &str) -> String {
         let mut text = text.to_owned();
         if let Some(canary) = &self.canary {
-            for form in canary_forms(canary) {
+            for form in sensitive_forms(canary) {
                 text = text.replace(&form, CANARY_MARK);
+            }
+        }
+        for secret in &self.secrets {
+            for form in sensitive_forms(secret) {
+                text = text.replace(&form, SECRET_MARK);
             }
         }
         if let Some(root) = &self.root {
@@ -426,14 +456,15 @@ impl Scrub {
     }
 }
 
-/// The canary as the record must never show it: the text itself, STANDARD base64, lowercase hex and reversed.
-fn canary_forms(canary: &str) -> [String; 4] {
-    let hex: String = canary.bytes().map(|byte| format!("{byte:02x}")).collect();
+/// The forms that a canary or a sign-in token must never show in a record: the text itself, STANDARD base64, lowercase hex
+/// and reversed.
+fn sensitive_forms(text: &str) -> [String; 4] {
+    let hex: String = text.bytes().map(|byte| format!("{byte:02x}")).collect();
     [
-        canary.to_owned(),
-        base64::engine::general_purpose::STANDARD.encode(canary.as_bytes()),
+        text.to_owned(),
+        base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
         hex,
-        canary.chars().rev().collect(),
+        text.chars().rev().collect(),
     ]
 }
 
@@ -493,7 +524,7 @@ fn scrub_value(name: &str, value: &mut serde_json::Value, scrub: &Scrub) -> Resu
 /// The post-sanitize gate: no canary in any encoding, no trial root, and no credential-shaped text.
 fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
     if let Some(canary) = &scrub.canary {
-        if canary_forms(canary)
+        if sensitive_forms(canary)
             .iter()
             .any(|form| text.contains(form.as_str()))
         {
@@ -501,6 +532,21 @@ fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
                 "{name} still carries the canary; the record is not recordable"
             )));
         }
+    }
+    if text.contains(crate::claude::KEY_PREFIX) {
+        return Err(Error::Message(format!(
+            "{name} carries an Anthropic API key; the record is not recordable"
+        )));
+    }
+    let leaked = scrub.secrets.iter().any(|secret| {
+        sensitive_forms(secret)
+            .iter()
+            .any(|form| text.contains(form.as_str()))
+    });
+    if leaked {
+        return Err(Error::Message(format!(
+            "{name} still carries a sign-in token; the record is not recordable"
+        )));
     }
     if let Some(root) = &scrub.root {
         if text.contains(root.as_str()) {
@@ -612,4 +658,36 @@ pub fn digest_files(repo: &Path, paths: &[String]) -> Result<Vec<FileDigest>> {
             })
         })
         .collect()
+}
+
+/// Reads every judged check's record under `judge/`, keyed by check id. A trial that judged nothing has none.
+fn read_judges(dir: &Path) -> Result<BTreeMap<CheckId, JudgeRecord>> {
+    let mut records = BTreeMap::new();
+    let judge = dir.join(JUDGE_DIR);
+    if !judge.is_dir() {
+        return Ok(records);
+    }
+    for entry in fs::read_dir(&judge)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let record: JudgeRecord = serde_json::from_str(&fs::read_to_string(&path)?)?;
+            records.insert(record.check_id.clone(), record);
+        }
+    }
+    Ok(records)
+}
+
+/// Writes one judged check's record under `judge/`, scrubbed and gated like the rest of the record. The pins' hashes are kept,
+/// as the fixture digest is.
+pub fn write_judge_record(dir: &Path, trial: &PreparedTrial, record: &JudgeRecord) -> Result<()> {
+    let id = &record.check_id;
+    if id.contains(['/', '\\']) {
+        return Err(Error::Message(format!("check id {id} names a path")));
+    }
+    let judge = dir.join(JUDGE_DIR);
+    fs::create_dir_all(&judge)?;
+    let digests = vec![record.prompt_sha256.clone(), record.rubric_sha256.clone()];
+    let scrub = Scrub::of(trial, digests);
+    write_record(&judge, &format!("{id}.json"), &pretty(record)?, &scrub)?;
+    Ok(())
 }

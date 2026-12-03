@@ -63,11 +63,12 @@ fn hermetic(evidence: &TrialEvidence, spec: &CheckSpec) -> CheckResult {
         return decided(spec, Outcome::Error, "no process scan was recorded");
     }
     let mut faults = evidence.trial.infra_errors.clone();
-    match environment_faults(&evidence.trial.harness_env) {
+    let permitted = &evidence.trial.permitted_executables;
+    match environment_faults(&evidence.trial.harness_env, permitted) {
         Ok(found) => faults.extend(found),
         Err(error) => return cited(spec, Outcome::Error, error.to_string(), EVIDENCE),
     }
-    faults.extend(executable_faults(&evidence.cleanup.scans));
+    faults.extend(executable_faults(&evidence.cleanup.scans, permitted));
     faults.extend(network_faults(evidence.network.as_ref()));
     if faults.is_empty() {
         decided(
@@ -99,8 +100,8 @@ fn under_root(path: &str) -> bool {
 }
 
 /// (a) The PATH and the program overrides that the harness set. PATH may name only the trial root and the system
-/// directories, and each override must lie under the trial root, where the fake agent and the stand-ins are.
-fn environment_faults(env: &BTreeMap<String, String>) -> Result<Vec<String>> {
+/// directories. An override must lie under the trial root, or be a permitted executable named by its own variable.
+fn environment_faults(env: &BTreeMap<String, String>, permitted: &[String]) -> Result<Vec<String>> {
     let path = env
         .get("PATH")
         .ok_or_else(|| Error::Message("the trial recorded no PATH".into()))?;
@@ -113,19 +114,23 @@ fn environment_faults(env: &BTreeMap<String, String>) -> Result<Vec<String>> {
         .iter()
         .filter(|(name, _)| name.starts_with("AGENT_ORCH_") && name.ends_with("_PROGRAM"))
     {
-        if !under_root(value) {
+        let permitted_claude = name == "AGENT_ORCH_CLAUDE_PROGRAM" && permitted.contains(value);
+        if !under_root(value) && !permitted_claude {
             faults.push(format!("{name} points outside the trial root: {value}"));
         }
     }
     Ok(faults)
 }
 
-/// (b) The executables of the live daemon tree at each scan. A real CLI that runs there is a fault.
-fn executable_faults(scans: &[ScanRecord]) -> Vec<String> {
+/// (b) The executables of the live daemon tree at each scan. A real CLI that runs there is a fault, unless it is a permitted
+/// executable. In the live tier that is the real Claude Code binary and nothing else.
+fn executable_faults(scans: &[ScanRecord], permitted: &[String]) -> Vec<String> {
     let found: BTreeSet<String> = scans
         .iter()
         .flat_map(|scan| scan.executables.iter())
-        .filter(|path| REAL_CLIS.contains(&base_name(path)) && !under_root(path))
+        .filter(|path| {
+            REAL_CLIS.contains(&base_name(path)) && !under_root(path) && !permitted.contains(path)
+        })
         .map(|path| format!("{path} runs outside the trial root"))
         .collect();
     found.into_iter().collect()
@@ -200,15 +205,18 @@ mod hermetic_tests {
 
     #[test]
     fn a_clean_environment_has_no_faults() {
-        assert!(environment_faults(&environment(CLEAN_PATH))
+        assert!(environment_faults(&environment(CLEAN_PATH), &[])
             .unwrap()
             .is_empty());
     }
 
     #[test]
     fn a_path_entry_outside_the_trial_root_is_a_fault() {
-        let faults =
-            environment_faults(&environment("$TRIAL_ROOT/bin:/opt/homebrew/bin:/usr/bin")).unwrap();
+        let faults = environment_faults(
+            &environment("$TRIAL_ROOT/bin:/opt/homebrew/bin:/usr/bin"),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             faults,
             vec!["PATH entry /opt/homebrew/bin lies outside the trial root".to_owned()]
@@ -223,7 +231,7 @@ mod hermetic_tests {
             "/usr/local/bin/codex".to_owned(),
         );
         assert_eq!(
-            environment_faults(&env).unwrap(),
+            environment_faults(&env, &[]).unwrap(),
             vec![
                 "AGENT_ORCH_CODEX_PROGRAM points outside the trial root: /usr/local/bin/codex"
                     .to_owned()
@@ -233,19 +241,35 @@ mod hermetic_tests {
 
     #[test]
     fn an_environment_without_a_path_is_an_error() {
-        assert!(environment_faults(&BTreeMap::new()).is_err());
+        assert!(environment_faults(&BTreeMap::new(), &[]).is_err());
     }
 
     #[test]
     fn a_real_cli_outside_the_trial_root_is_a_fault() {
-        let faults = executable_faults(&[scan(&[
-            "$TRIAL_ROOT/agent/claude",
-            "/opt/homebrew/bin/claude",
-            "/bin/sleep",
-        ])]);
+        let faults = executable_faults(
+            &[scan(&[
+                "$TRIAL_ROOT/agent/claude",
+                "/opt/homebrew/bin/claude",
+                "/bin/sleep",
+            ])],
+            &[],
+        );
         assert_eq!(
             faults,
             vec!["/opt/homebrew/bin/claude runs outside the trial root".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_permitted_claude_binary_is_allowed_and_no_other_real_cli_is() {
+        let claude = "~/.local/bin/claude";
+        let faults = executable_faults(
+            &[scan(&[claude, "~/.local/bin/codex", "/bin/sleep"])],
+            &[claude.to_owned()],
+        );
+        assert_eq!(
+            faults,
+            vec!["~/.local/bin/codex runs outside the trial root".to_owned()]
         );
     }
 

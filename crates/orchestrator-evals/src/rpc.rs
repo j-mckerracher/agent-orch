@@ -102,6 +102,14 @@ fn exchange(
     }
 }
 
+/// The JSON-RPC code of the daemon's `Conflict` answer.
+const CONFLICT_CODE: i64 = -32011;
+
+/// Whether `error` is the daemon's `Conflict` answer to an RPC call.
+pub fn is_conflict(error: &Error) -> bool {
+    matches!(error, Error::Message(text) if text.contains(&format!("\"code\":{CONFLICT_CODE}")))
+}
+
 /// The daemon's health reply. It fails when no daemon answers on `data_dir`.
 pub fn health(data_dir: &Path) -> Result<Value> {
     call(data_dir, "health", Value::Null, None)

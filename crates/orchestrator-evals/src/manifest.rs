@@ -70,7 +70,7 @@ pub enum FixtureRef {
 #[serde(deny_unknown_fields)]
 pub struct Submission {
     pub kind: TaskKind,
-    /// The agent backend, such as `claude-code` or `omp`.
+    /// The agent backend, such as `claude-code`.
     pub agent: String,
     pub permission: PermissionLevel,
     pub autonomy: AutonomyPolicy,
@@ -261,8 +261,11 @@ pub struct SuiteConfig {
     pub capability: Vec<String>,
     pub comparison: ComparisonRules,
     pub judge: JudgePin,
-    /// The Claude Code version the suite was declared against.
+    /// The agent CLI version the suite was declared against. The live tier records `claude --version` and refuses a mismatch.
     pub agent_cli_version: Option<String>,
+    /// The live tier's settings. Absent when the suite has no live tier.
+    #[serde(default)]
+    pub live: Option<LiveConfig>,
 }
 
 /// The comparison rules that DESIGN.md section 10 fixes before any candidate is scored.
@@ -287,6 +290,42 @@ pub struct ComparisonRules {
 pub struct JudgePin {
     pub model: String,
     pub prompt_sha256: String,
+}
+
+/// The live tier's settings: the agent, its pinned model, the money limits and the network allowlist. Each allowed host has
+/// its reason in `suite.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveConfig {
+    /// The backend that live submissions name. Only `claude-code` is supported.
+    pub agent: String,
+    /// The Claude model id. Live submissions set it explicitly.
+    pub model: String,
+    /// The run budget in USD. Dollar figures are price-table estimates, not bills.
+    pub budget_usd: f64,
+    /// The most one trial may spend, estimated. A trial past it is cancelled and recorded `unfinished:budget`.
+    pub per_trial_cap_usd: f64,
+    /// Held back for judge calls in a run that has judged checks.
+    pub judge_reserve_usd: f64,
+    /// The most one judge call may spend. Claude Code enforces it with `--max-budget-usd`.
+    pub judge_call_cap_usd: f64,
+    /// The real Claude Code binary. Its path is canonicalized, and PATH is never searched, so a shim cannot stand in for it.
+    pub claude_program: PathBuf,
+    /// The macOS keychain item that holds the owner's Anthropic API key. It is read into memory at run start.
+    pub keychain_service: String,
+    /// The proxy's allowlist, as `host:port`.
+    pub allowed_hosts: Vec<String>,
+}
+
+/// The submission a live trial runs: the task's own, with the live agent and its pinned model.
+pub fn live_submission(submission: &Submission, live: &LiveConfig) -> Submission {
+    let mut submission = submission.clone();
+    submission.agent = live.agent.clone();
+    submission.model_selection = Some(ModelSelection {
+        model: Some(live.model.clone()),
+        effort: None,
+    });
+    submission
 }
 
 /// Reads `task.toml` from a task directory.

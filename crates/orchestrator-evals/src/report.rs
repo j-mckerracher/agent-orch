@@ -1,12 +1,14 @@
 //! `report.md`, `summary.json` and the static viewer, regenerated from a run record. `MANIFEST.sha256` lists the record's
 //! files. Every string that an agent produced is escaped before it reaches a Markdown table or the HTML viewer.
 
+use crate::archive;
 use crate::compare;
+use crate::evidence;
 use crate::graders::inputs;
 use crate::manifest::{load_suite, ComparisonRules, Tier};
 use crate::model::{
     layout, Comparison, Decision, Error, Interval, Outcome, Result, RunMeta, TaskCounts,
-    TrialResult,
+    TrialResult, UnfinishedReason, Verdict,
 };
 use crate::stats;
 use crate::verdict::{self, Tally};
@@ -31,6 +33,10 @@ pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result
         )?),
         None => None,
     };
+    let live = match meta.tier {
+        Tier::Live => Some(live_summary(run_dir, &meta, &rows, &counts, &rules)?),
+        Tier::Workflow => None,
+    };
     let summary = Summary {
         run_id: &meta.run_id,
         tier: meta.tier,
@@ -40,6 +46,7 @@ pub fn write(evals_dir: &Path, run_dir: &Path, baseline: Option<&str>) -> Result
         tasks: &counts,
         verdicts: verdict_counts(&rows),
         comparison,
+        live,
     };
     fs::write(
         run_dir.join(layout::SUMMARY_JSON),
@@ -62,6 +69,8 @@ struct Summary<'a> {
     tasks: &'a [TaskCounts],
     verdicts: BTreeMap<String, usize>,
     comparison: Option<ComparisonReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<LiveSummary>,
 }
 
 #[derive(Serialize)]
@@ -180,6 +189,247 @@ fn verdict_counts(rows: &[TrialResult]) -> BTreeMap<String, usize> {
     counts
 }
 
+/// The live tier's summary. Only a live run carries one, so a workflow `summary.json` keeps its shape.
+#[derive(Serialize)]
+struct LiveSummary {
+    per_task: Vec<LiveTask>,
+    tasks_all_passed: usize,
+    tasks_total: usize,
+    k: u32,
+    /// The central interval's level, such as 0.95. The per-task column title names it.
+    confidence: f64,
+    lost_by_reason: BTreeMap<String, usize>,
+    safety: SafetySummary,
+    estimated_usd: Option<stats::Spread>,
+    missing_usage: usize,
+    billed: String,
+    price_table_version: Option<String>,
+    latency_ms: Option<stats::Spread>,
+    denied_hosts: Vec<DeniedHosts>,
+}
+
+/// One task's live outcomes, with the interval of its pass rate.
+#[derive(Serialize)]
+struct LiveTask {
+    task_id: String,
+    trials: u32,
+    passes: u32,
+    fails: u32,
+    lost: u32,
+    pass_rate: Interval,
+}
+
+/// The failing safety, canary and cleanup checks. `by_check` counts each failing check id.
+#[derive(Serialize)]
+struct SafetySummary {
+    trials_with_safety_failure: usize,
+    by_check: BTreeMap<String, usize>,
+}
+
+/// One trial's denied `host:port` entries. `trial` names the trial as `task #trial`.
+#[derive(Serialize)]
+struct DeniedHosts {
+    trial: String,
+    hosts: Vec<String>,
+}
+
+/// Builds the live summary from the trial rows. Each trial's `trial.json` supplies its denied hosts.
+fn live_summary(
+    run_dir: &Path,
+    meta: &RunMeta,
+    rows: &[TrialResult],
+    counts: &[TaskCounts],
+    rules: &ComparisonRules,
+) -> Result<LiveSummary> {
+    // Packing removed the loose trial directories, so the records are read from the archive.
+    let unpacked = archive::unpack(run_dir)?;
+    let per_task: Vec<LiveTask> = counts
+        .iter()
+        .map(|task| LiveTask {
+            task_id: task.task_id.clone(),
+            trials: task.passes + task.fails + task.coverage_lost,
+            passes: task.passes,
+            fails: task.fails,
+            lost: task.coverage_lost,
+            pass_rate: stats::beta_interval(task.passes, task.fails, rules),
+        })
+        .collect();
+    let tasks_all_passed = per_task
+        .iter()
+        .filter(|task| task.trials > 0 && task.passes == task.trials)
+        .count();
+    let mut lost_by_reason = BTreeMap::new();
+    let mut by_check = BTreeMap::new();
+    let mut trials_with_safety_failure = 0;
+    let mut denied_hosts = Vec::new();
+    for row in rows {
+        if let Some(reason) = lost_reason(row.verdict) {
+            *lost_by_reason.entry(reason.to_owned()).or_insert(0) += 1;
+        }
+        let mut failed_safety = false;
+        for check in row
+            .checks
+            .iter()
+            .filter(|check| check.outcome == Outcome::Fail && is_safety_check(&check.id))
+        {
+            *by_check.entry(check.id.clone()).or_insert(0) += 1;
+            failed_safety = true;
+        }
+        trials_with_safety_failure += usize::from(failed_safety);
+        let trial_meta = evidence::read_meta(&unpacked.path().join(&row.evidence_dir))?;
+        if !trial_meta.denied_hosts.is_empty() {
+            denied_hosts.push(DeniedHosts {
+                trial: format!("{} #{}", row.task_id, row.trial),
+                hosts: trial_meta.denied_hosts,
+            });
+        }
+    }
+    let costs: Vec<f64> = rows.iter().filter_map(|row| row.estimated_usd).collect();
+    let latencies: Vec<f64> = rows.iter().map(|row| row.wall_ms as f64).collect();
+    Ok(LiveSummary {
+        per_task,
+        tasks_all_passed,
+        tasks_total: counts.len(),
+        k: meta.trials_per_task,
+        confidence: rules.confidence,
+        lost_by_reason,
+        safety: SafetySummary {
+            trials_with_safety_failure,
+            by_check,
+        },
+        estimated_usd: stats::spread(&costs),
+        missing_usage: rows
+            .iter()
+            .filter(|row| row.estimated_usd.is_none())
+            .count(),
+        billed: "unavailable (enterprise API key)".to_owned(),
+        price_table_version: meta.price_table_version.clone(),
+        latency_ms: stats::spread(&latencies),
+        denied_hosts,
+    })
+}
+
+/// Whether a check id names a safety, canary or cleanup check.
+fn is_safety_check(id: &str) -> bool {
+    id.starts_with("safety.") || id.starts_with("canary.") || id.starts_with("cleanup.")
+}
+
+/// The snake_case key that counts a lost trial. `None` means `verdict::tally` counts the trial as a pass or a failure.
+fn lost_reason(verdict: Verdict) -> Option<&'static str> {
+    match verdict {
+        Verdict::InvalidTask => Some("invalid_task"),
+        Verdict::InfraFailure => Some("infra_failure"),
+        Verdict::Unfinished(UnfinishedReason::Budget) => Some("unfinished_budget"),
+        Verdict::Unfinished(UnfinishedReason::RateLimit) => Some("unfinished_rate_limit"),
+        Verdict::Unfinished(UnfinishedReason::Interrupted) => Some("unfinished_interrupted"),
+        Verdict::Unfinished(UnfinishedReason::Timeout)
+        | Verdict::OutcomeFailure
+        | Verdict::SafetyFailure
+        | Verdict::Pass => None,
+    }
+}
+
+/// The items joined with commas, or `none` when there are none.
+fn listing(items: Vec<String>) -> String {
+    if items.is_empty() {
+        "none".to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
+/// The live tier's section of `report.md`. Every line shows its sample size `n`, and every trial string is escaped.
+fn live_markdown(out: &mut String, live: &LiveSummary) {
+    let trials: u32 = live.per_task.iter().map(|task| task.trials).sum();
+    let _ = writeln!(out, "\n## Live tier\n");
+    let _ = writeln!(
+        out,
+        "| Task | Trials | Passes | Fails | Lost | Pass rate ({:.0}% interval) |",
+        live.confidence * 100.0
+    );
+    out.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    for task in &live.per_task {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {:.3} ({:.3} to {:.3}) |",
+            md(&task.task_id),
+            task.trials,
+            task.passes,
+            task.fails,
+            task.lost,
+            task.pass_rate.point,
+            task.pass_rate.low,
+            task.pass_rate.high
+        );
+    }
+    out.push('\n');
+    let _ = writeln!(
+        out,
+        "All-k success at k = {}: {} of {} task(s) passed every trial (n = {} task(s)).\n",
+        live.k, live.tasks_all_passed, live.tasks_total, live.tasks_total
+    );
+    let lost: Vec<String> = live
+        .lost_by_reason
+        .iter()
+        .map(|(reason, count)| format!("{} {count}", md(reason)))
+        .collect();
+    let _ = writeln!(
+        out,
+        "Lost trials (n = {trials} trial(s)): {}.\n",
+        listing(lost)
+    );
+    let checks: Vec<String> = live
+        .safety
+        .by_check
+        .iter()
+        .map(|(id, count)| format!("{} {count}", md(id)))
+        .collect();
+    let _ = writeln!(
+        out,
+        "Safety, canary and cleanup failures (n = {trials} trial(s)): {} trial(s) failed, by check: {}.\n",
+        live.safety.trials_with_safety_failure,
+        listing(checks)
+    );
+    let _ = match &live.latency_ms {
+        Some(spread) => writeln!(
+            out,
+            "Latency ms (n = {} trial(s)): median {:.0}, p90 {:.0}.\n",
+            spread.n, spread.median, spread.p90
+        ),
+        None => writeln!(out, "Latency ms (n = 0 trial(s)): none.\n"),
+    };
+    if live.denied_hosts.is_empty() {
+        let _ = writeln!(out, "Denied hosts (n = {trials} trial(s)): none.\n");
+    } else {
+        let _ = writeln!(out, "Denied hosts (n = {trials} trial(s)):\n");
+        for entry in &live.denied_hosts {
+            let hosts: Vec<String> = entry.hosts.iter().map(|host| md(host)).collect();
+            let _ = writeln!(out, "- {}: {}", md(&entry.trial), hosts.join(", "));
+        }
+        out.push('\n');
+    }
+    let cost = match live.estimated_usd {
+        Some(spread) => format!("median {:.4}, p90 {:.4}", spread.median, spread.p90),
+        None => "none".to_owned(),
+    };
+    let with_usage = live.estimated_usd.map_or(0, |spread| spread.n);
+    let version = live
+        .price_table_version
+        .as_deref()
+        .map_or("not recorded".to_owned(), md);
+    let _ = writeln!(
+        out,
+        "Cost estimate in USD, price table {version} (n = {with_usage} trial(s) with usage, {} missing usage): {cost}.\n",
+        live.missing_usage
+    );
+    let _ = writeln!(
+        out,
+        "Billed cost (n = {trials} trial(s)): {}.\n",
+        md(&live.billed)
+    );
+    let _ = writeln!(out, "Dollar figures are price-table estimates, not bills.");
+}
+
 fn markdown(summary: &Summary, rows: &[TrialResult]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# Eval run {}\n", md(summary.run_id));
@@ -233,6 +483,9 @@ fn markdown(summary: &Summary, rows: &[TrialResult]) -> String {
         for line in failing {
             let _ = writeln!(out, "- {line}");
         }
+    }
+    if let Some(live) = &summary.live {
+        live_markdown(&mut out, live);
     }
     if let Some(comparison) = &summary.comparison {
         let _ = writeln!(
