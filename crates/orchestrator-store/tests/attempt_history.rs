@@ -204,3 +204,45 @@ fn an_attempt_records_the_worker_template_it_launched_with() {
         Err(StoreError::NoAttempt { .. })
     ));
 }
+
+#[test]
+fn an_attempt_records_the_bytes_its_workstream_added_to_the_brief() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("attempts.sqlite")).unwrap();
+    prepare_task(&store);
+    store
+        .add_attempt("task-1", &attempt("attempt-1", 1, AttemptState::Pending))
+        .unwrap();
+    assert_eq!(
+        store
+            .attempt_workstream_bytes("task-1", "attempt-1")
+            .unwrap(),
+        None
+    );
+    store
+        .record_attempt_workstream_bytes("task-1", "attempt-1", 0)
+        .unwrap();
+    assert_eq!(
+        store
+            .attempt_workstream_bytes("task-1", "attempt-1")
+            .unwrap(),
+        Some(0)
+    );
+    store
+        .record_attempt_workstream_bytes("task-1", "attempt-1", 5_432)
+        .unwrap();
+    assert_eq!(
+        store
+            .attempt_workstream_bytes("task-1", "attempt-1")
+            .unwrap(),
+        Some(5_432)
+    );
+    assert!(matches!(
+        store.attempt_workstream_bytes("task-1", "missing"),
+        Err(StoreError::NoAttempt { .. })
+    ));
+    assert!(matches!(
+        store.record_attempt_workstream_bytes("task-1", "missing", 1),
+        Err(StoreError::NoAttempt { .. })
+    ));
+}
