@@ -922,6 +922,26 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
     );
     assert_eq!(proposal(&api, &over_ids[0]).state, ProposalState::Pending);
 
+    // Under "always decide and log" the same over-cap task is refused back to its coordinator
+    // with the reason, so it never waits in the user's review.
+    always_decide(&api);
+    let decide_turn = "ws-wake-06-over-decide";
+    begin_conversation_turn_in(&api, &ws_target, decide_turn, TurnTrigger::Wake);
+    let held = format!(
+        "```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{{\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"{code}\", \"workstream_id\": \"{ws}\", \"objective\": \"Goal 06 over cap again.\", \"agent\": \"codex\", \"request\": \"{req_id}\"}}]}}\n```"
+    );
+    let block = parse_block(&held, BlockScope::Workstream(ws)).unwrap();
+    let decide_ids = api
+        .store
+        .complete_conversation_turn(decide_turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.run_autonomous(decide_turn, &decide_ids, crate::executor::unix_now_ms()),
+        0
+    );
+    assert_refused_back(&api, &decide_ids[0], "routed request already started");
+
     // 4. Unrequested work on a wake turn now runs with the user's authority (recorded as wake_turn
     //    origin and wake actor), unless the turn read web content.
     let rogue_turn = "ws-wake-06-rogue";
@@ -1121,6 +1141,109 @@ fn a_wake_turn_keeps_the_turn_cap_and_the_pull_request_card() {
     );
     assert_eq!(run(&api, "wake-2", &ids), 0);
     assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+}
+
+fn always_decide(api: &DaemonApi) {
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+/// Begins a turn of `target` at Restricted, as the runtime does before the reply.
+fn begin_conversation_turn_in(
+    api: &DaemonApi,
+    target: &ConversationTarget,
+    id: &str,
+    trigger: TurnTrigger,
+) {
+    api.store
+        .begin_conversation_turn_as(
+            target,
+            id,
+            WORDS,
+            "test-runtime",
+            "1.0.0",
+            trigger,
+            Vec::new(),
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            id,
+            TurnPermission {
+                level: PermissionLevel::Restricted,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+}
+
+/// The card failed back to its orchestrator under "always decide and log", with words that name
+/// why, and is not pending for the user.
+fn assert_refused_back(api: &DaemonApi, id: &str, why: &str) {
+    let refused = proposal(api, id);
+    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("action_denied"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.denial.as_deref(),
+        Some("always_decide_refused"),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .error_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains(why),
+        "{refused:?}"
+    );
+}
+
+/// Under "always decide and log" a card the orchestrator could decide itself is refused back to it
+/// with the reason instead of waiting for the user: one past the turn cap, and a revise, which it
+/// can do as a message or a cancel and a new task. A card that needs the user's word, such as a
+/// pull-request task, still waits for the user.
+#[test]
+fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_users_word() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    always_decide(&api);
+    let cards = (0..=MAX_AUTONOMOUS_PER_TURN)
+        .map(|n| workstream(&format!("Work {n}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ids = turn(&api, "user-1", Opened::User, &cards);
+    assert_eq!(run(&api, "user-1", &ids), MAX_AUTONOMOUS_PER_TURN);
+    assert_refused_back(&api, ids.last().unwrap(), "later reply");
+
+    let task = submit_queued(&api, "queued-1", "Queued work.");
+    let ids = turn(
+        &api,
+        "wake-1",
+        Opened::Wake,
+        &format!(
+            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "Also cover the edge cases."}}, {}"#,
+            propose_task(&code, "Open a pull request.", "PullRequest")
+        ),
+    );
+    assert_eq!(run(&api, "wake-1", &ids), 0);
+    assert_refused_back(&api, &ids[0], "task.message");
+    let pending: Vec<String> = api
+        .store
+        .pending_action_proposals(10)
+        .unwrap()
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    assert_eq!(pending, vec![ids[1].clone()]);
 }
 
 /// Under "always decide and log" an orchestrator's `decision.ask` for an ordinary choice is refused
