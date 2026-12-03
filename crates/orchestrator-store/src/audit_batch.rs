@@ -315,6 +315,16 @@ fn is_batch_id(text: &str) -> bool {
         })
 }
 
+/// Refuses a `signing_key_id` the batch header would refuse, so a bad ID is caught before any
+/// spool row is stamped with it.
+pub(crate) fn validate_signing_key_id(signing_key_id: &str) -> Result<(), BatchError> {
+    if is_identifier(signing_key_id) {
+        Ok(())
+    } else {
+        Err(BatchError::Field("signing_key_id"))
+    }
+}
+
 /// 1 to 256 ASCII characters, starting alphanumeric, then alphanumerics or `.`, `_`, `:`, `/`, `-`.
 fn is_identifier(text: &str) -> bool {
     text.len() <= 256

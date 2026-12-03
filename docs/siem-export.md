@@ -29,7 +29,7 @@ Create `siem-export.json` in the data directory. Without the file, or with `"ena
 | `required` | `true` holds pull request delivery until the spool is armed and writable. Default `false`. See [Required sink](#required-sink). |
 | `quarantine_poison_rows` | `true` sets aside a journal row that cannot be projected and exports the rows after it. Default `false`. See [Stalls are deliberate](#stalls-are-deliberate). |
 | `endpoint` | Receiver URL. `https`, or `http` only to `127.0.0.1`, `localhost`, or `[::1]`. No user name or password in the URL. |
-| `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. Each spool record also keeps the `signing_key_id` that was configured when it was written. See [Rotate the signing key](#rotate-the-signing-key). |
+| `signing_principal_id`, `signing_key_id` | Written into each batch header so the receiver can pick the verification key. `signing_key_id` is 1 to 256 ASCII characters, starting with a letter or digit, then letters, digits, or `.` `_` `:` `/` `-`; any other value stops export from starting, before a record is stamped with it. Each spool record also keeps the `signing_key_id` that was configured when it was written. See [Rotate the signing key](#rotate-the-signing-key). |
 | `key_path` | File holding the base64 of a 32-byte Ed25519 seed. The file holds the key; the config never does. |
 | `home` | Trusted context for each record: home ID, timezone, resolved user identity and its source, and the agent role. The journal records none of these. |
 

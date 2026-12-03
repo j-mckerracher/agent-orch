@@ -603,6 +603,33 @@ fn key_file_readable_by_others_refuses_start_without_arming_the_spool() {
 }
 
 #[test]
+fn a_signing_key_id_the_batch_header_refuses_stops_the_start_before_any_row_is_stamped() {
+    let too_long = "k".repeat(257);
+    for invalid in ["", "-leading-dash", "has a space", too_long.as_str()] {
+        let site = Site::new();
+        let store = site.open_store();
+        seed_project_and_task(&store);
+        add_session(&store, "session-1");
+        let through = store.latest_event_sequence().expect("latest sequence");
+        set_member(site.dir.path(), "signing_key_id", json!(invalid));
+        let config = siem_export::load_config(site.dir.path())
+            .expect("config readable")
+            .expect("export enabled");
+
+        assert!(
+            matches!(
+                Exporter::new(Arc::clone(&store), config),
+                Err(ExportError::Batch(_))
+            ),
+            "{invalid:?} must be refused"
+        );
+        store
+            .rotate_audit_chain(through)
+            .expect("rotation stays open after a refused start");
+    }
+}
+
+#[test]
 fn disabled_export_reads_no_key_and_starts_no_worker() {
     let dir = tempfile::tempdir().expect("temporary data directory");
     write_config(dir.path(), 9, &dir.path().join(KEY_FILE), false);

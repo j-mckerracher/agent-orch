@@ -223,7 +223,7 @@ pub struct Exporter {
 }
 
 impl Exporter {
-    /// Validates the endpoint and the trusted context, then loads the key. The spool is armed only
+    /// Validates the endpoint, the trusted context and the `signing_key_id`, then loads the key. The spool is armed only
     /// after all of them pass, so a refused start never blocks audit rotation. Nothing is sent
     /// until `run_once`.
     pub fn new(store: Arc<SqliteStore>, config: ExportConfig) -> Result<Self, ExportError> {
@@ -245,6 +245,7 @@ impl Exporter {
             role,
         };
         validate_context(&context)?;
+        audit_batch::validate_signing_key_id(&config.signing_key_id)?;
         let key = load_signing_key(&config.key_path)?;
         store.siem_adopt_unstamped(&config.signing_key_id)?;
         store.siem_arm()?;
