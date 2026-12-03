@@ -872,20 +872,26 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
-    /// True while the low-battery pause holds work the scheduler would start or resume. The daemon stays up then, so
-    /// the queue resumes when the machine is plugged in or the battery recovers, without a client to wake it (DPES-1273).
+    /// True while the low-battery pause would hold work the scheduler would start or resume. It reads the current
+    /// settings and battery, not the last observation: enabling a threshold moves the pause only at the next pass,
+    /// so a stale answer could let idle shutdown exit with held work queued (DPES-1273). The daemon stays up while
+    /// the pause holds, so the queue resumes when the machine is plugged in or the battery recovers.
     fn battery_holds_queue(&self) -> bool {
-        self.executor
-            .as_ref()
-            .is_some_and(|executor| executor.battery_holding())
-            && (self
+        let Some(executor) = self.executor.as_ref() else {
+            return false;
+        };
+        // A failed read counts as held: the daemon stays up rather than exit with work queued.
+        let held = executor.reported_dispatch_hold().map_or(true, |hold| {
+            matches!(hold, Some(crate::executor::DispatchHold::LowBattery))
+        });
+        held && (self
+            .store
+            .count_tasks_in_states(&[TaskState::Queued])
+            .map_or(true, |queued| queued > 0)
+            || self
                 .store
-                .count_tasks_in_states(&[TaskState::Queued])
-                .map_or(true, |queued| queued > 0)
-                || self
-                    .store
-                    .tasks_ready_to_resume()
-                    .map_or(true, |ready| !ready.is_empty()))
+                .tasks_ready_to_resume()
+                .map_or(true, |ready| !ready.is_empty()))
     }
 
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {

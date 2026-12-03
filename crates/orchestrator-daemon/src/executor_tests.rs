@@ -6398,6 +6398,35 @@ fn update_idle_is_refused_while_a_battery_hold_keeps_queued_work_waiting() {
 }
 
 #[test]
+fn update_idle_is_refused_as_soon_as_a_new_threshold_holds_queued_work() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    // The pass may not have observed the new threshold yet, so the veto must read the current settings and battery.
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-enable",
+            "low_battery_threshold_percent": 50,
+        }),
+    )
+    .unwrap();
+    let task_id = fixture.submit(&api, "battery-enable-task", 0);
+    assert_eq!(task(&api, &task_id)["state"], "Queued");
+    assert!(!api.try_begin_idle_shutdown());
+    api.shutdown();
+}
+
+#[test]
 fn update_idle_is_refused_while_a_battery_hold_keeps_a_task_ready_to_resume() {
     use orchestrator_core::task::{
         Attempt, AttemptState, Session, SessionState, TaskEvent, WaitReason,
