@@ -575,6 +575,18 @@ fn siem_disarm_of_a_spool_that_is_not_armed_changes_nothing() {
 }
 
 #[test]
+fn siem_disarm_refuses_a_missing_store_instead_of_creating_one() {
+    let fixture = fixture(successful_script());
+
+    let output = siem_disarm(&fixture, &[]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no task store at"), "{stderr}");
+    assert!(!fixture.data.join("store.sqlite").exists());
+}
+
+#[test]
 fn siem_disarm_refuses_a_held_data_directory_lock_with_holder_pid() {
     let fixture = fixture(successful_script());
     run_success(&fixture, "journaled-task");

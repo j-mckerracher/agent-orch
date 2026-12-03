@@ -1622,6 +1622,13 @@ pub fn show_diff(data_dir: &Path, task_id: &str) -> Result<(), String> {
 /// Holds the data-directory lock, so it refuses while a daemon or another command owns the store.
 pub fn siem_disarm(data_dir: &Path, accept_unexported_loss: bool) -> Result<(), String> {
     let _lock = acquire_data_directory_lock(data_dir)?;
+    let store_path = data_dir.join(STORE_FILE_NAME);
+    if !store_path.is_file() {
+        return Err(format!(
+            "cannot disarm SIEM export: no task store at {}; check --data-dir",
+            store_path.display()
+        ));
+    }
     let store = open_store(data_dir)?;
     let outcome = store.siem_disarm(accept_unexported_loss).map_err(|error| {
         format!(
