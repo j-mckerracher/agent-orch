@@ -60,7 +60,7 @@ Connection sequence: connect/authenticate/negotiate -> subscribe and hydrate rec
 
 ```text
 [C1 connection strip]
-Projects                              [Register repository: absolute path]
+Projects                              [Repository folder on this computer]
 +-----------------------------------------------------------------------+
 | Repository identity / canonical path                 [Open]            |
 | ...                                                                   |

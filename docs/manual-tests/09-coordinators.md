@@ -82,7 +82,7 @@ Purpose: tasks for a routed request start on their own and wake the coordinator,
 Purpose: a coordinator cannot reach other projects or create workstreams.
 **Source:** `docs/chat.md` ("It cannot create workstreams, remove the project, or hand work to another coordinator"); `docs/design/firstmate-behavior-decisions.md` "Phase 7" item 5.
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Register the second project: in **Settings > Repositories**, click **Add repository**, type `$HOME/agent-orch-manual-test/projects/other-project` in **Repository path** and click **Register repository** (setup section 5).
+**Preconditions:** Register the second project: in **Settings > Repositories**, click **Add repository**, type `$HOME/agent-orch-manual-test/projects/other-project` in **Repository folder on this computer** and click **Register repository** (setup section 5).
 
 1. In `manual-test-project`, send this message:
 

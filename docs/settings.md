@@ -159,7 +159,7 @@ A task in the home directory runs in that folder itself, not in a separate workt
 
 ## Repositories
 
-**Your repositories** lists each registered repository by its full path. To register one, click **Add repository** and enter the full path of a Git repository on this machine. A bare repository cannot be registered.
+**Your repositories** lists each registered repository by its full path. To register one, click **Add repository** and enter the path to the repository's folder on this computer, such as `/Users/you/code/my-repo`. This is a folder path, not a web address (URL); nothing is cloned or downloaded. A bare repository cannot be registered.
 
 A row that cannot run tasks shows a marker:
 

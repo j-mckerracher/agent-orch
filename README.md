@@ -38,7 +38,7 @@ See [Chat](docs/chat.md).
 
 ### 5. Register a repository
 
-Open **Projects** in the sidebar, or **Settings > Repositories**, and add the full path of a Git repository on this machine. Registering a project lets the orchestrators act inside it. Your primary checkout is never changed while a task runs. See [Getting started](docs/getting-started.md#2-register-a-repository).
+Open **Projects** in the sidebar, or **Settings > Repositories**, and add the path to a Git repository's folder on this machine (a folder path, not a URL). Registering a project lets the orchestrators act inside it. Your primary checkout is never changed while a task runs. See [Getting started](docs/getting-started.md#2-register-a-repository).
 
 ### 6. Set limits on running agents
 
