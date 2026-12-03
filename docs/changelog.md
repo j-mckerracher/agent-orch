@@ -5,6 +5,34 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.95](https://github.com/mc-innersource/motif-mcao/compare/v0.1.94...v0.1.95) (2026-12-03)
+
+
+### Features
+
+* **desktop:** DPES-856 - Ask for notifications on first run ([31ffc0d](https://github.com/mc-innersource/motif-mcao/commit/31ffc0d5fe65e31c19506eaf44fa530156fa91af))
+* **scheduler:** DPES-1273 - Pause new dispatch while the battery is low ([b77bc47](https://github.com/mc-innersource/motif-mcao/commit/b77bc477e32adcb18c16e96b371bc85ca43984c2))
+
+
+### Bug Fixes
+
+* **chat:** DPES-1250 - Deliver chat images to Codex ([236e90a](https://github.com/mc-innersource/motif-mcao/commit/236e90a507eaba5a69daac595eff0372f2982825))
+* **ipc:** DPES-1106 - Keep unsubscribed connections open until idle timeout and allow model catalog retry ([25d436d](https://github.com/mc-innersource/motif-mcao/commit/25d436d3259635db3ca7938df14f520f351d308a))
+* **ipc:** DPES-1106 - Keep unsubscribed connections open until idle timeout and allow model catalog retry ([b81616d](https://github.com/mc-innersource/motif-mcao/commit/b81616d41fbb8ea003773c59767c7189fbd1e550))
+* **ipc:** DPES-1106 - Reset connection idle clock after request completes ([9147083](https://github.com/mc-innersource/motif-mcao/commit/9147083d563cf001e10f90dcb1ed55276b0d013f))
+* **store:** DPES-740 - Bound signed batches and closed receipt results ([ca74867](https://github.com/mc-innersource/motif-mcao/commit/ca7486711da907f9b8fe5ae836a820a7ec6fc3ce))
+
+
+### Documentation
+
+* Document model-catalog retry button for PR [#1926](https://github.com/mc-innersource/motif-mcao/issues/1926) ([36d5fda](https://github.com/mc-innersource/motif-mcao/commit/36d5fdaec68c001728c226b0280a864ffaa0fa3e))
+* Document Retry now button for failed model catalog reads ([03a0c01](https://github.com/mc-innersource/motif-mcao/commit/03a0c01feb7c6288c54ac002b41a45885b48faa6))
+
+
+### Tests
+
+* **ipc:** DPES-1106 - Add failing tests for unsubscribed idle timeout and catalog retry ([1e1acd5](https://github.com/mc-innersource/motif-mcao/commit/1e1acd59bbbd79648d3a86b897d871716e09c671))
+
 ## [0.1.94](https://github.com/mc-innersource/motif-mcao/compare/v0.1.93...v0.1.94) (2026-12-03)
 
 
