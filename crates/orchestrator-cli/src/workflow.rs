@@ -56,7 +56,7 @@ use orchestrator_runtime::reconcile::{
     observe_process,
 };
 use orchestrator_store::{
-    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store,
+    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1630,11 +1630,9 @@ pub fn siem_disarm(data_dir: &Path, accept_unexported_loss: bool) -> Result<(), 
         ));
     }
     let store = open_store(data_dir)?;
-    let outcome = store.siem_disarm(accept_unexported_loss).map_err(|error| {
-        format!(
-            "cannot disarm SIEM export: {error}; rerun with --accept-unexported-loss to proceed"
-        )
-    })?;
+    let outcome = store
+        .siem_disarm(accept_unexported_loss)
+        .map_err(|error| siem_disarm_failure(&error))?;
     if !outcome.was_armed {
         println!("SIEM export was not armed; nothing changed");
         return Ok(());
@@ -1648,6 +1646,17 @@ pub fn siem_disarm(data_dir: &Path, accept_unexported_loss: bool) -> Result<(), 
          set \"enabled\": false to keep it off"
     );
     Ok(())
+}
+
+/// Only the unprojected-row refusal is cured by `--accept-unexported-loss`. Any other store
+/// failure must not suggest authorizing data loss.
+fn siem_disarm_failure(error: &StoreError) -> String {
+    match error {
+        StoreError::SiemSpool(_) => format!(
+            "cannot disarm SIEM export: {error}; rerun with --accept-unexported-loss to proceed"
+        ),
+        _ => format!("cannot disarm SIEM export: {error}"),
+    }
 }
 
 pub fn cleanup_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
@@ -2315,6 +2324,21 @@ fn capture_stream<R: Read, W: Write>(mut input: R, mut output: W, mut log: File)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_unprojected_row_refusal_suggests_accepting_loss() {
+        let refusal = siem_disarm_failure(&StoreError::SiemSpool(
+            "3 journal rows are not yet projected".to_string(),
+        ));
+        assert_eq!(
+            refusal,
+            "cannot disarm SIEM export: SIEM spool: 3 journal rows are not yet projected; \
+             rerun with --accept-unexported-loss to proceed"
+        );
+
+        let other = siem_disarm_failure(&StoreError::WorkerStopped);
+        assert_eq!(other, "cannot disarm SIEM export: SQLite worker stopped unexpectedly");
+    }
 
     #[test]
     fn an_objective_over_the_os_command_line_limit_is_refused_with_the_limit_named() {
