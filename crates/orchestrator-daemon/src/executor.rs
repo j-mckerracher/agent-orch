@@ -1021,11 +1021,6 @@ impl Executor {
         self.inner.admission.to_json()
     }
 
-    /// Why new dispatch is held now, if it is (see `Inner::dispatch_hold_now`).
-    pub(crate) fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
-        self.inner.dispatch_hold_now()
-    }
-
     /// Why new dispatch is held, given settings already read (see `Inner::dispatch_hold_for`).
     pub(crate) fn dispatch_hold_for(
         &self,
@@ -1049,9 +1044,17 @@ impl Executor {
         self.inner.reported_dispatch_hold()
     }
 
-    /// True while the automatic low-battery pause holds, as last observed.
-    pub(crate) fn battery_holding(&self) -> bool {
-        self.inner.low_battery.holding()
+    /// Whether the automatic low-battery pause holds, or may hold, for the current threshold. Reads the settings, never
+    /// the battery, and never waits on a read in progress; see `LowBatteryMonitor::may_hold`.
+    pub(crate) fn battery_may_hold(&self) -> bool {
+        self.inner
+            .store
+            .orchestrator_settings()
+            .map_or(true, |settings| {
+                self.inner
+                    .low_battery
+                    .may_hold(settings.low_battery_threshold, Instant::now())
+            })
     }
 
     /// Recent output of a session, read-only; see `output_ring.rs`.

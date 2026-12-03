@@ -10,7 +10,7 @@
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use orchestrator_core::battery::{next_paused, BatteryReading, LowBatteryThreshold};
@@ -90,9 +90,34 @@ impl LowBatteryMonitor {
         (reading, next_paused(state.paused, reading, threshold))
     }
 
-    /// Whether the automatic pause holds as of the last observation.
+    /// Whether the automatic pause holds as of the last observation. Tests read the pause through this.
+    #[cfg(test)]
     pub(crate) fn holding(&self) -> bool {
         lock(&self.state).paused
+    }
+
+    /// Whether the pause holds, or would hold for `threshold`, without reading the battery and without waiting on a
+    /// read in progress: the idle check calls this under the IPC activity lock. The scheduler's last decision holds
+    /// first. Otherwise a fresh cached reading decides. Anything else counts as held, so the answer keeps the daemon
+    /// up until a pass has read and decided, and a read in progress counts as held too.
+    pub(crate) fn may_hold(&self, threshold: Option<LowBatteryThreshold>, now: Instant) -> bool {
+        let state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return true,
+        };
+        if state.paused {
+            return true;
+        }
+        let Some(threshold) = threshold else {
+            return false;
+        };
+        match state.sample {
+            Some((taken, reading)) if now.saturating_duration_since(taken) < self.ttl => {
+                next_paused(false, reading, Some(threshold))
+            }
+            _ => true,
+        }
     }
 
     /// Reads the battery (only while a threshold is set) and moves the pause to the decision it gives, under the
@@ -671,6 +696,78 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         monitor.readout(None, start + PRESENCE_TTL);
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn may_hold_answers_from_the_last_decision_even_after_the_reading_recovers() {
+        let current = Arc::new(Mutex::new(BatteryReading::Known {
+            percent: 14,
+            on_ac_power: false,
+        }));
+        let source = Arc::clone(&current);
+        let monitor = monitor(Arc::new(move || *lock_reading(&source)));
+        let start = Instant::now();
+        assert!(monitor.observe(threshold(20), start));
+        *lock_reading(&current) = BatteryReading::AcPowerUnknownCharge;
+        // The scheduler has not observed the recovery yet, so the idle answer still reports the hold.
+        assert!(monitor.may_hold(threshold(20), start));
+    }
+
+    #[test]
+    fn may_hold_trusts_only_a_fresh_reading_and_counts_the_rest_as_held() {
+        let (source, _) = counting(BatteryReading::Known {
+            percent: 90,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert!(
+            monitor.may_hold(threshold(20), start),
+            "no reading yet counts as held"
+        );
+        assert!(!monitor.observe(threshold(20), start));
+        assert!(!monitor.may_hold(threshold(20), start + Duration::from_secs(1)));
+        assert!(
+            monitor.may_hold(threshold(20), start + SAMPLE_TTL),
+            "a stale reading counts as held"
+        );
+    }
+
+    #[test]
+    fn may_hold_reads_nothing_and_counts_a_read_in_progress_as_held() {
+        let (source, reads) = counting(BatteryReading::Known {
+            percent: 90,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert!(!monitor.observe(threshold(20), start));
+        let read_in_progress = lock(&monitor.state);
+        assert!(monitor.may_hold(threshold(20), start + SAMPLE_TTL * 2));
+        drop(read_in_progress);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "the idle answer reads no battery"
+        );
+    }
+
+    #[test]
+    fn may_hold_without_a_threshold_follows_only_the_last_decision() {
+        let (source, _) = counting(BatteryReading::Known {
+            percent: 5,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert!(!monitor.may_hold(None, start));
+        assert!(monitor.observe(threshold(20), start));
+        assert!(
+            monitor.may_hold(None, start),
+            "the pause ends only at the next observation"
+        );
+        assert!(!monitor.observe(None, start));
+        assert!(!monitor.may_hold(None, start));
     }
 
     fn lock_reading(current: &Mutex<BatteryReading>) -> MutexGuard<'_, BatteryReading> {

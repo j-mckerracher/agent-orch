@@ -872,26 +872,23 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
-    /// True while the low-battery pause would hold work the scheduler would start or resume. It reads the current
-    /// settings and battery, not the last observation: enabling a threshold moves the pause only at the next pass,
-    /// so a stale answer could let idle shutdown exit with held work queued (DPES-1273). The daemon stays up while
-    /// the pause holds, so the queue resumes when the machine is plugged in or the battery recovers.
+    /// True while the low-battery pause holds work the scheduler would start or resume. The idle check runs under
+    /// the IPC activity lock, so it reads no battery and waits on no read. The monitor answers from the scheduler's
+    /// last decision and a fresh cached reading, and counts what it cannot know as held (DPES-1273). The daemon stays
+    /// up while the pause holds, so the queue resumes when the machine is plugged in or the battery recovers.
     fn battery_holds_queue(&self) -> bool {
         let Some(executor) = self.executor.as_ref() else {
             return false;
         };
-        // A failed read counts as held: the daemon stays up rather than exit with work queued.
-        let held = executor.reported_dispatch_hold().map_or(true, |hold| {
-            matches!(hold, Some(crate::executor::DispatchHold::LowBattery))
-        });
-        held && (self
-            .store
-            .count_tasks_in_states(&[TaskState::Queued])
-            .map_or(true, |queued| queued > 0)
-            || self
+        executor.battery_may_hold()
+            && (self
                 .store
-                .tasks_ready_to_resume()
-                .map_or(true, |ready| !ready.is_empty()))
+                .count_tasks_in_states(&[TaskState::Queued])
+                .map_or(true, |queued| queued > 0)
+                || self
+                    .store
+                    .tasks_ready_to_resume()
+                    .map_or(true, |ready| !ready.is_empty()))
     }
 
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {
