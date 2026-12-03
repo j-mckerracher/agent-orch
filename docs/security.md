@@ -90,7 +90,7 @@ These are invariants of the system, not features. Each is backed by code in
 7. **Verification independence.** A worker may propose completion; the
    engine evaluates the contract's `VerificationPolicy`. Verification
    commands are argument arrays from the contract — not the repository's
-   own configuration — so a worker editing the project's test setup cannot
+   own configuration — so a worker editing the repository's test setup cannot
    weaken a required gate. Each command is trusted exactly as admitted and
    runs unsandboxed in the task worktree, with the environment allowlist and
    a 30-minute limit per command. The trust policy fixes what runs, not what
@@ -149,7 +149,7 @@ something happen instead of only making a card the user can refuse.
 (except archiving, which is terminal), `objective.add`, `objective.revise`, `task.propose`,
 `task.cancel` (DPES-1220), `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`,
 `task.message`, `memory.set` of a
-learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered project
+learning, a standing brief or a commitment (phase 6, from a turn with the user's words), `coordinator.route` from the global conversation to a registered repository
 whose coordinator is active, and `coordinator.report` from a coordinator (phase 7).
 
 **Worker questions.** A worker's question text is untrusted, and with a question stance other
@@ -220,21 +220,21 @@ credential, permission-level and approval write (user-only methods, never action
   second channel alongside the shell the user already allows at Auto. Closing it means denying
   network in Bash, which is a separate decision.
   Gap: the name rule is by pattern for Copilot's URL tool, verified only as `web_fetch`.
-- Bounds. At most 5 actions a turn run on their own; a task's project must be registered and
+- Bounds. At most 5 actions a turn run on their own; a task's repository must be registered and
   not removed; a pull-request task stays a card (it publishes to a remote); the approve-time
   envelope and promotion re-checks apply; the turn must have completed at a level that
   carries actions. Capacity caps, the load gate, attempt limits (`max_retries`), the wake
   budget (20 an hour and 160 a day per scope since phase 8, half of each for work checks) and
   the wake token budget still apply: autonomy starts no turn and skips no queue.
 - Always decide and log (DPES-1105). Under this question stance, a card the autonomy pass would
-  otherwise leave pending — past the per-turn or per-request cap, outside the project bounds, or
+  otherwise leave pending — past the per-turn or per-request cap, outside the repository bounds, or
   `task.revise` — is refused back to its orchestrator instead, with denial
   `always_decide_refused` and a reason, so it decides another way. A card that needs the user's
   word (a pull-request task, a task above Auto, a task with a work item, `decision.hold`, or one
   from a turn that read web content) still stays a card for the user.
-- Coordinators. A coordinator acts only inside its own project, checked by the parser, the
+- Coordinators. A coordinator acts only inside its own repository, checked by the parser, the
   turn sink, execution (`within_project`) and the store (phase 7); the autonomous path runs
-  the same execution, so all four still hold. It may write its own project's preferences and
+  the same execution, so all four still hold. It may write its own repository's preferences and
   learnings, never the shared preferences. Each coordinator has its own wake caps, so the
   ceiling grows with the number of active coordinators; the work behind those wakes does not:
   routes come only from user turns, a request starts at most 5 tasks on its own, and running
@@ -253,7 +253,7 @@ credential, permission-level and approval write (user-only methods, never action
 **Limits, stated honestly.** An injected instruction can still make the orchestrator start a
 bounded number of tasks from a user turn, retry failed tasks within their limits, send a
 waiting worker a message, or open a question. A coordinator woken for a routed request,
-including one that read a scout report, can start up to 5 tasks for it, inside its project.
+including one that read a scout report, can start up to 5 tasks for it, inside its repository.
 A coordinator's report reaches the global orchestrator's prompt with no person reading it
 first: its note is redacted, cut to 200 bytes, defanged and framed as data, and a global wake
 turn that reads it may only retry, message or ask, never start work. A learning is written on

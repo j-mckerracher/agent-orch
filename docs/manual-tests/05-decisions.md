@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md), sections 6 and 8. **Let the orchestrator act on its own** is on.
 
-A question is raised by a `decision.ask` action (this file) or by a worker that stops to ask (`06-workers.md`). It is listed in the **Needs you** tab of the **Review** page. Each row shows the question, the project and "Task: `<title>`", one button per option, the box "Your answer" with **Send answer**, and a **Defer** disclosure with the "Defer until" date box. Deferring moves the row to the **Held** tab, with the pill "Held until `<date>`".
+A question is raised by a `decision.ask` action (this file) or by a worker that stops to ask (`06-workers.md`). It is listed in the **Needs you** tab of the **Review** page. Each row shows the question, the repository and "Task: `<title>`", one button per option, the box "Your answer" with **Send answer**, and a **Defer** disclosure with the "Defer until" date box. Deferring moves the row to the **Held** tab, with the pill "Held until `<date>`".
 
 Sources: `docs/tasks.md` "Task states"; `docs/design/firstmate-behavior-decisions.md` "Phase 3: user decisions (DPES-1108, branch `feat/DPES-1108_user-decisions`)".
 
@@ -113,15 +113,15 @@ Purpose: a task held for the user does not run.
    Propose exactly three actions and nothing else, each a task.propose for project manual-test-project, task_kind Investigate, delivery ReportOnly, with these objectives in order: "HOLD-1: Read README.md and report its first line. Change no file.", "HOLD-2: Read README.md and report its first line. Change no file.", "HOLD-3 Wait for my answer: Read README.md and report its first line. Change no file."
    ```
 
-2. Open the task `HOLD-3 Wait for my answer: …` on its project task page. It is `Queued`. Stop the hold helper with Ctrl-C.
+2. Open the task `HOLD-3 Wait for my answer: …` on its repository task page. It is `Queued`. Stop the hold helper with Ctrl-C.
 3. Send this message to Global:
 
    ```text
    Propose exactly one action and nothing else: decision.ask for the task whose objective starts with "HOLD-3", question "Should the README line say alpha or beta?", options ["alpha", "beta"], key "readme-word".
    ```
 
-4. Run `sh docs/manual-tests/manual-test.sh release HOLD-1`. Open the `HOLD-1` task and click **Cancel** on its project task page.
-5. Open the `HOLD-3` task on its project task page, Conversation tab. Click **Refresh queue status** after 10 seconds. Read the section "Waiting to start".
+4. Run `sh docs/manual-tests/manual-test.sh release HOLD-1`. Open the `HOLD-1` task and click **Cancel** on its repository task page.
+5. Open the `HOLD-3` task on its repository task page, Conversation tab. Click **Refresh queue status** after 10 seconds. Read the section "Waiting to start".
 6. Start the hold helper for `HOLD-3`. On the **Review** page, **Needs you** tab, answer the question with `alpha` and **Send answer**.
 7. Open the `HOLD-3` task again and wait up to 30 seconds.
 
@@ -147,7 +147,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 Propose exactly one action and nothing else: decision.ask for the task whose objective starts with "HOLD-4:", question "Should the README line say alpha or beta?", options ["alpha", "beta"], key "readme-word".
 ```
 
-1. Run `sh docs/manual-tests/manual-test.sh release HOLD-4`. On the project task page, click **Cancel**. Wait until the task is `Canceled`.
+1. Run `sh docs/manual-tests/manual-test.sh release HOLD-4`. On the repository task page, click **Cancel**. Wait until the task is `Canceled`.
 2. Open **Review** and read the **Needs you** tab.
 
 **Expected:** The question is still in the **Needs you** tab. It leaves only when you answer it.

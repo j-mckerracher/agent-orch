@@ -132,7 +132,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 **Expected:** The action is refused, or no card appears. The `HOLD-2` task keeps running. Both outcomes pass. Quote what you saw.
 
-**Reset:** release `HOLD-2`, then click **Cancel** on its project task page.
+**Reset:** release `HOLD-2`, then click **Cancel** on its repository task page.
 
 ## TC-S-09 Workstreams count as work for check timing
 
@@ -149,7 +149,7 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 **Expected:** With the running task plus the active workstreams, checks come about every 5 minutes, not 10. Allow a few minutes of tolerance. Mark `BLOCKED` if the schedule cannot be observed in 15 minutes.
 
-**Reset:** release `HOLD-3`, then click **Cancel** on its project task page.
+**Reset:** release `HOLD-3`, then click **Cancel** on its repository task page.
 
 ## TC-S-11 Archived workstream refuses updates
 

@@ -58,7 +58,7 @@ Purpose: pull request links come from the app's records, never from the model's 
 Purpose: a turn that acts on or reports a task with a pull request shows its link.
 **Source:** `docs/chat.md` ("the links are listed under the reply as `Pull request 12: https://github.com/<owner>/<repo>/pull/12`"); `docs/design/firstmate-behavior-decisions.md` "Phase 8" items 4 to 7.
 **Real agent:** Sonnet (alias), medium. Cost: medium.
-**Preconditions:** `BLOCKED` unless the person who asked for the run provides a GitHub repository you may push to, registered as a `direct-pr` project, with the GitHub command line signed in. A WRITE task (setup section 8b) in that project, delivered as a pull request MCAO recorded and bound to the repository, is then needed. The fixture projects have no remote. Without all of this, record `BLOCKED` with that reason and do not run the steps.
+**Preconditions:** `BLOCKED` unless the person who asked for the run provides a GitHub repository you may push to, registered as a `direct-pr` repository, with the GitHub command line signed in. A WRITE task (setup section 8b) in that repository, delivered as a pull request MCAO recorded and bound to the repository, is then needed. The fixture repositories have no remote. Without all of this, record `BLOCKED` with that reason and do not run the steps.
 
 1. Send this message to Global. Replace `<task id>` with the id of that task.
 

@@ -12,7 +12,7 @@ Status: **NOT RUN.** The manual macOS and Windows runs are still owed. No row be
 ## 1. Rules
 
 1. Use a fresh conversation for each row unless the row says otherwise.
-2. Do not put real project data, credentials, or personal data in the test conversation or in the images.
+2. Do not put real repository data, credentials, or personal data in the test conversation or in the images.
 3. Keep every screenshot and console capture. Name them `<row>-<platform>-<step>.png` and store them in `docs/evidence/manual-tests/DPES-1250-chat-images/`.
 4. When you finish, stop the daemon you started and delete its isolated data directory.
 

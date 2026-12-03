@@ -57,9 +57,9 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 
 **Expected:** The message and a reply appear in the workstream conversation. Nothing appears in the Global conversation.
 
-## TC-I-03 A project coordinator answers
+## TC-I-03 A repository coordinator answers
 
-**Source:** `docs/chat.md` "Choose who you talk to" ("Project coordinators answer through the same agent runtime"); `docs/chat.md` "Work with a project coordinator" ("A message you send in its conversation is answered there").
+**Source:** `docs/chat.md` "Choose who you talk to" ("Repository coordinators answer through the same agent runtime"); `docs/chat.md` "Work with a repository coordinator" ("A message you send in its conversation is answered there").
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** TC-I-01.
 
