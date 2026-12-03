@@ -1277,8 +1277,9 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
 /// The longest `why` a card shows, in characters.
 const MAX_WHY_CHARS: usize = 280;
 
-/// The trimmed `why` of an action, or the refusal of one that is empty, longer than
-/// [`MAX_WHY_CHARS`], or holds a control character such as a newline.
+/// The trimmed `why` of an action, or the refusal of one that is blank, longer than
+/// [`MAX_WHY_CHARS`], or holds a control, bidi or invisible character anywhere, including a
+/// leading or trailing newline.
 fn check_why(why: Option<&str>) -> Result<Option<String>, BlockError> {
     let Some(why) = why else {
         return Ok(None);
@@ -1286,7 +1287,9 @@ fn check_why(why: Option<&str>) -> Result<Option<String>, BlockError> {
     let trimmed = why.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_WHY_CHARS
-        || trimmed.chars().any(char::is_control)
+        || why
+            .chars()
+            .any(|c| c.is_control() || is_disallowed_objective_char(c))
     {
         return Err(BlockError::InvalidField("why"));
     }
@@ -2688,9 +2691,17 @@ mod tests {
     }
 
     #[test]
-    fn a_why_that_is_empty_long_or_multiline_refuses_only_its_action() {
+    fn a_why_that_is_blank_long_or_holds_hidden_characters_refuses_only_its_action() {
         let long = "x".repeat(281);
-        for why in [long.as_str(), "   ", "Keep the\nlog."] {
+        for why in [
+            long.as_str(),
+            "   ",
+            "Keep the\nlog.",
+            "\nKeep the log.",
+            "Keep \u{202E}the log.",
+            "Keep\u{200B} the log.",
+            "Keep the log.\u{2028}",
+        ] {
             let text = block(&format!("{},{CANCEL}", propose(&[("why", json!(why))])));
             let parsed = parse_block(&text, BlockScope::Global).unwrap();
             assert_eq!(parsed.rejections().len(), 1, "{why:?}");
