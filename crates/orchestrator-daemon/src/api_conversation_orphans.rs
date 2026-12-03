@@ -180,13 +180,14 @@ mod tests {
         command.spawn().expect("spawn leader")
     }
 
-    /// A shell that leads its own process group, carries `marker`, and runs `script`.
     /// A shell that leads its own group and backgrounds a sleeper. Returns the sleeper's PID once
-    /// it has been forked, so the test never registers or reaps before the sleeper exists.
+    /// it has been forked, so the test never registers or reaps before the sleeper exists. The
+    /// shell spins on a builtin rather than `wait`, because `wait` returns 0 when the sleeper is
+    /// signalled first, and the shell would then exit cleanly before its own signal lands.
     fn leader_with_sleeper() -> (Child, u32) {
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", "sleep 60 & echo $! ; wait"])
+            .args(["-c", "sleep 60 & echo $! ; while :; do :; done"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -200,6 +201,7 @@ mod tests {
         (child, sleeper)
     }
 
+    /// A shell that leads its own process group, carries `marker`, and runs `script`.
     fn marked_leader(script: &str, marker: &RunMarker) -> Child {
         let mut command = Command::new("/bin/sh");
         command
