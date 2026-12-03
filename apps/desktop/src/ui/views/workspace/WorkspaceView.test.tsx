@@ -1952,7 +1952,7 @@ describe("pictures in the composer", () => {
         target: { files: [new File([bytes], "dot.png", { type: "image/png" })] },
       });
 
-      expect(await screen.findByText(/Wait for the attachments to finish loading/)).toBeInTheDocument();
+      expect(await screen.findByText(/Attachments are still being read/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeDisabled();
       expect(fake.callsTo("conversations.send")).toHaveLength(0);
 

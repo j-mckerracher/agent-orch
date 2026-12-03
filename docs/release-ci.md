@@ -48,6 +48,7 @@ The Windows list is the published runbook
 | `windows-transport-tests` | `cargo test --locked -p orchestrator-ipc windows_transport` (13 tests) | Windows |
 | `cli-build` | `cargo build --locked -p orchestrator-cli` (shape: a `Finished` line and the binary; cached output is fine) | Windows |
 | `p12-windows-checks` | `pwsh.exe -NoProfile -File scripts\ci\p12-windows-checks.ps1 -TargetDir {target} -RunRoot {testTmp}\p12 -EvidenceDir {evidence}`; the last `P12-WINDOWS-CHECKS:` line must be `PASS` (see below) | Windows |
+| `evals-build` | `cargo build --locked -p orchestrator-evals --all-targets` (compiles the eval harness and its tests; the macOS `workspace-tests` shard runs them, so Windows only builds) | Windows |
 | `daemon-tests` | `cargo test --locked -p orchestrator-daemon` (Windows 138 passed + 1 ignored = `[118,12,2,4,0,1,2]`, derived; macOS 208 passed + 1 ignored = `[175,14,2,4,11,1,2]`, measured: unit, `conversation_runtime`, `conversations`, `coordinator_review`, `daemon.rs`, `diagnostics_log`, `host_metrics`; the ignored test is in `conversation_runtime`) | both |
 | `daemon-lifecycle` | `cargo test --locked -p orchestrator-daemon --test lifecycle -- --nocapture` (`STEP 1` to `STEP 8`, one `lifecycle: PASS`) | both |
 | `coordinator-review-tests` | `cargo test --locked -p orchestrator-daemon --test coordinator_review` (4 tests) | both |

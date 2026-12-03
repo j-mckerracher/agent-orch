@@ -617,7 +617,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"
         | "tasks.archive" | "tasks.discard" | "tasks.message" | "tasks.interrupt"
-        | "tasks.steer" | "tasks.recover" | "tasks.force_start" | "intake.normalize" => {
+        | "tasks.steer" | "tasks.recover" | "tasks.force_start" | "intake.normalize"
+        // Only skill names and descriptions, so not user-only.
+        | "tasks.skills" => {
             Some(Capability::Tasks)
         }
         "agents.capabilities"

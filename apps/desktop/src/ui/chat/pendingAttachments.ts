@@ -134,19 +134,20 @@ export async function readPendingAttachments(
   return { added, error: refused.length > 0 ? refused.join(" ") : null };
 }
 
-/** The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left. */
+/**
+ * The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left.
+ * `reading` is true from the moment an add is requested until its files are staged, so a send can wait for them.
+ */
 export function usePendingAttachments(): {
   attachments: PendingAttachment[];
-  addFiles: (files: readonly File[]) => Promise<void>;
-  /** True while any add is still reading files, so a send taken now would leave them out. */
   reading: boolean;
+  addFiles: (files: readonly File[]) => Promise<void>;
   remove: (id: string) => void;
   clear: () => void;
   notice: string | null;
 } {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  // Adds started and not yet finished. A cleared add still counts until its read ends, since the queue is still busy with it.
   const [reads, setReads] = useState(0);
   // Mirrors `attachments` so an add that finishes later builds on the newest list, not the one it started from.
   const latest = useRef<PendingAttachment[]>([]);
@@ -161,6 +162,7 @@ export function usePendingAttachments(): {
 
   return {
     attachments,
+    reading: reads > 0,
     addFiles: (files) => {
       const started = generation.current;
       setReads((count) => count + 1);
@@ -171,18 +173,19 @@ export function usePendingAttachments(): {
           commit([...latest.current, ...result.added]);
           setNotice(result.error);
         } finally {
-          setReads((count) => count - 1);
+          // clear() already zeroed the count, so a read it cancelled has nothing left to subtract.
+          if (started === generation.current) setReads((count) => count - 1);
         }
       });
       queue.current = run;
       return run;
     },
-    reading: reads > 0,
     remove: (id) => commit(latest.current.filter((attachment) => attachment.id !== id)),
     clear: () => {
       generation.current += 1;
       commit([]);
       setNotice(null);
+      setReads(0);
     },
     notice,
   };

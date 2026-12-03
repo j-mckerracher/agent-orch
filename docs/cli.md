@@ -49,6 +49,22 @@ agent-orch diff <task-id>        # changes since the base commit
 
 `timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
 
+## Count pull request outcomes
+
+```sh
+agent-orch pr-outcomes                       # Markdown table, every project
+agent-orch pr-outcomes --project <id> --json # one project, as JSON
+```
+
+The command reads the stored pull requests and writes nothing. It counts `merged` and `closed_unmerged` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed.
+
+These definitions are provisional defaults for DPES-748. A metrics owner may revise them.
+
+- **Cohort.** Every pull request MCAO stores for a recorded task: one MCAO opened, or one it adopted from a worker. Human-authored pull requests have no task and are not counted.
+- **Period.** The UTC day of `merged_at` for a merged pull request and of `closed_at` for a closed one.
+- **Unknown time.** A merged or closed pull request with no usable time shows on the `unknown_time` row and in no period. Pull requests that settled before the times were stored (migration 0101) are in this row.
+- **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, so earlier periods can change between reads.
+
 ## Cancel a task
 
 ```sh

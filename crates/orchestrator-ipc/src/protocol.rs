@@ -63,8 +63,8 @@ pub enum Capability {
     ConversationHistory,
     /// A model and effort chosen for one `conversations.send` (DPES-1105).
     ConversationSelection,
-    /// Images and files attached to one `conversations.send` (DPES-1250). Not advertised by an
-    /// older daemon, which rejects the unknown `images` and `files` fields.
+    /// Images and files attached to `conversations.send` and the `conversations.attachment` read
+    /// (DPES-1250). An older daemon rejects the unknown `images` and `files` fields.
     ConversationImages,
     /// Project coordinator targets on the shared conversation runtime.
     ProjectConversations,

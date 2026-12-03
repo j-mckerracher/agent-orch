@@ -1,4 +1,7 @@
-/** The images on a sent message. Bytes are fetched one attachment at a time by id, since history reads carry metadata only. */
+/**
+ * The images on a sent message. Bytes are fetched one attachment at a time by id, since history reads carry metadata only.
+ * An image is fetched once it nears the viewport, a few at a time, so a long image-heavy transcript never queues them all.
+ */
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 export interface ChatImageAttachment {
@@ -13,119 +16,133 @@ export interface ChatImagesProps {
   fetchAttachment: (id: string) => Promise<string>;
 }
 
-/** An image is fetched once it scrolls into view, and at most this many fetches run at a time. */
+/** Fetches in flight at once. The rest wait, so a burst of visible images does not fill the daemon connection. */
 export const MAX_CONCURRENT_IMAGE_FETCHES = 3;
-/** Decoded images kept for reuse. The oldest-used one is dropped past this, so a long transcript cannot hold every image. */
+/** Decoded payloads kept for reuse. The least recently used one is dropped past this, so a long session holds a bounded number. */
 export const MAX_CACHED_IMAGES = 24;
+/** How far outside the viewport an image still counts as near enough to fetch. */
+const NEAR_VIEWPORT_MARGIN = "200px";
+/** The transcript's scrolling element (`.ws-log` in chat.css). Outside one, the viewport is the root. */
+const TRANSCRIPT_SCROLLER = ".ws-log";
 
-// Module-level, so a remount or re-render never fetches the same bytes twice. Map order is use order: a hit moves its entry last.
-// Only finished images are kept here, so the size limit never drops a fetch that is still queued or running.
-const cache = new Map<string, string>();
-// Fetches queued or running, by id. An entry leaves when its fetch settles, so a failed fetch is fetched again by a Retry.
-const pending = new Map<string, FetchJob>();
+// Module-level, so a remount or re-render never fetches the same bytes twice.
+/** Finished payloads, least recently used first. Fetches still queued or in flight are not here, so the limit never evicts one. */
+const loaded = new Map<string, string>();
 
-interface FetchJob {
+interface QueuedFetch {
   promise: Promise<string>;
-  /** Mounted images waiting on this fetch. A fetch nobody waits on is dropped from the queue before it starts. */
-  consumers: number;
-  running: boolean;
+  /** Images waiting on or holding this fetch. A queued fetch nobody holds is dropped before it starts. */
+  subscribers: number;
+  started: boolean;
   start: () => void;
 }
 
-let activeFetches = 0;
-const waitingJobs: FetchJob[] = [];
-
-function startWaitingJobs(): void {
-  while (activeFetches < MAX_CONCURRENT_IMAGE_FETCHES && waitingJobs.length > 0) waitingJobs.shift()?.start();
-}
-
-function createJob(id: string, fetchAttachment: (id: string) => Promise<string>): FetchJob {
-  const job = { consumers: 0, running: false } as FetchJob;
-  job.promise = new Promise<string>((resolve, reject) => {
-    const finish = () => {
-      pending.delete(id);
-      activeFetches -= 1;
-      startWaitingJobs();
-    };
-    job.start = () => {
-      job.running = true;
-      activeFetches += 1;
-      // Deferring the call through then turns a synchronous throw from the task into a rejection.
-      Promise.resolve()
-        .then(() => fetchAttachment(id))
-        .then(
-          (base64) => {
-            remember(id, base64);
-            finish();
-            resolve(base64);
-          },
-          (error: unknown) => {
-            finish();
-            reject(error);
-          },
-        );
-    };
-  });
-  return job;
-}
+/** Fetches waiting for a slot, or in flight, by attachment id. A failed fetch leaves the map, so a retry fetches again. */
+const fetches = new Map<string, QueuedFetch>();
+let fetchesInFlight = 0;
+const waitingFetches: QueuedFetch[] = [];
 
 function remember(id: string, base64: string): void {
-  cache.set(id, base64);
-  for (const oldest of cache.keys()) {
-    if (cache.size <= MAX_CACHED_IMAGES) break;
-    cache.delete(oldest);
+  loaded.delete(id);
+  loaded.set(id, base64);
+  while (loaded.size > MAX_CACHED_IMAGES) {
+    const oldest = loaded.keys().next().value;
+    if (oldest === undefined) break;
+    loaded.delete(oldest);
   }
 }
 
-interface AttachmentRequest {
-  result: Promise<string>;
-  /** Tells the queue this image no longer needs the bytes. Safe to call more than once. */
+function startWaitingFetches(): void {
+  while (fetchesInFlight < MAX_CONCURRENT_IMAGE_FETCHES) {
+    const next = waitingFetches.shift();
+    if (next === undefined) return;
+    next.start();
+  }
+}
+
+function queueFetch(id: string, fetchAttachment: (id: string) => Promise<string>): QueuedFetch {
+  let start = () => {};
+  const promise = new Promise<string>((resolve, reject) => {
+    start = () => {
+      queued.started = true;
+      fetchesInFlight += 1;
+      // Deferring the call through then turns a synchronous throw from the fetch into a rejection.
+      Promise.resolve()
+        .then(() => fetchAttachment(id))
+        .then((base64) => {
+          remember(id, base64);
+          resolve(base64);
+        }, reject)
+        .finally(() => {
+          fetchesInFlight -= 1;
+          if (fetches.get(id) === queued) fetches.delete(id);
+          startWaitingFetches();
+        });
+    };
+  });
+  // A fetch whose images all unmounted still runs and may fail with no one listening.
+  promise.catch(() => {});
+  const queued: QueuedFetch = { promise, subscribers: 0, started: false, start };
+  return queued;
+}
+
+interface AttachmentLoad {
+  promise: Promise<string>;
+  /** Called when the image stops waiting. A fetch still in the queue with no one left is dropped. */
   release: () => void;
 }
 
-function requestAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): AttachmentRequest {
-  const cached = cache.get(id);
-  if (cached !== undefined) {
-    cache.delete(id);
-    cache.set(id, cached);
-    return { result: Promise.resolve(cached), release: () => {} };
+function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): AttachmentLoad {
+  const finished = loaded.get(id);
+  if (finished !== undefined) {
+    remember(id, finished);
+    return { promise: Promise.resolve(finished), release: () => {} };
   }
-  let job = pending.get(id);
-  if (!job) {
-    job = createJob(id, fetchAttachment);
-    pending.set(id, job);
-    waitingJobs.push(job);
-    startWaitingJobs();
+  let queued = fetches.get(id);
+  if (queued === undefined) {
+    queued = queueFetch(id, fetchAttachment);
+    fetches.set(id, queued);
+    waitingFetches.push(queued);
+    startWaitingFetches();
   }
-  const requested = job;
-  requested.consumers += 1;
+  queued.subscribers += 1;
+  const joined = queued;
   let released = false;
   return {
-    result: requested.promise,
+    promise: joined.promise,
     release: () => {
       if (released) return;
       released = true;
-      requested.consumers -= 1;
-      if (requested.consumers > 0 || requested.running) return;
-      waitingJobs.splice(waitingJobs.indexOf(requested), 1);
-      if (pending.get(id) === requested) pending.delete(id);
+      joined.subscribers -= 1;
+      if (joined.subscribers > 0 || joined.started) return;
+      const position = waitingFetches.indexOf(joined);
+      if (position >= 0) waitingFetches.splice(position, 1);
+      if (fetches.get(id) === joined) fetches.delete(id);
     },
   };
 }
 
-/** True once the element has been on screen. Stays true, so scrolling away never unloads an image. Without IntersectionObserver the element counts as visible. */
-function useSeen(ref: RefObject<Element | null>): boolean {
-  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+/** True once the element is near the viewport, and stays true. Without IntersectionObserver the element counts as visible. */
+function useNearViewport<T extends Element>(): [RefObject<T | null>, boolean] {
+  const ref = useRef<T | null>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const element = ref.current;
-    if (seen || !element) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
-    });
+    if (near || element === null) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      // The margin grows the root's box, and an element inside a scrolling log is clipped by that log, so the log is the root.
+      { root: element.closest(TRANSCRIPT_SCROLLER), rootMargin: NEAR_VIEWPORT_MARGIN },
+    );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [seen, ref]);
-  return seen;
+  }, [near]);
+  return [ref, near];
 }
 
 type ImageLoad = { status: "loading" } | { status: "loaded"; base64: string } | { status: "failed" };
@@ -155,16 +172,20 @@ function AttachedImage({
   fetchAttachment: ChatImagesProps["fetchAttachment"];
 }) {
   const [load, setLoad] = useState<ImageLoad>({ status: "loading" });
-  const figure = useRef<HTMLElement>(null);
-  const seen = useSeen(figure);
-  // Bumped by Retry. The failed fetch is already evicted from the cache, so rerunning the effect fetches it again.
+  const [figureRef, near] = useNearViewport<HTMLElement>();
   const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    // The Retry button is replaced by the loading text, so focus moves to the image's figure first.
+    figureRef.current?.focus();
+    setLoad({ status: "loading" });
+    setAttempt((count) => count + 1);
+  };
 
   useEffect(() => {
-    if (!seen) return;
+    if (!near) return;
     let active = true;
-    const request = requestAttachment(attachment.id, fetchAttachment);
-    request.result.then(
+    const load = loadAttachment(attachment.id, fetchAttachment);
+    load.promise.then(
       (base64) => {
         if (active) setLoad({ status: "loaded", base64 });
       },
@@ -174,28 +195,27 @@ function AttachedImage({
     );
     return () => {
       active = false;
-      request.release();
+      load.release();
     };
-  }, [seen, attachment.id, fetchAttachment, attempt]);
-
-  const retry = () => {
-    setLoad({ status: "loading" });
-    setAttempt((count) => count + 1);
-  };
+  }, [attachment.id, fetchAttachment, near, attempt]);
 
   return (
-    <figure ref={figure} className="ws-chat-image">
+    <figure ref={figureRef} className="ws-chat-image" tabIndex={-1} aria-label={alt}>
       {load.status === "loaded" ? (
         <img src={`data:${attachment.mimeType};base64,${load.base64}`} alt={alt} />
-      ) : load.status === "loading" ? (
-        <span className="ws-chat-image-state">Loading image…</span>
       ) : (
-        <>
-          <span className="ws-chat-image-state">Image unavailable</span>
-          <button type="button" className="ws-chat-image-retry" onClick={retry}>
-            Retry
-          </button>
-        </>
+        <span className="ws-chat-image-state">
+          {load.status === "loading" ? (
+            "Loading image…"
+          ) : (
+            <>
+              <span>Image unavailable</span>
+              <button type="button" className="ws-chat-image-retry" aria-label={`Retry ${alt}`} onClick={retry}>
+                Retry
+              </button>
+            </>
+          )}
+        </span>
       )}
     </figure>
   );

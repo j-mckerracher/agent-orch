@@ -1227,6 +1227,65 @@ fn a_closed_pull_request_is_replaced_by_an_adopted_one_and_a_merged_one_blocks_a
 }
 
 #[test]
+fn a_closed_outcome_survives_the_adoption_of_its_replacement() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims(
+            "t1",
+            "t1-a1",
+            &[reported(7, "feat/x"), reported(8, "feat/y")],
+            1_000,
+        )
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let claims = store.claims_to_check(10).unwrap();
+    let first = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/7"))
+        .unwrap();
+    store
+        .adopt_pull_request_claim(first, &observed(7, "feat/x", PrState::Open), 2_000)
+        .unwrap();
+    let mut closed = observed(7, "feat/x", PrState::Closed);
+    closed.closed_at = Some("2026-11-27T09:30:00Z".to_owned());
+    store.observe_pull_request(&closed, 3_000).unwrap();
+    let before = store.pull_request_outcomes(None).unwrap();
+    assert_eq!(before.days.len(), 1);
+    assert_eq!(before.days[0].counts.closed_unmerged, 1);
+
+    let second = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/8"))
+        .unwrap();
+    store
+        .adopt_pull_request_claim(second, &observed(8, "feat/y", PrState::Open), 4_000)
+        .unwrap();
+    assert_eq!(store.pull_request("t1").unwrap().unwrap().number, 8);
+    assert_eq!(store.pull_request_outcomes(None).unwrap(), before);
+
+    let mut merged = observed(8, "feat/y", PrState::Merged);
+    merged.merged_at = Some("2026-11-28T10:00:00Z".to_owned());
+    store.observe_pull_request(&merged, 5_000).unwrap();
+    let after = store.pull_request_outcomes(Some("p")).unwrap();
+    let counts: Vec<_> = after
+        .days
+        .iter()
+        .map(|day| {
+            (
+                day.period.as_str(),
+                day.counts.merged,
+                day.counts.closed_unmerged,
+            )
+        })
+        .collect();
+    assert_eq!(counts, [("2026-11-27", 0, 1), ("2026-11-28", 1, 0)]);
+}
+
+#[test]
 fn a_refused_claim_is_checked_again_only_when_its_worker_reports_it_again() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());

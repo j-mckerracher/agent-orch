@@ -39,7 +39,7 @@ Decided by the user. IDs are stable; other documents cite them.
 - A proposal whose permission is above Auto, or that carries a work item, is never run on its own. It stays a card. The card shows the level, the dependencies, the parent, and each acceptance criterion. Approving the card confirms each criterion, so the orchestrator cannot confirm its own criteria: a work item that reaches the daemon is always sent unconfirmed, and the daemon marks it confirmed only at approval.
 - Dependencies must name existing tasks, and a missing one refuses the proposal (`action_denied`) at store time, at approval, and at the autonomous pass. Before this, the store's foreign key refused it at submit as an internal error. A revision keeps the permission, parent and attempt limits of the task it revises. It does not keep a work item, because the objective changes.
 - The subject of a proposal includes its dependencies and parent only when named, so every stored digest from before this change stays valid. The permission is not in the subject: a lower-level proposal may supersede a pending card at a higher level, and gains no authority by doing so.
-- The actions preamble measures 4,298 bytes with these fields, under the 6 KiB cap that part 3b set on main. The prompt names each field, the permission values, the attempt-limit range, and PullRequest with its condition. The daemon, not the prompt, enforces the rules: Extended and Full wait for the user, and dependencies must exist. See `docs/design/firstmate-behavior-decisions.md`, DPES-1105 PR4.
+- The actions preamble stays under the 7 KiB cap that DPES-1105 review cards raised it to (from the 6 KiB cap part 3b set on main). The prompt names each field, the permission values, the attempt-limit range, and PullRequest with its condition. The daemon, not the prompt, enforces the rules: Extended and Full wait for the user, and dependencies must exist. See `docs/design/firstmate-behavior-decisions.md`, DPES-1105 PR4.
 - Migration 0081 turns `chat_pr_delivery` on for every install, including one the user had switched off. A pull-request task still stays a card (`autonomy_check`).
 
 ## What the code says today
@@ -200,7 +200,7 @@ Gate state changes stay with the user and the verifier. The orchestrator can pro
 
 One builder returns instructions and content separately. Adapters place them. The per-turn run directory stays empty; nothing about the app is written to disk for the agent.
 
-Size: Windows limits a command line to 32,767 characters and the prompt is one argument. Caps: preamble 3 KiB, snapshot 6 KiB, history as today. Over the cap, the snapshot drops oldest items first and ends with "and N more".
+Size: Windows limits a command line to 32,767 characters and the prompt is one argument. Caps: preamble 7 KiB, snapshot 6 KiB, history as today. Over the cap, the snapshot drops oldest items first and ends with "and N more".
 
 ### Preamble content
 
@@ -221,13 +221,15 @@ The block format, given verbatim in the preamble:
 {
   "mcao_actions": 1,
   "actions": [
-    { "kind": "workstream.create", "ref": "a", "title": "Post-MVP work", "summary": "Work after the MVP release." },
-    { "kind": "objective.add", "workstream_ref": "a", "title": "Plan post-MVP scope", "gates": ["Scope list approved"] }
+    { "kind": "workstream.create", "ref": "a", "title": "Post-MVP work", "summary": "Work after the MVP release.", "why": "Groups the post-MVP work in one place." },
+    { "kind": "objective.add", "workstream_ref": "a", "title": "Plan post-MVP scope", "gates": ["Scope list approved"], "why": "Sets the goal the post-MVP work must meet." }
   ]
 }
 ```
 
 The block is fenced with the info string `mcao-actions`. Parser rules: only the current reply is parsed, after the turn completes, never user text or history; at most one block, at the end; more than one rejects all; 16 KiB maximum; at most 10 actions; unknown kinds and unknown fields reject the block; `ref` links actions inside one block only. The block is removed from the stored reply text and replaced by the cards. A rejected block becomes one notice: "The orchestrator suggested an action the app could not read. Nothing was changed." An empty `actions` array (DPES-1105) is not a rejection: an agent that proposes nothing counts as no block, and no notice shows.
+
+Each action may carry `why` (DPES-1105): one plain sentence, at most 280 characters, with no control characters, saying what the action does and why. It is display text only, shown on the review card above Details; it is never part of the action's canonical JSON, digest or subject, so approval binding and deduplication are unchanged. A missing or `null` `why` reads as no reason given, and the card says so ("The orchestrator gave no reason."). A blank, over-long or multi-line `why` refuses only its own action, the same as any other bad field value. A `why` that is not a string makes the whole block malformed.
 
 Partial accept (DPES-1105): an envelope error above rejects the whole block. An action that fails its own checks is refused alone: a bad field value, a `ref` that names no earlier create, a duplicate create `ref`, a store lookup that finds its objective or task outside this conversation, or a kind the conversation's scope does not allow. The other actions proceed, and a kept action keeps its parent when that parent is kept. A refused create refuses each action that names its `ref`. The turn keeps one code line per refused action, never the action's text, and the next turn's snapshot lists them under "Refused in your last reply". The block is `rejected` only when no action is kept. Why: one bad action used to discard a whole reply's work, and the agent could not tell which part to repeat.
 

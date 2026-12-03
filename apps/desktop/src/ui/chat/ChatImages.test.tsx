@@ -1,5 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatImages, MAX_CACHED_IMAGES, MAX_CONCURRENT_IMAGE_FETCHES } from "./ChatImages";
 
@@ -202,7 +201,7 @@ describe("ChatImages", () => {
     expect(fetchAttachment).toHaveBeenCalledTimes(2);
   });
 
-  it("fetches a failed image again when Retry is pressed", async () => {
+  it("fetches a failed image again when Retry is pressed, without a remount", async () => {
     const fetchAttachment = vi
       .fn<(id: string) => Promise<string>>()
       .mockRejectedValueOnce(new Error("offline"))
@@ -210,11 +209,47 @@ describe("ChatImages", () => {
     render(<ChatImages attachments={[attachment("retry-button-1")]} fetchAttachment={fetchAttachment} />);
     await screen.findByText("Image unavailable");
 
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry Attached image 1" }));
 
     expect(await screen.findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
+    expect(screen.queryByRole("button", { name: "Retry Attached image 1" })).not.toBeInTheDocument();
     expect(fetchAttachment).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("names each Retry after its image, so several failed images are told apart", async () => {
+    const fetchAttachment = vi.fn(() => Promise.reject(new Error("offline")));
+    render(<ChatImages attachments={[attachment("retry-name-1"), attachment("retry-name-2")]} fetchAttachment={fetchAttachment} />);
+
+    expect(await screen.findByRole("button", { name: "Retry Attached image 1" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Retry Attached image 2" })).toBeInTheDocument();
+  });
+
+  it("moves focus to the image's figure when Retry is pressed, so the keyboard keeps its place", async () => {
+    const fetchAttachment = vi
+      .fn<(id: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("YWJj");
+    render(<ChatImages attachments={[attachment("retry-focus-1")]} fetchAttachment={fetchAttachment} />);
+    await screen.findByText("Image unavailable");
+    const retry = screen.getByRole("button", { name: "Retry Attached image 1" });
+    retry.focus();
+
+    fireEvent.click(retry);
+
+    expect(screen.getByRole("figure", { name: "Attached image 1" })).toHaveFocus();
+    expect(await screen.findByRole("img", { name: "Attached image 1" })).toBeInTheDocument();
+    expect(screen.getByRole("figure", { name: "Attached image 1" })).toHaveFocus();
+  });
+
+  it("offers Retry again when the retried fetch fails too", async () => {
+    const fetchAttachment = vi.fn(() => Promise.reject(new Error("still offline")));
+    render(<ChatImages attachments={[attachment("retry-button-2")]} fetchAttachment={fetchAttachment} />);
+    await screen.findByText("Image unavailable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Attached image 1" }));
+
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Retry Attached image 1" })).toBeInTheDocument();
   });
 
   it("fetches an attachment once and reuses it across renders", async () => {

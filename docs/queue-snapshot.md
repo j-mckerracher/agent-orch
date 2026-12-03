@@ -115,6 +115,16 @@ read removes the summaries rather than leaving a stale reason, and a daemon
 without `queue.snapshot` shows "Wait reason unavailable". The summaries are not
 live regions; the task page gives the full reason and next step.
 
+**Agent slots** in the Workspace activity panel pulses amber, the same way
+**Attention** does, while at least one task is queued and dispatch cannot
+start it: the machine load gate is closed, or dispatch is paused. The reason
+comes from `settings.get`'s polled `gate.hold` (meter, one-minute mean,
+reopen level), not from `queue.snapshot`, because the queue snapshot refreshes
+only on task events and can go stale while a gate opens or closes. Expanding
+Agent slots shows the reason first: which meter holds the gate, its current
+average, and the level the gate waits for before it reopens, or that dispatch
+is paused.
+
 The snapshot describes scheduler eligibility, not a launch guarantee.
 `dispatch_pending` therefore does not promise that the next pass will launch
 an agent. It cannot establish CLI authentication or provider quota; the UI

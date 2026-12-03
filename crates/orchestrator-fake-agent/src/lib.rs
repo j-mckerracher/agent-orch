@@ -36,7 +36,8 @@
 //! `AGENT_ORCH_FAKE_VERSION_MODE` (`fail`, `garbage`, `hang` or `flood`: how
 //! `--version` misbehaves), `FAKE_AGENT_HELP_MODE` (`full`, the default,
 //! lists every chat flag; `missing:<flag>` leaves one flag out; `unreadable`
-//! prints no flags, so the probe cannot read them), `FAKE_AGENT_LOG` (appends one line per turn
+//! prints no flags, so the probe cannot read them), `FAKE_AGENT_ACP_NO_IMAGES` (set: a Copilot ACP
+//! session does not advertise image prompts), `FAKE_AGENT_LOG` (appends one line per turn
 //! with the working directory and arguments) and `FAKE_AGENT_PID_FILE`
 //! (written with this process's id when a turn starts). A turn runs with a
 //! filtered environment, so a test lists these two names in
@@ -264,7 +265,7 @@ fn acp() {
         match frame["method"].as_str() {
             Some("initialize") => acp_reply(
                 id,
-                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false}}),
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false, "promptCapabilities": {"image": std::env::var_os("FAKE_AGENT_ACP_NO_IMAGES").is_none()}}}),
             ),
             Some("session/new") => acp_reply(
                 id,

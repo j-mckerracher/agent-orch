@@ -58,6 +58,10 @@ Names are proposals so concurrent daemon work does not collide; no new
   before any row is written, with a message leading `images_unsupported:`; a
   send with images and `delivery` `queue` or `steer` is refused the same way,
   leading `images_not_queueable:`.
+  The daemon advertises capability
+  `conversation_images` for `images` and `conversations.attachment`; a client
+  sends `images` only to a daemon that advertises it, because an older daemon
+  rejects the unknown field.
   `files` (attachments) is an optional list of `{name, data}`, at most 3 per
   message, `data` standard base64 of any file's bytes, at least 1 byte and at
   most 8 MiB decoded per file. Images and files together stay within 8 MiB
@@ -143,11 +147,18 @@ Names are proposals so concurrent daemon work does not collide; no new
   `NotFound`.
 - `conversations.skills {target}` — lists the skills a message to `target` can
   invoke by starting with `/name`: `{"skills": [{name, description}]}`, sorted by
-  name. Read from `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`) and
-  `~/.agents/skills`, then the conversation project's `.claude/skills` and
-  `.agents/skills`; the first skill of a name wins. A Coordinator method, not
-  user-only: it returns names and descriptions only. A user turn whose text starts
-  with `/name` for a listed skill carries that `SKILL.md` in its prompt.
+  name. Read from the user's folders (`$CLAUDE_CONFIG_DIR` or `~/.claude`,
+  `~/.agents`, `$PI_CODING_AGENT_DIR` or `~/.omp/agent` with its `managed-skills`,
+  `$CODEX_HOME` or `~/.codex`, and `~/.copilot`, each `/skills`), then the
+  conversation project's `.claude/skills`, `.agents/skills`, `.omp/skills` and
+  `.github/skills`, then installed Claude Code and OMP plugins
+  (`installed_plugins.json`, plugin manifests' `skills`, and OMP npm plugins'
+  `omp.skills` or `pi.skills`); the first skill of a name wins. A Coordinator
+  method, not user-only: it returns names and descriptions only. A user turn whose
+  text starts with `/name` for a listed skill carries that `SKILL.md` in its
+  prompt. `tasks.skills {task_id}` (Tasks capability, not user-only) lists the
+  same for the task's project; a user message to the worker that starts with
+  `/name` carries the skill when it is delivered.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.
