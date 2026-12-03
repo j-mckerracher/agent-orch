@@ -298,7 +298,7 @@ fn quarantined_row_is_recorded_and_export_continues_past_it_on_an_unbroken_chain
 }
 
 #[test]
-fn quarantined_row_stays_recorded_after_audit_rotation_drops_it_from_the_journal() {
+fn audit_rotation_refuses_to_drop_a_quarantined_row_from_the_verified_chain() {
     let site = Site::new();
     set_member(site.dir.path(), "quarantine_poison_rows", json!(true));
     let store = site.open_store();
@@ -311,12 +311,14 @@ fn quarantined_row_stays_recorded_after_audit_rotation_drops_it_from_the_journal
     exporter.run_once().expect("export past the refused row");
     let before = store.siem_quarantined().expect("read quarantine");
 
-    store
-        .rotate_audit_chain(refused)
-        .expect("a quarantined row is projected, so rotation may drop it");
+    assert!(matches!(
+        store.rotate_audit_chain(refused),
+        Err(StoreError::SiemSpool(_))
+    ));
 
     assert_eq!(store.siem_quarantined().expect("read quarantine"), before);
     assert!(before.iter().any(|row| row.journal_sequence == refused));
+    store.verify_audit_chain().expect("chain still verifies");
 }
 
 #[cfg(unix)]

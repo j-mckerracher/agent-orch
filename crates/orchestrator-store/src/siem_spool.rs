@@ -12,7 +12,8 @@
 //! Stalling is the default. When the operator opts in, a refused row is quarantined instead: its
 //! journal payload and the refusal reason are copied into `siem_quarantine`, the cursor moves past
 //! it, and projection goes on. The receiver never sees a quarantined row, and its spool `seq` and
-//! chain stay contiguous, so `siem_quarantine` is the only record that the row was skipped. Only a
+//! chain stay contiguous, so `siem_quarantine` is the only record that the row was skipped. Audit
+//! rotation refuses to drop a quarantined row, so the chain keeps covering its source. Only a
 //! refusal of the row's own content is quarantined. A failure of the store itself still stops
 //! projection at that row, because the same row may project on the next run.
 
@@ -331,10 +332,23 @@ impl SqliteStore {
 }
 
 /// Once export is armed, rotation may drop only journal rows the spool has already projected.
+/// Rotation never drops a quarantined row: the hash chain over `durable_events` is the only thing
+/// that detects an edit to it, and the `siem_quarantine` copy is outside that chain.
 pub(crate) async fn refuse_rotation_past_projection(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     through_sequence: i64,
 ) -> Result<(), StoreError> {
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(journal_sequence) FROM siem_quarantine WHERE journal_sequence <= ?",
+    )
+    .bind(through_sequence)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if let Some(sequence) = quarantined {
+        return Err(StoreError::SiemSpool(format!(
+            "rotation through {through_sequence} would drop quarantined journal row {sequence}"
+        )));
+    }
     let (projected_through, armed): (i64, i64) =
         sqlx::query_as("SELECT projected_through, armed FROM siem_export_state WHERE id = 1")
             .fetch_one(&mut **transaction)

@@ -57,7 +57,8 @@ Export fails closed and keeps strict order, so one bad item blocks everything af
 Set `"quarantine_poison_rows": true` to stop one bad row from blocking export. A row MCAO refuses for its own content (a missing event ID or timestamp, a stored contract that does not project, a missing or unreadable task row) is copied into the `siem_quarantine` table with the refusal reason, and export carries on with the next row. MCAO logs an `siem_export` `row_quarantined` error with the journal sequence, the event kind, and the reason.
 
 - **The receiver never sees a quarantined row.** Spool `seq` and the hash chain stay contiguous, so the receiver cannot detect the gap. `siem_quarantine` is the only record that the row was skipped. Check it, and tell your SIEM team, when you turn this on.
-- **The row is kept.** The table holds the journal payload, so the row survives audit rotation. A quarantined row is never retried or resent. Reading it back is `SqliteStore::siem_quarantined`.
+- **The row is kept.** The table holds the journal payload. A quarantined row is never retried or resent. Reading it back is `SqliteStore::siem_quarantined`.
+- **Rotation is blocked at a quarantined row.** Audit rotation refuses to drop a quarantined journal row, so the audit chain keeps covering it and an edit to it is detected. Rotating through that sequence or a later one fails, and a command to release a quarantined row is a follow-up. `siem_quarantine` itself is outside the audit chain.
 - **A store failure is not quarantined.** A failed read or write stops export at that row, because the same row may project on the next run.
 - **Off by default.** Without the setting the stall above applies, and nothing is skipped.
 
