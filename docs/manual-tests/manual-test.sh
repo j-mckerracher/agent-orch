@@ -1,7 +1,7 @@
 #!/bin/sh
 # Helpers for the manual UI tests. See docs/manual-tests/00-setup.md. Run from the repository root.
 #
-#   sh docs/manual-tests/manual-test.sh fixture           Recreate the two test projects.
+#   sh docs/manual-tests/manual-test.sh fixture           Recreate the two test repositories.
 #   sh docs/manual-tests/manual-test.sh capture           Log agent command lines until Ctrl-C.
 #   sh docs/manual-tests/manual-test.sh hold <marker>     Pause task runs whose prompt has <marker>
 #                                                         until Ctrl-C. Paused runs stay paused.

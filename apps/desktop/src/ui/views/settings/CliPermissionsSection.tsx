@@ -93,7 +93,7 @@ function CliPermissionsBody({
         : !isValidCliName(cliName)
           ? CLI_NAME_REASON
           : projectMissing
-            ? "Choose a CLI and a project."
+            ? "Choose a CLI and a repository."
             : null;
 
   const nowMs = Date.now();
@@ -265,7 +265,7 @@ function CliPermissionsBody({
                         setProjectId("");
                       }}
                     />
-                    All projects (machine)
+                    All repositories (machine)
                   </label>
                   <label className="settings-choice">
                     <input
@@ -275,17 +275,17 @@ function CliPermissionsBody({
                       checked={scopeKind === "project"}
                       onChange={() => setScopeKind("project")}
                     />
-                    One project
+                    One repository
                   </label>
                 </div>
               </div>
               {scopeKind === "project" && (
                 <div className="settings-row">
                   <label htmlFor={ids.project} className="settings-label">
-                    Project
+                    Repository
                   </label>
                   <select id={ids.project} value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                    <option value="">{projectOptions.length === 0 ? "No projects to choose" : "Choose a project"}</option>
+                    <option value="">{projectOptions.length === 0 ? "No repositories to choose" : "Choose a repository"}</option>
                     {projectOptions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}

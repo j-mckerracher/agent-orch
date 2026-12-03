@@ -336,7 +336,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
   it("links a project coordinator's header to that project's defaults", async () => {
     const services = track(build({ fake: liveDaemon() }));
     const { user } = await mountView(services);
-    const link = await screen.findByRole("link", { name: "Project settings" });
+    const link = await screen.findByRole("link", { name: "Repository settings" });
     expect(link).toHaveAttribute("href", `#/project/${encodeURIComponent(ALPHA)}/defaults`);
     await user.click(link);
     expect(services.router.getSnapshot()).toEqual({ name: "defaults", projectId: ALPHA });
@@ -345,10 +345,10 @@ describe("workspace view, live (daemon-derived) mode", () => {
   it("shows no project settings link for the Global orchestrator", async () => {
     const services = track(build({ fake: liveDaemon() }));
     const { user } = await mountView(services);
-    await screen.findByRole("link", { name: "Project settings" });
+    await screen.findByRole("link", { name: "Repository settings" });
     await pickTarget(user, /Global orchestrator/);
     await screen.findByRole("textbox", { name: "Message Global orchestrator" });
-    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Repository settings" })).toBeNull();
   });
 
   it("sends to the project conversation runtime with an idempotency key and shows its reply", async () => {
@@ -1008,7 +1008,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const box = screen.getByRole("textbox", { name: "Message alpha coordinator" });
     await user.type(box, "keep my question");
     expect(screen.getByRole("button", { name: "Send message to alpha coordinator" })).toBeDisabled();
-    expect(screen.getByText(/Update the daemon to enable project coordinator replies/)).toBeInTheDocument();
+    expect(screen.getByText(/Update the daemon to enable repository coordinator replies/)).toBeInTheDocument();
     expect(box).toHaveValue("keep my question");
     expect(fake.callsTo("conversations.send")).toHaveLength(0);
     expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
@@ -1088,7 +1088,7 @@ describe("workspace view, fixture mode", () => {
     const { user } = await mountView(services);
     await pickTarget(user, /Auth hardening/);
     await screen.findByRole("textbox", { name: /^Message Auth hardening/ });
-    expect(screen.queryByRole("link", { name: "Project settings" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Repository settings" })).toBeNull();
   });
 
   it("defaults to the PLACEHOLDER Global conversation and simulates a send without any daemon", async () => {

@@ -29,7 +29,7 @@ interface Option {
 function groupLabel(group: GroupKey): string {
   switch (group) {
     case "project":
-      return "Projects";
+      return "Repositories";
     case "workstream":
       return "Workstreams";
     case "task":
@@ -258,7 +258,7 @@ export function TopSearch({ debounceMs = 200 }: { debounceMs?: number }) {
         aria-controls={open && flat.length > 0 ? listId : undefined}
         aria-activedescendant={open && activeOption ? optionId(activeOption) : undefined}
         aria-describedby={hintId}
-        placeholder="Search projects, tasks, sessions, approvals"
+        placeholder="Search repositories, tasks, sessions, approvals"
         autoComplete="off"
         value={query}
         onChange={(event) => {
@@ -280,7 +280,7 @@ export function TopSearch({ debounceMs = 200 }: { debounceMs?: number }) {
       {open && (
         <div className="top-search-panel" data-testid="top-search-panel" onMouseDown={(event) => event.preventDefault()}>
           <p className="top-search-note" data-testid="top-search-note">
-            Searches loaded records only: projects, tasks, sessions and approvals already loaded in this window. Nothing is
+            Searches loaded records only: repositories, tasks, sessions and approvals already loaded in this window. Nothing is
             searched on the daemon. {fixtureSource && <PlaceholderBadge provenance={surfaces.search.provenance} />}
           </p>
           {status && !flat.length && (

@@ -433,7 +433,7 @@ function conversationSource(ctx: Ctx): ConversationSource {
         proposal: null,
       }),
     send: (target: ConversationTarget, text: string): Promise<SendReceipt> => {
-      const where = { global: "the coordinator", project: "a project", workstream: "a workstream" }[target.kind];
+      const where = { global: "the coordinator", project: "a repository", workstream: "a workstream" }[target.kind];
       const base = receipt("D10", envelope, ctx, counter, `message to ${where}`);
       return Promise.resolve({
         simulated: true,
@@ -757,7 +757,7 @@ function projectDefaultsSource(ctx: Ctx): ProjectDefaultsSource {
     get: (projectId) => {
       if (ctx.scenario === "loading") return new Promise(() => undefined);
       if (ctx.scenario === "unavailable" || ctx.scenario === "unsupported" || ctx.scenario === "unknown") {
-        return Promise.resolve(notOk(provenance, ctx.scenario, `Fixture scenario: project defaults are ${ctx.scenario}.`, observation(ctx.now())));
+        return Promise.resolve(notOk(provenance, ctx.scenario, `Fixture scenario: repository defaults are ${ctx.scenario}.`, observation(ctx.now())));
       }
       return Promise.resolve(okResult(provenance, FIXTURE_PROJECT_DEFAULTS[projectId] ?? local, observation(ctx.now())));
     },

@@ -12,14 +12,14 @@ import { useSettingsGroups, type SettingsGroupsModel } from "./useSettingsGroups
 
 const MIN = 1;
 const MAX = 64;
-const INTRO = "The most worker agents that run at once, in all and in any one project. Tasks past a limit wait for capacity.";
+const INTRO = "The most worker agents that run at once, in all and in any one repository. Tasks past a limit wait for capacity.";
 const HINT = `Whole number from ${MIN} to ${MAX}.`;
 const RANGE_ERROR = `Enter a whole number from ${MIN} to ${MAX}.`;
 const SAVED_TEXT = "Saved. New limits apply to tasks that start after this.";
 
 type WorkerField = keyof WorkerLimits;
 const FIELDS: readonly WorkerField[] = ["maxConcurrentWorkers", "maxWorkersPerProject"];
-const LABEL: Record<WorkerField, string> = { maxConcurrentWorkers: "Max concurrent workers", maxWorkersPerProject: "Max workers per project" };
+const LABEL: Record<WorkerField, string> = { maxConcurrentWorkers: "Max concurrent workers", maxWorkersPerProject: "Max workers per repository" };
 
 /** The whole number in `text` when it is from 1 to 64, else null. */
 function limitOf(text: string): number | null {

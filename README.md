@@ -38,7 +38,7 @@ See [Chat](docs/chat.md).
 
 ### 5. Register a repository
 
-Open **Projects** in the sidebar, or **Settings > Repositories**, and add the path to a Git repository's folder on this machine (a folder path, not a URL). Registering a project lets the orchestrators act inside it. Your primary checkout is never changed while a task runs. See [Getting started](docs/getting-started.md#2-register-a-repository).
+Open **Repositories** in the sidebar, or **Settings > Repositories**, and add the path to a Git repository's folder on this machine (a folder path, not a URL). Registering a repository lets the orchestrators act inside it. Your primary checkout is never changed while a task runs. See [Getting started](docs/getting-started.md#2-register-a-repository).
 
 ### 6. Set limits on running agents
 
@@ -46,8 +46,8 @@ The scheduler decides when queued work starts. These settings bound how much run
 
 | Setting | Where | Default | What it does |
 | --- | --- | --- | --- |
-| Max concurrent workers | Settings > Limits | 10 (1 to 64) | How many tasks run at once, across all projects. Extra tasks wait in the queue. |
-| Max workers per project | Settings > Limits | 10 (1 to 64) | How many tasks run at once in one project. |
+| Max concurrent workers | Settings > Limits | 10 (1 to 64) | How many tasks run at once, across all repositories. Extra tasks wait in the queue. |
+| Max workers per repository | Settings > Limits | 10 (1 to 64) | How many tasks run at once in one repository. |
 | Machine load limits | Settings > Limits | CPU 80 %, Memory 85 %, Disk 90 % | New tasks wait while the machine is busier than this. Running tasks are never stopped. 100 turns a check off. |
 | Checks on running work | Settings > Limits | Every 10 minutes with one task, faster with more; flag a task after 120 minutes | How often the orchestrator wakes to check progress, and when a long-running task is flagged. |
 | Automatic replies | Settings > Limits | 20 per hour, 160 per day, no token budget | Caps the updates the orchestrators write without being asked. Each one uses tokens. |
@@ -65,12 +65,12 @@ These controls are in **Settings > Agent Permissions**. They decide how often yo
   - **Escalate judgment calls**: orchestrators answer simple factual questions and pass judgment calls up to you.
   - **Decide when confident**: orchestrators answer when they have the context; you get only what they cannot answer.
   - **Always decide and log**: orchestrators answer every question and log each answer with its reason; you are never asked.
-- **Let the orchestrator act on its own** (on by default): the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, and hands work to project coordinators without a card. Cancelling, revising or discarding a task, merging, removing a project, holding a decision, and saving a preference always wait for you.
+- **Let the orchestrator act on its own** (on by default): the orchestrator starts and retries tasks, messages waiting tasks, organizes workstreams, and hands work to repository coordinators without a card. Cancelling, revising or discarding a task, merging, removing a repository, holding a decision, and saving a preference always wait for you.
 - **Default worker permission** (Auto): the [permission level](docs/permission-levels.md) a task starts at when nobody chooses one.
 - **Run pull-request tasks without asking** and **Run full-permission tasks without asking** (both off): let the orchestrator start a task that ends in a pull request, or a task at the Full level, without an approval card. A task that is both needs both switches. A task at the Extended level, or one with a work item attached, always waits for a card.
 - **Automatically create GitHub pull requests when workers finish** (off): pushes a finished task's branch and opens its pull request.
-- **CLI permissions**: `gh`, `az`, `gcloud`, `aws`, `kubectl`, and `terraform` are blocked below Full until you allow them (Codex does not enforce these blocks). Click **Allow CLI**, choose the CLI, **All projects (machine)** or **One project**, and a duration from 1 hour to Forever (30 days by default). Revoke it on the same page.
-- **Standing approvals**: let the orchestrator run chosen kinds of action without asking, inside limits on project, time, count, and tokens that you set. Unattended merges are a separate opt-in.
+- **CLI permissions**: `gh`, `az`, `gcloud`, `aws`, `kubectl`, and `terraform` are blocked below Full until you allow them (Codex does not enforce these blocks). Click **Allow CLI**, choose the CLI, **All repositories (machine)** or **One repository**, and a duration from 1 hour to Forever (30 days by default). Revoke it on the same page.
+- **Standing approvals**: let the orchestrator run chosen kinds of action without asking, inside limits on repository, time, count, and tokens that you set. Unattended merges are a separate opt-in.
 
 Two more controls are outside Settings:
 
@@ -83,7 +83,7 @@ Details: [Settings](docs/settings.md#agent-permissions).
 
 Open **Settings > Orchestrator**.
 
-- **Orchestrator rules**: free text that every global, workstream, and project orchestrator follows on every turn, such as "Always delegate code edits to workers. Prefer small, focused pull requests." A message of yours can override a rule for that conversation.
+- **Orchestrator rules**: free text that every global, workstream, and repository orchestrator follows on every turn, such as "Always delegate code edits to workers. Prefer small, focused pull requests." A message of yours can override a rule for that conversation.
 - **Preferences**: short key and value entries, such as "keep pull requests small". The orchestrators follow them unless your message says otherwise. A preference never approves an action for you.
 - **Standing brief** (on the Orchestrator page): the goals, constraints, and current plan of one conversation. The orchestrator keeps it current, and you can edit it.
 
@@ -91,7 +91,7 @@ Details: [Settings](docs/settings.md#orchestrator-rules).
 
 ### 10. Run your first task
 
-Ask the orchestrator for work in the Workspace, or open the project and submit a task from **New task**. Review the result in **Review & Decisions**. See [Getting started](docs/getting-started.md) and [Tasks](docs/tasks.md).
+Ask the orchestrator for work in the Workspace, or open the repository and submit a task from **New task**. Review the result in **Review & Decisions**. See [Getting started](docs/getting-started.md) and [Tasks](docs/tasks.md).
 
 To find any setting quickly, type in **Find a setting** at the top of Settings.
 
@@ -102,7 +102,7 @@ To find any setting quickly, type in **Find a setting** at the top of Settings.
 | Install MCAO and get past the unsigned-build prompts | [Install](docs/install.md) |
 | Register a repository and run my first task | [Getting started](docs/getting-started.md) |
 | Chat with an agent and choose its permission level | [Chat](docs/chat.md), [Permission levels](docs/permission-levels.md) |
-| Run background tasks and review their work | [Tasks](docs/tasks.md), [Project defaults](docs/project-defaults.md) |
+| Run background tasks and review their work | [Tasks](docs/tasks.md), [Repository defaults](docs/project-defaults.md) |
 | Tune limits, approvals, and orchestrator behavior | [Settings](docs/settings.md) |
 | Run a task from the terminal | [Command-line client](docs/cli.md) |
 | Point MCAO at a different agent binary or data folder | [Configuration](docs/configuration.md) |

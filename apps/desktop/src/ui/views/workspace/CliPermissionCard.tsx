@@ -116,8 +116,8 @@ export function CliPermissionCard({
           disabled={disabled || !hasProject}
           onChange={(event) => setScopeChoice(event.target.value === "project" ? "project" : "machine")}
         >
-          <option value="machine">All projects</option>
-          {hasProject && <option value="project">{projectLabel ? `This project (${projectLabel})` : "This project"}</option>}
+          <option value="machine">All repositories</option>
+          {hasProject && <option value="project">{projectLabel ? `This repository (${projectLabel})` : "This repository"}</option>}
         </select>
       </div>
 

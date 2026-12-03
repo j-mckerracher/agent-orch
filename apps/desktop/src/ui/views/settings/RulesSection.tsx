@@ -9,11 +9,11 @@ import { NOT_CONNECTED_REASON, saveFailureText } from "./settingsModel";
 import type { SettingsModel } from "./useSettings";
 
 export const ORCHESTRATOR_RULES_LABEL = "Global orchestrator rules";
-export const ORCHESTRATOR_RULES_INTRO = "Standing instructions injected into every global, workstream, and project orchestrator turn.";
+export const ORCHESTRATOR_RULES_INTRO = "Standing instructions injected into every global, workstream, and repository orchestrator turn.";
 export const ORCHESTRATOR_RULES_PLACEHOLDER =
   "For example: Always delegate code edits to workers. Prefer small, focused pull requests.";
 export const ORCHESTRATOR_RULES_HINT =
-  "Applies across all projects unless a user message explicitly overrides it. Leave empty to clear.";
+  "Applies across all repositories unless a user message explicitly overrides it. Leave empty to clear.";
 export const ORCHESTRATOR_RULES_REFUSED_TEXT =
   `The daemon refused these rules. Keep them within ${MAX_RULES_BYTES.toLocaleString()} bytes with no control characters other than tabs and line breaks.`;
 

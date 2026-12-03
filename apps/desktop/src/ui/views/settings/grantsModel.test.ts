@@ -134,7 +134,7 @@ describe("grants model", () => {
     expect(deleteFailureText(new DaemonError("grant-not-found", "x", -32024))).toMatch(/no longer exists/);
     expect(deleteFailureText(new DaemonError("method-unavailable", "x", -32601))).toMatch(/does not support deleting/);
     expect(deleteFailureText(new DaemonError("timeout", "x"))).toMatch(/did not answer/);
-    expect(deleteActiveConfirmText(GRANT)).toContain("Project motif-mcao");
+    expect(deleteActiveConfirmText(GRANT)).toContain("Repository motif-mcao");
     expect(deleteActiveConfirmText(GRANT)).toContain("grant-9f2c");
     expect(deleteActiveConfirmText(GRANT)).toMatch(/revokes it immediately/i);
   });

@@ -103,7 +103,7 @@ describe("delivery.merge card", () => {
     ["checks_missing", "No required check was reported, so the app does not merge. Nothing was merged."],
     ["not_mergeable", "GitHub says this cannot be merged now (for example a conflict or a required review). Nothing was merged."],
     ["stale", "The app last looked at this pull request too long ago. Nothing was merged."],
-    ["project_mode", "This project's mode is local-only. Nothing was merged."],
+    ["project_mode", "This repository's mode is local-only. Nothing was merged."],
   ])("landing_card_refusal_%s_reads_as_plain_words", (code, words) => {
     expect(failureText(merge({ state: "failed", errorCode: "action_denied", denial: code }))).toBe(words);
     expect(failureText(merge({ state: "failed", errorCode: code }))).toBe(words);

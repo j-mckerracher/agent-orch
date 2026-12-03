@@ -240,7 +240,7 @@ figures above.
   the daemon executable (`codeburn/node[.exe]`, `codeburn/pkg/dist/cli.js`);
   then, in debug builds only, `AGENT_ORCH_CODEBURN_BIN` and `PATH`. Release
   builds never use `PATH`.
-* Only usage counters leave the reader's output. Model names, project names,
+* Only usage counters leave the reader's output. Model names, repository names,
   paths and session ids are dropped by the parser and never stored or logged.
 * Offline: the reader is started with `CODEBURN_PRICING_SNAPSHOT_ONLY=1`,
   `CODEBURN_FX_NO_FETCH=1`, a cache directory inside the daemon data directory,

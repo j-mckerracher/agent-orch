@@ -147,7 +147,7 @@ describe("fixture surfaces (D9-D16)", () => {
     expect(transcript).not.toHaveProperty("data");
     const receipt = await s.conversation.send(target, "hi");
     expect(receipt.notice).toContain("a workstream");
-    expect(receipt.notice).not.toContain("a project");
+    expect(receipt.notice).not.toContain("a repository");
     const empty = createFixtureSurfaces({ scenario: "empty", now: clock });
     expect(await empty.conversation.transcript(target)).toMatchObject({ status: "unknown" });
   });

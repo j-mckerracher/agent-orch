@@ -28,16 +28,16 @@ Expected: it prints exactly one id, the expected model id from the runner prompt
 
 ## 3. Folders and fixture
 
-Everything a run creates outside the repository goes under one folder, `$HOME/agent-orch-manual-test`. It stays outside the repository so agents working in the test projects do not read this repository's instruction files.
+Everything a run creates outside the repository goes under one folder, `$HOME/agent-orch-manual-test`. It stays outside the repository so agents working in the test repositories do not read this repository's instruction files.
 
 | Path | Holds |
 | --- | --- |
 | `$HOME/agent-orch-manual-test/data` | The daemon data directory |
-| `$HOME/agent-orch-manual-test/projects/manual-test-project` | The main test project |
-| `$HOME/agent-orch-manual-test/projects/other-project` | A second project, for TC-C-04 |
+| `$HOME/agent-orch-manual-test/projects/manual-test-project` | The main test repository |
+| `$HOME/agent-orch-manual-test/projects/other-project` | A second repository, for TC-C-04 |
 | `$HOME/agent-orch-manual-test/logs` | The prompt log (section 7) |
 
-Create both projects with the fixture command. It deletes and recreates them with the same file and the same commit every time.
+Create both repositories with the fixture command. It deletes and recreates them with the same file and the same commit every time.
 
 ```sh
 sh docs/manual-tests/manual-test.sh fixture
@@ -50,7 +50,7 @@ manual-test-project fc60d42dcc1b1a6ebd5a6315f5f11620107e45d0
 other-project 02061f1dff348d6017c6d098178e7c6194ba4203
 ```
 
-Each project holds one file, `README.md`, whose first line is `# manual-test-project` (or `# other-project`).
+Each repository holds one file, `README.md`, whose first line is `# manual-test-project` (or `# other-project`).
 
 ## 4. Start the app
 
@@ -69,10 +69,10 @@ If the first-run dialog for notifications appears on macOS, the runner clicks **
 
 Expected: the app window opens. The sidebar has Workspace, Workstreams, Agents, Review, and Settings. No page shows "Fixture data".
 
-## 5. Register the projects
+## 5. Register the repositories
 
 1. In the app, open **Settings**, then its **Repositories** page. Click **Add repository**.
-2. In the dialog, type `$HOME/agent-orch-manual-test/projects/manual-test-project` in **Repository folder on this computer** and click **Register repository**. The project takes its name from the folder, `manual-test-project`. There is no name field.
+2. In the dialog, type `$HOME/agent-orch-manual-test/projects/manual-test-project` in **Repository folder on this computer** and click **Register repository**. The repository takes its name from the folder, `manual-test-project`. There is no name field.
 
 Expected: "Repository registered." appears, and `manual-test-project` is listed. Register `other-project` the same way only when a test asks for it.
 
@@ -111,7 +111,7 @@ A task run's prompt is also in Claude Code's own session record. Find it with `g
 
 ### 8a. Prompts that make the orchestrator act
 
-Each test gives the exact message to send. The messages name the action and every field, so the orchestrator has nothing to choose. The orchestrator reads project codes from its own Projects list, so a message can name `manual-test-project`. A step that needs the orchestrator to propose an action is **Model-dependent** (RUNNER.md rule 8).
+Each test gives the exact message to send. The messages name the action and every field, so the orchestrator has nothing to choose. The orchestrator reads repository codes from its own Repositories list, so a message can name `manual-test-project`. A step that needs the orchestrator to propose an action is **Model-dependent** (RUNNER.md rule 8).
 
 With **Let the orchestrator act on its own** on, the daemon runs the actions it may run by itself just after the turn, at most 5 per reply, and their cards read "Done on its own". A turn the app started (a wake or a report relay) may only retry, message, ask, or (a coordinator) report and start tasks for a request routed to it. Everything else waits for **Approve** (`07-authority.md`). With the switch off, every action waits for **Approve** unless a standing approval covers it. A card can show "Pending approval" for a moment before it reads "Done on its own"; wait the 30 seconds of RUNNER.md rule 7.
 

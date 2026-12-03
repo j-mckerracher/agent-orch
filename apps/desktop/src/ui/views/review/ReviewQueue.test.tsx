@@ -69,7 +69,7 @@ describe("Review queue in fixture mode", () => {
   it("filters_by_type_and_offers_all_projects", async () => {
     mount(createServices());
     await screen.findByText(/Pull request 42/);
-    expect(within(screen.getByRole("combobox", { name: "Project" })).getByRole("option", { name: "All projects" })).toBeTruthy();
+    expect(within(screen.getByRole("combobox", { name: "Repository" })).getByRole("option", { name: "All repositories" })).toBeTruthy();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Type" }), "Question");
     const rows = screen.getAllByRole("listitem").filter((item) => item.hasAttribute("data-row-key"));
     expect(rows.length).toBeGreaterThan(0);
@@ -480,7 +480,7 @@ describe("Review queue against a daemon", () => {
     await waitFor(() => expect(feedbackHeading(42)).not.toBeNull());
     expect(feedbackHeading(7)).toBeNull();
 
-    const project = screen.getByRole("combobox", { name: "Project" });
+    const project = screen.getByRole("combobox", { name: "Repository" });
     await userEvent.selectOptions(project, "");
     await waitFor(() => expect(feedbackHeading(7)).not.toBeNull());
     expect(feedbackHeading(42)).not.toBeNull();
@@ -498,7 +498,7 @@ describe("Review queue against a daemon", () => {
       },
       populate,
     );
-    const project = await screen.findByRole("combobox", { name: "Project" });
+    const project = await screen.findByRole("combobox", { name: "Repository" });
     await waitFor(() => expect(within(project).queryByRole("option", { name: "beta" })).not.toBeNull());
     await userEvent.selectOptions(project, BETA);
     expect(await screen.findByRole("heading", { name: "PR #7" })).toBeTruthy();

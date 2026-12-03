@@ -384,7 +384,7 @@ describe("failure detail", () => {
 
   it("says a bare repository cannot be a project when the registration is refused as invalid", () => {
     expect(failureText(proposal({ kind: "project.register", state: "failed", errorCode: "invalid" }))).toBe(
-      "The folder is not a Git repository with a working tree (a bare repository cannot be a project), or it is already a project. Nothing was added.",
+      "The folder is not a Git repository with a working tree (a bare repository cannot be registered), or it is already registered. Nothing was added.",
     );
   });
 });
@@ -394,7 +394,7 @@ describe("project folder", () => {
 
   it("names the full folder of the project a card names, when a project row carries its code", () => {
     expect(projectFolderField(routed, projectFoldersOf([{ id: "/work/alpha", code: "p-3fa9c1d2" }]))).toEqual({
-      label: "Project folder",
+      label: "Repository folder",
       value: "/work/alpha",
     });
   });
@@ -539,7 +539,7 @@ describe("task card copy", () => {
 
   it("shows a proposed task's exact parameters and the two fixed policy rows", () => {
     expect(fieldsOf(propose, NAMES, null)).toEqual([
-      { label: "Project", value: "alpha (p-3fa9c1d2)" },
+      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
       { label: "Task", value: ["Add unit tests for the retry module.", "Run them locally and report what failed."] },
       { label: "Agent", value: "codex" },
       { label: "Permission", value: "Auto (default)" },
@@ -556,7 +556,7 @@ describe("task card copy", () => {
   });
 
   it("shows the project code alone when the daemon named no project, and the workstream and objective a task joins", () => {
-    expect(fieldsOf({ ...propose, target: null }, NAMES, null)[0]).toEqual({ label: "Project", value: "p-3fa9c1d2" });
+    expect(fieldsOf({ ...propose, target: null }, NAMES, null)[0]).toEqual({ label: "Repository", value: "p-3fa9c1d2" });
 
     const linked = proposal({ kind: "task.propose", params: { ...TASK_PARAMS, workstream_id: "ws-1", objective_id: "objective-9" } });
     expect(fieldsOf(linked, NAMES, null).slice(-2)).toEqual([
@@ -635,7 +635,7 @@ describe("task card copy", () => {
     ["contract_invalid", "The task text is not valid. Nothing was created. Ask the orchestrator to propose again."],
     [
       "project_unavailable",
-      "The project's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
+      "The repository's folder is missing or is not a Git repository, so the task cannot run there. Nothing was created.",
     ],
     ["a_key_from_a_newer_daemon", "The app refused this task. Nothing was created."],
   ])("explains the %s denial in plain words", (denial, expected) => {
@@ -665,7 +665,7 @@ describe("task card copy", () => {
   });
 
   it.each([
-    ["not_found", "The project, task or workstream this names was not found. Nothing was changed."],
+    ["not_found", "The repository, task or workstream this names was not found. Nothing was changed."],
     [
       "conflict",
       "The task, workstream or link is not in a state that allows this (for example the task is already running or finished). Nothing was changed.",
@@ -727,11 +727,11 @@ describe("revise, hold and remove card copy", () => {
   it("phase4d_names_the_three_kinds_headings_button_phrases_and_done_labels", () => {
     expect(cardTitle("task.revise", {})).toBe("Proposed: Revise task");
     expect(cardTitle("decision.hold", {})).toBe("Proposed: Hold decision");
-    expect(cardTitle("project.remove", {})).toBe("Proposed: Remove project");
+    expect(cardTitle("project.remove", {})).toBe("Proposed: Remove repository");
     expect(actionPhrase(revise, NAMES)).toBe("revise task Add refresh-token expiry");
     expect(actionPhrase(hold, NAMES)).toBe("hold decision Add refresh-token expiry");
-    expect(actionPhrase(remove, NAMES)).toBe("remove project alpha");
-    expect(actionPhrase({ ...remove, target: null }, NAMES)).toBe("remove project p-3fa9c1d2");
+    expect(actionPhrase(remove, NAMES)).toBe("remove repository alpha");
+    expect(actionPhrase({ ...remove, target: null }, NAMES)).toBe("remove repository p-3fa9c1d2");
     const done = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text;
     expect([done(revise), done(hold), done(remove)]).toEqual(["Revision started", "Held", "Removed"]);
   });
@@ -754,7 +754,7 @@ describe("revise, hold and remove card copy", () => {
 
   it("phase4d_remove_card_shows_the_folder_name_and_the_task_counts_never_a_path", () => {
     expect(fieldsOf(remove, NAMES, null)).toEqual([
-      { label: "Project", value: "alpha (p-3fa9c1d2)" },
+      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
       { label: "Tasks", value: "4 tasks are kept in history. Running tasks: 0" },
     ]);
     const one = { ...remove, target: { projectName: "alpha", taskCount: 1, runningTasks: 1 } };
@@ -792,7 +792,7 @@ describe("revise, hold and remove card copy", () => {
       "Revision started for “Add refresh-token expiry”. The old attempt is stopping and a new task is queued.",
     );
     expect(executed(hold)).toBe("Held the decision for “Add refresh-token expiry” until 21 November 2026.");
-    expect(executed(remove)).toBe("Removed project “alpha”. Its tasks stay in history.");
+    expect(executed(remove)).toBe("Removed repository “alpha”. Its tasks stay in history.");
     expect(outcomeAnnouncement(failedWith(hold, "conflict"), null, NAMES)).toBe(
       "Failed: hold decision Add refresh-token expiry. The task has already finished, so there is nothing to hold. Nothing was changed.",
     );
@@ -835,7 +835,7 @@ describe("cards the orchestrator ran on its own (DPES-1108)", () => {
   it("authority_names_each_one_task_override_in_plain_words", () => {
     expect(overrideLines(task)).toEqual([]);
     expect(overrideLines({ ...task, overrides: [{ field: "delivery", projectDefault: "LocalReview", chosen: "ReportOnly" }] })).toEqual([
-      "For this task only: delivery report only instead of the project's local review.",
+      "For this task only: delivery report only instead of the repository's local review.",
     ]);
   });
 });
@@ -856,10 +856,10 @@ const report = proposal({
 
 describe("coordinator route and report card copy", () => {
   it("phase7_names_both_kinds_headings_button_phrases_and_done_labels", () => {
-    expect(cardTitle("coordinator.route", route.params)).toBe("Proposed: Route work to the project coordinator");
+    expect(cardTitle("coordinator.route", route.params)).toBe("Proposed: Route work to the repository coordinator");
     expect(cardTitle("coordinator.report", report.params)).toBe("Proposed: Report to the orchestrator");
-    expect(actionPhrase(route, NAMES)).toBe("route work to the project coordinator alpha");
-    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to the project coordinator p-3fa9c1d2");
+    expect(actionPhrase(route, NAMES)).toBe("route work to the repository coordinator alpha");
+    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to the repository coordinator p-3fa9c1d2");
     expect(actionPhrase(report, NAMES)).toBe("report to the orchestrator r-0123456789abcdef");
     const done = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text;
     expect([done(route), done(report)]).toEqual(["Routed", "Reported"]);
@@ -867,7 +867,7 @@ describe("coordinator route and report card copy", () => {
 
   it("phase7_route_card_shows_the_project_whether_its_coordinator_is_active_and_the_whole_work", () => {
     expect(fieldsOf(route, NAMES, null)).toEqual([
-      { label: "Project", value: "alpha (p-3fa9c1d2)" },
+      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
       { label: "Coordinator", value: "Active" },
       { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
     ]);
@@ -934,7 +934,7 @@ describe("Ask about this drafts", () => {
   it("quotes a project proposal's card by the project it routes to", () => {
     const route = proposal({ id: "proposal-7", kind: "coordinator.route", params: { project: "alpha", work: "Fix the login redirect" } });
     expect(discussDraft(route, NAMES)).toBe(
-      'About your pending card "Route work to the project coordinator: alpha" (proposal proposal-7): ',
+      'About your pending card "Route work to the repository coordinator: alpha" (proposal proposal-7): ',
     );
   });
 

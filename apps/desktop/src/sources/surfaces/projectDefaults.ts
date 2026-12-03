@@ -29,7 +29,7 @@ export const MODE_OPTIONS = [
   {
     value: "no-mistakes",
     label: "Pull request, full verification (no-mistakes)",
-    consequence: "Like direct-pr, but the project must have checks and every one must pass first.",
+    consequence: "Like direct-pr, but the repository must have checks and every one must pass first.",
   },
 ] as const;
 
@@ -180,7 +180,7 @@ export function saveFailureText(error: DaemonError): string {
       return detail === "" ? `${refusal} Nothing was changed.` : `${refusal} ${detail} Nothing was changed.`;
     }
     case "forbidden":
-      return "Only the app that started the service can change project defaults. Nothing was changed.";
+      return "Only the app that started the service can change repository defaults. Nothing was changed.";
     case "timeout":
       return "The daemon did not answer. Nothing was changed.";
     default: {

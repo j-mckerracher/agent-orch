@@ -38,24 +38,24 @@ Every task attempt runs as the pstack workflow agent, which ships inside the app
 
 ## A task stays queued
 
-The scheduler runs at most as many tasks as **Max concurrent workers** allows, and at most **Max workers per project** in one project (10 and 10 by default; see [worker limits](settings.md#worker-limits)). Raise them under **Settings > Limits**. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.
+The scheduler runs at most as many tasks as **Max concurrent workers** allows, and at most **Max workers per repository** in one repository (10 and 10 by default; see [worker limits](settings.md#worker-limits)). Raise them under **Settings > Limits**. New tasks also wait while the machine is over a [load limit](settings.md#machine-load-limits). Raise a limit to 100 to turn that check off.
 
 ## A proposed task fails as invalid
 
-The card shows `invalid` with a reason, and the orchestrator's reply repeats it. The reason names the rule that refused the task and the next step, such as the project to fix. Read it on the card in Review, or in the reply. It stays with the card, so it is still there after a restart.
+The card shows `invalid` with a reason, and the orchestrator's reply repeats it. The reason names the rule that refused the task and the next step, such as the repository to fix. Read it on the card in Review, or in the reply. It stays with the card, so it is still there after a restart.
 
-A task for a project whose folder is gone is refused when the card is made, and the reason names the project as `folder (p-xxxxxxxx)`. Fix that project (see the next section), then propose the task again.
+A task for a repository whose folder is gone is refused when the card is made, and the reason names the repository as `folder (p-xxxxxxxx)`. Fix that repository (see the next section), then propose the task again.
 
-## Projects show as missing or as worktrees
+## Repositories show as missing or as worktrees
 
-Settings > Repositories flags a project whose folder is gone as "Folder missing", a folder that is no longer a Git repository as "Not a Git repository", and a Treehouse slot or other linked worktree as "Linked worktree". Tasks are refused for a missing or non-repository project. A linked worktree still runs tasks, but its project should be the primary checkout.
+Settings > Repositories flags a repository whose folder is gone as "Folder missing", a folder that is no longer a Git repository as "Not a Git repository", and a Treehouse slot or other linked worktree as "Linked worktree". Tasks are refused for a repository whose folder is missing or is not a Git repository. A linked worktree still runs tasks, but register the primary checkout instead.
 
-To fix a flagged project:
+To fix a flagged repository:
 
-1. Register the real checkout: enter its path under Manage projects, or run `agent-orch run --repo <checkout>` from it.
-2. Remove the flagged project in Settings > Repositories, with its Delete action or the bulk "Remove all missing and worktree projects" button.
+1. Register the real checkout: enter its path under Manage repositories, or run `agent-orch run --repo <checkout>` from it.
+2. Remove the flagged repository in Settings > Repositories, with its Delete action or the bulk "Remove all missing and worktree repositories" button.
 
-Removing a project only archives it. Its task history stays.
+Removing a repository only archives it. Its task history stays.
 
 ## Settings or approvals are locked
 

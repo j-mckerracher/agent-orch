@@ -19,7 +19,7 @@ agent-orch run --repo /path/to/repo --objective "Add a --version flag"
 
 The task runs in a new worktree under the data directory, never in your checkout. It needs `codex` on `PATH` and a signed-in Codex CLI.
 
-Run from a linked worktree, such as a Treehouse slot, `run` registers the primary checkout that worktree was made from, or reuses it if it is already registered. The slot itself never becomes a project, and the new task branches from the slot's `HEAD`.
+Run from a linked worktree, such as a Treehouse slot, `run` registers the primary checkout that worktree was made from, or reuses it if it is already registered. The slot itself never becomes a repository, and the new task branches from the slot's `HEAD`.
 
 ### Options
 
@@ -32,7 +32,7 @@ Run from a linked worktree, such as a Treehouse slot, `run` registers the primar
 | `--agent-program` | `codex` | Codex executable path or name |
 | `--profile` | `standard` | Verification profile: `docs-only`, `small`, `standard`, or `high-risk` |
 
-Project checks apply. A project's `direct-pr` or `no-mistakes` defaults run their checks as the task's verification, narrowed by the profile as for daemon tasks. The profile is a floor: a candidate whose changes need more than the profile raises it, and a change set that cannot be classified runs every check. So `docs-only` runs none only while every changed path is ordinary prose. `small` runs the focused checks (or all of them when none is focused), and `standard` and `high-risk` run all of them. CLI tasks always deliver to local review, whatever the project's `direct-pr` or `no-mistakes` default.
+Repository checks apply. A repository's `direct-pr` or `no-mistakes` defaults run their checks as the task's verification, narrowed by the profile as for daemon tasks. The profile is a floor: a candidate whose changes need more than the profile raises it, and a change set that cannot be classified runs every check. So `docs-only` runs none only while every changed path is ordinary prose. `small` runs the focused checks (or all of them when none is focused), and `standard` and `high-risk` run all of them. CLI tasks always deliver to local review, whatever the repository's `direct-pr` or `no-mistakes` default.
 
 ### Result
 
@@ -52,8 +52,8 @@ agent-orch diff <task-id>        # changes since the base commit
 ## Count pull request outcomes
 
 ```sh
-agent-orch pr-outcomes                       # Markdown table, every project
-agent-orch pr-outcomes --project <id> --json # one project, as JSON
+agent-orch pr-outcomes                       # Markdown table, every repository
+agent-orch pr-outcomes --project <id> --json # one repository, as JSON
 ```
 
 The command reads the stored pull requests and writes nothing. It counts `merged` and `closed_unmerged` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed.

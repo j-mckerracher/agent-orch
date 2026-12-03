@@ -160,9 +160,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
         `All ${snapshot.limits.max_concurrent_workers} worker slots are in use.`,
         "Wait for a running task to finish, or review worker limits in Settings. The daemon checks again automatically.");
     case "project_cap":
-      return wait("capacity", "Project worker limit reached",
-        `This project already runs ${snapshot.limits.max_workers_per_project} workers, its per-project limit.`,
-        "Wait for a task in this project to finish, or review the per-project worker limit in Settings.");
+      return wait("capacity", "Repository worker limit reached",
+        `This repository already runs ${snapshot.limits.max_workers_per_project} workers, its per-repository limit.`,
+        "Wait for a task in this repository to finish, or review the per-repository worker limit in Settings.");
     case "load": {
       const { load } = entry;
       if (!load) return wait("capacity", "Waiting for machine capacity", "Waiting for machine capacity.", WAIT_FOR_LOAD);
@@ -176,9 +176,9 @@ function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueW
     }
     case "approval":
       return entry.waiting_detail === "project_not_registered"
-        ? wait("approval", "Project not registered", "The project is not registered.", "Register the project before this task can start.")
+        ? wait("approval", "Repository not registered", "The repository is not registered.", "Register the repository before this task can start.")
         : wait("approval", "Start authorization withheld", "Start authorization is withheld.",
-          "Check pending decisions in Review & Decisions and the project's start authorization.");
+          "Check pending decisions in Review & Decisions and the repository's start authorization.");
     case "decision":
       return wait("approval", "Waiting for your decision", "This task has an open question for you.",
         "Answer or defer it under Needs your decision in Review & Decisions.");

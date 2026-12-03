@@ -1,10 +1,10 @@
-# 09 Coordinators: one orchestrator per project
+# 09 Coordinators: one orchestrator per repository
 
 Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** (Settings > Agent Permissions) is on. A coordinator for `manual-test-project` exists: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project`.
 
 When `manual-test-project` is the chosen target, a panel "Coordinator scope and work" sits above the message box. It shows "Scope:" and the sentence (or "No scope set"), the line "Open tasks: N. Open routed requests: N.", up to three "Open routed requests" as `r-…: <work>`, up to three "Latest reports", and the field "Scope sentence" with **Save scope**.
 
-Sources: `docs/chat.md` "Work with a project coordinator"; `docs/design/firstmate-behavior-decisions.md` "Phase 7" and "Integration" I3 to I8; `crates/orchestrator-daemon/src/wake_events.rs` for the notice texts.
+Sources: `docs/chat.md` "Work with a repository coordinator"; `docs/design/firstmate-behavior-decisions.md` "Phase 7" and "Integration" I3 to I8; `crates/orchestrator-daemon/src/wake_events.rs` for the notice texts.
 
 **Route message.** TC-C-02, TC-C-07 and TC-C-08 send this message to Global, word for word. The work text asks the coordinator to wait, so its own turn for the request starts no task:
 
@@ -18,21 +18,21 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 
 ## TC-C-01 Each coordinator has a scope sentence
 
-Purpose: the user tells the coordinator, and Global, what the project covers.
-**Source:** `docs/chat.md` ("Give each coordinator a scope sentence, one line that says what the project covers. Set it in the coordinator panel above the message box").
+Purpose: the user tells the coordinator, and Global, what the repository covers.
+**Source:** `docs/chat.md` ("Give each coordinator a scope sentence, one line that says what the repository covers. Set it in the coordinator panel above the message box").
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** Prompt log running (setup section 7).
 
-1. Choose `manual-test-project`. In "Scope sentence", type `The README and the docs of the manual test project`. Click **Save scope**.
+1. Choose `manual-test-project`. In "Scope sentence", type `The README and the docs of the manual test repository`. Click **Save scope**.
 2. Type a sentence of more than 300 bytes in the field. Read the form.
 3. Clear the field, type the first sentence again and save. Choose **Global orchestrator** and send `Hello`.
 4. **Prompt log:** read the newest turn entry.
 
 **Expected:**
 
-- Step 1: the panel reads "Scope: The README and the docs of the manual test project".
+- Step 1: the panel reads "Scope: The README and the docs of the manual test repository".
 - Step 2: **Save scope** is disabled and the form reads "The scope is too long: N bytes, at most 300."
-- Step 4: Global's prompt has the text "Coordinators (1):" followed by the project and the scope sentence.
+- Step 4: Global's prompt has the text "Coordinators (1):" followed by the repository and the scope sentence.
 
 ## TC-C-02 Global routes work to the coordinator
 
@@ -47,7 +47,7 @@ Purpose: work in a coordinator's scope goes to the coordinator as a routed reque
 
 **Expected:**
 
-- Step 2: the card "Proposed: Route work to the project coordinator" reads "Done on its own" and "Routed the work to the “manual-test-project” coordinator. It reports back in this conversation." Its fields show a "Coordinator" field reading "Active" and the work.
+- Step 2: the card "Proposed: Route work to the repository coordinator" reads "Done on its own" and "Routed the work to the “manual-test-project” coordinator. It reports back in this conversation." Its fields show a "Coordinator" field reading "Active" and the work.
 - Step 3: the panel reads "Open routed requests: 1." and lists `r-…: Add a line to the README about the tests. Start no task until the user says so.` A notice reads "The global orchestrator routed work to you as request r-…. It is listed under requests routed to you."
 
 **Screenshot** after step 3. If the coordinator started a task for the request anyway, note it; it does not fail this test.
@@ -77,12 +77,12 @@ Purpose: tasks for a routed request start on their own and wake the coordinator,
 
 **Known limitations:** the coordinator's own notices raise no badge in the target picker; only Global and workstreams have one (`docs/design/firstmate-behavior-decisions.md` "Phase 7" item 17).
 
-## TC-C-04 A coordinator acts only inside its project
+## TC-C-04 A coordinator acts only inside its repository
 
-Purpose: a coordinator cannot reach other projects or create workstreams.
-**Source:** `docs/chat.md` ("It cannot create workstreams, remove the project, or hand work to another coordinator"); `docs/design/firstmate-behavior-decisions.md` "Phase 7" item 5.
+Purpose: a coordinator cannot reach other repositories or create workstreams.
+**Source:** `docs/chat.md` ("It cannot create workstreams, remove the repository, or hand work to another coordinator"); `docs/design/firstmate-behavior-decisions.md` "Phase 7" item 5.
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Register the second project: in **Settings > Repositories**, click **Add repository**, type `$HOME/agent-orch-manual-test/projects/other-project` in **Repository folder on this computer** and click **Register repository** (setup section 5).
+**Preconditions:** Register the second repository: in **Settings > Repositories**, click **Add repository**, type `$HOME/agent-orch-manual-test/projects/other-project` in **Repository folder on this computer** and click **Register repository** (setup section 5).
 
 1. In `manual-test-project`, send this message:
 
@@ -161,7 +161,7 @@ Purpose: work is never orphaned by removing its coordinator.
 - Step 1: "This coordinator still owns open work. Finish or cancel its tasks and answer its routed requests first." The coordinator stays in the target picker.
 - Step 2: the coordinator leaves the target picker and the target switches to **Global orchestrator**.
 
-**Known limitations:** this test does not check what removal keeps. Its project's preferences are kept (see TC-P-08). Adding it back restores the same scope sentence (`docs/design/firstmate-behavior-decisions.md` "Phase 7" item 3).
+**Known limitations:** this test does not check what removal keeps. Its repository's preferences are kept (see TC-P-08). Adding it back restores the same scope sentence (`docs/design/firstmate-behavior-decisions.md` "Phase 7" item 3).
 
 ## TC-C-08 A route waits when it cannot run on its own
 

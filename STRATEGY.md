@@ -13,7 +13,7 @@ It owns exactly one thing: the orchestration layer between the person and their 
 The person talks to an orchestrator, and orchestrators drive worker agents, so the person never babysits individual sessions.
 The person chooses what to work on; orchestrators decide how, and they never pull work from a backlog, tracker or issue label on their own.
 Orchestrators plan, route, supervise and judge, and they delegate repository, code and file work to workers instead of doing it themselves.
-An orchestrator can run other orchestrators, so a workstream or a project gets its own coordinator under the global one.
+An orchestrator can run other orchestrators, so a workstream or a repository gets its own coordinator under the global one.
 An orchestrator keeps a durable record of its brief, commitments and decisions, so a long effort survives session rotation, crashes and restarts.
 The daemon detects stalls and scope drift in code, and wakes a model only when judgment is needed.
 When a worker stalls or drifts, its orchestrator cancels it and restarts it with a revised brief without asking.
@@ -35,7 +35,7 @@ A worker cannot weaken the gate that judges it, by editing verification config o
 An independent reviewer agent accepts a candidate when the gate is green, and the person reviews only what it rejects or flags.
 The reviewer runs on a different model from the worker when one is signed in, and otherwise in a fresh session that shares none of the worker's context.
 At high volume, low-risk work gets the full gate on a sample and a cheap check on the rest, and a failed sample re-verifies its whole batch before delivery.
-Low-risk work is docs, chores, dependency bumps, and code in a project whose recent attempts almost always pass the full gate.
+Low-risk work is docs, chores, dependency bumps, and code in a repository whose recent attempts almost always pass the full gate.
 Zero tests run is recorded as zero tests run, with its reason, and a code change with no checks does not deliver.
 Unattended work is refused at admission when its verification commands cannot launch.
 Unknown reads as unknown, never as safe: missing usage, missing checks and missing evidence show up as gaps.
@@ -43,7 +43,7 @@ Unknown reads as unknown, never as safe: missing usage, missing checks and missi
 ### Autonomy is the default, inside bounds the person owns
 
 The person sets the bounds: budgets, approval settings, destructive-action rules and verification policy, and no agent changes them.
-Registering a project lets orchestrators act inside it without asking; per-action approval is an opt-in setting, never the default.
+Registering a repository lets orchestrators act inside it without asking; per-action approval is an opt-in setting, never the default.
 An orchestrator may clone and register a repository that a goal the person chose needs, and every registration is audited and visible.
 Destructive actions are never automatic and always wait for the person.
 Merging to a protected default branch is the person's act: agents open and update pull requests, and the merge waits for the person.

@@ -168,7 +168,7 @@ export function Coordinator({ projectId }: { projectId: string }) {
           loadable={tasks}
           connected={gate.connected}
           isEmpty={() => own.length === 0 && pending.length === 0}
-          emptyText="No live tasks or pending decisions for this project."
+          emptyText="No live tasks or pending decisions for this repository."
           onRetry={() => void data.refreshAll()}
         >
           {() => (
