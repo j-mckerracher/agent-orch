@@ -15,6 +15,11 @@
 //! no start time and are excluded from coverage counts. Their receipts, if any,
 //! are still summed by `window_end_ms`.
 //!
+//! Chat-turn receipts (`conversation_usage_receipts`) are summed with the task
+//! receipts, under the provider stored on the receipt. Each turn counts as one
+//! session, attributed by `reported_at_ms`. A receipt whose turn was gone before
+//! its provider was stored is summed under `unknown`, never dropped.
+//!
 //! # Estimated cost (M7-26)
 //!
 //! A provider-reported receipt that has tokens but no cost (Codex always) is
@@ -25,7 +30,7 @@
 //! unknown, not a partial sum. A session that already has a stored `estimated`
 //! cost receipt is not estimated again. Reported costs are never replaced.
 //!
-//! Updated: 2026-11-11T01:30:00+00:00.
+//! Updated: 2026-12-03T18:00:00+00:00.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -512,9 +517,11 @@ impl SqliteStore {
 
     /// Summarize usage over `[start_ms, end_ms)` by provider.
     ///
-    /// Receipts are selected by `window_end_ms`. Coverage counts sessions that
+    /// Task receipts are selected by `window_end_ms`. Coverage counts sessions that
     /// started in the window (via their `session.created` event) plus sessions
-    /// that have a receipt in it.
+    /// that have a receipt in it. Chat turns count as sessions of their provider
+    /// once they have a receipt, selected by `reported_at_ms`; a turn is not
+    /// counted from its start, because many end before an agent runs.
     pub fn usage_window_summary(
         &self,
         start_ms: u64,
@@ -534,8 +541,12 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             let receipts = sqlx::query(
-                "SELECT s.adapter AS adapter, r.task_id AS task_id, r.session_id AS session_id, r.source AS source, r.input_tokens AS input_tokens, r.cache_read_tokens AS cache_read_tokens, r.cache_write_tokens AS cache_write_tokens, r.output_tokens AS output_tokens, r.reasoning_tokens AS reasoning_tokens, r.cost_nanos AS cost_nanos, r.currency AS currency, r.model AS model FROM usage_receipts r JOIN sessions s ON s.task_id = r.task_id AND s.id = r.session_id WHERE r.window_end_ms >= ? AND r.window_end_ms < ?",
+                "SELECT s.adapter AS adapter, r.task_id AS task_id, r.session_id AS session_id, r.source AS source, r.input_tokens AS input_tokens, r.cache_read_tokens AS cache_read_tokens, r.cache_write_tokens AS cache_write_tokens, r.output_tokens AS output_tokens, r.reasoning_tokens AS reasoning_tokens, r.cost_nanos AS cost_nanos, r.currency AS currency, r.model AS model FROM usage_receipts r JOIN sessions s ON s.task_id = r.task_id AND s.id = r.session_id WHERE r.window_end_ms >= ? AND r.window_end_ms < ? \
+                 UNION ALL \
+                 SELECT COALESCE(c.provider, 'unknown'), c.conversation_id, c.turn_id, 'provider_reported', c.input_tokens, c.cache_read_tokens, c.cache_write_tokens, c.output_tokens, c.reasoning_tokens, c.cost_nanos, c.currency, c.model FROM conversation_usage_receipts c WHERE c.reported_at_ms >= ? AND c.reported_at_ms < ?",
             )
+            .bind(start)
+            .bind(end)
             .bind(start)
             .bind(end)
             .fetch_all(&pool)
@@ -1351,6 +1362,66 @@ mod tests {
         let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
         let pi = provider(&summary, "pi");
         assert_eq!((pi.sessions, pi.sessions_with_tokens), (1, 1));
+    }
+
+    #[test]
+    fn chat_turn_receipts_count_under_their_runtime_and_survive_a_history_clear() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_with_sessions(&directory.path().join("s.sqlite"));
+        let target = crate::ConversationTarget::Global;
+        store
+            .begin_conversation_turn_as(
+                &target,
+                "turn-1",
+                "hi",
+                "claude-code",
+                "1",
+                crate::TurnTrigger::User,
+                Vec::new(),
+            )
+            .unwrap();
+        let chat = |turn: &str, at: u64| crate::ConversationUsageReceipt {
+            conversation_id: "conversation:global".into(),
+            turn_id: turn.into(),
+            trigger: crate::TurnTrigger::User,
+            receipt_key: "result".into(),
+            reported_at_ms: at,
+            input_tokens: Some(3),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: Some(4),
+            reasoning_tokens: None,
+            cost: Some((20, "USD".into())),
+            model: None,
+        };
+        store
+            .record_conversation_usage(&chat("turn-1", NOON))
+            .unwrap();
+        store
+            .record_conversation_usage(&chat("no-turn", NOON))
+            .unwrap();
+        store
+            .record_conversation_usage(&chat("tomorrow", DAY_END))
+            .unwrap();
+        let mut task = receipt("s-claude", "result", NOON, 1);
+        task.cost = Some((100, "USD".into()));
+        store.record_usage_receipt(&task).unwrap();
+        store
+            .finish_conversation_turn("turn-1", &crate::TurnOutcome::Completed)
+            .unwrap();
+        assert!(store.clear_conversation_history(&target).unwrap().cleared);
+
+        let summary = store.usage_window_summary(DAY_START, DAY_END).unwrap();
+        let claude = provider(&summary, "claude-code");
+        assert_eq!((claude.sessions, claude.sessions_with_cost), (2, 2));
+        assert_eq!(claude.reported.costs.get("USD"), Some(&120));
+        assert_eq!(claude.reported.input_tokens, Some(13));
+        assert_eq!(
+            provider(&summary, "unknown").reported.costs.get("USD"),
+            Some(&20),
+            "a receipt with no turn to name its provider is still counted"
+        );
+        assert_eq!(summary.totals.reported.costs.get("USD"), Some(&140));
     }
 
     #[test]
