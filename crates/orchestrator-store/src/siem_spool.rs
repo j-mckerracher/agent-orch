@@ -52,6 +52,21 @@ pub struct SiemDisarm {
     pub unexported_rows: u64,
 }
 
+/// Unacknowledged spool rows whose `signing_key_id` was assumed when an exporter adopted them,
+/// because they were spooled before key IDs were recorded. The key ID is the one the exporter held
+/// at its first start after the upgrade, not a record of what was configured when the rows were
+/// written. A rotation that happened before then is invisible here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssumedKeyRows {
+    /// Rows still in the spool that carry an assumed key ID.
+    pub count: u64,
+    /// Lowest and highest spool `seq` among them.
+    pub first_seq: i64,
+    pub last_seq: i64,
+    /// The key ID they were stamped with.
+    pub signing_key_id: String,
+}
+
 /// A projected record awaiting acknowledgement, exactly as it will be exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpooledEvent {
@@ -237,21 +252,50 @@ impl SqliteStore {
         })
     }
 
-    /// Stamps every spool row that has no key ID with `signing_key_id` and returns how many it
-    /// stamped. Rows spooled before the key ID was recorded cannot say which key was configured
-    /// when they were written, so the exporter adopts them under the key it starts with. A row
-    /// that already has a key ID is never changed.
+    /// Stamps every spool row that has no key ID with `signing_key_id`, marks it as assumed, and
+    /// returns how many it stamped. Rows spooled before the key ID was recorded cannot say which
+    /// key was configured when they were written, so the exporter adopts them under the key it
+    /// starts with, and `siem_assumed_key_rows` keeps that visible. A row that already has a key ID
+    /// is never changed.
     pub(crate) fn siem_adopt_unstamped(&self, signing_key_id: &str) -> Result<u64, StoreError> {
         let signing_key_id = signing_key_id.to_owned();
         self.call(move |pool| async move {
             let adopted = sqlx::query(
-                "UPDATE siem_spool SET signing_key_id = ? WHERE signing_key_id IS NULL",
+                "UPDATE siem_spool SET signing_key_id = ?, signing_key_assumed = 1 \
+                 WHERE signing_key_id IS NULL",
             )
             .bind(signing_key_id)
             .execute(&pool)
             .await?
             .rows_affected();
             Ok(adopted)
+        })
+    }
+
+    /// The unacknowledged rows whose key ID was assumed at adoption, or `None` when there are none.
+    pub fn siem_assumed_key_rows(&self) -> Result<Option<AssumedKeyRows>, StoreError> {
+        self.call(|pool| async move {
+            let row = sqlx::query(
+                "SELECT COUNT(*) AS count, MIN(seq) AS first_seq, MAX(seq) AS last_seq, \
+                 MIN(signing_key_id) AS signing_key_id \
+                 FROM siem_spool WHERE signing_key_assumed = 1",
+            )
+            .fetch_one(&pool)
+            .await?;
+            let count: i64 = row.try_get("count")?;
+            let (Some(first_seq), Some(last_seq), Some(signing_key_id)) = (
+                row.try_get::<Option<i64>, _>("first_seq")?,
+                row.try_get::<Option<i64>, _>("last_seq")?,
+                row.try_get::<Option<String>, _>("signing_key_id")?,
+            ) else {
+                return Ok(None);
+            };
+            Ok(Some(AssumedKeyRows {
+                count: u64::try_from(count).unwrap_or_default(),
+                first_seq,
+                last_seq,
+                signing_key_id,
+            }))
         })
     }
 
@@ -1000,7 +1044,22 @@ mod tests {
             })
             .expect("clear the first stamp, as a row spooled before the migration has none");
 
+        assert_eq!(
+            store.siem_assumed_key_rows().expect("read assumed rows"),
+            None,
+            "rows stamped when they were written are never assumed"
+        );
         assert_eq!(store.siem_adopt_unstamped("ed25519-new").expect("adopt"), 1);
+        assert_eq!(
+            store.siem_assumed_key_rows().expect("read assumed rows"),
+            Some(AssumedKeyRows {
+                count: 1,
+                first_seq: 0,
+                last_seq: 0,
+                signing_key_id: "ed25519-new".into(),
+            }),
+            "the adopted row stays marked as assumed, with its range and key"
+        );
         assert_eq!(
             store.siem_adopt_unstamped("ed25519-new").expect("repeat"),
             0

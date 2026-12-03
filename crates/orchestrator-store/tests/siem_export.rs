@@ -26,7 +26,7 @@ use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
 use orchestrator_store::siem_export::{
     self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
 };
-use orchestrator_store::{SqliteStore, Store, StoreError};
+use orchestrator_store::{AssumedKeyRows, SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -280,12 +280,23 @@ fn rows_spooled_before_key_ids_were_recorded_are_adopted_by_the_key_the_exporter
     add_session(&store, "session-1");
     let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
     let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.assumed_key_rows(), None);
     assert_eq!(exporter.run_once().expect("row spooled"), RETRY_AFTER);
     drop(exporter);
     clear_spool_key_ids(&site.dir.path().join("store.sqlite"));
 
     set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
     let adopting = site.exporter(store);
+    assert_eq!(
+        adopting.assumed_key_rows(),
+        Some(&AssumedKeyRows {
+            count: 1,
+            first_seq: 0,
+            last_seq: 0,
+            signing_key_id: ROTATED_KEY_ID.to_owned(),
+        }),
+        "the adopted rows, their range and the assumed key stay visible"
+    );
     assert_eq!(
         adopting.run_once().expect("adopted row sent"),
         Step::Acked(1)

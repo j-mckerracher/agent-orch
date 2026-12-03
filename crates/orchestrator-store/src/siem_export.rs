@@ -32,7 +32,7 @@ use crate::audit_canonical::{self, Json};
 use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
-use crate::siem_spool::QuarantinedEvent;
+use crate::siem_spool::{AssumedKeyRows, QuarantinedEvent};
 use crate::{SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
@@ -223,6 +223,7 @@ pub struct Exporter {
     key: SigningKey,
     agent: ureq::Agent,
     quarantine_poison_rows: bool,
+    assumed_key_rows: Option<AssumedKeyRows>,
 }
 
 impl Exporter {
@@ -251,6 +252,7 @@ impl Exporter {
         audit_batch::validate_signing_key_id(&config.signing_key_id)?;
         let key = load_signing_key(&config.key_path)?;
         store.siem_adopt_unstamped(&config.signing_key_id)?;
+        let assumed_key_rows = store.siem_assumed_key_rows()?;
         store.siem_arm()?;
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -268,7 +270,14 @@ impl Exporter {
             key,
             agent,
             quarantine_poison_rows: config.quarantine_poison_rows,
+            assumed_key_rows,
         })
+    }
+
+    /// The spool rows that carry an assumed key ID, because they were spooled before key IDs were
+    /// recorded. `None` when every row in the spool carries the key ID it was written under.
+    pub fn assumed_key_rows(&self) -> Option<&AssumedKeyRows> {
+        self.assumed_key_rows.as_ref()
     }
 
     /// Projects new journal rows, then sends the oldest unacknowledged batch once. When projection
@@ -435,6 +444,18 @@ pub fn start(
     };
     let user_id = config.home.user_id.clone();
     let exporter = Exporter::new(store, config)?;
+    if let Some(assumed) = exporter.assumed_key_rows() {
+        diagnostics.warn(
+            "siem_export",
+            "signing_key_assumed",
+            &[
+                ("rows", &assumed.count.to_string()),
+                ("first_seq", &assumed.first_seq.to_string()),
+                ("last_seq", &assumed.last_seq.to_string()),
+                ("signing_key_id", &assumed.signing_key_id),
+            ],
+        );
+    }
     Ok(Started {
         worker: Some(std::thread::spawn(move || {
             exporter.run_forever(&diagnostics)
