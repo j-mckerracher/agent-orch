@@ -69,11 +69,11 @@ async function mountFixture() {
 }
 
 describe("workstream detail tabs (OX-W3)", () => {
-  it("exposes Overview, Tasks, Objectives, Dependencies and Activity as one tablist with Overview selected", async () => {
+  it("exposes Overview, Tasks, Objectives, Dependencies, Activity and Knowledge as one tablist with Overview selected", async () => {
     await mountLive();
     const tablist = screen.getByRole("tablist", { name: /Views of Alpha stream/ });
     const tabs = within(tablist).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Overview", "Tasks 2", "Objectives 0", "Dependencies", "Activity"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Overview", "Tasks 2", "Objectives 0", "Dependencies", "Activity", "Knowledge"]);
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Tasks 2" })).toHaveAttribute("aria-selected", "false");
   });
@@ -88,11 +88,11 @@ describe("workstream detail tabs (OX-W3)", () => {
     expect(panelFor("Tasks 2")).toBeVisible();
     expect(panelFor("Overview")).not.toBeVisible();
     await user.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "Activity" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Knowledge" })).toHaveFocus();
     await user.keyboard("{Home}");
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("tab", { name: "Activity" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Knowledge" })).toHaveFocus();
   });
 
   it("lists each task's state and assignment in the Activity tab, derived from recorded data", async () => {
