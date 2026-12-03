@@ -39,6 +39,8 @@ const HOME_ID: &str = "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6";
 const USER_ID: &str =
     "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const SEED: [u8; 32] = [7; 32];
+const ROTATED_SEED: [u8; 32] = [9; 32];
+const ROTATED_KEY_FILE: &str = "siem-signing-rotated.key";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
 const RETRY_AFTER: Step = Step::RetryAfter(Duration::from_secs(30));
 const POISON_TASK: &str = "task-poison";
@@ -211,7 +213,7 @@ fn rows_written_after_a_rotation_are_signed_under_the_new_key_id() {
     assert_eq!(exporter.run_once().expect("drained"), Step::Acked(1));
     drop(exporter);
 
-    set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
+    rotate_signing_key(site.dir.path());
     add_session(&store, "session-2");
     let rotated = site.exporter(store);
     assert_eq!(
@@ -224,6 +226,15 @@ fn rows_written_after_a_rotation_are_signed_under_the_new_key_id() {
     assert_eq!(batch_value(&batches[0])["signing_key_id"], KEY_ID);
     assert_eq!(batch_value(&batches[1])["signing_key_id"], ROTATED_KEY_ID);
     assert_eq!(event_seqs(&batches[1]), vec![1]);
+    let old_key = SigningKey::from_bytes(&SEED).verifying_key();
+    let new_key = SigningKey::from_bytes(&ROTATED_SEED).verifying_key();
+    verify_signed_batch(&batches[0], &old_key).expect("the first batch verifies under the old key");
+    verify_signed_batch(&batches[1], &new_key)
+        .expect("the rotated batch is signed with the new private key");
+    assert!(
+        verify_signed_batch(&batches[1], &old_key).is_err(),
+        "the rotated batch is not signed with the old private key"
+    );
 }
 
 #[test]
@@ -884,6 +895,20 @@ fn set_member(data_dir: &Path, key: &str, value: Value) {
             .expect("siem-export.json is JSON");
     config[key] = value;
     std::fs::write(&path, config.to_string()).expect("write siem-export.json");
+}
+
+/// What an operator does to rotate the key: writes a second owner-only key file and points
+/// `key_path` at it together with the new `signing_key_id`.
+fn rotate_signing_key(data_dir: &Path) {
+    let key_path = data_dir.join(ROTATED_KEY_FILE);
+    create_private_file(&key_path).expect("create private rotated key file");
+    std::fs::write(&key_path, STANDARD.encode(ROTATED_SEED)).expect("write rotated signing seed");
+    set_member(data_dir, "signing_key_id", json!(ROTATED_KEY_ID));
+    set_member(
+        data_dir,
+        "key_path",
+        json!(key_path.to_str().expect("UTF-8 key path")),
+    );
 }
 
 fn clear_spool_key_ids(database: &Path) {
