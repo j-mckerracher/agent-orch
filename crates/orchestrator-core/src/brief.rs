@@ -465,10 +465,11 @@ fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str
              publication rules supersede the original brief's push/PR instructions for this turn: \
              you own this task's pull request. Commit your changes and push your branch. If no \
              pull request is open yet, open one with {create_cmd}; if a pull request is already \
-             open for this task, update it by pushing to its existing head branch (do not run \
-             `gh pr create` again). If the repository's branch name rules need a different name, \
-             push with `git push origin HEAD:<name>`, use that name with `--head <name>` when you \
-             open the pull request, and name that branch in the `pr-opened` line. Then add a \
+             open for this task, update it with `git push origin HEAD:<name>`, where <name> is its \
+             head branch (do not run `gh pr create` again). If the repository's branch name rules \
+             need a different name, push with `git push origin HEAD:<name>`, pass `--head <name>` \
+             to `gh pr create` only when you open a new pull request, and name that branch in the \
+             `pr-opened` line. Then add a \
              `pr-opened <url> <head-branch>` line to the status file and end your turn. Never \
              merge a pull request, never force-push or rewrite pushed history, and never poll, \
              sleep or run pr-watch.\n"
