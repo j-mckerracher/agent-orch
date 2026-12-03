@@ -45,14 +45,15 @@ A run from a checkout with local changes records that fact and cannot become a b
 
 ## Reading results
 
-- The primary number is the macro pass rate over the regression tasks, with a 95% interval. Capability tasks are reported for information only.
-- A comparison reads "regression", "no regression detected beyond the margin" or "inconclusive". With 11 tasks and 3 trials, only a drop of about 40 points reads as a regression, so most small changes read as inconclusive.
+- The primary number is the macro pass rate over the regression tasks, with a 95% interval. Capability tasks are reported for information only. A run with no regression task has no primary number, so its report omits it.
+- A comparison reads "regression", "no regression detected beyond the margin" or "inconclusive". With 11 tasks and 3 trials, only a drop of about 40 points reads as a regression, so most small changes read as inconclusive. A comparison covers the whole regression list, so a task the candidate did not run makes the result inconclusive. A task whose files changed between the two runs makes the comparison refuse.
 - Dollar figures are estimates. The CLI's reported cost is used when it reports one, and otherwise a price table. Neither is a bill.
-- The live budget is best effort. The harness stops starting trials once the next one might not fit, but a running trial can overrun its estimate.
+- The live budget is best effort. The harness stops starting trials once the next one might not fit. A single Claude turn cannot be stopped at the per-trial cap, because Claude Code reports usage only when the turn ends, so the trial's wall timeout is the real bound. Every money value must be finite, and budgets and caps must be above zero.
 
 ## What the sandbox does not protect
 
-- In the live tier the agent's environment holds your Claude API key, so the agent can read it. The proxy allows only `api.anthropic.com`, but a request to that host can still carry the key.
+- In the live tier the agent's environment holds your Claude API key, so the agent can read it. The proxy allows only `api.anthropic.com`, but a request to that host can still carry the key. After each trial the harness overwrites any copy of the key left in the trial's files.
+- The live profile denies reads under your home folder, except the trial's own files and the Rust toolchain. Files outside your home folder that macOS lets any process read stay readable.
 - The live profile allows connections to this Mac's own addresses, because Seatbelt's `localhost` rule also admits the LAN address. A service listening on this Mac is reachable from a live trial.
 - The agent can read the daemon's token and store inside its own trial.
 - On this macOS version the daemon's cleanup sweep cannot see the environment of platform binaries, so a detached `/bin/sh` child can outlive its task (DESIGN section 5, discrepancy h).

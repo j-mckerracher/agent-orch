@@ -36,7 +36,8 @@ agent = "claude-code"
 model = "claude-haiku-5-5"
 # The real binary. The PATH `claude` can be a shim, so this path is canonicalized and never searched for.
 claude_program = "/opt/homebrew/bin/claude"
-# The macOS keychain item that holds the owner's Anthropic API key. It is read into memory at run start and never written to disk.
+# The macOS keychain item that holds the owner's Anthropic API key. The harness reads it into memory at run start and never writes it.
+# The agent can, so after each trial the controller overwrites every copy left in the trial root (DESIGN section 6).
 keychain_service = "Claude Code"
 budget_usd = 30.0
 per_trial_cap_usd = 0.60
