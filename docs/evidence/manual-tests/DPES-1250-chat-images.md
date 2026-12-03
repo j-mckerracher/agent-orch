@@ -21,11 +21,11 @@ Status: **NOT RUN.** The manual macOS and Windows runs are still owed. No row be
 ### C-01 Paste a screenshot into the composer
 
 - Steps: Copy a screenshot to the clipboard (macOS: Cmd+Ctrl+Shift+4; Windows: Win+Shift+S). Click the workspace composer and press Cmd+V (Windows: Ctrl+V).
-- Expected: A thumbnail appears above the composer with a "Remove <name>" button. Pasting plain text still inserts text and stages nothing.
+- Expected: A thumbnail appears above the composer with a `Remove <name>` button. Pasting plain text still inserts text and stages nothing.
 
 ### C-02 Remove a staged thumbnail
 
-- Steps: Press "Remove <name>" on the thumbnail from C-01.
+- Steps: Press `Remove <name>` on the thumbnail from C-01.
 - Expected: The thumbnail disappears. The composer still sends text.
 
 ### C-03 Attach through the picker
