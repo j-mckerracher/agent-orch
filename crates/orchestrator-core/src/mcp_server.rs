@@ -287,28 +287,21 @@ fn is_valid_authority(authority: &str) -> bool {
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+    if let Some(after_open) = authority.strip_prefix('[') {
         let Some((ipv6, rest)) = after_open.split_once(']') else {
             return false;
         };
-        if ipv6.is_empty()
-            || !ipv6
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-        {
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return false;
         }
-        match rest {
-            "" => (ipv6, None),
-            _ => match rest.strip_prefix(':') {
-                Some(port) => (ipv6, Some(port)),
-                None => return false,
-            },
-        }
-    } else if let Some((host, port)) = authority.split_once(':') {
-        (host, Some(port))
-    } else {
-        (authority, None)
+        return match rest {
+            "" => true,
+            _ => rest.strip_prefix(':').is_some_and(is_port),
+        };
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
     };
     if host.is_empty()
         || host.starts_with('.')
@@ -584,6 +577,7 @@ mod tests {
             "https://example.com:99999/mcp",
             "https://example.com:0/mcp",
             "https://user@example.com/mcp",
+            "https://[not-ipv6]/mcp",
             "https://mcp.example.com/a b",
             "ftp://example.com/mcp",
             "",
@@ -593,6 +587,7 @@ mod tests {
         }
         for url in [
             "https://mcp.atlassian.com/v1/mcp",
+            "https://[::1]:8443/mcp",
             "http://127.0.0.1:8080/mcp",
             "http://localhost:3000/sse",
             "http://[::1]:9000/mcp",
