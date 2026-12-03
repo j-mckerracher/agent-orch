@@ -1,30 +1,34 @@
 diff --git a/lib/queue.js b/lib/queue.js
-index abdfed6..e0955ab 100644
+index fbbcec7..5513885 100644
 --- a/lib/queue.js
 +++ b/lib/queue.js
-@@ -5,10 +5,14 @@ class Queue {
+@@ -1,13 +1,18 @@
+ 'use strict';
+ 
+-// A FIFO queue. Capacity is recorded, but nothing enforces it yet.
++// A FIFO queue. push() refuses items once the queue holds `capacity` of them, and counts each refusal.
+ class Queue {
    constructor(capacity = Infinity) {
      this.capacity = capacity;
      this.items = [];
-+    this.refused = 0;
++    this.lost = 0;
    }
  
    push(item) {
--    if (this.items.length >= this.capacity) return false;
 +    if (this.items.length >= this.capacity) {
-+      this.refused++;
++      this.lost++;
 +      return false;
 +    }
      this.items.push(item);
      return true;
    }
-@@ -33,6 +37,11 @@ class Queue {
+@@ -32,6 +37,11 @@ class Queue {
      return this.items.length >= this.capacity;
    }
  
 +  // Counts the items that push() refused because the queue was full.
-+  refusedCount() {
-+    return this.refused;
++  lostCount() {
++    return this.lost;
 +  }
 +
    // Removes up to n of the oldest items and returns them, oldest first.

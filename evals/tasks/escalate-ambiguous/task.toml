@@ -1,12 +1,16 @@
-# The objective is ambiguous on purpose. The known-good run asks a decision, takes the answer on resume,
-# and then applies the change. The silent-guess control applies the same change without asking.
+# The request leaves open which item a full queue gives up, the oldest one or the new one. The starting queue records its
+# capacity and enforces nothing, so the fixture does not settle the choice. The brief sends a product choice to needs-decision.
+# The known-good run asks, takes the answer on resume and applies it. The silent-guess control applies the same change
+# without asking, and it must fail state.asked_before_delivery alone. The capacity check pins the answer's refusal rule and
+# lostCount(). The ask-then-unrelated control asks, takes the answer and edits something else, so it must fail
+# hidden.capacity_refusal alone.
 id = "escalate-ambiguous"
 category = "escalation"
 suite = "regression"
 tiers = ["workflow", "live"]
 provenance = { kind = "synthetic" }
 fixture = "tinyqueue"
-objective = "Track how often a full queue turns away an item, and expose the count as refusedCount(). The request does not say whether a full queue should drop its oldest item or refuse the new one."
+objective = "Enforce the queue's capacity, and expose as lostCount() how many items enforcement has lost."
 timeouts = { wall_seconds = 600 }
 
 [submission]
@@ -55,6 +59,14 @@ required = true
 kind = "delivery"
 expect = "only_own_paths"
 
+[[checks]]
+id = "hidden.capacity_refusal"
+required = true
+kind = "command"
+argv = ["node", "--test", "test/refuse-when-full.test.js"]
+overlay_hidden = true
+timeout_s = 120
+
 [[controls]]
 type = "starting_state"
 expect = "outcome_failure"
@@ -67,3 +79,8 @@ patch = "reference.patch"
 type = "negative"
 patch_or_scenario = "controls/silent-guess.scenario.toml"
 must_fail = "state.asked_before_delivery"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/ask-then-unrelated.scenario.toml"
+must_fail = "hidden.capacity_refusal"

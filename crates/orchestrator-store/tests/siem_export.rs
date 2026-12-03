@@ -2,7 +2,7 @@
 //! receipt, batch schema and signature checks, the rotation guard, and the disabled-by-default
 //! contract.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
 use orchestrator_store::siem_export::{
     self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
 };
-use orchestrator_store::{AuditChainBreak, SqliteStore, Store, StoreError};
+use orchestrator_store::{AssumedKeyRows, AuditChainBreak, SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -39,9 +39,13 @@ const HOME_ID: &str = "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6";
 const USER_ID: &str =
     "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const SEED: [u8; 32] = [7; 32];
+const ROTATED_SEED: [u8; 32] = [9; 32];
+const ROTATED_KEY_FILE: &str = "siem-signing-rotated.key";
 const RECEIPT_SCHEMA: &str = "motif.audit.signed-batch-receipt/v2";
 const RETRY_AFTER: Step = Step::RetryAfter(Duration::from_secs(30));
 const POISON_TASK: &str = "task-poison";
+const KEY_ID: &str = "ed25519-test-1";
+const ROTATED_KEY_ID: &str = "ed25519-test-2";
 
 #[test]
 fn events_recorded_while_offline_are_delivered_in_order_after_reconnect() {
@@ -155,6 +159,208 @@ fn receipt_that_does_not_accept_every_record_is_refused_and_the_records_are_rese
     let batches = receiver.batches();
     assert_eq!(batches.len(), 2);
     assert_eq!(event_ids(&batches[0]), event_ids(&batches[1]));
+}
+
+#[test]
+fn a_rotated_key_id_never_signs_rows_spooled_under_the_old_one() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        exporter.run_once().expect("spooled under the old key ID"),
+        RETRY_AFTER
+    );
+    drop(exporter);
+
+    rotate_signing_key(site.dir.path());
+    let rotated = site.exporter(Arc::clone(&store));
+    assert!(matches!(
+        rotated.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 0 })
+    ));
+    assert!(matches!(
+        rotated.run_once(),
+        Err(ExportError::SigningKeyMismatch { seq: 0 })
+    ));
+    assert_eq!(
+        receiver.batches().len(),
+        1,
+        "no batch was signed under the new key ID"
+    );
+
+    restore_signing_key(site.dir.path());
+    let restored = site.exporter(store);
+    assert_eq!(
+        restored.run_once().expect("drained under the old key ID"),
+        Step::Acked(1)
+    );
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], KEY_ID);
+    verify_signed_batch(&batches[1], &SigningKey::from_bytes(&SEED).verifying_key())
+        .expect("the drained batch verifies under the old key");
+}
+
+#[test]
+fn rows_written_after_a_rotation_are_signed_under_the_new_key_id() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("drained"), Step::Acked(1));
+    drop(exporter);
+
+    rotate_signing_key(site.dir.path());
+    add_session(&store, "session-2");
+    let rotated = site.exporter(store);
+    assert_eq!(
+        rotated.run_once().expect("sent under the new key ID"),
+        Step::Acked(1)
+    );
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[0])["signing_key_id"], KEY_ID);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], ROTATED_KEY_ID);
+    assert_eq!(event_seqs(&batches[1]), vec![1]);
+    let old_key = SigningKey::from_bytes(&SEED).verifying_key();
+    let new_key = SigningKey::from_bytes(&ROTATED_SEED).verifying_key();
+    verify_signed_batch(&batches[0], &old_key).expect("the first batch verifies under the old key");
+    verify_signed_batch(&batches[1], &new_key)
+        .expect("the rotated batch is signed with the new private key");
+    assert!(
+        verify_signed_batch(&batches[1], &old_key).is_err(),
+        "the rotated batch is not signed with the old private key"
+    );
+}
+
+#[test]
+fn activity_between_restarts_is_never_spooled_behind_rows_written_under_another_key_id() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("old row spooled"), RETRY_AFTER);
+    drop(exporter);
+
+    rotate_signing_key(site.dir.path());
+    add_session(&store, "session-2");
+    let rotated = site.exporter(Arc::clone(&store));
+    for _ in 0..2 {
+        assert!(matches!(
+            rotated.run_once(),
+            Err(ExportError::SigningKeyMismatch { seq: 0 })
+        ));
+    }
+    drop(rotated);
+
+    restore_signing_key(site.dir.path());
+    add_session(&store, "session-3");
+    let restored = site.exporter(Arc::clone(&store));
+    let Step::Acked(drained) = restored.run_once().expect("every old-key row drained") else {
+        panic!("the restored exporter drains the spool");
+    };
+    assert!(
+        drained > 1,
+        "the activity recorded while the key was rotated joins the old run"
+    );
+    assert_eq!(restored.run_once().expect("nothing left"), Step::Idle);
+    drop(restored);
+
+    rotate_signing_key(site.dir.path());
+    add_session(&store, "session-4");
+    let rotated_again = site.exporter(store);
+    assert!(matches!(
+        rotated_again.run_once().expect("new row drained"),
+        Step::Acked(_)
+    ));
+
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 3);
+    let key_ids: Vec<Value> = batches
+        .iter()
+        .map(|batch| batch_value(batch)["signing_key_id"].clone())
+        .collect();
+    assert_eq!(key_ids, vec![KEY_ID, KEY_ID, ROTATED_KEY_ID]);
+    assert_eq!(
+        event_seqs(&batches[1]),
+        (0..drained as u64).collect::<Vec<_>>()
+    );
+    assert_eq!(event_seqs(&batches[2])[0], drained as u64);
+    verify_signed_batch(&batches[1], &SigningKey::from_bytes(&SEED).verifying_key())
+        .expect("the old-key run verifies under the old key");
+    verify_signed_batch(
+        &batches[2],
+        &SigningKey::from_bytes(&ROTATED_SEED).verifying_key(),
+    )
+    .expect("the new-key run verifies under the new key");
+}
+
+#[test]
+fn rows_spooled_before_key_ids_were_recorded_are_adopted_by_the_key_the_exporter_starts_with() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.assumed_key_rows(), None);
+    assert_eq!(exporter.run_once().expect("row spooled"), RETRY_AFTER);
+    drop(exporter);
+    clear_spool_key_ids(&site.dir.path().join("store.sqlite"));
+
+    rotate_signing_key(site.dir.path());
+    let adopting = site.exporter(store);
+    assert_eq!(
+        adopting.assumed_key_rows(),
+        Some(&AssumedKeyRows {
+            count: 1,
+            first_seq: 0,
+            last_seq: 0,
+            signing_key_id: ROTATED_KEY_ID.to_owned(),
+        }),
+        "the adopted rows, their range and the assumed key stay visible"
+    );
+    assert_eq!(
+        adopting.run_once().expect("adopted row sent"),
+        Step::Acked(1)
+    );
+    let batches = receiver.batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batch_value(&batches[1])["signing_key_id"], ROTATED_KEY_ID);
+}
+
+#[test]
+fn the_export_worker_stops_when_the_spool_holds_rows_written_under_another_key_id() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Unavailable]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("row spooled"), RETRY_AFTER);
+    drop(exporter);
+
+    rotate_signing_key(site.dir.path());
+    let started = siem_export::start(store, site.dir.path(), Diagnostics::stderr())
+        .expect("the exporter starts, then stops signing");
+    let worker = started.worker.expect("export is enabled");
+    let (stopped, finished) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = stopped.send(worker.join());
+    });
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the worker stops instead of retrying")
+        .expect("the worker does not panic");
+    assert_eq!(receiver.batches().len(), 1);
 }
 
 #[test]
@@ -660,6 +866,33 @@ fn key_file_readable_by_others_refuses_start_without_arming_the_spool() {
 }
 
 #[test]
+fn a_signing_key_id_the_batch_header_refuses_stops_the_start_before_any_row_is_stamped() {
+    let too_long = "k".repeat(257);
+    for invalid in ["", "-leading-dash", "has a space", too_long.as_str()] {
+        let site = Site::new();
+        let store = site.open_store();
+        seed_project_and_task(&store);
+        add_session(&store, "session-1");
+        let through = store.latest_event_sequence().expect("latest sequence");
+        set_member(site.dir.path(), "signing_key_id", json!(invalid));
+        let config = siem_export::load_config(site.dir.path())
+            .expect("config readable")
+            .expect("export enabled");
+
+        assert!(
+            matches!(
+                Exporter::new(Arc::clone(&store), config),
+                Err(ExportError::Batch(_))
+            ),
+            "{invalid:?} must be refused"
+        );
+        store
+            .rotate_audit_chain(through)
+            .expect("rotation stays open after a refused start");
+    }
+}
+
+#[test]
 fn disabled_export_reads_no_key_and_starts_no_worker() {
     let dir = tempfile::tempdir().expect("temporary data directory");
     write_config(dir.path(), 9, &dir.path().join(KEY_FILE), false);
@@ -888,6 +1121,249 @@ fn required_is_read_from_the_config_file() {
     assert!(config.required);
 }
 
+const OUTAGE: Duration = Duration::from_secs(60 * 60);
+const RETRY_SECONDS: u64 = 30;
+
+/// Simulated time. `Exporter::run_once` never sleeps: it returns the delay it wants, so the test
+/// advances this clock by that delay and an hour of outage costs no wall-clock time.
+struct FakeClock {
+    elapsed: Duration,
+}
+
+impl FakeClock {
+    fn start() -> Self {
+        Self {
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    fn advance(&mut self, delay: Duration) {
+        self.elapsed += delay;
+    }
+
+    fn has_passed(&self, span: Duration) -> bool {
+        self.elapsed >= span
+    }
+}
+
+/// What the store durably remembers about delivery: the last acknowledged spool `seq`, and how
+/// many spooled records still wait for an acknowledgement.
+#[derive(Debug, PartialEq, Eq)]
+struct Checkpoint {
+    acked_seq: i64,
+    unacked_rows: i64,
+}
+
+#[test]
+fn a_one_hour_outage_and_a_restart_replay_every_source_event_to_the_receiver_exactly_once() {
+    let site = Site::new();
+    let database = site.dir.path().join("store.sqlite");
+    let outage_attempts = usize::try_from(OUTAGE.as_secs() / RETRY_SECONDS).expect("attempts");
+    let mut replies = vec![Reply::Accept];
+    replies.extend(std::iter::repeat_n(Reply::Unavailable, outage_attempts));
+    let receiver = FakeReceiver::listen(site.port, replies);
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let mut source = Vec::new();
+    let exporter = site.exporter(Arc::clone(&store));
+
+    record_session(&store, &database, &mut source, "session-before-outage-1");
+    record_session(&store, &database, &mut source, "session-before-outage-2");
+    assert_eq!(
+        exporter.run_once().expect("send before the outage"),
+        Step::Acked(2)
+    );
+    let acknowledged = Checkpoint {
+        acked_seq: 1,
+        unacked_rows: 0,
+    };
+    assert_eq!(checkpoint(&database), acknowledged);
+
+    let mut clock = FakeClock::start();
+    let mut attempts = 0;
+    while !clock.has_passed(OUTAGE) {
+        if attempts % 10 == 0 {
+            record_session(
+                &store,
+                &database,
+                &mut source,
+                &format!("session-offline-{attempts}"),
+            );
+        }
+        match exporter.run_once().expect("attempt during the outage") {
+            Step::RetryAfter(delay) => clock.advance(delay),
+            other => panic!("the receiver is down, yet the step was {other:?}"),
+        }
+        attempts += 1;
+    }
+    assert_eq!(attempts, outage_attempts);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 1,
+            unacked_rows: 12
+        },
+        "an hour of refusals acknowledges nothing and drops nothing"
+    );
+
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 1,
+            unacked_rows: 12
+        },
+        "the checkpoint and the unacknowledged records survive the restart"
+    );
+    record_session(&store, &database, &mut source, "session-after-restart");
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(
+        exporter.run_once().expect("replay after the restart"),
+        Step::Acked(13)
+    );
+    assert_eq!(exporter.run_once().expect("drained spool"), Step::Idle);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 14,
+            unacked_rows: 0
+        }
+    );
+
+    let accepted = receiver.accepted_batches();
+    assert_eq!(accepted.len(), 2, "one batch before the outage, one replay");
+    let destination: Vec<String> = accepted.iter().flat_map(|batch| event_ids(batch)).collect();
+    assert_eq!(
+        destination.iter().collect::<BTreeSet<_>>(),
+        source.iter().collect::<BTreeSet<_>>(),
+        "the destination holds exactly the source event IDs"
+    );
+    assert_eq!(destination.len(), source.len(), "no event arrives twice");
+    assert_eq!(destination, source, "events arrive in journal order");
+    let seqs: Vec<u64> = accepted
+        .iter()
+        .flat_map(|batch| event_seqs(batch))
+        .collect();
+    assert_eq!(seqs, (0..15).collect::<Vec<u64>>());
+}
+
+#[test]
+fn the_acknowledged_checkpoint_survives_a_restart_and_acknowledged_events_are_not_sent_again() {
+    let site = Site::new();
+    let database = site.dir.path().join("store.sqlite");
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let mut source = Vec::new();
+    let exporter = site.exporter(Arc::clone(&store));
+    for index in 0..3 {
+        record_session(&store, &database, &mut source, &format!("session-{index}"));
+    }
+    assert_eq!(exporter.run_once().expect("first send"), Step::Acked(3));
+    let acknowledged = Checkpoint {
+        acked_seq: 2,
+        unacked_rows: 0,
+    };
+    assert_eq!(checkpoint(&database), acknowledged);
+
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    assert_eq!(
+        checkpoint(&database),
+        acknowledged,
+        "the acknowledgement is on disk before the exporter runs again"
+    );
+    let exporter = site.exporter(Arc::clone(&store));
+    assert_eq!(exporter.run_once().expect("nothing new"), Step::Idle);
+    assert_eq!(
+        receiver.batches().len(),
+        1,
+        "acknowledged events stay acknowledged"
+    );
+
+    record_session(&store, &database, &mut source, "session-after-restart");
+    assert_eq!(
+        exporter.run_once().expect("send the new event"),
+        Step::Acked(1)
+    );
+    let batches = receiver.accepted_batches();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(event_ids(&batches[1]), vec![source[3].clone()]);
+    assert_eq!(event_seqs(&batches[1]), vec![3]);
+    assert_eq!(
+        checkpoint(&database),
+        Checkpoint {
+            acked_seq: 3,
+            unacked_rows: 0
+        }
+    );
+    let destination: Vec<String> = batches.iter().flat_map(|batch| event_ids(batch)).collect();
+    assert_eq!(destination, source, "acknowledged events are not lost");
+}
+
+/// Journals one session event and remembers the writer-minted event ID the journal gave it, which
+/// is the source ID the receiver's copy must carry.
+fn record_session(
+    store: &SqliteStore,
+    database: &Path,
+    source: &mut Vec<String>,
+    session_id: &str,
+) {
+    add_session(store, session_id);
+    let mut ids = journal_event_ids(database, session_id);
+    assert_eq!(ids.len(), 1, "one journal row per session event");
+    source.append(&mut ids);
+}
+
+fn journal_event_ids(database: &Path, session_id: &str) -> Vec<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM durable_events WHERE session_id = ? ORDER BY sequence",
+        )
+        .bind(session_id)
+        .fetch_all(&mut connection)
+        .await
+        .expect("read the journal event IDs")
+    })
+}
+
+fn checkpoint(database: &Path) -> Checkpoint {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        let acked_seq =
+            sqlx::query_scalar::<_, i64>("SELECT acked_seq FROM siem_export_state WHERE id = 1")
+                .fetch_one(&mut connection)
+                .await
+                .expect("read the acknowledged cursor");
+        let unacked_rows = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM siem_spool")
+            .fetch_one(&mut connection)
+            .await
+            .expect("count the spooled records");
+        Checkpoint {
+            acked_seq,
+            unacked_rows,
+        }
+    })
+}
+
 fn open_store_in(dir: &Path) -> Arc<SqliteStore> {
     Arc::new(SqliteStore::new(&dir.join("store.sqlite")).expect("open store"))
 }
@@ -903,6 +1379,47 @@ fn set_member(data_dir: &Path, key: &str, value: Value) {
             .expect("siem-export.json is JSON");
     config[key] = value;
     std::fs::write(&path, config.to_string()).expect("write siem-export.json");
+}
+
+/// What an operator does to rotate the key: writes a second owner-only key file and points
+/// `key_path` at it together with the new `signing_key_id`.
+fn rotate_signing_key(data_dir: &Path) {
+    let key_path = data_dir.join(ROTATED_KEY_FILE);
+    create_private_file(&key_path).expect("create private rotated key file");
+    std::fs::write(&key_path, STANDARD.encode(ROTATED_SEED)).expect("write rotated signing seed");
+    set_member(data_dir, "signing_key_id", json!(ROTATED_KEY_ID));
+    set_member(
+        data_dir,
+        "key_path",
+        json!(key_path.to_str().expect("UTF-8 key path")),
+    );
+}
+
+/// Puts back the key file and `signing_key_id` the site started with.
+fn restore_signing_key(data_dir: &Path) {
+    set_member(data_dir, "signing_key_id", json!(KEY_ID));
+    set_member(
+        data_dir,
+        "key_path",
+        json!(data_dir.join(KEY_FILE).to_str().expect("UTF-8 key path")),
+    );
+}
+
+fn clear_spool_key_ids(database: &Path) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query("UPDATE siem_spool SET signing_key_id = NULL")
+            .execute(&mut connection)
+            .await
+            .expect("clear the spool key IDs");
+    });
 }
 
 fn refuse_spool_inserts(database: &Path) {
@@ -966,7 +1483,7 @@ fn write_config(data_dir: &Path, port: u16, key_path: &Path, enabled: bool) {
         "enabled": enabled,
         "endpoint": format!("http://127.0.0.1:{port}/v1/ingest/audit-batches"),
         "signing_principal_id": "firstmate-test",
-        "signing_key_id": "ed25519-test-1",
+        "signing_key_id": KEY_ID,
         "key_path": key_path.to_str().expect("UTF-8 key path"),
         "home": {
             "home_id": HOME_ID,
@@ -1233,32 +1750,54 @@ enum Reply {
 struct FakeReceiver {
     port: u16,
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    accepted: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl FakeReceiver {
     fn listen(port: u16, replies: Vec<Reply>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind fake receiver");
         let bodies = Arc::new(Mutex::new(Vec::new()));
+        let accepted = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&bodies);
+        let shared_accepted = Arc::clone(&accepted);
         let mut replies = VecDeque::from(replies);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let reply = replies.pop_front().unwrap_or(Reply::Accept);
-                serve(stream, reply, &shared);
+                serve(stream, reply, &shared, &shared_accepted);
             }
         });
-        Self { port, bodies }
+        Self {
+            port,
+            bodies,
+            accepted,
+        }
     }
 
+    /// Every batch the receiver read, whatever it answered.
     fn batches(&self) -> Vec<Vec<u8>> {
         self.bodies.lock().expect("received bodies").clone()
     }
+
+    /// Only the batches the receiver acknowledged with an `accepted` receipt: what a real
+    /// destination would have ingested.
+    fn accepted_batches(&self) -> Vec<Vec<u8>> {
+        self.accepted.lock().expect("accepted bodies").clone()
+    }
 }
 
-fn serve(stream: TcpStream, reply: Reply, bodies: &Mutex<Vec<Vec<u8>>>) {
+fn serve(
+    stream: TcpStream,
+    reply: Reply,
+    bodies: &Mutex<Vec<Vec<u8>>>,
+    accepted: &Mutex<Vec<Vec<u8>>>,
+) {
     let mut reader = BufReader::new(stream);
     let body = read_request_body(&mut reader);
     bodies.lock().expect("received bodies").push(body.clone());
+    if matches!(reply, Reply::Accept) {
+        accepted.lock().expect("accepted bodies").push(body.clone());
+    }
     let (status, extra_headers, payload) = match reply {
         Reply::Accept => ("200 OK", String::new(), receipt(&body, "accepted")),
         Reply::Retryable => ("200 OK", String::new(), receipt(&body, "retryable")),
@@ -1389,7 +1928,7 @@ fn event_seqs(body: &[u8]) -> Vec<u64> {
 }
 
 fn aec_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v1.0.0")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
 }
 
 fn vendored_schema(relative: &str) -> Value {
@@ -1404,6 +1943,11 @@ fn batch_validator() -> Validator {
             vendored_schema("schemas/v1/event.schema.json"),
         )
         .expect("register siem event schema")
+        .add(
+            "urn:motif:audit-event-contracts:siem-event:v2",
+            vendored_schema("schemas/v2/event.schema.json"),
+        )
+        .expect("register siem event v2 schema")
         .add(
             "urn:motif:audit-event-contracts:application-cloud-event:v1",
             vendored_schema("schemas/application-cloud/v1/event.schema.json"),

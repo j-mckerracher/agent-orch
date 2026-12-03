@@ -1,0 +1,20 @@
+{
+  "vectors": [
+    {
+      "batch": "legacy.json",
+      "name": "legacy",
+      "payload": "legacy.payload.json",
+      "payload_sha256": "a6c39349b4ff0b8424a96c4545d3b222c1d275446433cfeaaf2668d31f3ee3c3",
+      "public_key_base64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "signature_base64": "AMfTr+Nlq757vQPZrTfptkIL8YuYgfzGoN9O7se+fggSOG1jxcdnI+ixzV55AZFj4aUzWmYyH7HLXQS9TiHSCA=="
+    },
+    {
+      "batch": "activity.json",
+      "name": "activity",
+      "payload": "activity.payload.json",
+      "payload_sha256": "d0c25996a97807213a264380afb635f20436b9c93ffa6653bceb8caa396ba255",
+      "public_key_base64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "signature_base64": "28YVwe77MBRQlEGvfUh/cdUoh5FGEXGp0oUczjfrrma67hKaeRZ2QjvP7yCU2MNmLNVqv52U2t4uPm/v2G0RAQ=="
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "public_key_base64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "original": {
+    "signing_principal_id": "service:synthetic-recorder-v2",
+    "batch_id": "01J00000000000000000000000",
+    "payload": "positive.payload.json",
+    "batch_sha256": "53efc3833ff16043a7e254b3924788a5627e2cad62b7c24694cff6085aa080d9",
+    "signature_base64": "CQc5K7C7sdSpI/ksS7alLcHoZackD9dgRpncV6OxodJG4gxDrhVzeTl9+ROohYump4NIyVF5p/himHV+dN5YBw=="
+  },
+  "same_content_replay": {
+    "batch_sha256": "53efc3833ff16043a7e254b3924788a5627e2cad62b7c24694cff6085aa080d9",
+    "result": "duplicate"
+  },
+  "changed_content": {
+    "signing_principal_id": "service:synthetic-recorder-v2",
+    "batch_id": "01J00000000000000000000000",
+    "payload": "negative.payload.json",
+    "batch_sha256": "e8627ab3eb9a8a5492c86548ad2a8765185abc4f83df8133e5ce1092e85e5e6d",
+    "signature_base64": "FZSv+XcR03WXIjDTr4RFV6EdFd8Hw9M080bPQ8j1wT3HtlE0S8sdHY48mnptBTOk/Xr9GpDVZgCEJ3qS3QA9DQ==",
+    "result": "rejected",
+    "reason": "batch_id_conflict"
+  }
+}

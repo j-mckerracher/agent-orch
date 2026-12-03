@@ -4,9 +4,11 @@
 //! autonomy pass looks at that turn's own new cards once, in block order, and runs each one the
 //! authority model lets the orchestrator run on its own: it approves the card with the actor
 //! `agent` and executes it through the same path a user approval takes. Everything else stays a
-//! card for the user. The pass looks at a turn once: a card it leaves is never picked up later,
-//! so turning the switch back on does not run old cards, and a stop before the pass leaves the
-//! cards pending, which is the safe direction.
+//! card for the user, except under "always decide and log": there a card that does not need the
+//! user's word is refused back to its orchestrator with the reason, so it decides another way and
+//! the user's review holds only what needs the user. The pass looks at a turn once: a card it
+//! leaves is never picked up later, so turning the switch back on does not run old cards, and a
+//! stop before the pass leaves the cards pending, which is the safe direction.
 //!
 //! The bounds (the guard for "never widens"):
 //! - the user's `autonomous_actions` setting is on;
@@ -30,8 +32,10 @@
 use orchestrator_core::orchestrator_action::{
     autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
+use orchestrator_core::question::QuestionStance;
 use orchestrator_store::{ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger};
 
+use super::actions::ALWAYS_DECIDE_REFUSED;
 use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
@@ -54,6 +58,46 @@ pub(super) fn is_autonomous_actor(actor: &str) -> bool {
 
 const LOG: &str = "autonomy";
 
+/// What a card refused back under "always decide and log" tells its orchestrator, by the reason the
+/// pass would have left it to the user. The orchestrator reads it in its next turn's app state.
+const TURN_CAP_DETAIL: &str = "Always decide and log: this reply already ran the most actions one reply may run on its own, so this one is refused instead of sent to the user. Propose it again in a later reply if it is still needed.";
+const REQUEST_FULL_DETAIL: &str = "Always decide and log: this routed request already started the most tasks one request may start on its own, so this task is refused instead of sent to the user. Do not propose more for it: follow up on the tasks it started, or answer it with coordinator.report.";
+const OUT_OF_BOUNDS_DETAIL: &str = "Always decide and log: the daemon will not run this on its own, because its project is not registered or is removed or archived, or the task, question or workstream it names is gone or not yours to act on. It is refused instead of sent to the user. Decide another way, or report what blocks it.";
+const REVISE_DETAIL: &str = "Always decide and log: task.revise is refused instead of sent to the user. Decide yourself: if the task's worker is running or waiting, send the new instruction with task.message; if the task has not started and a replacement may start, cancel it and propose the revised task; otherwise leave the task as it is and report what it misses.";
+const HOLD_DETAIL: &str = "Always decide and log: decision.hold hides the user's cards, so it is refused. Decide the item yourself.";
+
+/// A card the pass will refuse back under "always decide and log" once no standing grant took it:
+/// the card, its denial key and the words that say why.
+type Leftover = (ActionProposal, &'static str, Option<String>);
+
+/// Why the orchestrator must decide a card itself under "always decide and log" instead of leaving
+/// it to the user, or `None` when the card needs the user's word and stays: merging, removing,
+/// discarding, archiving, registering a project or setting a preference, publishing a pull request,
+/// a level above Auto, a work item's criteria, a question only the user can answer, or an origin
+/// the turn cannot cite.
+fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> Option<&'static str> {
+    match refusal {
+        AutonomyRefusal::TurnCap => match action {
+            Action::DecisionAsk(ask)
+                if super::decisions::ask_needs_user_word(&ask.question, &ask.options) =>
+            {
+                None
+            }
+            _ => Some(TURN_CAP_DETAIL),
+        },
+        AutonomyRefusal::UserWord => match action {
+            Action::TaskRevise(_) => Some(REVISE_DETAIL),
+            Action::DecisionHold(_) => Some(HOLD_DETAIL),
+            _ => None,
+        },
+        AutonomyRefusal::NoUserOrigin
+        | AutonomyRefusal::PullRequest
+        | AutonomyRefusal::ElevatedPermission
+        | AutonomyRefusal::WorkItem
+        | AutonomyRefusal::WebContentRead => None,
+    }
+}
+
 /// What a completed turn may run on its own (see `DaemonApi::turn_authority`).
 #[derive(Clone, Copy)]
 pub(super) struct TurnAuthority {
@@ -73,12 +117,16 @@ impl DaemonApi {
     }
 
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
-    /// returns how many it approved. A card it does not run stays pending for the user.
+    /// returns how many it approved. A card it does not run stays pending for the user, except
+    /// under "always decide and log", where a card that does not need the user's word and that no
+    /// standing grant takes is refused back to its orchestrator with the reason, so it decides
+    /// another way.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
-        let policy = match self.store.orchestrator_settings() {
-            Ok(settings) if settings.autonomous_actions && !settings.work_paused => {
-                settings.unattended_task_policy()
-            }
+        let (policy, always_decide) = match self.store.orchestrator_settings() {
+            Ok(settings) if settings.autonomous_actions && !settings.work_paused => (
+                settings.unattended_task_policy(),
+                settings.question_stance == QuestionStance::AlwaysDecide,
+            ),
             Ok(_) => return 0,
             Err(_) => {
                 self.config
@@ -102,6 +150,7 @@ impl DaemonApi {
             return 0;
         }
         let mut ran = 0;
+        let mut leftovers: Vec<Leftover> = Vec::new();
         for id in proposals {
             let proposal = match self.store.action_proposal(id) {
                 Ok(Some(proposal)) => proposal,
@@ -123,18 +172,35 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
-            if autonomy_check_with(&action, authority.from_user, ran, policy).is_err() {
+            if let Err(refusal) = autonomy_check_with(&action, authority.from_user, ran, policy) {
+                let detail = match refusal {
+                    // A full request outlasts the reply, so it is the cause named.
+                    AutonomyRefusal::TurnCap if matches!(self.request_full(&action), Ok(true)) => {
+                        Some(REQUEST_FULL_DETAIL)
+                    }
+                    _ => decide_it_yourself(&action, refusal),
+                };
+                if let Some(detail) = detail.filter(|_| always_decide) {
+                    leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
+                }
                 continue;
             }
-            match self.inside_bounds(&action) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(()) => {
+            let outside = match (self.request_full(&action), self.inside_bounds(&action)) {
+                (Ok(true), _) => Some(REQUEST_FULL_DETAIL),
+                (Ok(false), Ok(false)) => Some(OUT_OF_BOUNDS_DETAIL),
+                (Ok(false), Ok(true)) => None,
+                (Err(()), _) | (_, Err(())) => {
                     self.config
                         .diagnostics
                         .warn(LOG, "autonomy_bounds_unread", &[]);
                     continue;
                 }
+            };
+            if let Some(detail) = outside {
+                if always_decide {
+                    leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
+                }
+                continue;
             }
             let held = self
                 .idempotency_gate
@@ -151,13 +217,21 @@ impl DaemonApi {
                 }
             }
             // The re-checks a user approval makes. A refusal leaves the card to the user, whose
-            // approval meets the same check.
+            // approval meets the same check, so under "always decide and log" it is denied instead.
             let denied = match self.recheck_task_denial(&proposal) {
                 Ok(None) => self.recheck_proposal_contract(&proposal),
                 other => other,
             };
-            if !matches!(denied, Ok(None)) {
-                continue;
+            match denied {
+                Ok(None) => {}
+                Ok(Some(denial)) => {
+                    if always_decide {
+                        let detail = self.refusal_detail(&proposal, denial);
+                        leftovers.push((proposal, denial.as_str(), detail));
+                    }
+                    continue;
+                }
+                Err(_) => continue,
             }
             // A user who decided first, or a parent that did not run, refuses the approval.
             let Ok(approved) = self
@@ -175,7 +249,41 @@ impl DaemonApi {
                     .warn(LOG, "autonomy_execute_failed", &[]);
             }
         }
+        self.refuse_back(leftovers, authority.actor, now_ms);
         ran
+    }
+
+    /// Fails each leftover card back to its orchestrator with its denial and the words that say
+    /// why, and logs the decision, so the card never waits in the user's review. The standing
+    /// grants try the cards first, so a card a grant covers still runs. The stance is read again
+    /// under the gate: a setting changed since the pass began, a user who decided first, or a
+    /// history clear leaves a card as it is.
+    fn refuse_back(&self, leftovers: Vec<Leftover>, actor: &str, now_ms: u64) {
+        if leftovers.is_empty() {
+            return;
+        }
+        self.grant_matcher_tick(now_ms);
+        let _held = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let still_decides = self.store.orchestrator_settings().is_ok_and(|settings| {
+            settings.autonomous_actions
+                && !settings.work_paused
+                && settings.question_stance == QuestionStance::AlwaysDecide
+        });
+        if !still_decides {
+            return;
+        }
+        for (proposal, denial, detail) in leftovers {
+            if let Ok(denied) =
+                self.store
+                    .deny_action_proposal(&proposal.id, denial, detail.as_deref(), actor)
+            {
+                self.log_action_failed(&denied, denial, detail.as_deref());
+                self.record_decision(&denied, "denied", actor, Some(denial));
+            }
+        }
     }
 
     /// What a completed turn may run on its own: the approver its autonomous approvals record, and
@@ -224,6 +332,22 @@ impl DaemonApi {
             && matches!(self.store.turn_read_web(turn_id), Ok(false))
     }
 
+    /// Whether `action` is a task for a routed request that already started its most tasks on its
+    /// own; the store holds the same rule when the origin is written.
+    fn request_full(&self, action: &Action) -> Result<bool, ()> {
+        let Action::TaskPropose(propose) = action else {
+            return Ok(false);
+        };
+        let Some(request) = &propose.request else {
+            return Ok(false);
+        };
+        let started = self
+            .store
+            .routed_request_origin_count(request)
+            .map_err(|_| ())?;
+        Ok(started >= MAX_AUTONOMOUS_TASKS_PER_REQUEST)
+    }
+
     /// The project bound: a task's project is registered and not removed, and a task the action
     /// names exists in such a project. Work is routed on its own only to such a project whose
     /// coordinator is active (DPES-1108 integration); the parser already lets only the global
@@ -232,17 +356,6 @@ impl DaemonApi {
     fn inside_bounds(&self, action: &Action) -> Result<bool, ()> {
         let project = match action {
             Action::TaskPropose(propose) => {
-                // A routed request starts at most so many tasks on its own; the store holds the
-                // same rule when the origin is written.
-                if let Some(request) = &propose.request {
-                    let started = self
-                        .store
-                        .routed_request_origin_count(request)
-                        .map_err(|_| ())?;
-                    if started >= MAX_AUTONOMOUS_TASKS_PER_REQUEST {
-                        return Ok(false);
-                    }
-                }
                 match project_id_for_code(&self.store, &propose.project) {
                     Some(project) => project,
                     None => return Ok(false),

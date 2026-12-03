@@ -1,0 +1,12 @@
+diff --git a/lib/queue.js b/lib/queue.js
+index abdfed6..443966c 100644
+--- a/lib/queue.js
++++ b/lib/queue.js
+@@ -21,6 +21,7 @@ class Queue {
+     return this.items[0];
+   }
+ 
++  // Counts the items that are waiting.
+   size() {
+     return this.items.length;
+   }

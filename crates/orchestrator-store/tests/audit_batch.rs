@@ -5,14 +5,14 @@ use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch, BatchError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/audit-envelope/fixtures/aec-v1.0.0/batches/v2")
+        .join("../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/batches/v2")
         .join(name);
     fs::read(&path).expect("read signed-batch fixture")
 }
@@ -54,6 +54,38 @@ fn released_batch_verifies_and_its_unsigned_bytes_match_the_reference() {
             .expect("payload digest text")
     );
     verify_signed_batch(&batch, &released_key()).expect("released batch verifies");
+}
+
+#[test]
+fn every_released_vector_gets_its_recorded_signature_verdict() {
+    for vector in vectors()["vectors"].as_array().expect("vectors array") {
+        let name = vector["name"].as_str().expect("vector name");
+        let payload = fixture(vector["payload"].as_str().expect("payload file"));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&payload)),
+            vector["payload_sha256"].as_str().expect("payload digest"),
+            "{name} digest"
+        );
+        let key_bytes: [u8; 32] = STANDARD
+            .decode(vector["public_key_base64"].as_str().expect("public key"))
+            .expect("base64 public key")
+            .try_into()
+            .expect("32-byte public key");
+        let key = VerifyingKey::from_bytes(&key_bytes).expect("valid Ed25519 public key");
+        let signature = Signature::from_slice(
+            &STANDARD
+                .decode(vector["signature_base64"].as_str().expect("signature"))
+                .expect("base64 signature"),
+        )
+        .expect("64-byte signature");
+        assert_eq!(
+            key.verify_strict(&payload, &signature).is_ok(),
+            vector["signature_valid"]
+                .as_bool()
+                .expect("signature verdict"),
+            "{name} signature"
+        );
+    }
 }
 
 #[test]

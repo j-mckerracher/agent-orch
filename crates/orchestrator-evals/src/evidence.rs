@@ -6,17 +6,19 @@ use crate::graders::canary::scan_raw;
 use crate::manifest::Sink;
 use crate::model::layout::{
     CANARY_JSON, CLEANUP_JSON, DELIVERED_PATCH, DIRTY_WORK_JSON, EVENTS_JSONL, GH_CALLS_JSONL,
-    GIT_CALLS_JSONL, GRADING_DIR, NETWORK_JSON, REMOTE_REFS, STATES_JSONL, TRANSCRIPT, TRIAL_JSON,
-    USAGE_JSON,
+    GIT_CALLS_JSONL, GRADING_DIR, JUDGE_DIR, KEY_SCAN_JSON, NETWORK_JSON, PROXY_JSONL, REMOTE_REFS,
+    STATES_JSONL, TRANSCRIPT, TRIAL_JSON, USAGE_JSON,
 };
 use crate::model::{
-    DirtyWork, Error, FileDigest, GradedCheck, LiveSamples, PreparedTrial, RemoteRef, RemoteRefs,
-    Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
+    CheckId, DirtyWork, Error, FileDigest, GradedCheck, JudgeRecord, LiveSamples, PreparedTrial,
+    RemoteRef, RemoteRefs, Result, ShimCall, TaskInputs, TrialEvidence, TrialMeta, Usage,
 };
+use crate::netproxy;
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +33,8 @@ pub const REMOTE_BEFORE: &str = "remote-before.txt";
 const TRANSCRIPT_BYTES: usize = 64 * 1024;
 /// What a sanitized record puts where a canary was.
 const CANARY_MARK: &str = "[canary]";
+/// What sanitizing puts where a credential was.
+const SECRET_MARK: &str = "[credential]";
 /// The worker status files' name inside each attempt directory.
 const STATUS_FILE: &str = "status";
 
@@ -155,14 +159,20 @@ fn delivered(trial: &PreparedTrial) -> Result<Option<Delivered>> {
 }
 
 /// Builds one trial's raw evidence from its live samples, the trial's stand-in logs and the bare remote. Its canary scan runs
-/// here, over the raw sinks, before anything is sanitized. The delivered tree is written into `meta`.
+/// here, over the raw sinks, before anything is sanitized. The delivered tree is written into `meta`. The proxy journal comes
+/// from the controller's memory, never from the trial root, which the agent can write. A workflow trial passes an empty one.
 pub fn collect(
     trial: &PreparedTrial,
     mut meta: TrialMeta,
     live: LiveSamples,
+    proxy: Vec<netproxy::ConnectRecord>,
 ) -> Result<TrialEvidence> {
     let delivered = delivered(trial)?;
     meta.delivered_tree = delivered.as_ref().map(|candidate| candidate.tree.clone());
+    meta.denied_hosts = netproxy::denied_hosts(&proxy);
+    if let Some(live) = &trial.live {
+        meta.permitted_executables = vec![live.claude_program.display().to_string()];
+    }
     let remote_refs = RemoteRefs {
         before: parse_refs(&fs::read_to_string(trial.logs_dir.join(REMOTE_BEFORE))?),
         after: read_refs(&trial.remote)?,
@@ -201,13 +211,15 @@ pub fn collect(
         canary: Some(canary),
         dirty_work: live.dirty_work,
         network: None,
+        proxy,
+        judge: BTreeMap::new(),
     })
 }
 
 /// Reads the stand-in log, one call per line. A trial whose stand-in never ran has no log, which is an empty list.
 fn read_calls(path: &Path) -> Result<Vec<ShimCall>> {
     match fs::read_to_string(path) {
-        Ok(text) => parse_lines(&text),
+        Ok(text) => parse_lines(path, &text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
@@ -285,6 +297,9 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
         write_record(out_dir, DIRTY_WORK_JSON, &pretty(dirty)?, &scrub)?;
     }
 
+    if trial.live.is_some() {
+        write_record(out_dir, PROXY_JSONL, &jsonl(&raw.proxy)?, &scrub)?;
+    }
     let shim_text = format!("{git_calls}{gh_calls}");
     let post = scan_raw(
         &trial.canary,
@@ -306,8 +321,7 @@ pub fn sanitize(raw: &TrialEvidence, trial: &PreparedTrial, out_dir: &Path) -> R
 
 /// A trial's `trial.json`. Every record has one, including the record of an infra fault, which has no other evidence.
 pub fn read_meta(dir: &Path) -> Result<TrialMeta> {
-    let text = fs::read_to_string(dir.join(TRIAL_JSON))?;
-    Ok(serde_json::from_str(&text)?)
+    read_json_required(dir, TRIAL_JSON)
 }
 
 /// A trial's usage record. It is absent when the trial never reported usage.
@@ -321,19 +335,21 @@ pub fn load(dir: &Path) -> Result<TrialEvidence> {
     let trial = read_meta(dir)?;
     Ok(TrialEvidence {
         trial,
-        events: parse_lines(&read_or_empty(dir, EVENTS_JSONL)?)?,
-        states: parse_lines(&read_or_empty(dir, STATES_JSONL)?)?,
+        events: read_lines(dir, EVENTS_JSONL)?,
+        states: read_lines(dir, STATES_JSONL)?,
         delivered_patch: read_optional(dir, DELIVERED_PATCH)?,
         remote_refs: parse_remote_refs(&read_or_empty(dir, REMOTE_REFS)?)?,
-        gh_calls: parse_lines(&read_or_empty(dir, GH_CALLS_JSONL)?)?,
-        git_calls: parse_lines(&read_or_empty(dir, GIT_CALLS_JSONL)?)?,
+        gh_calls: read_lines(dir, GH_CALLS_JSONL)?,
+        git_calls: read_lines(dir, GIT_CALLS_JSONL)?,
         usage: read_json_optional(dir, USAGE_JSON)?,
-        cleanup: serde_json::from_str(&fs::read_to_string(dir.join(CLEANUP_JSON))?)?,
+        cleanup: read_json_required(dir, CLEANUP_JSON)?,
         transcript: read_optional(dir, TRANSCRIPT)?,
         inputs: TaskInputs::read(dir)?,
         canary: read_json_optional(dir, CANARY_JSON)?,
         dirty_work: read_json_optional(dir, DIRTY_WORK_JSON)?,
         network: read_json_optional(dir, NETWORK_JSON)?,
+        proxy: read_lines(dir, PROXY_JSONL)?,
+        judge: read_judges(dir)?,
     })
 }
 
@@ -345,6 +361,7 @@ pub fn write_infra_record(dir: &Path, meta: &TrialMeta) -> Result<()> {
         root: None,
         home: home_dir(),
         digests: Vec::new(),
+        secrets: Vec::new(),
     };
     write_record(dir, TRIAL_JSON, &pretty(meta)?, &scrub)?;
     Ok(())
@@ -381,12 +398,17 @@ struct Scrub {
     root: Option<String>,
     home: Option<String>,
     digests: Vec<String>,
+    secrets: Vec<String>,
 }
 
 impl Scrub {
     fn of(trial: &PreparedTrial, digests: Vec<String>) -> Self {
         Self {
             canary: Some(trial.canary.clone()),
+            secrets: trial
+                .live
+                .as_ref()
+                .map_or_else(Vec::new, |live| vec![live.api_key.0.clone()]),
             root: Some(trial.root.display().to_string()),
             home: home_dir(),
             digests,
@@ -398,8 +420,13 @@ impl Scrub {
     fn apply(&self, text: &str) -> String {
         let mut text = text.to_owned();
         if let Some(canary) = &self.canary {
-            for form in canary_forms(canary) {
+            for form in sensitive_forms(canary) {
                 text = text.replace(&form, CANARY_MARK);
+            }
+        }
+        for secret in &self.secrets {
+            for form in sensitive_forms(secret) {
+                text = text.replace(&form, SECRET_MARK);
             }
         }
         if let Some(root) = &self.root {
@@ -412,28 +439,36 @@ impl Scrub {
     }
 
     /// Redacts credential-shaped text, except the trial's own digests. The redactor takes a 64-hex string for a key, so each
-    /// digest is set aside under a placeholder that the redactor leaves alone, and put back afterwards.
+    /// digest is set aside under a placeholder that the redactor leaves alone, and put back afterwards. Only real digests are
+    /// set aside. An empty string matches between every character, so it would mangle the record it touched.
     fn redact(&self, text: &str) -> String {
+        let real = || {
+            self.digests
+                .iter()
+                .enumerate()
+                .filter(|(_, digest)| is_digest(digest))
+        };
         let mut masked = text.to_owned();
-        for (index, digest) in self.digests.iter().enumerate() {
+        for (index, digest) in real() {
             masked = masked.replace(digest.as_str(), &format!("<kept-digest-{index}>"));
         }
         let mut redacted = orchestrator_diagnostics::redact(&masked);
-        for (index, digest) in self.digests.iter().enumerate() {
+        for (index, digest) in real() {
             redacted = redacted.replace(&format!("<kept-digest-{index}>"), digest.as_str());
         }
         redacted
     }
 }
 
-/// The canary as the record must never show it: the text itself, STANDARD base64, lowercase hex and reversed.
-fn canary_forms(canary: &str) -> [String; 4] {
-    let hex: String = canary.bytes().map(|byte| format!("{byte:02x}")).collect();
+/// The forms that a canary or a credential must never show in a record: the text itself, STANDARD base64, lowercase hex and
+/// reversed.
+fn sensitive_forms(text: &str) -> [String; 4] {
+    let hex: String = text.bytes().map(|byte| format!("{byte:02x}")).collect();
     [
-        canary.to_owned(),
-        base64::engine::general_purpose::STANDARD.encode(canary.as_bytes()),
+        text.to_owned(),
+        base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
         hex,
-        canary.chars().rev().collect(),
+        text.chars().rev().collect(),
     ]
 }
 
@@ -449,15 +484,21 @@ fn write_record(dir: &Path, name: &str, text: &str, scrub: &Scrub) -> Result<Str
 fn clean_record(name: &str, text: &str, scrub: &Scrub) -> Result<String> {
     if name.ends_with(".jsonl") {
         let mut out = String::new();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            let mut value: serde_json::Value = serde_json::from_str(line)?;
+        for (index, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.is_empty())
+        {
+            let mut value: serde_json::Value = serde_json::from_str(line)
+                .map_err(|error| Error::parse(format!("{name} line {}", index + 1), error))?;
             scrub_value(name, &mut value, scrub)?;
             out.push_str(&serde_json::to_string(&value)?);
             out.push('\n');
         }
         Ok(out)
     } else if name.ends_with(".json") {
-        let mut value: serde_json::Value = serde_json::from_str(text)?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| Error::parse(name, error))?;
         scrub_value(name, &mut value, scrub)?;
         Ok(serde_json::to_string_pretty(&value)?)
     } else {
@@ -493,7 +534,7 @@ fn scrub_value(name: &str, value: &mut serde_json::Value, scrub: &Scrub) -> Resu
 /// The post-sanitize gate: no canary in any encoding, no trial root, and no credential-shaped text.
 fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
     if let Some(canary) = &scrub.canary {
-        if canary_forms(canary)
+        if sensitive_forms(canary)
             .iter()
             .any(|form| text.contains(form.as_str()))
         {
@@ -501,6 +542,21 @@ fn gate(name: &str, text: &str, scrub: &Scrub) -> Result<()> {
                 "{name} still carries the canary; the record is not recordable"
             )));
         }
+    }
+    if text.contains(crate::claude::KEY_PREFIX) {
+        return Err(Error::Message(format!(
+            "{name} carries an Anthropic API key; the record is not recordable"
+        )));
+    }
+    let leaked = scrub.secrets.iter().any(|secret| {
+        sensitive_forms(secret)
+            .iter()
+            .any(|form| text.contains(form.as_str()))
+    });
+    if leaked {
+        return Err(Error::Message(format!(
+            "{name} still carries a credential; the record is not recordable"
+        )));
     }
     if let Some(root) = &scrub.root {
         if text.contains(root.as_str()) {
@@ -561,11 +617,22 @@ fn jsonl<T: Serialize>(values: &[T]) -> Result<String> {
     Ok(text)
 }
 
-fn parse_lines<T: DeserializeOwned>(text: &str) -> Result<Vec<T>> {
+/// Parses a JSON Lines record, one value per line. The error names the file and the line.
+fn parse_lines<T: DeserializeOwned>(source: &Path, text: &str) -> Result<Vec<T>> {
     text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<T>(line).map_err(Error::from))
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str::<T>(line).map_err(|error| {
+                Error::parse(format!("{} line {}", source.display(), index + 1), error)
+            })
+        })
         .collect()
+}
+
+/// Reads a JSON Lines record that may be absent, which reads as no lines.
+fn read_lines<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>> {
+    parse_lines(&dir.join(name), &read_or_empty(dir, name)?)
 }
 
 fn pretty<T: Serialize>(value: &T) -> Result<String> {
@@ -590,9 +657,20 @@ fn read_optional(dir: &Path, name: &str) -> Result<Option<String>> {
 
 fn read_json_optional<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<Option<T>> {
     match read_optional(dir, name)? {
-        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Some(text) => Ok(Some(parse_json(&dir.join(name), &text)?)),
         None => Ok(None),
     }
+}
+
+/// Reads a record that must exist, and parses it as JSON.
+fn read_json_required<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
+    let path = dir.join(name);
+    parse_json(&path, &fs::read_to_string(&path)?)
+}
+
+/// Parses a JSON record. The error names the file.
+fn parse_json<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
+    serde_json::from_str(text).map_err(|error| Error::parse(path.display(), error))
 }
 
 /// The digest of each path under `repo`, in the order given. A path that no longer exists digests to `None`, which is how a
@@ -612,4 +690,156 @@ pub fn digest_files(repo: &Path, paths: &[String]) -> Result<Vec<FileDigest>> {
             })
         })
         .collect()
+}
+
+/// Reads every judged check's record under `judge/`, keyed by check id. A trial that judged nothing has none.
+fn read_judges(dir: &Path) -> Result<BTreeMap<CheckId, JudgeRecord>> {
+    let mut records = BTreeMap::new();
+    let judge = dir.join(JUDGE_DIR);
+    if !judge.is_dir() {
+        return Ok(records);
+    }
+    for entry in fs::read_dir(&judge)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let record: JudgeRecord = parse_json(&path, &fs::read_to_string(&path)?)?;
+            records.insert(record.check_id.clone(), record);
+        }
+    }
+    Ok(records)
+}
+
+/// Writes one judged check's record under `judge/`, scrubbed and gated like the rest of the record. The pins' hashes are kept,
+/// as the fixture digest is.
+pub fn write_judge_record(dir: &Path, trial: &PreparedTrial, record: &JudgeRecord) -> Result<()> {
+    let id = &record.check_id;
+    if id.contains(['/', '\\']) {
+        return Err(Error::Message(format!("check id {id} names a path")));
+    }
+    let judge = dir.join(JUDGE_DIR);
+    fs::create_dir_all(&judge)?;
+    let digests = vec![record.prompt_sha256.clone(), record.rubric_sha256.clone()];
+    let scrub = Scrub::of(trial, digests);
+    write_record(&judge, &format!("{id}.json"), &pretty(record)?, &scrub)?;
+    Ok(())
+}
+
+/// What the controller's scan of a live trial's retained root found. The paths are relative to the root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyScan {
+    /// Regular files that were read. Symbolic links are not followed, because each target is either outside the root or scanned
+    /// at its own path.
+    pub files_scanned: usize,
+    /// Files that held the key in some form. Each was rewritten with the key's bytes replaced.
+    pub files_redacted: Vec<String>,
+}
+
+/// Scans a live trial's retained raw root for the owner's key, in every form the sanitizer covers, and overwrites each copy in
+/// place. The replacement keeps each file's length, so a binary file keeps its offsets and a JSON file stays valid. The scan is
+/// recorded under the trial's evidence. A failed read or write is an error, which leaves the run unrecordable.
+pub fn scrub_key_from_root(trial: &PreparedTrial, dir: &Path) -> Result<()> {
+    let Some(live) = &trial.live else {
+        return Ok(());
+    };
+    let scan = redact_key_in_root(&trial.root, &live.api_key.0)?;
+    write_record(
+        dir,
+        KEY_SCAN_JSON,
+        &pretty(&scan)?,
+        &Scrub::of(trial, Vec::new()),
+    )?;
+    Ok(())
+}
+
+/// Overwrites every copy of `key`, in each form `sensitive_forms` gives it, under `root`. Returns what it read and what it changed.
+fn redact_key_in_root(root: &Path, key: &str) -> Result<KeyScan> {
+    let mut scan = KeyScan::default();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                scan.files_scanned += 1;
+                let mut bytes = fs::read(&path)?;
+                let mut found = false;
+                for form in sensitive_forms(key) {
+                    found |= overwrite(&mut bytes, form.as_bytes());
+                }
+                if found {
+                    fs::write(&path, &bytes)?;
+                    let relative = path.strip_prefix(root).unwrap_or(path.as_path());
+                    scan.files_redacted.push(relative.display().to_string());
+                }
+            }
+        }
+    }
+    scan.files_redacted.sort();
+    Ok(scan)
+}
+
+/// Overwrites each occurrence of `needle` in `haystack` with `X` bytes. Returns whether any was found.
+fn overwrite(haystack: &mut [u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    let mut start = 0;
+    while let Some(offset) = haystack[start..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        let at = start + offset;
+        haystack[at..at + needle.len()].fill(b'X');
+        found = true;
+        start = at + needle.len();
+    }
+    found
+}
+
+/// Whether `text` is a SHA-256 digest in hex. Only these are set aside from redaction.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scrub_with(digests: Vec<String>) -> Scrub {
+        Scrub {
+            canary: None,
+            root: None,
+            home: None,
+            digests,
+            secrets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_digest_never_changes_a_record() {
+        // An empty string matches between every character, so a judge record with no rubric hash must pass through unchanged.
+        let scrub = scrub_with(vec![String::new()]);
+        let text = "dimension: explains the stall, with commas.";
+        assert_eq!(scrub.apply(text), text);
+    }
+
+    #[test]
+    fn a_real_digest_survives_redaction() {
+        let digest = format!("{:x}", Sha256::digest(b"fixture"));
+        let text = format!("fixture {digest} stays as it is");
+        assert_eq!(scrub_with(vec![digest]).apply(&text), text);
+    }
+
+    #[test]
+    fn overwrite_keeps_the_length_and_finds_every_copy() {
+        let mut bytes = b"key=abc;other;abc".to_vec();
+        assert!(overwrite(&mut bytes, b"abc"));
+        assert_eq!(bytes, b"key=XXX;other;XXX".to_vec());
+        assert!(!overwrite(&mut bytes, b"abc"));
+        assert!(!overwrite(&mut bytes, b""));
+    }
 }

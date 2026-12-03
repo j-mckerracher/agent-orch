@@ -4,6 +4,12 @@
 //! no key is read and no connection is opened. A 200 must carry a checksummed receipt that reports
 //! `accepted` or `duplicate` for every record in the batch; only then does the acknowledged cursor
 //! move. Any other answer leaves the records in place, so the next run resends them in order.
+//!
+//! Every spool record carries the `signing_key_id` configured when it was written, and a batch is
+//! signed only with the key whose ID the records carry. A record stamped with another key ID is
+//! never re-signed: signing stops and the export worker exits, and the spool stays armed. After the
+//! configuration is changed to name the key the record was written under, the daemon must restart,
+//! because the configuration is read once at start.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,7 +32,7 @@ use crate::audit_canonical::{self, Json};
 use crate::audit_envelope::{
     validate_context, AgentRole, IdentitySource, ProjectionError, ResolvedIdentity, TrustedContext,
 };
-use crate::siem_spool::QuarantinedEvent;
+use crate::siem_spool::{AssumedKeyRows, QuarantinedEvent};
 use crate::{AuditChainBreak, SqliteStore, StoreError};
 
 pub const CONFIG_FILE: &str = "siem-export.json";
@@ -65,6 +71,15 @@ pub enum ExportError {
     Http(u16),
     #[error("receipt rejected: {0}")]
     Receipt(&'static str),
+    /// The spool holds a record written under another `signing_key_id`. Signing it with the key
+    /// held now would present it as signed under the new key, so signing stops instead. The spool stays
+    /// armed.
+    #[error(
+        "spool record {seq} was written under a different signing_key_id than the configured one; \
+         signing stopped and the spool stays armed; restore the previous signing_key_id and key_path, \
+         then restart the daemon so the exporter drains the spool"
+    )]
+    SigningKeyMismatch { seq: i64 },
 }
 
 /// Trusted home context for the projection: stable home ID, runtime user identity and timezone,
@@ -215,10 +230,11 @@ pub struct Exporter {
     chain_finding: Mutex<Option<AuditChainBreak>>,
     /// Monotonic time of the last completed chain verification. `None` before the first check.
     last_chain_check: Mutex<Option<Instant>>,
+    assumed_key_rows: Option<AssumedKeyRows>,
 }
 
 impl Exporter {
-    /// Validates the endpoint and the trusted context, then loads the key. The spool is armed only
+    /// Validates the endpoint, the trusted context and the `signing_key_id`, then loads the key. The spool is armed only
     /// after all of them pass, so a refused start never blocks audit rotation. Nothing is sent
     /// until `run_once`.
     pub fn new(store: Arc<SqliteStore>, config: ExportConfig) -> Result<Self, ExportError> {
@@ -240,7 +256,10 @@ impl Exporter {
             role,
         };
         validate_context(&context)?;
+        audit_batch::validate_signing_key_id(&config.signing_key_id)?;
         let key = load_signing_key(&config.key_path)?;
+        store.siem_adopt_unstamped(&config.signing_key_id)?;
+        let assumed_key_rows = store.siem_assumed_key_rows()?;
         store.siem_arm()?;
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -260,6 +279,7 @@ impl Exporter {
             quarantine_poison_rows: config.quarantine_poison_rows,
             chain_finding: Mutex::new(None),
             last_chain_check: Mutex::new(None),
+            assumed_key_rows,
         })
     }
 
@@ -313,11 +333,16 @@ impl Exporter {
         self.verify_audit_chain().map(Some)
     }
 
-    /// Verifies the audit chain (see `audit_chain_finding`), projects new journal rows, then sends
-    /// the oldest unacknowledged batch once. When projection refuses a row, the records already
-    /// spooled ahead of it are delivered first, and the refusal is returned afterwards. With
-    /// `quarantine_poison_rows`, a row refused for its own content is set aside instead and does
-    /// not stop the step.
+    /// The spool rows that carry an assumed key ID, because they were spooled before key IDs were
+    /// recorded. `None` when every row in the spool carries the key ID it was written under.
+    pub fn assumed_key_rows(&self) -> Option<&AssumedKeyRows> {
+        self.assumed_key_rows.as_ref()
+    }
+
+    /// Verifies the audit chain, projects new journal rows, then sends the oldest unacknowledged
+    /// batch once. When projection refuses a row, the records already spooled ahead of it are
+    /// delivered first, and the refusal is returned afterwards. With `quarantine_poison_rows`, a
+    /// row refused for its own content is set aside instead and does not stop the step.
     pub fn run_once(&self) -> Result<Step, ExportError> {
         self.run_once_reporting(true, |_| {}, |_| {})
     }
@@ -333,10 +358,16 @@ impl Exporter {
         }
         let failure = if self.quarantine_poison_rows {
             self.store
-                .siem_project_pending_quarantining(&self.context, &mut on_quarantine)
+                .siem_project_pending_quarantining(
+                    &self.context,
+                    &self.signing_key_id,
+                    &mut on_quarantine,
+                )
                 .failure
         } else {
-            self.store.siem_project_pending(&self.context).err()
+            self.store
+                .siem_project_pending(&self.context, &self.signing_key_id)
+                .err()
         };
         if let Some(refusal) = failure {
             while let Step::Acked(_) = self.send_oldest_batch()? {}
@@ -346,10 +377,19 @@ impl Exporter {
     }
 
     fn send_oldest_batch(&self) -> Result<Step, ExportError> {
-        let pending = self.store.siem_unacked(BATCH_EVENTS)?;
-        let Some(last_seq) = pending.last().map(|record| record.seq) else {
+        let spooled = self.store.siem_unacked(BATCH_EVENTS)?;
+        let Some(oldest) = spooled.first() else {
             return Ok(Step::Idle);
         };
+        let in_force = spooled
+            .iter()
+            .take_while(|record| record.signing_key_id.as_deref() == Some(&self.signing_key_id))
+            .count();
+        if in_force == 0 {
+            return Err(ExportError::SigningKeyMismatch { seq: oldest.seq });
+        }
+        let pending = &spooled[..in_force];
+        let last_seq = spooled[in_force - 1].seq;
         let batch_id = new_batch_id();
         let created_at_utc = crate::instant::observed_now();
         let header = BatchHeader {
@@ -432,6 +472,14 @@ impl Exporter {
                     );
                     delay
                 }
+                Err(error @ ExportError::SigningKeyMismatch { .. }) => {
+                    diagnostics.error(
+                        "siem_export",
+                        "signing_stopped",
+                        &[("reason", &error.to_string())],
+                    );
+                    return;
+                }
                 Err(error) => {
                     diagnostics.error("siem_export", "paused", &[("reason", &error.to_string())]);
                     REFUSED_PAUSE
@@ -488,6 +536,18 @@ pub fn start(
     };
     let user_id = config.home.user_id.clone();
     let exporter = Exporter::new(store, config)?;
+    if let Some(assumed) = exporter.assumed_key_rows() {
+        diagnostics.warn(
+            "siem_export",
+            "signing_key_assumed",
+            &[
+                ("rows", &assumed.count.to_string()),
+                ("first_seq", &assumed.first_seq.to_string()),
+                ("last_seq", &assumed.last_seq.to_string()),
+                ("signing_key_id", &assumed.signing_key_id),
+            ],
+        );
+    }
     Ok(Started {
         worker: Some(std::thread::spawn(move || {
             exporter.run_forever(&diagnostics)
@@ -858,5 +918,50 @@ mod tests {
     #[test]
     fn each_batch_gets_its_own_id() {
         assert_ne!(new_batch_id(), new_batch_id());
+    }
+
+    fn released_batches(relative: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/batches/v2/{relative}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"))
+    }
+
+    #[test]
+    fn released_receipt_checksum_is_the_digest_this_exporter_computes() {
+        let mut members = audit_canonical::decode_object(&released_batches("receipt.json"))
+            .expect("released receipt decodes");
+        let Some(Json::String(checksum)) = members.remove("receipt_sha256") else {
+            panic!("released receipt has a checksum");
+        };
+        let unsigned = audit_canonical::canonical_members(&members);
+        assert_eq!(unsigned, released_batches("receipt.payload.json"));
+        assert_eq!(sha256_hex(&unsigned), checksum);
+    }
+
+    #[test]
+    fn released_receipt_that_quarantines_and_rejects_records_leaves_the_cursor_in_place() {
+        let raw = released_batches("receipt.json");
+        let receipt: Value = serde_json::from_slice(&raw).expect("released receipt is JSON");
+        let event_ids: Vec<&str> = receipt["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|result| result["event_id"].as_str().expect("event_id"))
+            .collect();
+        let outcome = verify_receipt(
+            &raw,
+            receipt["batch_id"].as_str().expect("batch_id"),
+            receipt["batch_sha256"].as_str().expect("batch_sha256"),
+            &event_ids,
+        );
+        assert!(
+            matches!(
+                outcome,
+                Err(ExportError::Receipt("receipt does not accept every record"))
+            ),
+            "{outcome:?}"
+        );
     }
 }

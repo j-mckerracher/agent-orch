@@ -5,7 +5,7 @@
 use crate::compare;
 use crate::manifest::ComparisonRules;
 use crate::model::{Decision, Error, Interval, Result, TaskCounts};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The prior count that each outcome gets, so a task with no failures keeps a bounded interval.
@@ -76,8 +76,12 @@ fn posterior_mean(task: &TaskCounts) -> f64 {
         / (f64::from(task.passes) + f64::from(task.fails) + 2.0 * PRIOR)
 }
 
-/// The macro pass rate over tasks, with its percentile interval from hierarchical resampling.
-pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Interval {
+/// The macro pass rate over tasks, with its percentile interval from hierarchical resampling. `None` when there are no tasks,
+/// because a mean over nothing has no value.
+pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Option<Interval> {
+    if tasks.is_empty() {
+        return None;
+    }
     let point = mean(tasks.iter().map(posterior_mean));
     let mut rng = Rng::new(rules.seed);
     let mut draws = Vec::with_capacity(rules.reps as usize);
@@ -92,7 +96,47 @@ pub fn macro_interval(tasks: &[TaskCounts], rules: &ComparisonRules) -> Interval
         }
         draws.push(total / tasks.len() as f64);
     }
+    Some(interval(point, draws, rules.confidence))
+}
+
+/// A single unit's pass probability as the posterior mean of Beta(passes + 1/2, fails + 1/2), with its percentile
+/// interval. The `rules.reps` draws use `rules.seed`, so the same counts give the same interval.
+pub fn beta_interval(passes: u32, fails: u32, rules: &ComparisonRules) -> Interval {
+    let (alpha, beta) = (f64::from(passes) + PRIOR, f64::from(fails) + PRIOR);
+    let point = alpha / (alpha + beta);
+    let mut rng = Rng::new(rules.seed);
+    let mut draws = Vec::with_capacity(rules.reps as usize);
+    for _ in 0..rules.reps {
+        draws.push(rng.beta(alpha, beta));
+    }
     interval(point, draws, rules.confidence)
+}
+
+/// The median and 90th percentile of a sample, with its size. `spread` computes them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Spread {
+    /// The number of values in the sample.
+    pub n: usize,
+    /// The median.
+    pub median: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+}
+
+/// The median and 90th percentile of `values`, or `None` when it is empty. The median is the middle value, or the mean
+/// of the two middle values when the count is even. The 90th percentile interpolates linearly at rank `0.9 * (n - 1)` of
+/// the sorted values.
+pub fn spread(values: &[f64]) -> Option<Spread> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    Some(Spread {
+        n: sorted.len(),
+        median: quantile(&sorted, 0.5),
+        p90: quantile(&sorted, 0.9),
+    })
 }
 
 /// The macro difference, candidate minus baseline, over paired tasks. Both arms resample the same task indices.
@@ -252,8 +296,10 @@ enum Case {
 
 /// Checks the known-answer vectors in `evals/stats-vectors.json` against this code.
 pub fn check_vectors(evals_dir: &Path) -> Result<()> {
-    let text = std::fs::read_to_string(evals_dir.join("stats-vectors.json"))?;
-    let file: VectorFile = serde_json::from_str(&text)?;
+    let path = evals_dir.join("stats-vectors.json");
+    let text = std::fs::read_to_string(&path)?;
+    let file: VectorFile =
+        serde_json::from_str(&text).map_err(|error| Error::parse(path.display(), error))?;
     for case in file.cases {
         match case {
             Case::Macro {
@@ -265,7 +311,8 @@ pub fn check_vectors(evals_dir: &Path) -> Result<()> {
                 high,
                 tolerance,
             } => {
-                let got = macro_interval(&counts(&tasks), &rules);
+                let got = macro_interval(&counts(&tasks), &rules)
+                    .ok_or_else(|| Error::Message(format!("stats vector {name}: no tasks")))?;
                 let close = |actual: f64, expected: f64| (actual - expected).abs() <= tolerance;
                 if !(close(got.point, point) && close(got.low, low) && close(got.high, high)) {
                     return Err(Error::Message(format!(
@@ -331,5 +378,28 @@ mod tests {
         let draws = 20_000;
         let mean = (0..draws).map(|_| rng.beta(3.5, 0.5)).sum::<f64>() / f64::from(draws);
         assert!((mean - 0.875).abs() < 0.01);
+    }
+
+    #[test]
+    fn spread_takes_the_middle_value_and_the_interpolated_90th_percentile() {
+        let odd = spread(&[5.0, 1.0, 3.0]);
+        assert!(odd.is_some_and(|s| s.n == 3 && s.median == 3.0 && (s.p90 - 4.6).abs() < 1e-9));
+        let even = spread(&[4.0, 1.0, 3.0, 2.0]);
+        assert!(even.is_some_and(|s| s.n == 4 && s.median == 2.5 && (s.p90 - 3.7).abs() < 1e-9));
+        assert!(spread(&[]).is_none());
+    }
+
+    #[test]
+    fn beta_interval_has_width_and_a_point_below_one_after_three_passes() {
+        let rules = ComparisonRules {
+            margin: 0.05,
+            min_coverage: 0.8,
+            reps: 2_000,
+            confidence: 0.95,
+            seed: 7,
+        };
+        let ci = beta_interval(3, 0, &rules);
+        assert!(ci.high - ci.low > 0.0);
+        assert!(ci.point < 1.0);
     }
 }

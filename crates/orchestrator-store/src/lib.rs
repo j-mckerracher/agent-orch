@@ -178,6 +178,7 @@ pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 pub use siem_spool::SiemDisarm;
+pub use siem_spool::AssumedKeyRows;
 pub use siem_spool::QuarantinedEvent;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};

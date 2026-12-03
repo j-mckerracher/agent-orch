@@ -169,4 +169,20 @@ mod tests {
             Decision::Inconclusive
         );
     }
+
+    #[test]
+    fn a_task_the_candidate_did_not_run_is_inconclusive() {
+        let base = arm(&[(3, 0, 0); 11]);
+        let mut cand = arm(&[(0, 3, 0); 11]);
+        cand[10] = TaskCounts {
+            task_id: "t10".into(),
+            passes: 0,
+            fails: 0,
+            coverage_lost: 0,
+        };
+        assert_eq!(
+            compare(&base, &cand, &rules()).decision,
+            Decision::Inconclusive
+        );
+    }
 }

@@ -1,0 +1,4293 @@
+{
+  "profile_version": "motif.audit.application-cloud/v1",
+  "event_cases": [
+    {
+      "id": 1,
+      "event_type": "authentication.accepted",
+      "category": "identity",
+      "outcome": "success",
+      "profile": "none",
+      "requester": true,
+      "actor": "service",
+      "detail": {
+        "reason_code": "identity_verified"
+      }
+    },
+    {
+      "id": 2,
+      "event_type": "authentication.rejected",
+      "category": "identity",
+      "outcome": "rejected",
+      "profile": "none",
+      "requester": false,
+      "actor": "service",
+      "detail": {
+        "reason_code": "credentials_invalid"
+      }
+    },
+    {
+      "id": 3,
+      "event_type": "authorization.accepted",
+      "category": "identity",
+      "outcome": "success",
+      "profile": "root",
+      "requester": true,
+      "actor": "principal",
+      "actor_id": "requester:synthetic-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "detail": {
+        "action": "create_task",
+        "reason_code": "policy_allowed"
+      }
+    },
+    {
+      "id": 4,
+      "event_type": "authorization.rejected",
+      "category": "identity",
+      "outcome": "rejected",
+      "profile": "root",
+      "requester": true,
+      "actor": "principal",
+      "detail": {
+        "action": "read_result",
+        "reason_code": "target_not_found"
+      }
+    },
+    {
+      "id": 5,
+      "event_type": "task.admitted",
+      "category": "admission",
+      "outcome": "accepted",
+      "profile": "root",
+      "requester": true,
+      "actor": "principal",
+      "operation": "task",
+      "detail": {
+        "resource_profile_id": "cpu-small"
+      }
+    },
+    {
+      "id": 6,
+      "event_type": "task.rejected",
+      "category": "admission",
+      "outcome": "rejected",
+      "profile": "none",
+      "requester": false,
+      "actor": "service",
+      "operation": "task",
+      "detail": {
+        "reason_code": "resource_limit"
+      }
+    },
+    {
+      "id": 7,
+      "event_type": "run.dispatch.requested",
+      "category": "lifecycle",
+      "outcome": "accepted",
+      "profile": "dispatch",
+      "requester": true,
+      "actor": "principal",
+      "operation": "dispatch",
+      "detail": {}
+    },
+    {
+      "id": 8,
+      "event_type": "run.dispatch.completed",
+      "category": "lifecycle",
+      "outcome": "success",
+      "profile": "dispatch",
+      "requester": true,
+      "actor": "service",
+      "operation": "dispatch",
+      "detail": {
+        "duration_ms": 17,
+        "reason_code": "dispatch_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 9,
+      "event_type": "run.dispatch.rejected",
+      "category": "lifecycle",
+      "outcome": "rejected",
+      "profile": "root",
+      "requester": true,
+      "actor": "service",
+      "operation": "dispatch",
+      "detail": {
+        "reason_code": "dispatch_failed"
+      }
+    },
+    {
+      "id": 10,
+      "event_type": "attempt.started",
+      "category": "execution",
+      "outcome": "success",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "service",
+      "detail": {}
+    },
+    {
+      "id": 11,
+      "event_type": "attempt.completed",
+      "category": "execution",
+      "outcome": "success",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "service",
+      "detail": {
+        "duration_ms": 120,
+        "reason_code": "attempt_completed"
+      }
+    },
+    {
+      "id": 12,
+      "event_type": "agent.started",
+      "category": "execution",
+      "outcome": "success",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "agent_profile_id": "worker-a"
+      }
+    },
+    {
+      "id": 13,
+      "event_type": "agent.completed",
+      "category": "execution",
+      "outcome": "success",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "agent_profile_id": "worker-a",
+        "duration_ms": 20,
+        "reason_code": "agent_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 14,
+      "event_type": "model.completed",
+      "category": "execution",
+      "outcome": "success",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "model_id": "gemini-flash",
+        "duration_ms": 45,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "reason_code": "model_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 15,
+      "event_type": "tool.started",
+      "category": "tool",
+      "outcome": "success",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "tool_id": "source-read"
+      }
+    },
+    {
+      "id": 16,
+      "event_type": "tool.completed",
+      "category": "tool",
+      "outcome": "success",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "tool_id": "source-read",
+        "duration_ms": 2,
+        "exit_class": "zero",
+        "reason_code": "tool_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 17,
+      "event_type": "tool.rejected",
+      "category": "tool",
+      "outcome": "rejected",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "tool_id": "source-read",
+        "reason_code": "policy_denied"
+      }
+    },
+    {
+      "id": 18,
+      "event_type": "command.started",
+      "category": "tool",
+      "outcome": "success",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "command_class": "inspect"
+      }
+    },
+    {
+      "id": 19,
+      "event_type": "command.completed",
+      "category": "tool",
+      "outcome": "success",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "duration_ms": 3,
+        "exit_class": "zero",
+        "reason_code": "command_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 20,
+      "event_type": "command.rejected",
+      "category": "tool",
+      "outcome": "rejected",
+      "profile": "tool",
+      "requester": true,
+      "actor": "agent",
+      "detail": {
+        "reason_code": "policy_denied"
+      }
+    },
+    {
+      "id": 21,
+      "event_type": "checkpoint.committed",
+      "category": "checkpoint",
+      "outcome": "success",
+      "profile": "checkpoint",
+      "requester": true,
+      "actor": "service",
+      "detail": {
+        "checkpoint_version": "capture-v1",
+        "workspace_version": "workspace-v1",
+        "checkpoint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "workspace_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "id": 22,
+      "event_type": "checkpoint.restored",
+      "category": "checkpoint",
+      "outcome": "success",
+      "profile": "checkpoint",
+      "requester": true,
+      "actor": "service",
+      "detail": {
+        "checkpoint_version": "capture-v1",
+        "workspace_version": "workspace-v1",
+        "checkpoint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "workspace_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "id": 23,
+      "event_type": "checkpoint.rejected",
+      "category": "checkpoint",
+      "outcome": "rejected",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "service",
+      "operation": "checkpoint",
+      "detail": {
+        "reason_code": "checkpoint_failed"
+      }
+    },
+    {
+      "id": 24,
+      "event_type": "continuation.requested",
+      "category": "continuation",
+      "outcome": "accepted",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "service",
+      "operation": "continuation",
+      "detail": {}
+    },
+    {
+      "id": 25,
+      "event_type": "continuation.committed",
+      "category": "continuation",
+      "outcome": "success",
+      "profile": "continuation",
+      "requester": true,
+      "actor": "service",
+      "operation": "continuation",
+      "detail": {}
+    },
+    {
+      "id": 26,
+      "event_type": "continuation.rejected",
+      "category": "continuation",
+      "outcome": "rejected",
+      "profile": "attempt",
+      "requester": true,
+      "actor": "service",
+      "operation": "continuation",
+      "detail": {
+        "reason_code": "continuation_failed"
+      }
+    },
+    {
+      "id": 27,
+      "event_type": "helper.requested",
+      "category": "delegation",
+      "outcome": "accepted",
+      "profile": "root",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper",
+      "detail": {
+        "helper_class": "read_only_checks"
+      }
+    },
+    {
+      "id": 28,
+      "event_type": "helper.admitted",
+      "category": "delegation",
+      "outcome": "success",
+      "profile": "helper_admitted",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper",
+      "detail": {
+        "helper_class": "read_only_checks"
+      }
+    },
+    {
+      "id": 29,
+      "event_type": "helper.rejected",
+      "category": "delegation",
+      "outcome": "rejected",
+      "profile": "root",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper",
+      "detail": {
+        "helper_class": "read_only_checks",
+        "reason_code": "helper_failed"
+      }
+    },
+    {
+      "id": 30,
+      "event_type": "helper.started",
+      "category": "delegation",
+      "outcome": "success",
+      "profile": "child_attempt",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper",
+      "detail": {
+        "helper_class": "read_only_checks"
+      }
+    },
+    {
+      "id": 31,
+      "event_type": "helper.completed",
+      "category": "delegation",
+      "outcome": "success",
+      "profile": "child_attempt",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper",
+      "detail": {
+        "helper_class": "read_only_checks",
+        "duration_ms": 100,
+        "reason_code": "helper_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 32,
+      "event_type": "helper.result.applied",
+      "category": "delegation",
+      "outcome": "success",
+      "profile": "helper_result",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper_result",
+      "detail": {
+        "result_id": "result:synthetic-1"
+      }
+    },
+    {
+      "id": 33,
+      "event_type": "helper.result.rejected",
+      "category": "delegation",
+      "outcome": "rejected",
+      "profile": "helper_result",
+      "requester": true,
+      "actor": "agent",
+      "operation": "helper_result",
+      "detail": {
+        "result_id": "result:synthetic-1",
+        "reason_code": "result_rejected"
+      }
+    },
+    {
+      "id": 34,
+      "event_type": "control.accepted",
+      "category": "control",
+      "outcome": "accepted",
+      "profile": "control",
+      "requester": true,
+      "actor": "service",
+      "operation": "control",
+      "detail": {
+        "command_kind": "queue_message"
+      }
+    },
+    {
+      "id": 35,
+      "event_type": "control.delivered",
+      "category": "control",
+      "outcome": "success",
+      "profile": "control_attempt",
+      "requester": true,
+      "actor": "agent",
+      "operation": "control",
+      "detail": {
+        "command_kind": "queue_message"
+      }
+    },
+    {
+      "id": 36,
+      "event_type": "control.applied",
+      "category": "control",
+      "outcome": "success",
+      "profile": "control_attempt",
+      "requester": true,
+      "actor": "agent",
+      "operation": "control",
+      "detail": {
+        "command_kind": "queue_message"
+      }
+    },
+    {
+      "id": 37,
+      "event_type": "control.withdrawn",
+      "category": "control",
+      "outcome": "success",
+      "profile": "control",
+      "requester": true,
+      "actor": "service",
+      "operation": "control",
+      "detail": {
+        "command_kind": "withdraw_message"
+      }
+    },
+    {
+      "id": 38,
+      "event_type": "control.rejected",
+      "category": "control",
+      "outcome": "rejected",
+      "profile": "control",
+      "requester": true,
+      "actor": "service",
+      "operation": "control",
+      "detail": {
+        "command_kind": "cancel",
+        "reason_code": "control_rejected"
+      }
+    },
+    {
+      "id": 39,
+      "event_type": "cancellation.requested",
+      "category": "control",
+      "outcome": "accepted",
+      "profile": "cancellation",
+      "requester": true,
+      "actor": "service",
+      "operation": "cancellation",
+      "detail": {}
+    },
+    {
+      "id": 40,
+      "event_type": "cancellation.completed",
+      "category": "control",
+      "outcome": "cancelled",
+      "profile": "cancellation",
+      "requester": true,
+      "actor": "service",
+      "operation": "cancellation",
+      "detail": {
+        "termination_state": "confirmed",
+        "stopped_descendants": 0,
+        "reason_code": "cancelled"
+      }
+    },
+    {
+      "id": 41,
+      "event_type": "result.publication.requested",
+      "category": "delivery",
+      "outcome": "accepted",
+      "profile": "publication",
+      "requester": true,
+      "actor": "service",
+      "operation": "publication",
+      "detail": {}
+    },
+    {
+      "id": 42,
+      "event_type": "result.publication.completed",
+      "category": "delivery",
+      "outcome": "success",
+      "profile": "publication",
+      "requester": true,
+      "actor": "service",
+      "operation": "publication",
+      "detail": {
+        "result_id": "result:synthetic-1",
+        "result_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "reason_code": "publication_completed",
+        "error_class": null
+      }
+    },
+    {
+      "id": 43,
+      "event_type": "result.publication.rejected",
+      "category": "delivery",
+      "outcome": "rejected",
+      "profile": "publication",
+      "requester": true,
+      "actor": "service",
+      "operation": "publication",
+      "detail": {
+        "reason_code": "publication_failed"
+      }
+    }
+  ],
+  "streams": [
+    {
+      "name": "platform-retry-uses-new-attempt-fence-execution",
+      "steps": [
+        {
+          "event_type": "attempt.started",
+          "context": "root_attempt_1"
+        },
+        {
+          "event_type": "attempt.completed",
+          "context": "root_attempt_1"
+        },
+        {
+          "event_type": "attempt.started",
+          "context": "root_attempt_2"
+        },
+        {
+          "event_type": "attempt.completed",
+          "context": "root_attempt_2"
+        }
+      ],
+      "events": [
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d0",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 0,
+          "previous_event_hash": null,
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.completed",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 1,
+          "previous_event_hash": "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "duration_ms": 120,
+            "reason_code": "attempt_completed"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d2",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 2,
+          "previous_event_hash": "bbe2f2bb1b58e72e65485679e55a98899a746f627045b39ecf3a917576157aba",
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000ca",
+            "fence_id": "019a0000-0000-7000-8000-00000000012e",
+            "execution_id": "019a0000-0000-7000-8000-000000000192",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.completed",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d3",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 3,
+          "previous_event_hash": "b9cd970738b7f078dcab7fc3e2ca618c0f9ae4b350a29fb2bab64b202ed46756",
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000ca",
+            "fence_id": "019a0000-0000-7000-8000-00000000012e",
+            "execution_id": "019a0000-0000-7000-8000-000000000192",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "duration_ms": 120,
+            "reason_code": "attempt_completed"
+          }
+        }
+      ],
+      "event_hashes": [
+        "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+        "bbe2f2bb1b58e72e65485679e55a98899a746f627045b39ecf3a917576157aba",
+        "b9cd970738b7f078dcab7fc3e2ca618c0f9ae4b350a29fb2bab64b202ed46756",
+        "02ee1379fa7948304cd4c4756e953e606ac07025d5bdabc80a8553f85ea4c08e"
+      ]
+    },
+    {
+      "name": "direct-child-lineage-and-parent-result",
+      "steps": [
+        {
+          "event_type": "attempt.started",
+          "context": "root_attempt_1"
+        },
+        {
+          "event_type": "helper.admitted",
+          "context": "root_child_admitted"
+        },
+        {
+          "event_type": "attempt.started",
+          "context": "child_attempt_1"
+        },
+        {
+          "event_type": "helper.started",
+          "context": "child_attempt_1"
+        },
+        {
+          "event_type": "helper.completed",
+          "context": "child_attempt_1"
+        },
+        {
+          "event_type": "helper.result.applied",
+          "context": "root_attempt_1_child"
+        }
+      ],
+      "events": [
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d0",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 0,
+          "previous_event_hash": null,
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "helper.admitted",
+          "category": "delegation",
+          "event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 1,
+          "previous_event_hash": "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+          "operation_id": "019a0000-0000-7000-8000-000000000389",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000066"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": null,
+            "fence_id": null,
+            "execution_id": null,
+            "parent_run_id": null,
+            "child_run_id": "019a0000-0000-7000-8000-000000000068",
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "helper_class": "read_only_checks"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d2",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 2,
+          "previous_event_hash": "7b9fc9424b756bc005536cb07fd0c85247984d7443f74cc0ee70ff576042133c",
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000067",
+            "run_id": "019a0000-0000-7000-8000-000000000068",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000cb",
+            "fence_id": "019a0000-0000-7000-8000-00000000012f",
+            "execution_id": "019a0000-0000-7000-8000-000000000193",
+            "parent_run_id": "019a0000-0000-7000-8000-000000000066",
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "helper.started",
+          "category": "delegation",
+          "event_id": "019a0000-0000-7000-8000-0000000007d3",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 3,
+          "previous_event_hash": "8ecee5d0f31903961ff58ffbd4101efa43ebd5c08146cbcebba5fce9c408e875",
+          "operation_id": "019a0000-0000-7000-8000-000000000389",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000068"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000067",
+            "run_id": "019a0000-0000-7000-8000-000000000068",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000cb",
+            "fence_id": "019a0000-0000-7000-8000-00000000012f",
+            "execution_id": "019a0000-0000-7000-8000-000000000193",
+            "parent_run_id": "019a0000-0000-7000-8000-000000000066",
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "helper_class": "read_only_checks"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "helper.completed",
+          "category": "delegation",
+          "event_id": "019a0000-0000-7000-8000-0000000007d4",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 4,
+          "previous_event_hash": "7faf8fd32dc4b549ca9d1a67c78314cf1a33401f38380e56d8fc3d446f442804",
+          "operation_id": "019a0000-0000-7000-8000-000000000389",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000068"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000067",
+            "run_id": "019a0000-0000-7000-8000-000000000068",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000cb",
+            "fence_id": "019a0000-0000-7000-8000-00000000012f",
+            "execution_id": "019a0000-0000-7000-8000-000000000193",
+            "parent_run_id": "019a0000-0000-7000-8000-000000000066",
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "helper_class": "read_only_checks",
+            "duration_ms": 100,
+            "reason_code": "helper_completed",
+            "error_class": null
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "helper.result.applied",
+          "category": "delegation",
+          "event_id": "019a0000-0000-7000-8000-0000000007d5",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 5,
+          "previous_event_hash": "0409ee08b042e282d58ed0dc826cd727092388a12d0db975d0f0bfa1926758e3",
+          "operation_id": "019a0000-0000-7000-8000-00000000038a",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000066"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": "019a0000-0000-7000-8000-000000000068",
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "result_id": "result:synthetic-1"
+          }
+        }
+      ],
+      "event_hashes": [
+        "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+        "7b9fc9424b756bc005536cb07fd0c85247984d7443f74cc0ee70ff576042133c",
+        "8ecee5d0f31903961ff58ffbd4101efa43ebd5c08146cbcebba5fce9c408e875",
+        "7faf8fd32dc4b549ca9d1a67c78314cf1a33401f38380e56d8fc3d446f442804",
+        "0409ee08b042e282d58ed0dc826cd727092388a12d0db975d0f0bfa1926758e3",
+        "e543843f76801831a943d5701ad931f179cac2557b01daef685a75e16c63bab5"
+      ]
+    },
+    {
+      "name": "control-transitions-have-distinct-events-and-shared-operation",
+      "steps": [
+        {
+          "event_type": "attempt.started",
+          "context": "root_attempt_1"
+        },
+        {
+          "event_type": "control.accepted",
+          "context": "root_control"
+        },
+        {
+          "event_type": "control.delivered",
+          "context": "root_attempt_1_control"
+        },
+        {
+          "event_type": "control.applied",
+          "context": "root_attempt_1_control"
+        }
+      ],
+      "events": [
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d0",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 0,
+          "previous_event_hash": null,
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "control.accepted",
+          "category": "control",
+          "event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 1,
+          "previous_event_hash": "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+          "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": null,
+            "fence_id": null,
+            "execution_id": null,
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+            "publication_id": null
+          },
+          "outcome": "accepted",
+          "detail": {
+            "command_kind": "queue_message"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "control.delivered",
+          "category": "control",
+          "event_id": "019a0000-0000-7000-8000-0000000007d2",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 2,
+          "previous_event_hash": "dcc45c5448b4735b9ad8d23c7a7abbd3e1f34ec8cc00eb54ed268333a69100dd",
+          "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000066"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "command_kind": "queue_message"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "control.applied",
+          "category": "control",
+          "event_id": "019a0000-0000-7000-8000-0000000007d3",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 3,
+          "previous_event_hash": "11874ceaf37d2f80a2a7a3b9f9e93daa7a6f3b443ae17835b2169d81ca92ad81",
+          "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "agent",
+            "id": "agent:019a0000-0000-7000-8000-000000000066"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "command_kind": "queue_message"
+          }
+        }
+      ],
+      "event_hashes": [
+        "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+        "dcc45c5448b4735b9ad8d23c7a7abbd3e1f34ec8cc00eb54ed268333a69100dd",
+        "11874ceaf37d2f80a2a7a3b9f9e93daa7a6f3b443ae17835b2169d81ca92ad81",
+        "cae3f3bd2d09238a8ce2f63357ef064574dec3ecee69e0a0c0a2da1752b01253"
+      ]
+    },
+    {
+      "name": "unavailable-then-authoritative-observation-is-appended",
+      "steps": [
+        {
+          "event_type": "attempt.started",
+          "context": "root_attempt_1"
+        },
+        {
+          "event_type": "attempt.completed",
+          "context": "root_attempt_1",
+          "outcome": "unavailable",
+          "detail": {
+            "duration_ms": null,
+            "reason_code": "execution_unavailable"
+          }
+        },
+        {
+          "event_type": "attempt.completed",
+          "context": "root_attempt_1",
+          "outcome": "success",
+          "supersedes_step": 1,
+          "detail": {
+            "duration_ms": 48,
+            "reason_code": "attempt_completed"
+          }
+        }
+      ],
+      "events": [
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.started",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d0",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 0,
+          "previous_event_hash": null,
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.completed",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 1,
+          "previous_event_hash": "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+          "operation_id": null,
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "unavailable",
+          "detail": {
+            "duration_ms": null,
+            "reason_code": "execution_unavailable"
+          }
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "attempt.completed",
+          "category": "execution",
+          "event_id": "019a0000-0000-7000-8000-0000000007d2",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 2,
+          "previous_event_hash": "9d710436f2cfee04413f82de102fa3e8bfb5f434c965aa02147e5e4f5f22ed3a",
+          "operation_id": null,
+          "supersedes_event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+            "fence_id": "019a0000-0000-7000-8000-00000000012d",
+            "execution_id": "019a0000-0000-7000-8000-000000000191",
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": null
+          },
+          "outcome": "success",
+          "detail": {
+            "duration_ms": 48,
+            "reason_code": "attempt_completed"
+          }
+        }
+      ],
+      "event_hashes": [
+        "b95ac0c9c72f43d2ffb29fdcfef7908d2d9bcbe277747f550fb8f684c5961d65",
+        "9d710436f2cfee04413f82de102fa3e8bfb5f434c965aa02147e5e4f5f22ed3a",
+        "e7d81841bed1d01d730888ef5f2a3d05d3981f78cb6665d0003a81370a549ef5"
+      ]
+    },
+    {
+      "name": "root-publication-precommit-failure",
+      "steps": [
+        {
+          "event_type": "result.publication.requested",
+          "context": "publication"
+        },
+        {
+          "event_type": "result.publication.completed",
+          "context": "publication",
+          "outcome": "failure",
+          "detail": {
+            "result_id": null,
+            "result_sha256": null,
+            "reason_code": "publication_failed",
+            "error_class": "publication"
+          }
+        }
+      ],
+      "events": [
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "result.publication.requested",
+          "category": "delivery",
+          "event_id": "019a0000-0000-7000-8000-0000000007d0",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 0,
+          "previous_event_hash": null,
+          "operation_id": "019a0000-0000-7000-8000-000000000321",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": null,
+            "fence_id": null,
+            "execution_id": null,
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": "019a0000-0000-7000-8000-000000000321"
+          },
+          "outcome": "accepted",
+          "detail": {}
+        },
+        {
+          "profile_version": "motif.audit.application-cloud/v1",
+          "event_type": "result.publication.completed",
+          "category": "delivery",
+          "event_id": "019a0000-0000-7000-8000-0000000007d1",
+          "stream_id": "019a0000-0000-7000-8000-000000000001",
+          "sequence": 1,
+          "previous_event_hash": "9928a01bb5c9c5c7469d59dc1a952553634f3a8c988cb845e313d04587c8897f",
+          "operation_id": "019a0000-0000-7000-8000-000000000321",
+          "supersedes_event_id": null,
+          "occurred_at_utc": "2026-11-11T12:00:00Z",
+          "source_day": "2026-11-11",
+          "requester": {
+            "kind": "application-principal",
+            "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "actor": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "producer": {
+            "kind": "service",
+            "id": "service:synthetic-recorder"
+          },
+          "correlation": {
+            "task_id": "019a0000-0000-7000-8000-000000000065",
+            "run_id": "019a0000-0000-7000-8000-000000000066",
+            "root_run_id": "019a0000-0000-7000-8000-000000000066",
+            "attempt_id": null,
+            "fence_id": null,
+            "execution_id": null,
+            "parent_run_id": null,
+            "child_run_id": null,
+            "tool_invocation_id": null,
+            "checkpoint_id": null,
+            "control_command_id": null,
+            "publication_id": "019a0000-0000-7000-8000-000000000321"
+          },
+          "outcome": "failure",
+          "detail": {
+            "result_id": null,
+            "result_sha256": null,
+            "reason_code": "publication_failed",
+            "error_class": "publication"
+          }
+        }
+      ],
+      "event_hashes": [
+        "9928a01bb5c9c5c7469d59dc1a952553634f3a8c988cb845e313d04587c8897f",
+        "a75793d2dfd0f86a6c4805f68c9d379be2bf69c1c2ae4162fb7b3645998ed738"
+      ]
+    }
+  ],
+  "replay_cases": [
+    {
+      "name": "identical-event-id-and-content-is-replay",
+      "change_producer": null,
+      "expected": "same"
+    },
+    {
+      "name": "same-event-id-with-changed-content-conflicts",
+      "change_producer": "service:synthetic-secondary",
+      "expected": "event_id_conflict"
+    },
+    {
+      "name": "different-event-id-is-not-same-replay",
+      "change_event_id": true,
+      "expected": "event_id_mismatch"
+    }
+  ],
+  "requester_derivation": [
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_version": "synthetic-v1",
+      "application": "app:synthetic-one",
+      "issuer": "https://issuer-a.invalid",
+      "subject": "subject-synthetic-1",
+      "expected": "requester:synthetic-v1:69f0bd0cbc2f12dba523beae237d29fa3e169f2096c9e0776a5dd748236fddd2"
+    },
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_version": "synthetic-v1",
+      "application": "app:synthetic-one",
+      "issuer": "https://issuer-b.invalid",
+      "subject": "subject-synthetic-1",
+      "expected": "requester:synthetic-v1:72898b9f7478cd7b9d72bcd4f171512a97c7a9c9dacaf071bf138f484ec6fc04"
+    },
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_version": "synthetic-v1",
+      "application": "app:synthetic-two",
+      "issuer": "https://issuer-a.invalid",
+      "subject": "subject-synthetic-1",
+      "expected": "requester:synthetic-v1:2a4586cf4ad49e2a1c106cbb58d9d905018dd9aca69638a84e6ddea31ce8dc57"
+    }
+  ],
+  "raw_events": [
+    {
+      "name": "authentication.accepted",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      }
+    },
+    {
+      "name": "authentication.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.rejected",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-0000000003ea",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": null,
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "credentials_invalid"
+        }
+      }
+    },
+    {
+      "name": "authorization.accepted",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authorization.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-0000000003eb",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "action": "create_task",
+          "reason_code": "policy_allowed"
+        }
+      }
+    },
+    {
+      "name": "authorization.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authorization.rejected",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-0000000003ec",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "action": "read_result",
+          "reason_code": "target_not_found"
+        }
+      }
+    },
+    {
+      "name": "task.admitted",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "task.admitted",
+        "category": "admission",
+        "event_id": "019a0000-0000-7000-8000-0000000003ed",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000385",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {
+          "resource_profile_id": "cpu-small"
+        }
+      }
+    },
+    {
+      "name": "task.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "task.rejected",
+        "category": "admission",
+        "event_id": "019a0000-0000-7000-8000-0000000003ee",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000385",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": null,
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "resource_limit"
+        }
+      }
+    },
+    {
+      "name": "run.dispatch.requested",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "run.dispatch.requested",
+        "category": "lifecycle",
+        "event_id": "019a0000-0000-7000-8000-0000000003ef",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000386",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {}
+      }
+    },
+    {
+      "name": "run.dispatch.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "run.dispatch.completed",
+        "category": "lifecycle",
+        "event_id": "019a0000-0000-7000-8000-0000000003f0",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000386",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "duration_ms": 17,
+          "reason_code": "dispatch_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "run.dispatch.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "run.dispatch.rejected",
+        "category": "lifecycle",
+        "event_id": "019a0000-0000-7000-8000-0000000003f1",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000386",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "dispatch_failed"
+        }
+      }
+    },
+    {
+      "name": "attempt.started",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "attempt.started",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f2",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {}
+      }
+    },
+    {
+      "name": "attempt.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "attempt.completed",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f3",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "duration_ms": 120,
+          "reason_code": "attempt_completed"
+        }
+      }
+    },
+    {
+      "name": "agent.started",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "agent.started",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f4",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "agent_profile_id": "worker-a"
+        }
+      }
+    },
+    {
+      "name": "agent.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "agent.completed",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f5",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "agent_profile_id": "worker-a",
+          "duration_ms": 20,
+          "reason_code": "agent_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "model.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "model.completed",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f6",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "model_id": "gemini-flash",
+          "duration_ms": 45,
+          "input_tokens": 10,
+          "output_tokens": 20,
+          "reason_code": "model_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "tool.started",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "tool.started",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003f7",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "tool_id": "source-read"
+        }
+      }
+    },
+    {
+      "name": "tool.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "tool.completed",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003f8",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "tool_id": "source-read",
+          "duration_ms": 2,
+          "exit_class": "zero",
+          "reason_code": "tool_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "tool.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "tool.rejected",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003f9",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "tool_id": "source-read",
+          "reason_code": "policy_denied"
+        }
+      }
+    },
+    {
+      "name": "command.started",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "command.started",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003fa",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "command_class": "inspect"
+        }
+      }
+    },
+    {
+      "name": "command.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "command.completed",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003fb",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "duration_ms": 3,
+          "exit_class": "zero",
+          "reason_code": "command_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "command.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "command.rejected",
+        "category": "tool",
+        "event_id": "019a0000-0000-7000-8000-0000000003fc",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": "019a0000-0000-7000-8000-0000000001f5",
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "policy_denied"
+        }
+      }
+    },
+    {
+      "name": "checkpoint.committed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "checkpoint.committed",
+        "category": "checkpoint",
+        "event_id": "019a0000-0000-7000-8000-0000000003fd",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": "019a0000-0000-7000-8000-000000000259",
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "checkpoint_version": "capture-v1",
+          "workspace_version": "workspace-v1",
+          "checkpoint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "workspace_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    {
+      "name": "checkpoint.restored",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "checkpoint.restored",
+        "category": "checkpoint",
+        "event_id": "019a0000-0000-7000-8000-0000000003fe",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": "019a0000-0000-7000-8000-000000000259",
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "checkpoint_version": "capture-v1",
+          "workspace_version": "workspace-v1",
+          "checkpoint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "workspace_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      }
+    },
+    {
+      "name": "checkpoint.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "checkpoint.rejected",
+        "category": "checkpoint",
+        "event_id": "019a0000-0000-7000-8000-0000000003ff",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000387",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "checkpoint_failed"
+        }
+      }
+    },
+    {
+      "name": "continuation.requested",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "continuation.requested",
+        "category": "continuation",
+        "event_id": "019a0000-0000-7000-8000-000000000400",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000388",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {}
+      }
+    },
+    {
+      "name": "continuation.committed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "continuation.committed",
+        "category": "continuation",
+        "event_id": "019a0000-0000-7000-8000-000000000401",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000388",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": "019a0000-0000-7000-8000-000000000259",
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {}
+      }
+    },
+    {
+      "name": "continuation.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "continuation.rejected",
+        "category": "continuation",
+        "event_id": "019a0000-0000-7000-8000-000000000402",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000388",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "continuation_failed"
+        }
+      }
+    },
+    {
+      "name": "helper.requested",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.requested",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000403",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000389",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {
+          "helper_class": "read_only_checks"
+        }
+      }
+    },
+    {
+      "name": "helper.admitted",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.admitted",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000404",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000389",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": "019a0000-0000-7000-8000-000000000068",
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "helper_class": "read_only_checks"
+        }
+      }
+    },
+    {
+      "name": "helper.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.rejected",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000405",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000389",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "helper_class": "read_only_checks",
+          "reason_code": "helper_failed"
+        }
+      }
+    },
+    {
+      "name": "helper.started",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.started",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000406",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000389",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000068"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000067",
+          "run_id": "019a0000-0000-7000-8000-000000000068",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000cb",
+          "fence_id": "019a0000-0000-7000-8000-00000000012f",
+          "execution_id": "019a0000-0000-7000-8000-000000000193",
+          "parent_run_id": "019a0000-0000-7000-8000-000000000066",
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "helper_class": "read_only_checks"
+        }
+      }
+    },
+    {
+      "name": "helper.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.completed",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000407",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000389",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000068"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000067",
+          "run_id": "019a0000-0000-7000-8000-000000000068",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000cb",
+          "fence_id": "019a0000-0000-7000-8000-00000000012f",
+          "execution_id": "019a0000-0000-7000-8000-000000000193",
+          "parent_run_id": "019a0000-0000-7000-8000-000000000066",
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "helper_class": "read_only_checks",
+          "duration_ms": 100,
+          "reason_code": "helper_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "helper.result.applied",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.result.applied",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000408",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-00000000038a",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": "019a0000-0000-7000-8000-000000000068",
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "result_id": "result:synthetic-1"
+        }
+      }
+    },
+    {
+      "name": "helper.result.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "helper.result.rejected",
+        "category": "delegation",
+        "event_id": "019a0000-0000-7000-8000-000000000409",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-00000000038a",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": "019a0000-0000-7000-8000-000000000068",
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "result_id": "result:synthetic-1",
+          "reason_code": "result_rejected"
+        }
+      }
+    },
+    {
+      "name": "control.accepted",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "control.accepted",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040a",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {
+          "command_kind": "queue_message"
+        }
+      }
+    },
+    {
+      "name": "control.delivered",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "control.delivered",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040b",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "command_kind": "queue_message"
+        }
+      }
+    },
+    {
+      "name": "control.applied",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "control.applied",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040c",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000000066"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "command_kind": "queue_message"
+        }
+      }
+    },
+    {
+      "name": "control.withdrawn",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "control.withdrawn",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040d",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "command_kind": "withdraw_message"
+        }
+      }
+    },
+    {
+      "name": "control.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "control.rejected",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040e",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002bd",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002bd",
+          "publication_id": null
+        },
+        "outcome": "rejected",
+        "detail": {
+          "command_kind": "cancel",
+          "reason_code": "control_rejected"
+        }
+      }
+    },
+    {
+      "name": "cancellation.requested",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "cancellation.requested",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-00000000040f",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002be",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002be",
+          "publication_id": null
+        },
+        "outcome": "accepted",
+        "detail": {}
+      }
+    },
+    {
+      "name": "cancellation.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "cancellation.completed",
+        "category": "control",
+        "event_id": "019a0000-0000-7000-8000-000000000410",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-0000000002be",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": "019a0000-0000-7000-8000-0000000002be",
+          "publication_id": null
+        },
+        "outcome": "cancelled",
+        "detail": {
+          "termination_state": "confirmed",
+          "stopped_descendants": 0,
+          "reason_code": "cancelled"
+        }
+      }
+    },
+    {
+      "name": "result.publication.requested",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "result.publication.requested",
+        "category": "delivery",
+        "event_id": "019a0000-0000-7000-8000-000000000411",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000321",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": "019a0000-0000-7000-8000-000000000321"
+        },
+        "outcome": "accepted",
+        "detail": {}
+      }
+    },
+    {
+      "name": "result.publication.completed",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "result.publication.completed",
+        "category": "delivery",
+        "event_id": "019a0000-0000-7000-8000-000000000412",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000321",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": "019a0000-0000-7000-8000-000000000321"
+        },
+        "outcome": "success",
+        "detail": {
+          "result_id": "result:synthetic-1",
+          "result_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "reason_code": "publication_completed",
+          "error_class": null
+        }
+      }
+    },
+    {
+      "name": "result.publication.rejected",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "result.publication.rejected",
+        "category": "delivery",
+        "event_id": "019a0000-0000-7000-8000-000000000413",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": "019a0000-0000-7000-8000-000000000321",
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": "019a0000-0000-7000-8000-000000000321"
+        },
+        "outcome": "rejected",
+        "detail": {
+          "reason_code": "publication_failed"
+        }
+      }
+    }
+  ],
+  "invalid_events": [
+    {
+      "name": "unknown-top-level-field",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        },
+        "unapproved": "synthetic"
+      },
+      "expected_errors": [
+        "schema"
+      ]
+    },
+    {
+      "name": "wrong-profile-version",
+      "event": {
+        "profile_version": "wrong/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected_errors": [
+        "schema"
+      ]
+    },
+    {
+      "name": "closed-detail-object",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified",
+          "body": "synthetic"
+        }
+      },
+      "expected_errors": [
+        "schema"
+      ]
+    },
+    {
+      "name": "source-day-mismatch",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-10",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected_errors": [
+        "source_day_mismatch"
+      ]
+    },
+    {
+      "name": "accepted-authentication-without-requester",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": null,
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected_errors": [
+        "accepted_authentication_requires_requester"
+      ]
+    },
+    {
+      "name": "event-type-container",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": [],
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected_errors": [
+        "schema"
+      ]
+    },
+    {
+      "name": "outcome-container",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": [],
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected_errors": [
+        "schema"
+      ]
+    },
+    {
+      "name": "agent-actor-run-mismatch",
+      "event": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "agent.started",
+        "category": "execution",
+        "event_id": "019a0000-0000-7000-8000-0000000003f4",
+        "stream_id": "019a0000-0000-7000-8000-000000000001",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "agent",
+          "id": "agent:019a0000-0000-7000-8000-000000009999"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": "019a0000-0000-7000-8000-000000000065",
+          "run_id": "019a0000-0000-7000-8000-000000000066",
+          "root_run_id": "019a0000-0000-7000-8000-000000000066",
+          "attempt_id": "019a0000-0000-7000-8000-0000000000c9",
+          "fence_id": "019a0000-0000-7000-8000-00000000012d",
+          "execution_id": "019a0000-0000-7000-8000-000000000191",
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "agent_profile_id": "worker-a"
+        }
+      },
+      "expected_errors": [
+        "agent_actor_must_match_run"
+      ]
+    }
+  ],
+  "replay_vectors": [
+    {
+      "name": "identical-event-id-and-content-is-replay",
+      "stored": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "retry": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected": "same"
+    },
+    {
+      "name": "same-event-id-with-changed-content-conflicts",
+      "stored": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "retry": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-secondary"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected": "event_id_conflict"
+    },
+    {
+      "name": "different-event-id-is-not-same-replay",
+      "stored": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-000000000001",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "retry": {
+        "profile_version": "motif.audit.application-cloud/v1",
+        "event_type": "authentication.accepted",
+        "category": "identity",
+        "event_id": "019a0000-0000-7000-8000-00000000270f",
+        "stream_id": "019a0000-0000-7000-8000-000000000010",
+        "sequence": 0,
+        "previous_event_hash": null,
+        "operation_id": null,
+        "supersedes_event_id": null,
+        "occurred_at_utc": "2026-11-11T12:00:00Z",
+        "source_day": "2026-11-11",
+        "requester": {
+          "kind": "application-principal",
+          "id": "requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "actor": {
+          "kind": "service",
+          "id": "service:synthetic-gateway"
+        },
+        "producer": {
+          "kind": "service",
+          "id": "service:synthetic-recorder"
+        },
+        "correlation": {
+          "task_id": null,
+          "run_id": null,
+          "root_run_id": null,
+          "attempt_id": null,
+          "fence_id": null,
+          "execution_id": null,
+          "parent_run_id": null,
+          "child_run_id": null,
+          "tool_invocation_id": null,
+          "checkpoint_id": null,
+          "control_command_id": null,
+          "publication_id": null
+        },
+        "outcome": "success",
+        "detail": {
+          "reason_code": "identity_verified"
+        }
+      },
+      "expected": "event_id_mismatch"
+    }
+  ],
+  "canonical_hash_vectors": [
+    {
+      "name": "first-authentication-event",
+      "event_file": "events/authentication.accepted.json",
+      "canonical_utf8": "{\"actor\":{\"id\":\"service:synthetic-gateway\",\"kind\":\"service\"},\"category\":\"identity\",\"correlation\":{\"attempt_id\":null,\"checkpoint_id\":null,\"child_run_id\":null,\"control_command_id\":null,\"execution_id\":null,\"fence_id\":null,\"parent_run_id\":null,\"publication_id\":null,\"root_run_id\":null,\"run_id\":null,\"task_id\":null,\"tool_invocation_id\":null},\"detail\":{\"reason_code\":\"identity_verified\"},\"event_id\":\"019a0000-0000-7000-8000-000000000001\",\"event_type\":\"authentication.accepted\",\"occurred_at_utc\":\"2026-11-11T12:00:00Z\",\"operation_id\":null,\"outcome\":\"success\",\"previous_event_hash\":null,\"producer\":{\"id\":\"service:synthetic-recorder\",\"kind\":\"service\"},\"profile_version\":\"motif.audit.application-cloud/v1\",\"requester\":{\"id\":\"requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"application-principal\"},\"sequence\":0,\"source_day\":\"2026-11-11\",\"stream_id\":\"019a0000-0000-7000-8000-000000000010\",\"supersedes_event_id\":null}",
+      "event_hash": "1a8a6ac964483217d125ed729533823de90608f5d14cde753c747591aa3efc88"
+    },
+    {
+      "name": "unicode-u2028-u2029",
+      "event_json": "{\"probe\":\"a\\u2028b\\u2029c\"}",
+      "canonical_utf8": "{\"probe\":\"a\\u2028b\\u2029c\"}",
+      "event_hash": "e8cf5880d71e823fb8bd9182b60306d0b11523603c935548ebf18b42911deb8d"
+    },
+    {
+      "name": "large-integer-no-float-roundtrip",
+      "event_json": "{\"sequence\":9007199254740993}",
+      "canonical_utf8": "{\"sequence\":9007199254740993}",
+      "event_hash": "d761aeb1095c52f15763aecde0337613acccf8bdda1d507bf7e5fbf64dc1b31a"
+    }
+  ],
+  "raw_token_cases": [
+    {
+      "name": "negative-zero",
+      "raw_event_json": "{\n  \"profile_version\": \"motif.audit.application-cloud/v1\",\n  \"event_type\": \"authentication.accepted\",\n  \"category\": \"identity\",\n  \"event_id\": \"019a0000-0000-7000-8000-000000000001\",\n  \"stream_id\": \"019a0000-0000-7000-8000-000000000010\",\n  \"sequence\": -0,\n  \"previous_event_hash\": null,\n  \"operation_id\": null,\n  \"supersedes_event_id\": null,\n  \"occurred_at_utc\": \"2026-11-11T12:00:00Z\",\n  \"source_day\": \"2026-11-11\",\n  \"requester\": {\n    \"kind\": \"application-principal\",\n    \"id\": \"requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"actor\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-gateway\"\n  },\n  \"producer\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-recorder\"\n  },\n  \"correlation\": {\n    \"task_id\": null,\n    \"run_id\": null,\n    \"root_run_id\": null,\n    \"attempt_id\": null,\n    \"fence_id\": null,\n    \"execution_id\": null,\n    \"parent_run_id\": null,\n    \"child_run_id\": null,\n    \"tool_invocation_id\": null,\n    \"checkpoint_id\": null,\n    \"control_command_id\": null,\n    \"publication_id\": null\n  },\n  \"outcome\": \"success\",\n  \"detail\": {\n    \"reason_code\": \"identity_verified\"\n  }\n}\n"
+    },
+    {
+      "name": "negative-integer",
+      "raw_event_json": "{\n  \"profile_version\": \"motif.audit.application-cloud/v1\",\n  \"event_type\": \"authentication.accepted\",\n  \"category\": \"identity\",\n  \"event_id\": \"019a0000-0000-7000-8000-000000000001\",\n  \"stream_id\": \"019a0000-0000-7000-8000-000000000010\",\n  \"sequence\": -1,\n  \"previous_event_hash\": null,\n  \"operation_id\": null,\n  \"supersedes_event_id\": null,\n  \"occurred_at_utc\": \"2026-11-11T12:00:00Z\",\n  \"source_day\": \"2026-11-11\",\n  \"requester\": {\n    \"kind\": \"application-principal\",\n    \"id\": \"requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"actor\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-gateway\"\n  },\n  \"producer\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-recorder\"\n  },\n  \"correlation\": {\n    \"task_id\": null,\n    \"run_id\": null,\n    \"root_run_id\": null,\n    \"attempt_id\": null,\n    \"fence_id\": null,\n    \"execution_id\": null,\n    \"parent_run_id\": null,\n    \"child_run_id\": null,\n    \"tool_invocation_id\": null,\n    \"checkpoint_id\": null,\n    \"control_command_id\": null,\n    \"publication_id\": null\n  },\n  \"outcome\": \"success\",\n  \"detail\": {\n    \"reason_code\": \"identity_verified\"\n  }\n}\n"
+    },
+    {
+      "name": "fraction",
+      "raw_event_json": "{\n  \"profile_version\": \"motif.audit.application-cloud/v1\",\n  \"event_type\": \"authentication.accepted\",\n  \"category\": \"identity\",\n  \"event_id\": \"019a0000-0000-7000-8000-000000000001\",\n  \"stream_id\": \"019a0000-0000-7000-8000-000000000010\",\n  \"sequence\": 1.0,\n  \"previous_event_hash\": null,\n  \"operation_id\": null,\n  \"supersedes_event_id\": null,\n  \"occurred_at_utc\": \"2026-11-11T12:00:00Z\",\n  \"source_day\": \"2026-11-11\",\n  \"requester\": {\n    \"kind\": \"application-principal\",\n    \"id\": \"requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"actor\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-gateway\"\n  },\n  \"producer\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-recorder\"\n  },\n  \"correlation\": {\n    \"task_id\": null,\n    \"run_id\": null,\n    \"root_run_id\": null,\n    \"attempt_id\": null,\n    \"fence_id\": null,\n    \"execution_id\": null,\n    \"parent_run_id\": null,\n    \"child_run_id\": null,\n    \"tool_invocation_id\": null,\n    \"checkpoint_id\": null,\n    \"control_command_id\": null,\n    \"publication_id\": null\n  },\n  \"outcome\": \"success\",\n  \"detail\": {\n    \"reason_code\": \"identity_verified\"\n  }\n}\n"
+    },
+    {
+      "name": "exponent",
+      "raw_event_json": "{\n  \"profile_version\": \"motif.audit.application-cloud/v1\",\n  \"event_type\": \"authentication.accepted\",\n  \"category\": \"identity\",\n  \"event_id\": \"019a0000-0000-7000-8000-000000000001\",\n  \"stream_id\": \"019a0000-0000-7000-8000-000000000010\",\n  \"sequence\": 1e0,\n  \"previous_event_hash\": null,\n  \"operation_id\": null,\n  \"supersedes_event_id\": null,\n  \"occurred_at_utc\": \"2026-11-11T12:00:00Z\",\n  \"source_day\": \"2026-11-11\",\n  \"requester\": {\n    \"kind\": \"application-principal\",\n    \"id\": \"requester:synthetic-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  },\n  \"actor\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-gateway\"\n  },\n  \"producer\": {\n    \"kind\": \"service\",\n    \"id\": \"service:synthetic-recorder\"\n  },\n  \"correlation\": {\n    \"task_id\": null,\n    \"run_id\": null,\n    \"root_run_id\": null,\n    \"attempt_id\": null,\n    \"fence_id\": null,\n    \"execution_id\": null,\n    \"parent_run_id\": null,\n    \"child_run_id\": null,\n    \"tool_invocation_id\": null,\n    \"checkpoint_id\": null,\n    \"control_command_id\": null,\n    \"publication_id\": null\n  },\n  \"outcome\": \"success\",\n  \"detail\": {\n    \"reason_code\": \"identity_verified\"\n  }\n}\n"
+    }
+  ]
+}

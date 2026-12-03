@@ -53,7 +53,8 @@ impl TaskInputs {
         if !record_path.is_file() {
             return Ok(None);
         }
-        let record: InputsRecord = serde_json::from_slice(&fs::read(&record_path)?)?;
+        let record: InputsRecord = serde_json::from_slice(&fs::read(&record_path)?)
+            .map_err(|error| Error::parse(record_path.display(), error))?;
         Ok(Some(Self::from_record(run_dir_of(trial_dir)?, &record)?))
     }
 

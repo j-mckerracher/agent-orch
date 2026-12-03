@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:motif:audit-event-contracts:siem-event:v2",
+  "title": "MCAO SIEM event v2",
+  "description": "Activity event with explicit scope. Producer structure; cross-field semantics are in spec/siem-event-v2.md. Other event types stay in mcao.siem.event/v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "event_type",
+    "event_id",
+    "occurred_at_utc",
+    "source_route",
+    "data",
+    "lineage"
+  ],
+  "properties": {
+    "schema": {
+      "const": "mcao.siem.event/v2"
+    },
+    "event_type": {
+      "const": "audit.activity"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^audit\\.activity:.+$"
+    },
+    "occurred_at_utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "source_route": {
+      "const": "mcao.audit-envelope.v1"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "category",
+        "outcome",
+        "platform",
+        "home_id",
+        "day_key",
+        "scope",
+        "agent",
+        "actor",
+        "repo",
+        "pr",
+        "commit",
+        "user"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        },
+        "category": {
+          "enum": [
+            "lifecycle",
+            "delivery",
+            "status",
+            "supervision",
+            "identity"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "success",
+            "failure",
+            "rejected",
+            "not_applicable"
+          ]
+        },
+        "platform": {
+          "const": "mcao"
+        },
+        "home_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "day_key": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "task",
+            "policy"
+          ]
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "policy_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "harness",
+            "model"
+          ],
+          "properties": {
+            "role": {
+              "enum": [
+                "firstmate",
+                "secondmate",
+                "ship",
+                "scout"
+              ]
+            },
+            "harness": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            }
+          }
+        },
+        "actor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "user",
+                "agent",
+                "system"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "pr": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^https://[^ \\n]+$"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "user": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "identity_source"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^hmac-sha256:[0-9a-f]{64}$"
+            },
+            "identity_source": {
+              "enum": [
+                "github_login",
+                "git_email",
+                "local_account"
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "const": "session"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "session_id",
+              "task_id"
+            ],
+            "properties": {
+              "policy_id": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "const": "task"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "task_id"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "session_id": false,
+              "policy_id": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "scope"
+            ],
+            "properties": {
+              "scope": {
+                "const": "policy"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "policy_id"
+            ],
+            "properties": {
+              "policy_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "session_id": false,
+              "task_id": false
+            }
+          }
+        }
+      ]
+    },
+    "lineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "seq",
+        "prev_hash"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prev_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "seq": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "prev_hash": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "prev_hash": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

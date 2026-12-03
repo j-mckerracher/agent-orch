@@ -226,6 +226,12 @@ credential, permission-level and approval write (user-only methods, never action
   carries actions. Capacity caps, the load gate, attempt limits (`max_retries`), the wake
   budget (20 an hour and 160 a day per scope since phase 8, half of each for work checks) and
   the wake token budget still apply: autonomy starts no turn and skips no queue.
+- Always decide and log (DPES-1105). Under this question stance, a card the autonomy pass would
+  otherwise leave pending — past the per-turn or per-request cap, outside the project bounds, or
+  `task.revise` — is refused back to its orchestrator instead, with denial
+  `always_decide_refused` and a reason, so it decides another way. A card that needs the user's
+  word (a pull-request task, a task above Auto, a task with a work item, `decision.hold`, or one
+  from a turn that read web content) still stays a card for the user.
 - Coordinators. A coordinator acts only inside its own project, checked by the parser, the
   turn sink, execution (`within_project`) and the store (phase 7); the autonomous path runs
   the same execution, so all four still hold. It may write its own project's preferences and
