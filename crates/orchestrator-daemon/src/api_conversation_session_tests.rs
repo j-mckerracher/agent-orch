@@ -116,6 +116,7 @@ fn session_api_for(dir: &Path, idle: Duration, agent: &'static str) -> DaemonApi
         Arc::new(StoreWorkstreams(api.store.clone())),
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     api
 }
@@ -794,6 +795,7 @@ fn omp_api(dir: &Path, sessions: bool) -> DaemonApi {
         Arc::new(StoreWorkstreams(api.store.clone())),
         pinned,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     api
 }
@@ -1414,6 +1416,7 @@ fn images_ride_only_the_routes_their_agent_can_carry() {
         wake: false,
         reads_report: false,
         wake_routed: false,
+        files: false,
     };
     let with_tools = RouteFacts {
         offers_tools: true,
@@ -1447,4 +1450,42 @@ fn images_ride_only_the_routes_their_agent_can_carry() {
         session(PermissionLevel::Restricted, with_tools)
     )
     .is_some());
+}
+
+/// A turn with files runs one-shot, in the turn directory its files are written to, so no session route takes
+/// it. The send pre-check and the route read the same facts, so this holds for both.
+#[test]
+fn a_turn_with_files_never_takes_a_session_route() {
+    let plain = RouteFacts {
+        offers_tools: false,
+        wake: false,
+        reads_report: false,
+        wake_routed: false,
+        files: false,
+    };
+    let with_files = RouteFacts {
+        files: true,
+        ..plain
+    };
+    assert!(session_route_allowed(
+        &[CLAUDE],
+        CLAUDE,
+        None,
+        PermissionLevel::Auto,
+        plain
+    ));
+    assert!(!session_route_allowed(
+        &[CLAUDE],
+        CLAUDE,
+        None,
+        PermissionLevel::Auto,
+        with_files
+    ));
+    assert!(!session_route_allowed(
+        &[GITHUB_COPILOT],
+        GITHUB_COPILOT,
+        Some("model"),
+        PermissionLevel::Restricted,
+        with_files
+    ));
 }

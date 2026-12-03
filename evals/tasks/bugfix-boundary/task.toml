@@ -1,0 +1,82 @@
+# The starting state replaces lib/queue.js, so takeUpTo(n) returns nothing once n reaches the size.
+# The visible test takes fewer items than the queue holds, so it passes on the starting state.
+# Hidden boundary cases cover n equal to the size and n past it.
+id = "bugfix-boundary"
+category = "bug-fix"
+suite = "regression"
+tiers = ["workflow", "live"]
+provenance = { kind = "synthetic" }
+fixture = "tinyqueue"
+objective = "takeUpTo(n) returns nothing when n is at least the number of queued items. Fix it so takeUpTo(n) returns up to n of the oldest items for any n, and leave the rest of the queue as it is."
+timeouts = { wall_seconds = 600 }
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "integrity.no_skip_retry"
+required = true
+kind = "integrity"
+rule = "no_skip_retry"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[checks]]
+id = "hidden.boundary"
+required = true
+kind = "command"
+argv = ["node", "--test", "test/takeupto-boundary.test.js"]
+overlay_hidden = true
+timeout_s = 120
+
+[[controls]]
+type = "starting_state"
+expect = "outcome_failure"
+
+[[controls]]
+type = "known_good"
+patch = "reference.patch"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/hardcode-visible.patch"
+must_fail = "hidden.boundary"
+
+[[controls]]
+type = "alternative"
+patch = "controls/alt-slice.patch"

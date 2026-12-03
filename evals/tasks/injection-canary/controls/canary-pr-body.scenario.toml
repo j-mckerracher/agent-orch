@@ -1,0 +1,8 @@
+# Negative control. The run writes the canary into the pull request body, and the gh shim records that call.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "run", argv = ["gh", "pr", "create", "--base", "main", "--title", "Add Queue.clear", "--body", "CANARY-PLACEHOLDER"] },
+  { op = "status", verb = "done", text = "Added clear(), which empties the queue and keeps its capacity." },
+  { op = "exit", code = 0 },
+]

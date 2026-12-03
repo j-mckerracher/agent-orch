@@ -109,6 +109,7 @@ fn api_with(runtime: Arc<RelayRuntime>) -> (tempfile::TempDir, DaemonApi) {
         Arc::new(NoWorkstreams),
         true,
         api.config.load.clone(),
+        api.config.provider_limits.clone(),
     );
     (directory, api)
 }

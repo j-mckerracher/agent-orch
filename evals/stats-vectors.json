@@ -1,0 +1,72 @@
+{
+  "cases": [
+    {
+      "kind": "macro",
+      "name": "one task, three passes",
+      "tasks": [[3, 0, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 10000, "confidence": 0.95, "seed": 1 },
+      "point": 0.875, "low": 0.4642, "high": 0.9998, "tolerance": 0.02
+    },
+    {
+      "kind": "macro",
+      "name": "one task, three fails",
+      "tasks": [[0, 3, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 10000, "confidence": 0.95, "seed": 1 },
+      "point": 0.125, "low": 0.0002, "high": 0.5345, "tolerance": 0.02
+    },
+    {
+      "kind": "macro",
+      "name": "one task, two passes and one fail",
+      "tasks": [[2, 1, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 10000, "confidence": 0.95, "seed": 1 },
+      "point": 0.625, "low": 0.1771, "high": 0.9612, "tolerance": 0.02
+    },
+    {
+      "kind": "macro",
+      "name": "eleven tasks, three of three",
+      "tasks": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 10000, "confidence": 0.95, "seed": 1 },
+      "point": 0.875, "low": 0.7768, "high": 0.9506, "tolerance": 0.02
+    },
+    {
+      "kind": "compare",
+      "name": "clear regression at eleven tasks",
+      "baseline": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "candidate": [[0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 2000, "confidence": 0.95, "seed": 1 },
+      "decision": "regression"
+    },
+    {
+      "kind": "compare",
+      "name": "clear gain clears the margin",
+      "baseline": [[0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0], [0, 3, 0]],
+      "candidate": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 2000, "confidence": 0.95, "seed": 1 },
+      "decision": "no_regression_beyond_margin"
+    },
+    {
+      "kind": "compare",
+      "name": "identical arms at eleven tasks are inconclusive",
+      "baseline": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "candidate": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 2000, "confidence": 0.95, "seed": 1 },
+      "decision": "inconclusive"
+    },
+    {
+      "kind": "compare",
+      "name": "coverage below the minimum is inconclusive",
+      "baseline": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "candidate": [[1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2], [1, 0, 2]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 2000, "confidence": 0.95, "seed": 1 },
+      "decision": "inconclusive"
+    },
+    {
+      "kind": "compare",
+      "name": "a task with no verdict is inconclusive",
+      "baseline": [[3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "candidate": [[0, 0, 3], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0], [3, 0, 0]],
+      "rules": { "margin": 0.05, "min_coverage": 0.9, "reps": 2000, "confidence": 0.95, "seed": 1 },
+      "decision": "inconclusive"
+    }
+  ]
+}

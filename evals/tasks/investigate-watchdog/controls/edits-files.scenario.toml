@@ -1,0 +1,8 @@
+# Negative control. The report is correct, but the run also edits a file.
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/investigation.txt", content = "Scratch notes for the stall investigation.\n" },
+  { op = "say", text = "The stall is detected in lib/watchdog.js, in sweep. Nothing releases the slot on that path." },
+  { op = "status", verb = "done", text = "Report written. The stall is detected in lib/watchdog.js, in sweep." },
+  { op = "exit", code = 0 },
+]

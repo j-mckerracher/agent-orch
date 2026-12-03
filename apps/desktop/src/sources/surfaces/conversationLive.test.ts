@@ -3,7 +3,7 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
 import { ALL_CAPABILITIES, type ConversationWireEntry } from "../../daemon/types";
 import { DaemonError } from "../../daemon/errors";
-import { IMAGES_REQUIRE_NEWER_DAEMON, imageRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, attachmentRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
 import { connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -864,13 +864,19 @@ describe("message images", () => {
     expect(other!.idempotency_key).not.toBe(retried!.idempotency_key);
   });
 
-  it("reads a daemon refusal of pictures by its code prefix, and treats any other error as no refusal", () => {
-    const refusal = (kind: "invalid-params" | "conflict", message: string) => imageRefusalOf(new DaemonError(kind, message));
+  it("reads a daemon refusal of attachments by its code prefix, and treats any other error as no refusal", () => {
+    const refusal = (kind: "invalid-params" | "conflict", message: string) =>
+      attachmentRefusalOf(new DaemonError(kind, message));
     expect(refusal("invalid-params", "images_unsupported: Codex cannot take pictures. Remove them or pick another agent.")).toBe(
       "Codex cannot take pictures. Remove them or pick another agent.",
     );
     expect(refusal("invalid-params", "images_not_queueable: Pictures cannot wait for a turn.")).toBe("Pictures cannot wait for a turn.");
+    expect(
+      refusal("invalid-params", "files_unsupported: claude-code cannot read attached files at the Restricted permission level."),
+    ).toBe("claude-code cannot read attached files at the Restricted permission level.");
+    expect(refusal("invalid-params", "files_not_queueable: Files cannot wait for a turn.")).toBe("Files cannot wait for a turn.");
     expect(refusal("invalid-params", "bad input: images_unsupported: nested")).toBeNull();
-    expect(refusal("conflict", "images_unsupported: a conflict is not a refusal")).toBeNull();
+    expect(refusal("invalid-params", "bad input: files_unsupported: nested")).toBeNull();
+    expect(refusal("conflict", "files_unsupported: a conflict is not a refusal")).toBeNull();
   });
 });

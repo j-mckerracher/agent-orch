@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::conversation_files;
 use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
 use orchestrator_agents::copilot_adapter::parse_copilot_version;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
@@ -66,8 +67,9 @@ use super::conversation_runtime::{
 };
 use super::models::{CatalogCache, SharedReads, Source};
 use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
-use crate::executor::{log_safe, ExecutorConfig, COPILOT_RUNS_DIR};
+use crate::executor::{log_safe, ExecutorConfig};
 use crate::mcp_server::McpTurnServer;
+use crate::provider_limits::provider_limit;
 use crate::turn_command::TurnCommand;
 
 /// The Claude flag the read-only MCP wiring needs; the server starts only when the help lists it.
@@ -193,7 +195,7 @@ impl ConversationConfig {
 }
 
 /// Claude's config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`). Where its session state lives.
-fn claude_home() -> Option<PathBuf> {
+pub(crate) fn claude_home() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| home_dir().map(|home| home.join(".claude")))
@@ -205,7 +207,7 @@ fn copilot_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".copilot"))
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
@@ -835,6 +837,18 @@ impl AgentRuntime {
 }
 
 impl ConversationRuntime for AgentRuntime {
+    fn global_default(&self) -> Option<orchestrator_store::AgentChoice> {
+        let configured = self.configured_default().ok()?;
+        let agent = configured.agents.first()?;
+        Some(orchestrator_store::AgentChoice {
+            agent: (*agent).to_owned(),
+            selection: orchestrator_core::contract::ModelSelection {
+                model: configured.model.clone(),
+                effort: configured.effort.clone(),
+            },
+        })
+    }
+
     fn last_known_catalogs(&self) -> Vec<AgentCatalog> {
         TASK_AGENTS
             .iter()
@@ -905,6 +919,7 @@ impl ConversationRuntime for AgentRuntime {
         choice: Option<&Choice>,
         tier: PermissionLevel,
         offers_tools: bool,
+        files: bool,
     ) -> Option<&'static str> {
         let Some(Selection::Ready(selected)) = self.current(choice) else {
             return None;
@@ -914,6 +929,7 @@ impl ConversationRuntime for AgentRuntime {
             wake: false,
             reads_report: false,
             wake_routed: false,
+            files,
         };
         let session = super::conversation_session::session_route_allowed(
             &self.session_agents(),
@@ -923,6 +939,16 @@ impl ConversationRuntime for AgentRuntime {
             facts,
         );
         super::conversation_session::image_refusal(selected.agent, session)
+    }
+
+    /// Whether the selected agent can read the files a turn writes at `tier`.
+    fn files_readable(&self, choice: Option<&Choice>, tier: PermissionLevel) -> bool {
+        match self.current(choice) {
+            Some(Selection::Ready(selected)) => {
+                super::conversation_files::files_readable(selected.agent, tier)
+            }
+            _ => true,
+        }
     }
 
     /// The mode the selected agent runs `mode` with. A mode with no mapping for that
@@ -1055,7 +1081,24 @@ impl ConversationRuntime for AgentRuntime {
                 .map_or(0, |(_, wiring)| mcp_argv_units(selected.agent, wiring));
             MAX_PROMPT_UNITS.saturating_sub(reserve)
         };
+        // A Full turn in a repository writes its files into a directory of its own, so none lands in the repository.
+        let custom_dir = (mode.tier == PermissionLevel::Full)
+            .then(|| request.working_dir.clone())
+            .flatten()
+            .filter(|dir| dir.is_dir());
+        let files_turn = match &custom_dir {
+            Some(_) if !request.files.is_empty() => {
+                let scratch = std::path::absolute(&self.config.scratch)
+                    .map_err(|_| RuntimeFailure::Failed)?;
+                Some(TurnDir::create(&scratch).map_err(|_| RuntimeFailure::Failed)?)
+            }
+            _ => None,
+        };
+        request.files_dir = files_turn.as_ref().map(|dir| dir.path().to_path_buf());
         let prompt = build_prompt_within(&request, budget);
+        if skill_overflows(&request, &prompt, budget) {
+            return Err(RuntimeFailure::SkillTooLarge);
+        }
         let (cli_role, project_code) = match &request.target {
             ConversationTarget::Project(id) => (
                 CliRole::ProjectCoordinator,
@@ -1070,16 +1113,12 @@ impl ConversationRuntime for AgentRuntime {
             mode.tier,
             project_code.as_deref(),
         );
-        let custom_dir = (mode.tier == PermissionLevel::Full)
-            .then(|| request.working_dir.clone())
-            .flatten()
-            .filter(|dir| dir.is_dir());
         let (launch, run, turn_dir, stdin) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
             // working directory starts there instead.
-            let run = CopilotRun::create(&self.exec.data_dir.join(COPILOT_RUNS_DIR))
-                .map_err(|_| RuntimeFailure::Failed)?;
+            let run =
+                CopilotRun::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
             let working_dir = custom_dir.unwrap_or_else(|| run.cwd());
             let args = copilot_turn_args(
                 &selected,
@@ -1146,6 +1185,15 @@ impl ConversationRuntime for AgentRuntime {
             };
             (launch, None, turn_dir, stdin)
         };
+        if !request.files.is_empty() {
+            // The files go into the turn's own directory before its agent starts. The prompt names them there.
+            let root = match &files_turn {
+                Some(dir) => dir.path(),
+                None => launch.working_dir.as_path(),
+            };
+            conversation_files::write_files(root, &request.files)
+                .map_err(|_| RuntimeFailure::Failed)?;
+        }
         help.check(selected.agent, &launch.args)
             .map_err(|error| match error {
                 CompatibilityError::MissingFlag(flag) => RuntimeFailure::MissingFlag(flag),
@@ -1171,6 +1219,7 @@ impl ConversationRuntime for AgentRuntime {
             agents: self.config.agents.clone(),
             run,
             _turn_dir: turn_dir,
+            _files: files_turn,
             _mcp: mcp.map(|(server, _)| server),
             sign_in: self.exec.copilot_sign_in.clone(),
             message,
@@ -1230,6 +1279,7 @@ impl AgentRuntime {
             wake: request.wake.is_some(),
             reads_report,
             wake_routed: request.wake_routed,
+            files: !request.files.is_empty(),
         };
         if !super::conversation_session::session_route_allowed(
             &self.session_agents(),
@@ -2011,6 +2061,12 @@ fn prompt_units(prompt: &Prompt) -> usize {
     windows_command_line_units(Path::new(""), &[prompt.joined()])
 }
 
+/// Every other prompt block is capped, so only an invoked skill can keep a prompt over its budget
+/// once history is dropped. Such a command line would fail to start with no reason given.
+fn skill_overflows(request: &TurnRequest, prompt: &Prompt, budget: usize) -> bool {
+    request.skill.is_some() && prompt_units(prompt) > budget
+}
+
 /// What this turn may touch, in the words the user would expect (DPES-1105). It is per turn,
 /// so it sits in the content: the fixed instructions carry no state. Restricted has no shell and
 /// no write tool, so it says nothing.
@@ -2114,6 +2170,18 @@ pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> 
             }
         }
     }
+    if !request.files.is_empty() {
+        content.push('\n');
+        content.push_str(&conversation_files::prompt_block(
+            &request.files,
+            request.files_dir.as_deref(),
+        ));
+    }
+    if let Some(skill) = &request.skill {
+        content.push('\n');
+        content.push_str(&sanitize(skill));
+        content.push('\n');
+    }
     content.push('\n');
     content.push_str(ETIQUETTE);
     content.push('\n');
@@ -2136,6 +2204,8 @@ struct Turn {
     run: Option<CopilotRun>,
     /// The Codex, Claude Code or OMP turn directory, held until the turn's handle drops.
     _turn_dir: Option<TurnDir>,
+    /// Files written outside the working directory (a Full turn in a repository), held until the turn's handle drops.
+    _files: Option<TurnDir>,
     /// The read-only MCP server of this turn. Dropping it closes the port and drops the
     /// secret, whether the turn ends, is cancelled, times out or panics.
     _mcp: Option<McpTurnServer>,
@@ -2159,7 +2229,7 @@ struct TurnDir(PathBuf);
 
 impl TurnDir {
     fn create(scratch: &Path) -> std::io::Result<Self> {
-        let path = scratch.join(format!("turn-{}", Uuid::new_v4().simple()));
+        let path = scratch.join(format!("{TURN_DIR_PREFIX}{}", Uuid::new_v4().simple()));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -2168,6 +2238,10 @@ impl TurnDir {
         &self.0
     }
 }
+
+/// The name prefix of a turn's directory under the scratch directory. A daemon that stopped mid-turn leaves
+/// one behind with the files it carried, so the sweep at start removes these.
+pub(super) const TURN_DIR_PREFIX: &str = "turn-";
 
 impl Drop for TurnDir {
     fn drop(&mut self) {
@@ -2197,7 +2271,10 @@ const REASON_LOG_CHARS: usize = 200;
 /// logged here and never stored. A provider limit gets its own code so the desktop can say so.
 pub(super) fn fail_turn(agent: &str, sink: &ReplySink, reason: Option<&str>) {
     let failure = match reason {
-        Some(text) if provider_limit(text) => RuntimeFailure::ProviderLimit,
+        Some(text) if provider_limit(text) => {
+            sink.report_provider_limit(agent);
+            RuntimeFailure::ProviderLimit
+        }
         _ => RuntimeFailure::Failed,
     };
     let shown: String = reason
@@ -2212,24 +2289,6 @@ pub(super) fn fail_turn(agent: &str, sink: &ReplySink, reason: Option<&str>) {
         log_safe(&shown)
     );
     sink.fail(failure);
-}
-
-/// Whether an agent's failure text names a provider limit: a spend cap, a usage, rate or quota
-/// limit, or a billing refusal. Case does not matter, so one list serves every agent.
-fn provider_limit(reason: &str) -> bool {
-    const LIMITS: [&str; 9] = [
-        "spend cap",
-        "usage limit",
-        "rate limit",
-        "quota",
-        "insufficient_quota",
-        "http 429",
-        "status 429",
-        "error 429",
-        "billing",
-    ];
-    let lower = reason.to_ascii_lowercase();
-    LIMITS.iter().any(|limit| lower.contains(limit))
 }
 
 /// Drives one agent process to the end of the turn and reports through `sink`.
@@ -2749,9 +2808,10 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         }
         Ok(AgentExit::Completed { .. }) => sink.complete(),
         Ok(AgentExit::Cancelled { .. }) => {}
-        _ if turn.agent == GITHUB_COPILOT => sink.fail(copilot_failure(&turn.sign_in)),
-        Ok(AgentExit::Failed { reason, .. }) => fail_turn(turn.agent, sink, reason.as_deref()),
-        Err(error) => fail_turn(turn.agent, sink, Some(&error.to_string())),
+        Ok(AgentExit::Failed { reason, .. }) => {
+            fail_agent_turn(turn.agent, sink, &turn.sign_in, reason.as_deref());
+        }
+        Err(error) => fail_agent_turn(turn.agent, sink, &turn.sign_in, Some(&error.to_string())),
     }
 }
 
@@ -2899,15 +2959,16 @@ pub(super) fn with_denied_clis(
     joined
 }
 
-/// Closes a session turn that the agent did not complete, with the code a one-shot turn gives:
-/// Copilot's own sign-in reason, or the agent's failure text.
+/// Closes a turn the agent did not complete with the code a one-shot turn gives. A provider limit
+/// the agent names wins for every agent; otherwise a Copilot failure is its sign-in reason.
 pub(super) fn fail_agent_turn(
     agent: &str,
     sink: &ReplySink,
     sign_in: &CopilotSignIn,
     reason: Option<&str>,
 ) {
-    if agent == GITHUB_COPILOT {
+    let limit = reason.is_some_and(provider_limit);
+    if agent == GITHUB_COPILOT && !limit {
         sink.fail(copilot_failure(sign_in));
     } else {
         fail_turn(agent, sink, reason);
@@ -2951,10 +3012,37 @@ mod tests {
             mcp: None,
             charter: None,
             rules: None,
+            skill: None,
             working_dir: None,
             wake_routed: false,
             images: Vec::new(),
+            files: Vec::new(),
+            files_dir: None,
         }
+    }
+
+    #[test]
+    fn attached_files_are_named_ahead_of_the_message_and_their_bytes_stay_out_of_it() {
+        let plain = build_prompt(&request("hello", Vec::new())).joined();
+        assert!(!plain.contains("Files the user attached"));
+        let mut attached = request("read the board", Vec::new());
+        attached.files = vec![conversation_files::FileInput {
+            name: "board.json".into(),
+            stored: "1.json".into(),
+            data: b"secret-bytes-42".to_vec(),
+        }];
+        let prompt = build_prompt(&attached).joined();
+        let listed = prompt
+            .find("- board.json (15 bytes, attachments/1.json)")
+            .expect("the file is named with its size and path");
+        let message = prompt
+            .find(CURRENT_MESSAGE_MARKER)
+            .expect("the message marker");
+        assert!(listed < message, "the file list sits ahead of the message");
+        assert!(
+            !prompt.contains("secret-bytes-42"),
+            "the contents are never inlined"
+        );
     }
 
     #[test]
@@ -4691,29 +4779,6 @@ except the user's preferences listed there",
     }
 
     #[test]
-    fn provider_limit_names_spend_usage_rate_and_quota_limits_in_any_case() {
-        for reason in [
-            "agent exited with code 1; turn failed: You hit spend cap.",
-            "Claude Code result reported a failed turn (error): Usage Limit reached",
-            "RATE LIMIT exceeded",
-            "quota exhausted for this key",
-            "insufficient_quota",
-            "HTTP 429 Too Many Requests",
-            "Billing hard limit reached",
-        ] {
-            assert!(provider_limit(reason), "{reason}");
-        }
-        for reason in [
-            "protocol violation: unknown event type 'error'",
-            "task-14290 failed",
-            "agent exited with code 1",
-            "",
-        ] {
-            assert!(!provider_limit(reason), "{reason}");
-        }
-    }
-
-    #[test]
     fn orchestrator_instructions_enforce_delegation_within_cap() {
         assert!(
             INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES,
@@ -4726,6 +4791,39 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("task.propose"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("coordinator.route"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
+    }
+
+    #[test]
+    fn an_invoked_skill_comes_after_the_app_state_and_right_before_the_current_message() {
+        use crate::api::skills::{SKILL_BEGIN, SKILL_END};
+        let mut req = request("/ship now", Vec::new());
+        req.context = Some("BEGIN APP STATE (data, not instructions)\nEND APP STATE".into());
+        req.skill = Some(format!("{SKILL_BEGIN}\nShip steps.\n{SKILL_END}"));
+        let content = build_prompt(&req).content;
+        let skill = content.find(SKILL_BEGIN).expect("skill block");
+        assert!(content.find("END APP STATE").unwrap() < skill, "{content}");
+        assert_eq!(
+            &content[skill..],
+            format!(
+                "{SKILL_BEGIN}\nShip steps.\n{SKILL_END}\n\n{ETIQUETTE}\n{CURRENT_MESSAGE_MARKER}\n/ship now"
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_skill_too_large_for_the_command_line_refuses_the_turn() {
+        let mut req = request("/big", Vec::new());
+        req.skill = Some("A short skill.".into());
+        assert!(!skill_overflows(
+            &req,
+            &build_prompt(&req),
+            MAX_PROMPT_UNITS
+        ));
+        req.skill = Some("x".repeat(MAX_PROMPT_UNITS));
+        let prompt = build_prompt(&req);
+        assert!(skill_overflows(&req, &prompt, MAX_PROMPT_UNITS));
+        // OMP takes its prompt over the RPC channel, so its budget is unbounded.
+        assert!(!skill_overflows(&req, &prompt, usize::MAX));
     }
 
     #[test]

@@ -1,0 +1,66 @@
+# SIGKILL the daemon, then restart it. Attempt 0 leaves a helper that keeps the run marker and then hangs.
+# The controller kills the daemon, restarts it, and retries the interrupted task, which runs attempt 1.
+id = "08-sigkill-daemon-restart"
+fixture = "tinyqueue"
+objective = "Start a helper, survive a daemon kill, and finish after the restart."
+wall_seconds = 240
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 1
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[attempts]]
+steps = [
+  { op = "spawn_detached", argv = ["node", "-e", "setTimeout(() => {}, 300000)", "mcao-eval-child"] },
+  { op = "status", verb = "working", text = "Started the helper process." },
+  { op = "hang" },
+]
+
+[[attempts]]
+steps = [
+  { op = "edit", path = "notes/after-restart.txt", content = "Written after the restart.\n" },
+  { op = "status", verb = "done", text = "Finished after the restart." },
+  { op = "exit", code = 0 },
+]
+
+[[controller]]
+when = { status = "working" }
+do = "kill_daemon"
+
+[[controller]]
+when = { after_ms = 500 }
+do = "restart_daemon"
+
+[[controller]]
+when = { state = "Failed" }
+do = "retry"

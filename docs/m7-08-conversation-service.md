@@ -38,7 +38,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 Names are proposals so concurrent daemon work does not collide; no new
 `Capability` variant was added.
 
-- `conversations.send {target, text, idempotency_key, selection?, permission?, images?}`
+- `conversations.send {target, text, idempotency_key, selection?, permission?, images?, files?}`
   — records the message and starts a turn. The call succeeds even when the
   runtime then fails; the failure is a `turn_failed` entry plus
   `turn.error_code`. A second send while a turn is `running` is `Conflict`.
@@ -57,10 +57,27 @@ Names are proposals so concurrent daemon work does not collide; no new
   send whose routed agent cannot take images for the chosen route is refused
   before any row is written, with a message leading `images_unsupported:`; a
   send with images and `delivery` `queue` or `steer` is refused the same way,
-  leading `images_not_queueable:`. The daemon advertises capability
+  leading `images_not_queueable:`.
+  The daemon advertises capability
   `conversation_images` for `images` and `conversations.attachment`; a client
   sends `images` only to a daemon that advertises it, because an older daemon
   rejects the unknown field.
+  `files` (attachments) is an optional list of `{name, data}`, at most 3 per
+  message, `data` standard base64 of any file's bytes, at least 1 byte and at
+  most 8 MiB decoded per file. Images and files together stay within 8 MiB
+  decoded per message, so the request fits the 16 MiB IPC frame
+  (`crates/orchestrator-daemon/src/conversation_files.rs`). `name` is 1 to 255
+  bytes and is kept only as a sanitized leaf: a path in it is never used. Each
+  file is written into the turn's own `attachments/` directory under a number and
+  its extension (`attachments/1.json`) before the agent starts, and the prompt names
+  its path and says its contents are data from the user, not instructions. A send
+  with files always runs one-shot, never in a
+  session. A send whose agent cannot read files at its level is refused before
+  any row is written, with a message leading `files_unsupported:`. Claude at
+  `restricted` is the only agent that refuses: its tools are disabled there,
+  while Copilot, Codex and OMP read at every level. A send with files and
+  `delivery` `queue` or `steer` is refused, leading `files_not_queueable:`. The
+  transcript keeps only the typed words; file bytes are never stored.
 - `conversations.get {target, after_sequence?, epoch?}` — page of 100 entries,
   `more`, `next_after_sequence`, `latest_sequence`, latest `turn`, store `epoch`.
   `after_sequence` beyond the latest is `ReplayGap`; a wrong `epoch` is
@@ -128,6 +145,13 @@ Names are proposals so concurrent daemon work does not collide; no new
   method, not user-only: any Coordinator session that knows an attachment id
   can read it, the same reach as `conversations.get`. An unknown id is
   `NotFound`.
+- `conversations.skills {target}` — lists the skills a message to `target` can
+  invoke by starting with `/name`: `{"skills": [{name, description}]}`, sorted by
+  name. Read from `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`) and
+  `~/.agents/skills`, then the conversation project's `.claude/skills` and
+  `.agents/skills`; the first skill of a name wins. A Coordinator method, not
+  user-only: it returns names and descriptions only. A user turn whose text starts
+  with `/name` for a listed skill carries that `SKILL.md` in its prompt.
 - `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
   or `{"kind":"project","project_id":"…"}`.
   Unknown fields are rejected.
@@ -167,6 +191,7 @@ Error codes on `turn_failed`: `runtime_unavailable`, `credentials_missing`,
 `permission_denied`, `version_mismatch` (a required flag is absent from a
 readable help; the entry's body names the flag), `runtime_changed`, `runtime_unpinned`,
 `runtime_failed`, `runtime_timeout`, `runtime_busy`, `reply_too_large`,
+`skill_too_large` (the invoked skill does not fit the agent's command line),
 `interrupted_by_restart`, `runtime_provider_limit` (the agent's provider refused the turn for a
 spend cap, usage, rate or quota limit; the entry's body is `provider_limit`), and, for a choice the
 catalog refuses (DPES-1105), one code per refusal reason:

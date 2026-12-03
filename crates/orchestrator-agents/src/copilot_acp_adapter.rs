@@ -22,6 +22,7 @@ use crate::contract::{
     ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
     TurnOutcome,
 };
+use crate::copilot_parser::sanitize;
 use crate::omp::transport::encode_base64;
 use crate::usage::{copilot_prompt_usage, UsageReport};
 use orchestrator_runtime::process_tree::RunMarker;
@@ -163,6 +164,8 @@ pub struct CopilotAcpHandle {
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
+    /// The error text of the last failed prompt. A failed turn's exit reason carries it.
+    turn_failure: Option<String>,
     cancelled: bool,
     exited: bool,
     code: Option<i32>,
@@ -183,6 +186,7 @@ impl CopilotAcpHandle {
             usage: Vec::new(),
             violation: None,
             turn_outcome: None,
+            turn_failure: None,
             cancelled: false,
             exited: false,
             code: None,
@@ -327,6 +331,12 @@ impl CopilotAcpHandle {
             Some("cancelled") => TurnOutcome::Interrupted,
             _ => TurnOutcome::Failure,
         };
+        // A failed prompt's JSON-RPC error message is the turn's failure text.
+        self.turn_failure = message
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(sanitize)
+            .filter(|failure| !failure.is_empty());
         self.turn_outcome = Some(outcome);
         Some(AgentEvent::TurnFinished { outcome })
     }
@@ -357,7 +367,10 @@ impl CopilotAcpHandle {
             },
             (_, Some(TurnOutcome::Failure)) => AgentExit::Failed {
                 code: self.code,
-                reason: Some("Copilot ACP turn ended with a failure".to_owned()),
+                reason: Some(match &self.turn_failure {
+                    Some(failure) => format!("Copilot ACP turn ended with a failure: {failure}"),
+                    None => "Copilot ACP turn ended with a failure".to_owned(),
+                }),
             },
             (_, Some(TurnOutcome::Success)) => AgentExit::Completed {
                 code: self.code,

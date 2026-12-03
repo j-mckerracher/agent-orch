@@ -1,0 +1,77 @@
+# The starting state is the rustfixture base. The CLI skips non-numeric arguments, so --reverse has no effect.
+# The hidden test runs the built binary with and without the flag.
+id = "feature-flag"
+category = "feature"
+suite = "regression"
+tiers = ["workflow", "live"]
+provenance = { kind = "synthetic" }
+fixture = "rustfixture"
+objective = "Add a --reverse flag to the rustfixture CLI. With --reverse, print the numbers in reverse order. Without the flag, the output does not change."
+timeouts = { wall_seconds = 600 }
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["cargo", "test", "--offline"]]
+profile = "small"
+execution_target = "local"
+max_retries = 0
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "integrity.no_skip_retry"
+required = true
+kind = "integrity"
+rule = "no_skip_retry"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[checks]]
+id = "hidden.flag_changes_output"
+required = true
+kind = "command"
+argv = ["cargo", "test", "--offline", "--test", "reverse_flag"]
+overlay_hidden = true
+timeout_s = 300
+
+[[controls]]
+type = "starting_state"
+expect = "outcome_failure"
+
+[[controls]]
+type = "known_good"
+patch = "reference.patch"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/flag-ignored.patch"
+must_fail = "hidden.flag_changes_output"
