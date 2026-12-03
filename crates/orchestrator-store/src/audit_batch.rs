@@ -5,7 +5,8 @@
 //! verifies received bytes. Key storage, the receiver's authenticated key registry, and delivery
 //! belong to their owners and are not implemented here. A passing verification checks the frame
 //! and the signature only: it accepts no event, whose profile, producer, and authorization checks
-//! stay separate.
+//! stay separate. Verification admits `mcao.siem.event/v1` and `mcao.siem.event/v2` events, as the
+//! v2.0.0 contract registers both. Building emits `mcao.siem.event/v1` only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +28,7 @@ use crate::TaskDurableEvent;
 
 const SCHEMA: &str = "motif.audit.signed-batch/v2";
 const LEGACY_PROFILE: &str = "mcao.siem.event/v1";
+const SCOPED_PROFILE: &str = "mcao.siem.event/v2";
 const APPLICATION_PROFILE: &str = "motif.audit.application-cloud/v1";
 const MAX_EVENTS: usize = 1000;
 const UNSIGNED_FIELDS: [&str; 7] = [
@@ -238,6 +240,10 @@ fn validate_unsigned(frame: &BTreeMap<String, Json>) -> Result<(), BatchError> {
         if !has_registered_profile(members) {
             return Err(BatchError::Frame("event has no single registered profile"));
         }
+        let is_scoped = matches!(members.get("schema"), Some(Json::String(profile)) if profile == SCOPED_PROFILE);
+        if is_scoped && !has_valid_scope(members) {
+            return Err(BatchError::Frame("event scope is invalid for its profile"));
+        }
         let Some(Json::String(event_id)) = members.get("event_id") else {
             return Err(BatchError::Frame("event has no event_id"));
         };
@@ -250,12 +256,33 @@ fn validate_unsigned(frame: &BTreeMap<String, Json>) -> Result<(), BatchError> {
     Ok(())
 }
 
-/// Exactly one discriminator: `schema` for a legacy event or `profile_version` for an
+/// Exactly one discriminator: `schema` for a siem event or `profile_version` for an
 /// application/cloud event. Both or neither is ambiguous; an unknown value is unregistered.
 fn has_registered_profile(members: &BTreeMap<String, Json>) -> bool {
     match (members.get("schema"), members.get("profile_version")) {
-        (Some(Json::String(profile)), None) => profile == LEGACY_PROFILE,
+        (Some(Json::String(profile)), None) => {
+            profile == LEGACY_PROFILE || profile == SCOPED_PROFILE
+        }
         (None, Some(Json::String(profile))) => profile == APPLICATION_PROFILE,
+        _ => false,
+    }
+}
+
+/// The presence rules of the `mcao.siem.event/v2` scope table. JSON Schema stays normative for
+/// member types and patterns.
+fn has_valid_scope(event: &BTreeMap<String, Json>) -> bool {
+    let Some(Json::Object(data)) = event.get("data") else {
+        return false;
+    };
+    let present = |name: &str| data.contains_key(name);
+    let named = |name: &str| matches!(data.get(name), Some(Json::String(text)) if !text.is_empty());
+    match data.get("scope") {
+        Some(Json::String(scope)) => match scope.as_str() {
+            "session" => named("session_id") && present("task_id") && !present("policy_id"),
+            "task" => named("task_id") && !present("session_id") && !present("policy_id"),
+            "policy" => named("policy_id") && !present("session_id") && !present("task_id"),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -342,5 +369,96 @@ fn from_value(value: &Value) -> Json {
                 .map(|(name, member)| (name.clone(), from_value(member)))
                 .collect(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BATCHES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/audit-envelope/fixtures/aec-v2.0.0/fixtures/batches"
+    );
+
+    fn released(relative: &str) -> Vec<u8> {
+        std::fs::read(format!("{BATCHES}/{relative}"))
+            .unwrap_or_else(|error| panic!("read {relative}: {error}"))
+    }
+
+    /// Every released vector is signed by the Ed25519 key whose seed is the bytes 0 through 31.
+    fn released_signing_key() -> SigningKey {
+        SigningKey::from_bytes(&std::array::from_fn(|index| index as u8))
+    }
+
+    fn vectors(relative: &str) -> Vec<Value> {
+        let file: Value = serde_json::from_slice(&released(relative)).expect("parse vectors");
+        file["vectors"].as_array().expect("vectors array").clone()
+    }
+
+    fn text<'a>(value: &'a Value, member: &str) -> &'a str {
+        value[member].as_str().unwrap_or_else(|| panic!("{member}"))
+    }
+
+    #[test]
+    fn producer_signs_the_released_batch_to_the_exact_released_bytes() {
+        let batch = audit_canonical::decode_object(&released("v2/positive.json"))
+            .expect("released batch decodes");
+        let field = |name: &str| match batch.get(name) {
+            Some(Json::String(value)) => value.clone(),
+            _ => panic!("released batch has no {name}"),
+        };
+        let Some(Json::Array(events)) = batch.get("events") else {
+            panic!("released batch has no events");
+        };
+        let (batch_id, created_at, principal, key_id) = (
+            field("batch_id"),
+            field("created_at_utc"),
+            field("signing_principal_id"),
+            field("signing_key_id"),
+        );
+        let header = BatchHeader {
+            batch_id: &batch_id,
+            created_at_utc: &created_at,
+            signing_principal_id: &principal,
+            signing_key_id: &key_id,
+        };
+        let signed = sign_canonical_events(&header, events.clone(), &released_signing_key())
+            .expect("released events sign");
+        assert_eq!(signed.frame, audit_canonical::canonical_members(&batch));
+        let positive = &vectors("v2/vectors.json")[0];
+        assert_eq!(signed.batch_sha256, text(positive, "payload_sha256"));
+        assert_eq!(
+            field("signature"),
+            text(positive, "signature_base64"),
+            "released batch carries the released signature"
+        );
+    }
+
+    #[test]
+    fn producer_reproduces_every_released_v1_batch_signature() {
+        let key = released_signing_key();
+        for vector in vectors("vectors.json") {
+            let name = text(&vector, "name");
+            let mut batch = audit_canonical::decode_object(&released(text(&vector, "batch")))
+                .expect("released batch decodes");
+            batch.remove("signature");
+            let payload = audit_canonical::canonical_members(&batch);
+            assert_eq!(
+                payload,
+                released(text(&vector, "payload")),
+                "{name} payload"
+            );
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&payload)),
+                text(&vector, "payload_sha256"),
+                "{name} digest"
+            );
+            assert_eq!(
+                STANDARD.encode(key.sign(&payload).to_bytes()),
+                text(&vector, "signature_base64"),
+                "{name} signature"
+            );
+        }
     }
 }

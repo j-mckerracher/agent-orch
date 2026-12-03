@@ -1,0 +1,56 @@
+name: aec-contract
+
+# Runs the pinned motif-audit-event-contracts release's own Python and Go conformance suites over the
+# vendored tree, the way the release documents for an extracted bundle (spec/release-process.md). They
+# cover every fixture in the release, including the application/cloud profiles the exporter does not
+# emit. The Rust gates in ci.yml cover the exporter's own half: crates/orchestrator-store/tests/
+# audit_contract_v2.rs proves the vendored bytes match the release manifest, and audit_batch.rs and
+# src/audit_batch.rs check the exporter's signed bytes against the release vectors.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: aec-contract-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  conformance:
+    name: "aec: v2.0.0 conformance"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: docs/audit-envelope/fixtures/aec-v2.0.0
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the test dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/aec-venv"
+          "$RUNNER_TEMP/aec-venv/bin/python" -m pip install --disable-pip-version-check -r requirements-test.txt
+
+      - name: Python conformance suite
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/aec-venv/bin/python" -m unittest discover -s conformance -p 'test_*.py' -v
+
+      - name: Go reference suite
+        run: |
+          set -euo pipefail
+          go version
+          go test -count=1 -v ./...
