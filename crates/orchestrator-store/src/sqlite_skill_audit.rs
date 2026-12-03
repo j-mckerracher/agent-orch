@@ -34,26 +34,35 @@ pub struct SkillAuditRow {
 impl SqliteStore {
     /// Appends one row. The caller supplies `at_ms`; the store reads no clock.
     pub fn append_skill_audit(&self, row: &SkillAuditRow) -> Result<(), StoreError> {
-        let row = row.clone();
+        self.append_skill_audits(std::slice::from_ref(row))
+    }
+
+    /// Appends `rows` in one transaction, so either every row is recorded or none is.
+    pub fn append_skill_audits(&self, rows: &[SkillAuditRow]) -> Result<(), StoreError> {
+        let rows = rows.to_vec();
         self.call(move |pool| async move {
-            sqlx::query(
-                "INSERT INTO skill_audit (event, name, root_id, path, source_kind, source, \
-                 commit_sha, digest, replaced, root_created, at_ms) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(row.event)
-            .bind(row.name)
-            .bind(row.root_id)
-            .bind(row.path)
-            .bind(row.source_kind)
-            .bind(row.source)
-            .bind(row.commit)
-            .bind(row.digest)
-            .bind(i64::from(row.replaced))
-            .bind(i64::from(row.root_created))
-            .bind(row.at_ms)
-            .execute(&pool)
-            .await?;
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for row in rows {
+                sqlx::query(
+                    "INSERT INTO skill_audit (event, name, root_id, path, source_kind, source, \
+                     commit_sha, digest, replaced, root_created, at_ms) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(row.event)
+                .bind(row.name)
+                .bind(row.root_id)
+                .bind(row.path)
+                .bind(row.source_kind)
+                .bind(row.source)
+                .bind(row.commit)
+                .bind(row.digest)
+                .bind(i64::from(row.replaced))
+                .bind(i64::from(row.root_created))
+                .bind(row.at_ms)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
             Ok(())
         })
     }

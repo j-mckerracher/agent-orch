@@ -184,7 +184,7 @@ fn a_hidden_entry_is_skipped_with_its_reason_and_not_listed_as_a_skill() {
     let agents = root(&inventory, "user:agents");
     assert!(agents.exists);
     assert_eq!(agents.skipped.len(), 1);
-    assert_eq!(agents.skipped[0].name, ".archived");
+    assert_eq!(agents.skipped[0].path, root_dir.join(".archived"));
     assert_eq!(agents.skipped[0].reason, "hidden");
     assert_eq!(agents.skill_count, 1);
 }
@@ -283,4 +283,66 @@ fn the_pstack_plugin_lists_its_manifest_skills_and_loads_under_claude_and_copilo
     let alpha = skill(&inventory, &pstack.join("alpha"));
     let agents: Vec<Agent> = alpha.loaded_by.iter().map(|(agent, _)| *agent).collect();
     assert_eq!(agents, [Agent::Claude, Agent::Copilot]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_skill_md_that_resolves_outside_the_plugin_is_an_error_and_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let homes = homes(dir.path());
+    let pstack = dir.path().join("pstack");
+    write_skill(&pstack.join("inside"), "inside", "Shown.");
+    write_skill(&dir.path().join("outside"), "outside", "Read from outside.");
+    fs::create_dir_all(pstack.join("linked")).unwrap();
+    symlink(
+        dir.path().join("outside").join("SKILL.md"),
+        pstack.join("linked").join("SKILL.md"),
+    )
+    .unwrap();
+    fs::create_dir_all(pstack.join(".claude-plugin")).unwrap();
+    fs::write(
+        pstack.join(".claude-plugin").join("plugin.json"),
+        r#"{"skills": ["./inside", "../outside", "./linked"]}"#,
+    )
+    .unwrap();
+
+    let inventory = inventory(Some(&homes), &[], Some(&pstack));
+
+    let inside_entry = skill(&inventory, &pstack.join("inside"));
+    assert!(inside_entry.errors.is_empty());
+    assert_eq!(inside_entry.description, "Shown.");
+    for escaping in [pstack.join("..").join("outside"), pstack.join("linked")] {
+        let entry = skill(&inventory, &escaping);
+        assert_eq!(entry.errors[0].code, "skill_md_outside_root");
+        assert_eq!(entry.description, "");
+        assert!(entry.loaded_by.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_skill_linked_outside_the_project_is_an_error_and_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let homes = homes(dir.path());
+    let project = dir.path().join("project");
+    let skills = project.join(".claude").join("skills");
+    write_skill(&skills.join("inside"), "inside", "Shown.");
+    write_skill(&dir.path().join("outside"), "outside", "Read from outside.");
+    symlink(dir.path().join("outside"), skills.join("outside")).unwrap();
+    let projects = [ProjectSource {
+        id: "p".to_owned(),
+        root: project,
+    }];
+
+    let inventory = inventory(Some(&homes), &projects, None);
+
+    assert_eq!(
+        skill(&inventory, &skills.join("inside")).description,
+        "Shown."
+    );
+    let linked = skill(&inventory, &skills.join("outside"));
+    assert_eq!(linked.errors[0].code, "skill_md_outside_root");
+    assert_eq!(linked.description, "");
 }

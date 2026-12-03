@@ -1,18 +1,24 @@
 /** The Installed tab: search, the skills grouped by the folder they load from, Uninstall behind a confirmation, and the install history. */
 import { useState } from "react";
 import { asDaemonError } from "../../../daemon/errors";
-import type { SkillDiagnostic, SkillEntry, SkillRoot, SkillsSnapshot } from "../../../sources/surfaces/types";
+import type {
+  SkillDiagnostic,
+  SkillEntry,
+  SkillHistoryRow,
+  SkillRoot,
+  SkillsSnapshot,
+} from "../../../sources/surfaces/types";
 import { Dialog } from "../../Dialog";
 import { useServices } from "../../services";
 import { Button, Pill } from "../../theme";
 import { Notice, failureText } from "../../widgets";
 import {
   NOT_OBSERVED_NOTE,
-  NO_LOADS_TEXT,
   countText,
+  folderName,
   groupByRoot,
   historyText,
-  loadsText,
+  loadLines,
   shadowText,
   sourceText,
   tokensText,
@@ -22,6 +28,13 @@ import {
 interface Announcement {
   kind: "ok" | "bad";
   text: string;
+}
+
+/** A skill waiting for its uninstall confirmation: the folder its install audit row names, and where that folder is. */
+interface PendingUninstall {
+  skill: SkillEntry;
+  folder: string;
+  path: string;
 }
 
 export function InstalledSkills({
@@ -35,20 +48,24 @@ export function InstalledSkills({
 }) {
   const { surfaces } = useServices();
   const [query, setQuery] = useState("");
-  const [pending, setPending] = useState<SkillEntry | null>(null);
+  const [pending, setPending] = useState<PendingUninstall | null>(null);
   const [busy, setBusy] = useState(false);
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
   const groups = groupByRoot(snapshot, query);
 
-  const uninstall = async (skill: SkillEntry) => {
+  // The folder the install audit row names is what uninstall removes. The SKILL.md's name can differ from it.
+  const askUninstall = (skill: SkillEntry, install: SkillHistoryRow) =>
+    setPending({ skill, folder: folderName(install.path), path: install.path });
+
+  const uninstall = async ({ skill, folder }: PendingUninstall) => {
     setBusy(true);
     setAnnouncement(null);
     try {
-      const receipt = await surfaces.skills.uninstall(skill.rootId, skill.name);
-      setAnnouncement({ kind: "ok", text: receipt.simulated ? (receipt.notice ?? "") : `Uninstalled ${skill.name}.` });
+      const receipt = await surfaces.skills.uninstall(skill.rootId, folder);
+      setAnnouncement({ kind: "ok", text: receipt.simulated ? (receipt.notice ?? "") : `Uninstalled ${folder}.` });
       onChanged();
     } catch (error) {
-      setAnnouncement({ kind: "bad", text: failureText(`Uninstalling ${skill.name}`, asDaemonError(error)) });
+      setAnnouncement({ kind: "bad", text: failureText(`Uninstalling ${folder}`, asDaemonError(error)) });
     } finally {
       setBusy(false);
       setPending(null);
@@ -79,7 +96,7 @@ export function InstalledSkills({
         </p>
       ) : (
         groups.map((group) => (
-          <RootSection key={group.root.id} group={group} locked={locked} onUninstall={setPending} />
+          <RootSection key={group.root.id} group={group} locked={locked} onUninstall={askUninstall} />
         ))
       )}
       <section className="skills-group" aria-label="Install history">
@@ -98,7 +115,7 @@ export function InstalledSkills({
       </section>
       {pending !== null && (
         <Dialog
-          title={`Uninstall ${pending.name}?`}
+          title={`Uninstall ${pending.folder}?`}
           onClose={() => setPending(null)}
           footer={
             <>
@@ -112,6 +129,11 @@ export function InstalledSkills({
           }
         >
           <p>This removes the folder {pending.path}. Other skills and the install history stay as they are.</p>
+          {pending.skill.name !== pending.folder && (
+            <p>
+              The SKILL.md names the skill {pending.skill.name}, but only the folder {pending.folder} is removed.
+            </p>
+          )}
         </Dialog>
       )}
     </div>
@@ -125,7 +147,7 @@ function RootSection({
 }: {
   group: RootGroup;
   locked: boolean;
-  onUninstall: (skill: SkillEntry) => void;
+  onUninstall: (skill: SkillEntry, install: SkillHistoryRow) => void;
 }) {
   const { root, skills } = group;
   return (
@@ -145,7 +167,7 @@ function RootSection({
             <SkillRow
               key={skill.path}
               skill={skill}
-              installTarget={root.installTarget}
+              root={root}
               locked={locked}
               onUninstall={onUninstall}
             />
@@ -168,33 +190,37 @@ function SkippedNote({ root }: { root: SkillRoot }) {
 
 function SkillRow({
   skill,
-  installTarget,
+  root,
   locked,
   onUninstall,
 }: {
   skill: SkillEntry;
-  installTarget: boolean;
+  root: SkillRoot;
   locked: boolean;
-  onUninstall: (skill: SkillEntry) => void;
+  onUninstall: (skill: SkillEntry, install: SkillHistoryRow) => void;
 }) {
+  const install = skill.installed?.event === "install" ? skill.installed : null;
+  const lines = loadLines(skill, root);
   return (
     <li className="skills-row" aria-label={skill.name}>
       <div className="skills-row-head">
         <span className="skills-name">{skill.name}</span>
-        {installTarget && skill.installed?.event === "install" && (
-          <Button aria-label={`Uninstall ${skill.name}`} disabled={locked} onClick={() => onUninstall(skill)}>
+        {root.installTarget && install !== null && (
+          <Button
+            aria-label={`Uninstall ${folderName(install.path)}`}
+            disabled={locked}
+            onClick={() => onUninstall(skill, install)}
+          >
             Uninstall
           </Button>
         )}
       </div>
       <p>{skill.description ?? "No description: its SKILL.md has none that can be read."}</p>
       <p className="skills-meta">{tokensText(skill.descriptionTokens)}</p>
-      {skill.loadedBy.length === 0 ? (
-        <p className="skills-hint">{NO_LOADS_TEXT}</p>
-      ) : (
+      {lines.length > 0 && (
         <ul className="skills-loads" aria-label={`Loads for ${skill.name}`}>
-          {skill.loadedBy.map((entry) => (
-            <li key={entry.agent}>{loadsText(entry)}</li>
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
           ))}
         </ul>
       )}

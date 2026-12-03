@@ -656,7 +656,10 @@ export class FakeDaemon implements DaemonConnector {
         const root = this.skillRoots.find((candidate) => candidate.id === params.root_id);
         if (!root) return fail(-32010, "root not found");
         if (!root.install_target) return fail(-32012, "this root is not an install target");
-        const skill = this.skillEntries.find((candidate) => candidate.root_id === root.id && candidate.name === params.name);
+        // `name` is the folder the skill lives in, which the SKILL.md's name need not match.
+        const skill = this.skillEntries.find(
+          (candidate) => candidate.root_id === root.id && candidate.path.endsWith(`/${String(params.name)}`),
+        );
         if (!skill) return fail(-32010, "skill not found");
         this.skillEntries = this.skillEntries.filter((candidate) => candidate !== skill);
         this.skillHistory.unshift({

@@ -31,12 +31,12 @@ async function renderSkills(configure?: (fake: FakeDaemon) => void) {
   });
   services.connection.start();
   await until(() => services.connection.getSnapshot().status === "connected", "connected");
-  render(
+  const view = render(
     <ServicesProvider services={services}>
       <SkillsView />
     </ServicesProvider>,
   );
-  return { fake, user: userEvent.setup() };
+  return { fake, user: userEvent.setup(), unmount: view.unmount };
 }
 
 async function openAddTab(user: UserEvent) {
@@ -55,7 +55,7 @@ describe("SkillsView installed tab", () => {
   it("notes the hidden entries a root skipped", async () => {
     await renderSkills();
     expect(
-      await screen.findByText("Skipped 1 hidden entry: /home/test/.agents/skills/.archive (hidden folder)."),
+      await screen.findByText("Skipped 1 hidden entry: /home/test/.agents/skills/.archived (hidden)."),
     ).toBeInTheDocument();
   });
 
@@ -94,6 +94,86 @@ describe("SkillsView installed tab", () => {
     expect(within(summarize).getByText("Restricted and Extended: not observed.")).toBeInTheDocument();
   });
 
+  it("says a harness a root did not observe is not observed, not that it does not load the skill", async () => {
+    await renderSkills((daemon) => {
+      daemon.skillRoots.push({
+        id: "root-plugin",
+        label: "pstack plugin",
+        path: "/home/test/.claude/plugins/pstack/skills",
+        scope: "plugin",
+        project_id: null,
+        exists: true,
+        install_target: false,
+        loads: [
+          { agent: "claude-code", level: "auto", loaded: true },
+          { agent: "claude-code", level: "full", loaded: true },
+          { agent: "github-copilot", level: "auto", loaded: true },
+          { agent: "github-copilot", level: "full", loaded: true },
+        ],
+        skill_count: 1,
+        error_count: 0,
+        skipped: [],
+      });
+      daemon.skillEntries.push({
+        name: "plan-review",
+        description: "Reviews a plan before work starts.",
+        root_id: "root-plugin",
+        path: "/home/test/.claude/plugins/pstack/skills/plan-review",
+        loaded_by: [
+          { agent: "claude-code", levels: ["auto", "full"] },
+          { agent: "github-copilot", levels: ["auto", "full"] },
+        ],
+        shadowed_by: [],
+        description_tokens: 8,
+        errors: [],
+        warnings: [],
+        installed: null,
+      });
+    });
+    const plan = await screen.findByRole("listitem", { name: "plan-review" });
+    const loads = within(plan).getByRole("list", { name: "Loads for plan-review" });
+    expect(within(loads).getByText("Claude Code: Auto, Full")).toBeInTheDocument();
+    expect(within(loads).getByText("GitHub Copilot: Auto, Full")).toBeInTheDocument();
+    expect(within(loads).getByText("Codex: not observed at Auto, Full.")).toBeInTheDocument();
+    expect(within(loads).getByText("OMP: not observed at Auto, Full.")).toBeInTheDocument();
+    expect(within(plan).queryByText("No harness loads it at Auto or Full.")).not.toBeInTheDocument();
+  });
+
+  it("says no harness loads a skill only when every Auto and Full cell of its root was observed false", async () => {
+    await renderSkills((daemon) => {
+      daemon.skillRoots.push({
+        id: "root-omp",
+        label: "Personal OMP",
+        path: "/home/test/.omp/skills",
+        scope: "user",
+        project_id: null,
+        exists: true,
+        install_target: false,
+        loads: ["claude-code", "codex", "github-copilot", "omp"].flatMap((agent) =>
+          ["auto", "full"].map((level) => ({ agent, level, loaded: false })),
+        ),
+        skill_count: 1,
+        error_count: 0,
+        skipped: [],
+      });
+      daemon.skillEntries.push({
+        name: "old-notes",
+        description: "Notes kept by an older OMP setup.",
+        root_id: "root-omp",
+        path: "/home/test/.omp/skills/old-notes",
+        loaded_by: [],
+        shadowed_by: [],
+        description_tokens: 7,
+        errors: [],
+        warnings: [],
+        installed: null,
+      });
+    });
+    const notes = await screen.findByRole("listitem", { name: "old-notes" });
+    expect(within(notes).getByText("No harness loads it at Auto or Full.")).toBeInTheDocument();
+    expect(within(notes).queryByText(/not observed at/)).not.toBeInTheDocument();
+  });
+
   it("names the copy that wins for a harness when a skill is shadowed", async () => {
     await renderSkills();
     const project = within(await screen.findByRole("list", { name: "Skills in Project Claude" })).getByRole("listitem", {
@@ -122,6 +202,23 @@ describe("SkillsView installed tab", () => {
     expect(fake.callsTo("skills.uninstall")[0]?.params).toMatchObject({ root_id: "root-claude", name: "pdf-tools" });
     expect(screen.getByText("Uninstalled pdf-tools.")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("uninstalls the folder the install went into, even when the SKILL.md names the skill differently", async () => {
+    const { fake, user } = await renderSkills((daemon) => {
+      daemon.skillEntries = daemon.skillEntries.map((skill) =>
+        skill.path === "/home/test/.claude/skills/pdf-tools" ? { ...skill, name: "pdf-helper" } : skill,
+      );
+    });
+    await user.click(await screen.findByRole("button", { name: "Uninstall pdf-tools" }));
+    const dialog = screen.getByRole("dialog", { name: "Uninstall pdf-tools?" });
+    expect(
+      within(dialog).getByText("The SKILL.md names the skill pdf-helper, but only the folder pdf-tools is removed."),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+    await waitFor(() => expect(screen.queryByRole("listitem", { name: "pdf-helper" })).not.toBeInTheDocument());
+    expect(fake.callsTo("skills.uninstall")[0]?.params).toMatchObject({ root_id: "root-claude", name: "pdf-tools" });
+    expect(screen.getByText("Uninstalled pdf-tools.")).toBeInTheDocument();
   });
 
   it("leaves the skill in place when its uninstall confirmation is cancelled", async () => {
@@ -208,6 +305,9 @@ describe("SkillsView add tab", () => {
     await user.type(screen.getByLabelText("Subfolder, optional"), "skills/pdf");
     await user.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByText(`Commit ${SHA}`)).toBeInTheDocument();
+    expect(
+      screen.getByText("From https://github.com/acme/skills.git at v1.2.0, subfolder skills/pdf"),
+    ).toBeInTheDocument();
     expect(fake.callsTo("skills.stage")[0]?.params).toEqual({
       source: { kind: "git", url: "https://github.com/acme/skills.git", ref: "v1.2.0", subpath: "skills/pdf" },
       targets: ["root-agents"],
@@ -237,6 +337,7 @@ describe("SkillsView add tab", () => {
     await user.click(screen.getByRole("button", { name: "Review" }));
     expect(await screen.findByRole("button", { name: "Install" })).toBeDisabled();
     expect(screen.getByText("Fix the errors above before installing.")).toBeInTheDocument();
+    expect(screen.getByText("Blocks the install.")).toBeInTheDocument();
   });
 
   it("gates Install on the replacement checkbox when the name already exists", async () => {
@@ -265,6 +366,47 @@ describe("SkillsView add tab", () => {
     await screen.findByRole("heading", { name: "Review pdf-tools" });
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Review pdf-tools" })).not.toBeInTheDocument());
+    expect(fake.callsTo("skills.discard")[0]?.params).toEqual({ stage_id: "stage-1" });
+  });
+
+  it("labels a warning as not blocking, so a script the daemon flags leaves Install enabled", async () => {
+    const { user } = await renderSkills((daemon) => {
+      daemon.skillStageDefaults = {
+        warnings: [{ code: "executable_file", message: "scripts/extract.sh is executable" }],
+      };
+    });
+    await openAddTab(user);
+    await user.type(screen.getByLabelText("Folder path"), "/Users/you/pdf-tools");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByText("scripts/extract.sh is executable")).toBeInTheDocument();
+    expect(screen.getByText("Does not block the install.")).toBeInTheDocument();
+    expect(screen.queryByText("Blocks the install.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install" })).toBeEnabled();
+  });
+
+  it("fixes the source and folders while a review exists, and frees them when the review is cancelled", async () => {
+    const { user } = await renderSkills();
+    await openAddTab(user);
+    await user.type(screen.getByLabelText("Folder path"), "/Users/you/pdf-tools");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Review pdf-tools" });
+    expect(screen.getByLabelText("Folder path")).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /Personal agents/ })).toBeDisabled();
+    expect(screen.getByText("Cancel the review to change the source or the folders.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByLabelText("Folder path")).toBeEnabled());
+    expect(screen.getByRole("checkbox", { name: /Personal agents/ })).toBeEnabled();
+  });
+
+  it("discards a stage that returns after the Skills view was left", async () => {
+    const { fake, user, unmount } = await renderSkills((daemon) => {
+      daemon.delayNext("skills.stage", 100);
+    });
+    await openAddTab(user);
+    await user.type(screen.getByLabelText("Folder path"), "/Users/you/pdf-tools");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    unmount();
+    await waitFor(() => expect(fake.callsTo("skills.discard")).toHaveLength(1));
     expect(fake.callsTo("skills.discard")[0]?.params).toEqual({ stage_id: "stage-1" });
   });
 });

@@ -24,6 +24,11 @@ export const NON_BLOCKING_ERROR = "unexpected_fields";
 export const NOT_OBSERVED_NOTE = "Restricted and Extended: not observed.";
 export const NO_LOADS_TEXT = "No harness loads it at Auto or Full.";
 
+/** The harnesses the daemon observes, in the order of its observation matrix. */
+export const HARNESS_IDS = ["claude-code", "codex", "github-copilot", "omp"] as const;
+/** The levels the daemon observes. Restricted and Extended are never observed, so a row says so. */
+export const LOAD_LEVELS = ["auto", "full"] as const;
+
 export const SKILLS_UNSUPPORTED_REASON =
   "This orchestrator service does not offer skills. Update the service to see and change skills here.";
 
@@ -78,9 +83,17 @@ export function historyText(row: SkillHistoryRow): string {
   return `${row.event} ${row.name}`;
 }
 
+/** The folder a skill is installed as: the last segment of its path, which the install audit row is bound to. */
+export function folderName(path: string): string {
+  return /[^\\/]+$/.exec(path)?.[0] ?? path;
+}
+
+/** The review's label for a source: a folder's path, or a git URL with the ref and subfolder that were staged. */
 export function sourceLabel(source: SkillSource): string {
   if (source.kind === "folder") return source.path;
-  return source.ref === undefined ? source.url : `${source.url} at ${source.ref}`;
+  const ref = source.ref === undefined ? "" : ` at ${source.ref}`;
+  const subfolder = source.subpath === undefined ? "" : `, subfolder ${source.subpath}`;
+  return `${source.url}${ref}${subfolder}`;
 }
 
 /** The source the form describes, or null while a required field is empty. Optional fields stay out when blank. */
@@ -101,12 +114,13 @@ export function buildSource(fields: SourceFields): SkillSource | null {
   };
 }
 
-export function isBlocking(diagnostic: SkillDiagnostic): boolean {
+/** Only an error blocks an install, and not every error: `unexpected_fields` still loads. Warnings never block. */
+export function isBlockingError(diagnostic: SkillDiagnostic): boolean {
   return diagnostic.code !== NON_BLOCKING_ERROR;
 }
 
 export function blockingErrors(errors: readonly SkillDiagnostic[]): SkillDiagnostic[] {
-  return errors.filter(isBlocking);
+  return errors.filter(isBlockingError);
 }
 
 /** Why the staged copy cannot be installed yet, or null. The approver lock is checked by the view, not here. */
@@ -128,6 +142,32 @@ export function targetReach(root: SkillRoot): string {
     return "Codex, GitHub Copilot and OMP read this folder at Auto and Full. Claude Code does not read it.";
   }
   return "";
+}
+
+/** Whether a root loads for a harness at a level, or null when the daemon did not observe that pair. */
+export function observedLoad(root: SkillRoot, agent: string, level: string): boolean | null {
+  return root.loads.find((cell) => cell.agent === agent && cell.level === level)?.loaded ?? null;
+}
+
+/** True only when every Auto and Full cell of the root was observed, and none of them loads. */
+export function rootLoadsNothing(root: SkillRoot): boolean {
+  return HARNESS_IDS.every((agent) => LOAD_LEVELS.every((level) => observedLoad(root, agent, level) === false));
+}
+
+/**
+ * Where a row's copy loads at Auto and Full. A harness or level the root did not observe reads as not observed, and
+ * "No harness loads it" is said only when every Auto and Full cell was observed false.
+ */
+export function loadLines(skill: SkillEntry, root: SkillRoot): string[] {
+  const lines = skill.loadedBy.map(loadsText);
+  for (const agent of HARNESS_IDS) {
+    const unobserved = LOAD_LEVELS.filter((level) => observedLoad(root, agent, level) === null);
+    if (unobserved.length > 0) {
+      lines.push(`${agentDisplayName(agent)}: not observed at ${unobserved.map(levelLabel).join(", ")}.`);
+    }
+  }
+  if (lines.length === 0 && rootLoadsNothing(root)) lines.push(NO_LOADS_TEXT);
+  return lines;
 }
 
 export function matchesSearch(skill: SkillEntry, query: string): boolean {

@@ -189,8 +189,11 @@ const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 /** Bounds `cloud.fetch` and `cloud.result_import`: the daemon downloads and verifies the result bundle before it answers. */
 const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 
-/** Bounds `skills.stage`: the daemon fetches a git source before it answers. */
-const SKILLS_STAGE_TIMEOUT_MS = 2 * 60_000;
+/**
+ * Bounds `skills.stage`: the daemon fetches a git source (120 s at most), then runs four git steps (30 s each), before
+ * it answers. Five minutes leaves room for the reply after that worst case.
+ */
+const SKILLS_STAGE_TIMEOUT_MS = 5 * 60_000;
 
 /** `sessions.attach` / `sessions.detach`: whether this connection holds the single steer writer claim. */
 export interface SessionClaim {

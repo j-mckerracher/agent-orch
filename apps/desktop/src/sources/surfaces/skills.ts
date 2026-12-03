@@ -18,6 +18,7 @@ import type {
   SkillHistoryRow,
   SkillRootRef,
   SkillRoot,
+  SkillRootLoad,
   SkillSource,
   SkillStage,
   SkillsSnapshot,
@@ -53,6 +54,7 @@ export function mapSkillsList(wire: SkillsListWire): SkillsSnapshot {
       path: root.path,
       exists: root.exists,
       installTarget: root.install_target,
+      loads: root.loads,
       skillCount: root.skill_count,
       errorCount: root.error_count,
       skipped: root.skipped,
@@ -96,7 +98,8 @@ export function createLiveSkills(connection: ConnectionManager, provenance: Prov
     provenance,
     list: () => liveRead(provenance, now, async () => mapSkillsList(await connection.api().skillsList())),
     async stage(source, targets) {
-      const wire = await connection.api().skillsStage(source, targets);
+      // A git fetch can take minutes; it runs on its own connection so the main one keeps its events.
+      const wire = await connection.onSeparateConnection((api) => api.skillsStage(source, targets));
       return { simulated: false, provenance, notice: null, stage: mapStage(wire) };
     },
     async install(stageId, overwrite) {
@@ -119,6 +122,16 @@ const FIXTURE_REPO = "/fixture/repo";
 const FIXTURE_SKILL_MD = "---\nname: release-checklist\ndescription: Walks through the release checklist before a tag.\n---\n\nRun the checklist in order.\n";
 const FIXTURE_SCRIPT = "#!/bin/sh\necho checking the release\n";
 
+const HARNESSES = ["claude-code", "codex", "github-copilot", "omp"];
+const LEVELS = ["auto", "full"];
+
+/** A root's observed cells: each harness at Auto and Full, loaded where `loadsAt` names the level. */
+function observedCells(loadsAt: Record<string, string[]>): SkillRootLoad[] {
+  return HARNESSES.flatMap((agent) =>
+    LEVELS.map((level) => ({ agent, level, loaded: (loadsAt[agent] ?? []).includes(level) })),
+  );
+}
+
 function fixtureRoots(counted: boolean): SkillRoot[] {
   const count = (n: number) => (counted ? n : 0);
   return [
@@ -128,9 +141,10 @@ function fixtureRoots(counted: boolean): SkillRoot[] {
       path: `${FIXTURE_HOME}/.agents/skills`,
       exists: true,
       installTarget: true,
+      loads: observedCells({ codex: LEVELS, "github-copilot": LEVELS, omp: LEVELS }),
       skillCount: count(3),
       errorCount: count(1),
-      skipped: counted ? [{ path: `${FIXTURE_HOME}/.agents/skills/.archive`, reason: "hidden folder" }] : [],
+      skipped: counted ? [{ path: `${FIXTURE_HOME}/.agents/skills/.archived`, reason: "hidden" }] : [],
     },
     {
       id: "fixture:root-claude",
@@ -138,6 +152,7 @@ function fixtureRoots(counted: boolean): SkillRoot[] {
       path: `${FIXTURE_HOME}/.claude/skills`,
       exists: true,
       installTarget: true,
+      loads: observedCells({ "claude-code": ["full"] }),
       skillCount: count(1),
       errorCount: 0,
       skipped: [],
@@ -148,6 +163,7 @@ function fixtureRoots(counted: boolean): SkillRoot[] {
       path: `${FIXTURE_REPO}/.claude/skills`,
       exists: true,
       installTarget: false,
+      loads: observedCells({ "claude-code": ["full"], "github-copilot": LEVELS, omp: LEVELS }),
       skillCount: count(1),
       errorCount: 0,
       skipped: [],
@@ -220,7 +236,11 @@ function fixtureSnapshot(scenario: SurfaceFixtureScenario, nowMs: number): Skill
       description: "Explains the build for this repository.",
       rootId: "fixture:root-project",
       path: `${FIXTURE_REPO}/.claude/skills/repo-helper`,
-      loadedBy: [{ agent: "claude-code", levels: ["full"] }],
+      loadedBy: [
+        { agent: "claude-code", levels: ["full"] },
+        { agent: "github-copilot", levels: ["auto", "full"] },
+        { agent: "omp", levels: ["auto", "full"] },
+      ],
       shadowedBy: [],
       descriptionTokens: 10,
       errors: [],

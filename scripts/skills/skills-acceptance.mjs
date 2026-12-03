@@ -735,7 +735,7 @@ async function runRoundtrip(opts) {
   const daemonBin = requireExecutable(opts.daemonBin, '--daemon-bin');
   const work = makeTempRoot('mcao-sk-rt-');
   const scope = new CleanupScope();
-  scope.add(() => fs.rmSync(work, { recursive: true, force: true }));
+  scope.add(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   watchForExit(scope);
   const home = path.join(work, 'home');
   const dataDir = path.join(work, 'data');
@@ -963,7 +963,7 @@ async function runCanary(opts) {
   const name = `mcao-canary-${randomBytes(3).toString('hex')}`;
   const work = makeTempRoot('mcao-sk-canary-');
   const scope = new CleanupScope();
-  scope.add(() => fs.rmSync(work, { recursive: true, force: true }));
+  scope.add(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   watchForExit(scope);
   const logPath = path.join(work, 'daemon.log');
   const dataDir = path.join(work, 'data');

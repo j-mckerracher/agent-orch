@@ -428,7 +428,8 @@ impl Root {
 
 /// An entry the listing does not read, and the reason.
 pub(crate) struct Skipped {
-    pub(crate) name: String,
+    /// The entry's full path.
+    pub(crate) path: PathBuf,
     pub(crate) reason: &'static str,
 }
 
@@ -579,7 +580,23 @@ pub(crate) fn inventory(
             folders.extend(found);
             root.skipped.extend(skipped);
         }
-        skills.extend(folders.iter().map(|folder| read_skill(index, folder)));
+        // A plugin's skills must resolve inside the plugin, and a project's inside the project (a
+        // project root is `<project>/.<tool>/skills`), so a manifest or a link in a cloned
+        // repository cannot make the listing read another folder's SKILL.md.
+        let within = match root.scope {
+            Scope::Plugin => Some(root.path.clone()),
+            Scope::Project => root
+                .path
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf),
+            _ => None,
+        };
+        skills.extend(
+            folders
+                .iter()
+                .map(|folder| read_skill(index, folder, within.as_deref())),
+        );
         roots.push(root);
     }
     settle(&roots, &mut skills);
@@ -670,7 +687,7 @@ fn skill_folders(dir: &Path, single: bool) -> (Vec<PathBuf>, Vec<Skipped>) {
         let name = file_name_text(&path);
         if name.starts_with('.') {
             skipped.push(Skipped {
-                name,
+                path,
                 reason: "hidden",
             });
             continue;
@@ -700,13 +717,16 @@ fn visible_dirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The skill folder at `folder`: its name and description as its frontmatter states them (else
-/// the folder name), and the validator's errors.
-fn read_skill(root: usize, folder: &Path) -> Skill {
-    let check = skill_validate::check_skill_folder(folder);
-    let readable = !check
-        .errors
-        .iter()
-        .any(|error| matches!(error.code, "missing_skill_md" | "unreadable"));
+/// the folder name), and the validator's errors. With `within`, the SKILL.md must resolve inside
+/// that plugin folder, or it is not read.
+fn read_skill(root: usize, folder: &Path, within: Option<&Path>) -> Skill {
+    let check = skill_validate::check_skill_folder_within(folder, within);
+    let readable = !check.errors.iter().any(|error| {
+        matches!(
+            error.code,
+            "missing_skill_md" | "unreadable" | "skill_md_not_regular" | "skill_md_outside_root"
+        )
+    });
     let name = check
         .name
         .as_deref()

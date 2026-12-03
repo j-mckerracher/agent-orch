@@ -1908,6 +1908,13 @@ export interface SkillHistoryRow {
   atMs: number;
 }
 
+/** Whether a root loads for one harness at one level. The daemon lists only the pairs it observed. */
+export interface SkillRootLoad {
+  agent: string;
+  level: string;
+  loaded: boolean;
+}
+
 export interface SkillRoot {
   id: string;
   label: string;
@@ -1915,6 +1922,8 @@ export interface SkillRoot {
   exists: boolean;
   /** MCAO installs into and removes from a root only when this is true. */
   installTarget: boolean;
+  /** The observed cells. A harness and level missing here were not observed, which is neither loaded nor not loaded. */
+  loads: SkillRootLoad[];
   skillCount: number;
   errorCount: number;
   skipped: Array<{ path: string; reason: string }>;

@@ -184,22 +184,9 @@ impl DaemonApi {
                     .into_iter()
                     .find(|(id, _)| *id == request.root_id)
                     .ok_or(RpcError::InvalidParams)?;
-                let path = root.join(&request.name).display().to_string();
-                let latest = self
-                    .store
-                    .latest_skill_audit_for_path(&path)
-                    .map_err(map_store_error)?
-                    .filter(|row| row.event == "install")
-                    .ok_or(RpcError::NotFound)?;
-                let removed = skill_install::uninstall(
-                    &self.store,
-                    &root_id,
-                    &root,
-                    &request.name,
-                    &latest,
-                    now_ms(),
-                )
-                .map_err(|error| self.skill_error(error))?;
+                let removed =
+                    skill_install::uninstall(&self.store, &root_id, &root, &request.name, now_ms())
+                        .map_err(|error| self.skill_error(error))?;
                 let removed_path = removed.path.display().to_string();
                 self.config.diagnostics.info(
                     "skills",
@@ -277,7 +264,7 @@ fn root_json(root: &Root) -> Value {
     let skipped: Vec<Value> = root
         .skipped
         .iter()
-        .map(|entry| json!({"name": entry.name, "reason": entry.reason}))
+        .map(|entry| json!({"path": entry.path.display().to_string(), "reason": entry.reason}))
         .collect();
     json!({
         "id": root.id,
@@ -407,4 +394,42 @@ fn stage_json(staged: &Staged) -> Value {
         "conflicts": conflicts,
         "expires_at_ms": record.expires_at_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn a_skipped_entry_is_reported_by_its_full_path_and_reason() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let homes = Homes {
+            claude: home.join(".claude"),
+            agents: home.join(".agents"),
+            omp: home.join(".omp"),
+            omp_agent: home.join(".omp").join("agent"),
+            codex: home.join(".codex"),
+            copilot: home.join(".copilot"),
+            home: home.clone(),
+        };
+        let hidden = homes.agents.join("skills").join(".archive");
+        fs::create_dir_all(&hidden).unwrap();
+        let inventory = skill_inventory::inventory(Some(&homes), &[], None);
+        let agents = inventory
+            .roots
+            .iter()
+            .find(|root| root.id == "user:agents")
+            .unwrap();
+
+        assert_eq!(
+            root_json(agents)["skipped"],
+            json!([{"path": hidden.display().to_string(), "reason": "hidden"}])
+        );
+    }
 }

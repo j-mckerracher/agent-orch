@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -133,7 +133,9 @@ pub(crate) fn stage_folder(
     let mut found = Vec::new();
     collect(source, &mut found, "")?;
     let (stage_id, stage_dir) = new_stage(data_dir)?;
-    let result = copy_and_finish(&stage_id, &stage_dir, &name, &found, targets, now_ms);
+    let result = copy_and_finish(
+        &stage_id, &stage_dir, &name, source, &found, targets, now_ms,
+    );
     if result.is_err() {
         abandon(&stage_dir);
     }
@@ -144,18 +146,20 @@ fn copy_and_finish(
     stage_id: &str,
     stage_dir: &Path,
     name: &str,
+    source: &Path,
     found: &[(String, PathBuf, u64)],
     targets: &[(String, PathBuf)],
     now_ms: i64,
 ) -> Result<Staged, SkillError> {
     let tree = stage_dir.join("tree").join(name);
     copy_files(&tree, found)?;
-    let source = Recorded {
+    // The record names the folder the person chose. The staged copy is deleted once installed.
+    let recorded = Recorded {
         kind: "folder",
-        source: tree.display().to_string(),
+        source: source.display().to_string(),
         commit: None,
     };
-    finish(stage_id, stage_dir, name, source, targets, now_ms)
+    finish(stage_id, stage_dir, name, recorded, targets, now_ms)
 }
 
 /// Stages a git source. The ref resolves to a full commit SHA, which is recorded. The files are read
@@ -276,7 +280,8 @@ pub(crate) fn open_stage(
 }
 
 /// Installs a staged skill into each target, as `(root id, root path)`. Every conflict is found
-/// before anything is written, so a refused install changes nothing.
+/// before anything is written, so a refused install changes nothing. The install is all or nothing:
+/// when a placement or the audit record fails, every target placed so far is put back as it was.
 pub(crate) fn install(
     store: &SqliteStore,
     open: OpenStage,
@@ -301,50 +306,73 @@ pub(crate) fn install(
     if clash && !overwrite {
         return Err(SkillError::Conflict);
     }
-    let mut installed = Vec::with_capacity(targets.len());
+    let mut placed: Vec<(&str, Placed)> = Vec::with_capacity(targets.len());
     for (root_id, root) in targets {
-        let placed = place(&folder, root, &record.name)?;
-        store
-            .append_skill_audit(&SkillAuditRow {
-                sequence: 0,
-                event: "install".to_owned(),
-                name: record.name.clone(),
-                root_id: root_id.clone(),
-                path: placed.path.display().to_string(),
-                source_kind: record.source_kind.clone(),
-                source: record.source.clone(),
-                commit: record.commit.clone(),
-                digest: record.digest.clone(),
-                replaced: placed.replaced,
-                root_created: placed.root_created,
-                at_ms: now_ms,
-            })
-            .map_err(|error| internal("the install record", error))?;
-        installed.push(Installed {
-            root_id: root_id.clone(),
-            path: placed.path,
-            replaced: placed.replaced,
-        });
+        match place(&folder, root, &record.name) {
+            Ok(done) => placed.push((root_id.as_str(), done)),
+            Err(error) => {
+                undo(placed);
+                return Err(error);
+            }
+        }
     }
+    let rows: Vec<SkillAuditRow> = placed
+        .iter()
+        .map(|(root_id, done)| SkillAuditRow {
+            sequence: 0,
+            event: "install".to_owned(),
+            name: record.name.clone(),
+            root_id: (*root_id).to_owned(),
+            path: done.path.display().to_string(),
+            source_kind: record.source_kind.clone(),
+            source: record.source.clone(),
+            commit: record.commit.clone(),
+            digest: record.digest.clone(),
+            replaced: done.aside.is_some(),
+            root_created: done.root_created,
+            at_ms: now_ms,
+        })
+        .collect();
+    if let Err(error) = store.append_skill_audits(&rows) {
+        undo(placed);
+        return Err(internal("the install record", error));
+    }
+    let installed = placed
+        .into_iter()
+        .map(|(root_id, done)| {
+            let installed = Installed {
+                root_id: root_id.to_owned(),
+                path: done.path.clone(),
+                replaced: done.aside.is_some(),
+            };
+            done.commit();
+            installed
+        })
+        .collect();
     // The stage is used up. If this removal fails, the folder expires and the startup sweep removes it.
     let _ = fs::remove_dir_all(&stage_dir);
     Ok(installed)
 }
 
-/// Removes the skill folder `name` from one install-target root. `latest` is the install record for
-/// that folder. The root itself is removed too when that install created it and it is now empty.
+/// Removes the skill folder `name` from one install-target root. Only a folder whose newest audit
+/// row is an install is removed, and only at exactly `root/name`. The root itself is removed too
+/// when that install created it and it is now empty.
 pub(crate) fn uninstall(
     store: &SqliteStore,
     root_id: &str,
     root: &Path,
     name: &str,
-    latest: &SkillAuditRow,
     now_ms: i64,
 ) -> Result<Removed, SkillError> {
     if !is_folder_name(name) {
         return Err(refused("The skill name is not a folder name."));
     }
     let path = root.join(name);
+    let latest = store
+        .latest_skill_audit_for_path(&path.display().to_string())
+        .map_err(|error| internal("read the install record", error))?
+        .filter(|row| row.event == "install")
+        .ok_or(SkillError::NotFound)?;
     let meta = fs::symlink_metadata(&path).map_err(|_| SkillError::NotFound)?;
     if !meta.is_dir() {
         return Err(SkillError::NotFound);
@@ -360,10 +388,10 @@ pub(crate) fn uninstall(
             name: name.to_owned(),
             root_id: root_id.to_owned(),
             path: path.display().to_string(),
-            source_kind: latest.source_kind.clone(),
-            source: latest.source.clone(),
-            commit: latest.commit.clone(),
-            digest: latest.digest.clone(),
+            source_kind: latest.source_kind,
+            source: latest.source,
+            commit: latest.commit,
+            digest: latest.digest,
             replaced: false,
             root_created: false,
             at_ms: now_ms,
@@ -600,6 +628,11 @@ fn git_entries(bare: &Path, commit: &str, subpath: &str) -> Result<Vec<GitEntry>
         let (meta, path) = record
             .split_once('\t')
             .ok_or_else(|| internal("read the git tree", "a record had no path"))?;
+        if !is_contained_path(path) {
+            return Err(refused(
+                "The source holds a path that leaves its skill folder, so it is not staged.",
+            ));
+        }
         if !subpath.is_empty() && path == subpath {
             return Err(refused("The subpath names a file, not a folder."));
         }
@@ -648,6 +681,20 @@ fn git_entries(bare: &Path, commit: &str, subpath: &str) -> Result<Vec<GitEntry>
         ));
     }
     Ok(entries)
+}
+
+/// Whether a git tree path stays inside the skill folder. Every `/` part must be one ordinary name:
+/// an empty part, `.`, `..`, a root or drive prefix, a backslash or a NUL would let a write leave
+/// the stage.
+fn is_contained_path(path: &str) -> bool {
+    path.split('/').all(|part| {
+        let mut components = Path::new(part).components();
+        !part.contains(['\\', '\0'])
+            && matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            )
+    })
 }
 
 /// Writes the blobs `cat-file --batch` returned, in the order of `entries`. Each blob is a header
@@ -726,19 +773,75 @@ fn is_stage_id(id: &str) -> bool {
     })
 }
 
-/// Where an install put one skill folder, and what it replaced.
+/// Where an install put one skill folder. A folder it replaced waits at `aside` until the install
+/// is recorded, so a rollback can put it back.
 struct Placed {
     path: PathBuf,
-    replaced: bool,
+    root: PathBuf,
     root_created: bool,
+    aside: Option<PathBuf>,
 }
 
-/// Copies `folder` under a hidden name in `root`, then renames it to `root/name`. A folder it
-/// replaces is moved aside first and deleted after the rename.
+impl Placed {
+    /// Takes the placement back: removes the new folder, restores the replaced one, and removes the
+    /// root when the install created it and it is empty.
+    fn undo(self) {
+        let _ = fs::remove_dir_all(&self.path);
+        if let Some(aside) = &self.aside {
+            let _ = fs::rename(aside, &self.path);
+        }
+        if self.root_created {
+            // `remove_dir` only removes an empty root, so nothing another process put there is lost
+            let _ = fs::remove_dir(&self.root);
+        }
+    }
+
+    /// Makes the placement final by deleting the folder it replaced.
+    fn commit(self) {
+        if let Some(aside) = self.aside {
+            // A failed removal leaves a hidden folder, which the listing reports as skipped.
+            let _ = fs::remove_dir_all(aside);
+        }
+    }
+}
+
+/// Puts back every placement of a failed install.
+fn undo(placed: Vec<(&str, Placed)>) {
+    for (_, done) in placed {
+        done.undo();
+    }
+}
+
+/// Copies `folder` under a hidden name in `root`, then renames it to `root/name`. A failed
+/// placement leaves the root as it was.
 fn place(folder: &Path, root: &Path, name: &str) -> Result<Placed, SkillError> {
     let root_created = fs::symlink_metadata(root).is_err();
-    fs::create_dir_all(root).map_err(|error| internal("create the root", error))?;
     let token = Uuid::new_v4().simple().to_string();
+    match put_in_root(folder, root, name, &token) {
+        Ok(aside) => Ok(Placed {
+            path: root.join(name),
+            root: root.to_path_buf(),
+            root_created,
+            aside,
+        }),
+        Err(error) => {
+            if root_created {
+                let _ = fs::remove_dir(root);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The copy and rename of `place`. Returns the path the replaced folder waits at, when there was
+/// one. On failure the copy is removed and a replaced folder is put back.
+fn put_in_root(
+    folder: &Path,
+    root: &Path,
+    name: &str,
+    token: &str,
+) -> Result<Option<PathBuf>, SkillError> {
+    fs::create_dir_all(root).map_err(|error| internal("create the root", error))?;
     let staging = root.join(format!(".mcao-install-{token}"));
     if let Err(error) = copy_tree(folder, &staging) {
         let _ = fs::remove_dir_all(&staging);
@@ -761,15 +864,7 @@ fn place(folder: &Path, root: &Path, name: &str) -> Result<Placed, SkillError> {
         let _ = fs::remove_dir_all(&staging);
         return Err(internal("rename the skill into place", error));
     }
-    if replaced {
-        // A failed removal leaves a hidden folder, which the listing reports as skipped.
-        let _ = fs::remove_dir_all(&aside);
-    }
-    Ok(Placed {
-        path: target,
-        replaced,
-        root_created,
-    })
+    Ok(replaced.then_some(aside))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -903,17 +998,28 @@ fn path_arg(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// Runs the user's `git` with prompts and hooks off and a deadline. Returns stdout when git exits
-/// zero. The error names the step, and never the URL or git's own output.
+/// Runs the user's `git` with prompts and hooks off and a deadline. `git_dir` names the repository
+/// a command reads. Returns stdout when git exits zero. The error names the step, and never the URL
+/// or git's own output.
 fn run_git(
-    dir: Option<&Path>,
+    git_dir: Option<&Path>,
     args: &[&str],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Vec<u8>, SkillError> {
     let mut command = Command::new("git");
+    // Commands on a bare repository name it, and `explicit` stops git from taking one from the
+    // working directory, whatever the user's configuration says.
+    command.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "safe.bareRepository=explicit",
+    ]);
+    if let Some(git_dir) = git_dir {
+        command.arg("--git-dir").arg(git_dir);
+    }
     command
-        .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(if input.is_some() {
@@ -923,9 +1029,6 @@ fn run_git(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

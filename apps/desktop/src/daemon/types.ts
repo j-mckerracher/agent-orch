@@ -2331,13 +2331,13 @@ export interface SkillHistoryWire {
   at_ms: number;
 }
 
-/** A hidden entry a root did not read, and why. */
+/** A hidden entry a root did not read, and why. `path` is the entry's full path. */
 export interface SkillSkippedWire {
   path: string;
   reason: string;
 }
 
-/** Whether a root loads for one harness at one level. */
+/** Whether a root loads for one harness at one level. A pair missing from the list was not observed. */
 export interface SkillRootLoadWire {
   agent: string;
   level: string;

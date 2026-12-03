@@ -9,7 +9,7 @@ import {
   buildSource,
   fileOrder,
   installBlockReason,
-  isBlocking,
+  isBlockingError,
   isDefaultInstallTarget,
   sourceLabel,
   targetReach,
@@ -42,14 +42,16 @@ export function AddSkill({
   const [busy, setBusy] = useState<Busy>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const staged = useRef<string | null>(null);
+  const mounted = useRef(false);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       // A stage still open when the tab goes away is dropped now, not left to expire.
       if (staged.current !== null) void source.discard(staged.current).catch(() => undefined);
-    },
-    [source],
-  );
+    };
+  }, [source]);
 
   const built = buildSource(fields);
   let formReason: string | null = null;
@@ -57,6 +59,8 @@ export function AddSkill({
   else if (targets.length === 0) formReason = "Choose at least one folder to install into.";
   // The approver notice above the tabs explains a lock, so the form does not repeat it.
   const blocked = locked || formReason !== null;
+  // Once reviewed, the source and folders stay fixed until Cancel, so Install installs what was reviewed.
+  const reviewing = review !== null;
 
   const reviewSource = async () => {
     if (built === null || blocked || busy !== null) return;
@@ -69,6 +73,11 @@ export function AddSkill({
     if (previous !== null) await source.discard(previous).catch(() => undefined);
     try {
       const receipt = await source.stage(built, targets);
+      if (!mounted.current) {
+        // The tab was left while the daemon staged the copy, so no review will install it.
+        void source.discard(receipt.stage.stageId).catch(() => undefined);
+        return;
+      }
       staged.current = receipt.stage.stageId;
       setReplace(false);
       setReview({ stage: receipt.stage, from: sourceLabel(built) });
@@ -122,7 +131,7 @@ export function AddSkill({
   return (
     <div className="skills-add">
       <form className="skills-form" noValidate onSubmit={onSubmit}>
-        <fieldset disabled={locked || busy !== null}>
+        <fieldset disabled={locked || busy !== null || reviewing}>
           <legend>Source</legend>
           <label className="skills-choice">
             <input
@@ -190,7 +199,7 @@ export function AddSkill({
             </>
           )}
         </fieldset>
-        <fieldset disabled={locked || busy !== null}>
+        <fieldset disabled={locked || busy !== null || reviewing}>
           <legend>Install to</legend>
           {installRoots.map((root) => (
             <div key={root.id} className="skills-field">
@@ -212,6 +221,7 @@ export function AddSkill({
             </div>
           ))}
         </fieldset>
+        {reviewing && <p className="skills-hint">Cancel the review to change the source or the folders.</p>}
         <div className="skills-actions">
           <Button type="submit" variant="primary" disabled={blocked || busy !== null} pending={busy === "review"}>
             Review
@@ -269,7 +279,9 @@ function StageReview({
       <p className="skills-meta">From {from}</p>
       {stage.commit !== null && <p className="skills-meta">Commit {stage.commit}</p>}
       <p>{stage.description ?? "No description."}</p>
-      {stage.errors.length > 0 && <Findings label="Errors" tone="bad" items={stage.errors} />}
+      {stage.errors.length > 0 && (
+        <Findings label="Errors" tone="bad" items={stage.errors} blocking={isBlockingError} />
+      )}
       {stage.warnings.length > 0 && <Findings label="Warnings" tone="warn" items={stage.warnings} />}
       {stage.conflicts.length > 0 && (
         <div className="skills-field">
@@ -312,7 +324,18 @@ function StageReview({
   );
 }
 
-function Findings({ label, tone, items }: { label: string; tone: "bad" | "warn"; items: SkillDiagnostic[] }) {
+function Findings({
+  label,
+  tone,
+  items,
+  blocking,
+}: {
+  label: string;
+  tone: "bad" | "warn";
+  items: SkillDiagnostic[];
+  /** Without this, no item is labelled as blocking: only errors block an install. */
+  blocking?: (item: SkillDiagnostic) => boolean;
+}) {
   return (
     <div>
       <Pill tone={tone}>{label}</Pill>
@@ -320,7 +343,9 @@ function Findings({ label, tone, items }: { label: string; tone: "bad" | "warn";
         {items.map((item, index) => (
           <li key={`${item.code}:${index}`}>
             {item.message}{" "}
-            <span className="skills-meta">{isBlocking(item) ? "Blocks the install." : "Does not block the install."}</span>
+            <span className="skills-meta">
+              {blocking !== undefined && blocking(item) ? "Blocks the install." : "Does not block the install."}
+            </span>
           </li>
         ))}
       </ul>

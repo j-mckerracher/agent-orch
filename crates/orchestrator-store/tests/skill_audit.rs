@@ -116,3 +116,27 @@ fn the_database_refuses_to_change_or_remove_a_skill_audit_row() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].name, "ship");
 }
+
+#[test]
+fn a_batch_is_recorded_whole_or_not_at_all() {
+    let (_directory, store) = open_store();
+    let mut refused = row("install", "/root/other", 2);
+    refused.source_kind = "bogus".to_owned();
+    let batch = [row("install", "/root/ship", 1), refused];
+    assert!(store.append_skill_audits(&batch).is_err());
+    assert!(store.skill_audit_history(10).unwrap().is_empty());
+
+    store
+        .append_skill_audits(&[
+            row("install", "/root/ship", 3),
+            row("install", "/root/other", 4),
+        ])
+        .unwrap();
+    let paths: Vec<String> = store
+        .skill_audit_history(10)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    assert_eq!(paths, ["/root/other", "/root/ship"]);
+}

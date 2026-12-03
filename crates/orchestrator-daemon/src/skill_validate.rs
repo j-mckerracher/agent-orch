@@ -1,6 +1,8 @@
 //! SKILL.md frontmatter validation with the verdicts and error codes of skills-ref
 //! (agentskills commit 83021e2). The YAML subset is the one strictyaml accepts for frontmatter.
 
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -56,15 +58,37 @@ pub(crate) fn find_skill_md(folder: &Path) -> Option<PathBuf> {
 
 /// Mirrors skills-ref `validate` for one skill folder.
 pub(crate) fn check_skill_folder(folder: &Path) -> SkillCheck {
+    check_skill_folder_within(folder, None)
+}
+
+/// The largest SKILL.md that is read. A staged folder is capped at 5 MiB, so every skill that can
+/// be installed can be checked.
+const MAX_SKILL_MD_BYTES: u64 = 5 * 1024 * 1024;
+
+/// As `check_skill_folder`. With `within`, the SKILL.md must resolve inside that folder, links
+/// included, and it is not read otherwise.
+pub(crate) fn check_skill_folder_within(folder: &Path, within: Option<&Path>) -> SkillCheck {
     let Some(path) = find_skill_md(folder) else {
         return parse_failure("missing_skill_md", "Missing required file: SKILL.md");
     };
     let Some(dir_name) = folder.file_name().and_then(|name| name.to_str()) else {
         return unreadable("folder name is not valid UTF-8".to_owned());
     };
-    let bytes = match std::fs::read(&path) {
+    let path = match within {
+        None => path,
+        Some(within) => match resolve_within(&path, within) {
+            Some(resolved) => resolved,
+            None => {
+                return parse_failure(
+                    "skill_md_outside_root",
+                    "SKILL.md links or resolves outside its plugin folder, so it is not read",
+                );
+            }
+        },
+    };
+    let bytes = match read_skill_md(&path) {
         Ok(bytes) => bytes,
-        Err(err) => return unreadable(err.to_string()),
+        Err(check) => return check,
     };
     let Ok(text) = String::from_utf8(bytes) else {
         return unreadable("stream did not contain valid UTF-8".to_owned());
@@ -72,6 +96,38 @@ pub(crate) fn check_skill_folder(folder: &Path) -> SkillCheck {
     // Python's read_text in universal-newline mode.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     check_skill_text(&text, dir_name)
+}
+
+/// The canonical path of `path` when it resolves inside the folder `within`. A path that cannot be
+/// resolved is outside.
+fn resolve_within(path: &Path, within: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(path).ok()?;
+    let folder = fs::canonicalize(within).ok()?;
+    resolved.starts_with(folder).then_some(resolved)
+}
+
+/// The bytes of a SKILL.md that is a regular file no larger than `MAX_SKILL_MD_BYTES`. The type is
+/// checked before any read, since a FIFO or a device can block the read or never end it.
+fn read_skill_md(path: &Path) -> Result<Vec<u8>, SkillCheck> {
+    let meta = fs::metadata(path).map_err(|error| unreadable(error.to_string()))?;
+    if !meta.is_file() {
+        return Err(parse_failure(
+            "skill_md_not_regular",
+            "SKILL.md is not a regular file, so it is not read",
+        ));
+    }
+    // One byte past the limit shows the file is too large, so no more than that is read.
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_SKILL_MD_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| unreadable(error.to_string()))?;
+    if bytes.len() as u64 > MAX_SKILL_MD_BYTES {
+        return Err(parse_failure(
+            "skill_md_too_large",
+            format!("SKILL.md is larger than {MAX_SKILL_MD_BYTES} bytes, so it is not read"),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Parses and validates decoded, newline-normalized SKILL.md text for a folder named `dir_name`.
@@ -306,8 +362,30 @@ struct Parser {
     terminated: bool,
 }
 
+/// A character YAML forbids in a stream, as ruamel.yaml reads it under strictyaml: C0 controls
+/// except tab, line feed and carriage return; DEL; C1 controls except NEL; U+FFFE and U+FFFF.
+/// Surrogates cannot occur in a Rust string. An escape such as `\0` is two ASCII characters, so it
+/// is not raw.
+fn is_forbidden_yaml_char(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00..=0x08
+            | 0x0B
+            | 0x0C
+            | 0x0E..=0x1F
+            | 0x7F
+            | 0x80..=0x84
+            | 0x86..=0x9F
+            | 0xFFFE
+            | 0xFFFF
+    )
+}
+
 /// Parses frontmatter text as the strictyaml subset. The error is a short reason.
 fn parse_yaml(text: &str) -> Result<Node, &'static str> {
+    if text.chars().any(is_forbidden_yaml_char) {
+        return Err("a character YAML does not allow");
+    }
     let mut lines = split_lines(text);
     if let Some(end) = lines
         .iter()

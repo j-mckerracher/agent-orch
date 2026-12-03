@@ -4,6 +4,7 @@ import type {
   SkillEntry,
   SkillHistoryRow,
   SkillRoot,
+  SkillRootLoad,
   SkillStage,
   SkillsSnapshot,
   StagedSkillFile,
@@ -13,14 +14,17 @@ import {
   buildSource,
   countText,
   fileOrder,
+  folderName,
   groupByRoot,
   historyText,
   installBlockReason,
   isDefaultInstallTarget,
   levelLabel,
+  loadLines,
   loadsText,
   matchesSearch,
   shadowText,
+  sourceLabel,
   targetReach,
 } from "./skillsModel";
 
@@ -30,6 +34,7 @@ const root = (overrides: Partial<SkillRoot>): SkillRoot => ({
   path: "/home/test/.agents/skills",
   exists: true,
   installTarget: false,
+  loads: [],
   skillCount: 0,
   errorCount: 0,
   skipped: [],
@@ -65,6 +70,13 @@ const stage = (overrides: Partial<SkillStage>): SkillStage => ({
 });
 
 const file = (path: string): StagedSkillFile => ({ path, bytes: 1, executable: false, text: "" });
+
+const cell = (agent: string, level: string, loaded: boolean): SkillRootLoad => ({ agent, level, loaded });
+/** Every Auto and Full cell of a root, for all four harnesses, set to `loaded`. */
+const cellsAll = (loaded: boolean): SkillRootLoad[] =>
+  ["claude-code", "codex", "github-copilot", "omp"].flatMap((agent) =>
+    ["auto", "full"].map((level) => cell(agent, level, loaded)),
+  );
 
 describe("buildSource", () => {
   it("builds a folder source from a trimmed path", () => {
@@ -193,5 +205,53 @@ describe("labels", () => {
       "scripts/run.sh",
       "assets/a.png",
     ]);
+  });
+});
+
+describe("where a skill loads", () => {
+  it("says a harness the root did not observe is not observed, and never that it does not load the skill", () => {
+    const pluginRoot = root({
+      id: "plugin",
+      loads: [cell("claude-code", "auto", true), cell("claude-code", "full", true)],
+    });
+    expect(loadLines(skill({ loadedBy: [{ agent: "claude-code", levels: ["auto", "full"] }] }), pluginRoot)).toEqual([
+      "Claude Code: Auto, Full",
+      "Codex: not observed at Auto, Full.",
+      "GitHub Copilot: not observed at Auto, Full.",
+      "OMP: not observed at Auto, Full.",
+    ]);
+  });
+
+  it("says no harness loads it only when every Auto and Full cell of the root was observed false", () => {
+    expect(loadLines(skill({}), root({ loads: cellsAll(false) }))).toEqual(["No harness loads it at Auto or Full."]);
+    const ompMissing = cellsAll(false).filter((item) => item.agent !== "omp");
+    expect(loadLines(skill({}), root({ loads: ompMissing }))).toEqual(["OMP: not observed at Auto, Full."]);
+  });
+
+  it("claims nothing about loading when the root observed a harness loading it and the copy is hidden", () => {
+    const loads = cellsAll(false).map((item) =>
+      item.agent === "claude-code" && item.level === "full" ? { ...item, loaded: true } : item,
+    );
+    expect(loadLines(skill({ loadedBy: [] }), root({ loads }))).toEqual([]);
+  });
+});
+
+describe("folders and sources", () => {
+  it("names a skill's folder by the last segment of its install path, POSIX or Windows", () => {
+    expect(folderName("/home/test/.claude/skills/pdf-tools")).toBe("pdf-tools");
+    expect(folderName("C:\\Users\\test\\.agents\\skills\\pdf-tools")).toBe("pdf-tools");
+  });
+
+  it("names the ref and the subfolder that were staged, and leaves out the ones not given", () => {
+    expect(sourceLabel({ kind: "git", url: "https://example.test/skills.git", ref: "v1", subpath: "skills/pdf" })).toBe(
+      "https://example.test/skills.git at v1, subfolder skills/pdf",
+    );
+    expect(sourceLabel({ kind: "git", url: "https://example.test/skills.git", subpath: "skills/pdf" })).toBe(
+      "https://example.test/skills.git, subfolder skills/pdf",
+    );
+    expect(sourceLabel({ kind: "git", url: "https://example.test/skills.git" })).toBe(
+      "https://example.test/skills.git",
+    );
+    expect(sourceLabel({ kind: "folder", path: "/work/pdf-tools" })).toBe("/work/pdf-tools");
   });
 });

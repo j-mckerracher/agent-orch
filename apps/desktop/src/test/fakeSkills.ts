@@ -2,11 +2,21 @@
  * Skill inventory the fake daemon starts with: the roots, skills and history `skills.list` reports, and the staged copy
  * `skills.stage` returns unless a test overrides its fields.
  */
-import type { SkillHistoryWire, SkillRootWire, SkillStageWire, SkillWire } from "../daemon/types";
+import type { SkillHistoryWire, SkillRootLoadWire, SkillRootWire, SkillStageWire, SkillWire } from "../daemon/types";
 
 const INSTALL_AT_MS = 1_700_000_000_000;
 const PDF_SKILL_MD = "---\nname: pdf-tools\ndescription: Reads and writes PDF files.\n---\n\nUse pdftotext to read a PDF.\n";
 const PDF_SCRIPT = '#!/bin/sh\npdftotext "$1" -\n';
+
+const HARNESSES = ["claude-code", "codex", "github-copilot", "omp"];
+const LEVELS = ["auto", "full"];
+
+/** A root's observed cells: each harness at Auto and Full, loaded where `loadsAt` names the level. */
+function observedCells(loadsAt: Record<string, string[]>): SkillRootLoadWire[] {
+  return HARNESSES.flatMap((agent) =>
+    LEVELS.map((level) => ({ agent, level, loaded: (loadsAt[agent] ?? []).includes(level) })),
+  );
+}
 
 export function fakeSkillRoots(): SkillRootWire[] {
   return [
@@ -18,10 +28,10 @@ export function fakeSkillRoots(): SkillRootWire[] {
       project_id: null,
       exists: true,
       install_target: true,
-      loads: [],
+      loads: observedCells({ codex: LEVELS, "github-copilot": LEVELS, omp: LEVELS }),
       skill_count: 2,
       error_count: 1,
-      skipped: [{ path: "/home/test/.agents/skills/.archive", reason: "hidden folder" }],
+      skipped: [{ path: "/home/test/.agents/skills/.archived", reason: "hidden" }],
     },
     {
       id: "root-claude",
@@ -31,7 +41,7 @@ export function fakeSkillRoots(): SkillRootWire[] {
       project_id: null,
       exists: true,
       install_target: true,
-      loads: [],
+      loads: observedCells({ "claude-code": ["full"] }),
       skill_count: 2,
       error_count: 0,
       skipped: [],
@@ -44,7 +54,7 @@ export function fakeSkillRoots(): SkillRootWire[] {
       project_id: "/repo",
       exists: true,
       install_target: false,
-      loads: [],
+      loads: observedCells({ "claude-code": ["full"], "github-copilot": LEVELS, omp: LEVELS }),
       skill_count: 2,
       error_count: 0,
       skipped: [],
@@ -95,6 +105,7 @@ export function fakeSkills(): SkillWire[] {
       path: "/home/test/.agents/skills/summarize-papers",
       loaded_by: [
         { agent: "codex", levels: ["auto", "full"] },
+        { agent: "github-copilot", levels: ["auto", "full"] },
         { agent: "omp", levels: ["auto", "full"] },
       ],
       shadowed_by: [],
@@ -144,7 +155,10 @@ export function fakeSkills(): SkillWire[] {
       description: "Keeps notes on research threads.",
       root_id: "root-project",
       path: "/repo/.claude/skills/research-notes",
-      loaded_by: [],
+      loaded_by: [
+        { agent: "github-copilot", levels: ["auto", "full"] },
+        { agent: "omp", levels: ["auto", "full"] },
+      ],
       shadowed_by: [
         { agent: "claude-code", root_id: "root-claude", path: "/home/test/.claude/skills/research-notes", effect: "hidden" },
       ],
@@ -158,7 +172,11 @@ export function fakeSkills(): SkillWire[] {
       description: "Explains the build for this repository.",
       root_id: "root-project",
       path: "/repo/.claude/skills/repo-helper",
-      loaded_by: [{ agent: "claude-code", levels: ["full"] }],
+      loaded_by: [
+        { agent: "claude-code", levels: ["full"] },
+        { agent: "github-copilot", levels: ["auto", "full"] },
+        { agent: "omp", levels: ["auto", "full"] },
+      ],
       shadowed_by: [],
       description_tokens: 10,
       errors: [],

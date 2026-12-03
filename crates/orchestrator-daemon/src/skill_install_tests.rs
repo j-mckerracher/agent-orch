@@ -1,6 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_000_000;
@@ -192,11 +193,7 @@ fn install_then_uninstall_leaves_the_target_root_byte_identical() {
     assert_eq!(installed[0].path, root.join("ship"));
     assert_ne!(tree_digest(&root), before);
 
-    let latest = store
-        .latest_skill_audit_for_path(&root.join("ship").display().to_string())
-        .unwrap()
-        .unwrap();
-    uninstall(&store, "user:agents", &root, "ship", &latest, NOW + 1).unwrap();
+    uninstall(&store, "user:agents", &root, "ship", NOW + 1).unwrap();
 
     assert_eq!(tree_digest(&root), before);
 }
@@ -220,7 +217,7 @@ fn an_install_and_an_uninstall_each_write_one_audit_row() {
         .latest_skill_audit_for_path(&root.join("ship").display().to_string())
         .unwrap()
         .unwrap();
-    uninstall(&store, "user:agents", &root, "ship", &latest, NOW + 1).unwrap();
+    uninstall(&store, "user:agents", &root, "ship", NOW + 1).unwrap();
 
     let events: Vec<String> = store
         .skill_audit_history(10)
@@ -313,4 +310,288 @@ fn a_git_url_with_credentials_is_recorded_without_them() {
         redact("https://example.com/org/skill.git"),
         "https://example.com/org/skill.git"
     );
+}
+
+/// Stages `folder` for the root `root` and installs it, as the Skills view does.
+fn install_folder(store: &SqliteStore, data_dir: &Path, folder: &Path, root: &Path) {
+    let staged = stage_folder(data_dir, folder, &target(root), NOW).unwrap();
+    install(
+        store,
+        open_stage(data_dir, &staged.record.id, NOW).unwrap(),
+        &target(root),
+        false,
+        NOW,
+    )
+    .unwrap();
+}
+
+/// Runs `git` on the bare repository `repo` with `input` on stdin, and returns its trimmed stdout.
+fn git_in(repo: &Path, args: &[&str], input: &[u8]) -> String {
+    let mut child = Command::new("git")
+        .arg("--git-dir")
+        .arg(repo)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+/// A bare repository at `dir/repo.git` whose one commit holds a tree with an entry for each
+/// `(mode, name)`, all sharing one blob. The tree is written as raw bytes, so a name that git's own
+/// commands refuse, such as `../escape.txt`, can be stored.
+fn repository_with_raw_tree(dir: &Path, entries: &[(&str, &str)]) -> PathBuf {
+    let repo = dir.join("repo.git");
+    let repo_arg = repo.display().to_string();
+    git(dir, &["init", "--bare", "-q", &repo_arg]);
+    let blob = hex_bytes(&git_in(&repo, &["hash-object", "-w", "--stdin"], b"hi\n"));
+    let mut tree = Vec::new();
+    for (mode, name) in entries {
+        tree.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+        tree.extend_from_slice(&blob);
+    }
+    let tree = git_in(
+        &repo,
+        &["hash-object", "-w", "-t", "tree", "--literally", "--stdin"],
+        &tree,
+    );
+    let commit = git_in(
+        &repo,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit-tree",
+            &tree,
+        ],
+        b"skill\n",
+    );
+    git_in(&repo, &["update-ref", "HEAD", &commit], b"");
+    repo
+}
+
+#[test]
+fn a_staged_folder_records_the_folder_the_person_chose_as_its_source() {
+    let dir = TempDir::new().unwrap();
+    let source = skill_folder(&dir.path().join("src"), "ship", "");
+
+    let staged = stage_folder(dir.path(), &source, &target(dir.path()), NOW).unwrap();
+
+    assert_eq!(staged.record.source, source.display().to_string());
+    let reopened = open_stage(dir.path(), &staged.record.id, NOW).unwrap();
+    assert_eq!(reopened.record.source, source.display().to_string());
+}
+
+#[test]
+fn a_git_source_stages_the_commit_its_ref_names() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    skill_folder(&repo.join("skills"), "ship", "");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["checkout", "-q", "-b", "release"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "release",
+        ],
+    );
+    let release = git(&repo, &["rev-parse", "HEAD"]);
+
+    let staged = stage_git(
+        dir.path(),
+        &repo.display().to_string(),
+        Some("release"),
+        Some("skills/ship"),
+        &target(dir.path()),
+        NOW,
+    )
+    .unwrap();
+
+    assert_eq!(staged.record.commit.as_deref(), Some(release.as_str()));
+    assert_eq!(staged.record.name, "ship");
+}
+
+#[test]
+fn a_git_tree_path_that_is_not_a_plain_name_is_refused_and_nothing_is_staged() {
+    for name in ["../escape.txt", "./dot.txt", "a\\b.txt", "."] {
+        let dir = TempDir::new().unwrap();
+        let repo =
+            repository_with_raw_tree(dir.path(), &[("100644", "SKILL.md"), ("100644", name)]);
+
+        let error = stage_git(
+            dir.path(),
+            &repo.display().to_string(),
+            None,
+            None,
+            &target(dir.path()),
+            NOW,
+        )
+        .err()
+        .unwrap();
+
+        let SkillError::Refused(message) = &error else {
+            panic!("{name}: expected a refusal, got {error:?}");
+        };
+        assert!(
+            message.contains("leaves its skill folder"),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            fs::read_dir(dir.path().join(STAGES_DIR)).unwrap().count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn a_git_source_with_a_symbolic_link_or_a_submodule_is_refused() {
+    for (mode, reason) in [("120000", "symbolic link"), ("160000", "submodule")] {
+        let dir = TempDir::new().unwrap();
+        let repo =
+            repository_with_raw_tree(dir.path(), &[("100644", "SKILL.md"), (mode, "linked")]);
+
+        let error = stage_git(
+            dir.path(),
+            &repo.display().to_string(),
+            None,
+            None,
+            &target(dir.path()),
+            NOW,
+        )
+        .err()
+        .unwrap();
+
+        assert!(
+            matches!(&error, SkillError::Refused(message) if message.contains(reason)),
+            "{mode}: {error:?}"
+        );
+    }
+}
+
+/// Rewrites one field of a stage's record. A value the audit table refuses makes the install fail
+/// at the audit row, after every target is placed.
+fn set_stage_field(data_dir: &Path, stage_id: &str, field: &str, value: &str) {
+    let path = data_dir.join(STAGES_DIR).join(stage_id).join("stage.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record[field] = serde_json::Value::from(value);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+#[test]
+fn an_install_whose_audit_row_fails_puts_every_target_back_as_it_was() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path());
+    let source = skill_folder(&dir.path().join("src"), "ship", "");
+    let agents = dir.path().join("agents");
+    let claude = dir.path().join("claude");
+    skill_folder(&agents, "ship", "Previous copy.");
+    let agents_before = tree_digest(&agents);
+    let targets = vec![
+        ("user:agents".to_owned(), agents.clone()),
+        ("user:claude".to_owned(), claude.clone()),
+    ];
+    let staged = stage_folder(dir.path(), &source, &targets, NOW).unwrap();
+    // The audit table accepts only `folder` and `git`, so the row fails once both are placed.
+    set_stage_field(dir.path(), &staged.record.id, "source_kind", "bogus");
+
+    let result = install(
+        &store,
+        open_stage(dir.path(), &staged.record.id, NOW).unwrap(),
+        &targets,
+        true,
+        NOW,
+    );
+
+    assert!(matches!(result, Err(SkillError::Internal(_))));
+    assert_eq!(tree_digest(&agents), agents_before);
+    assert_eq!(tree_digest(&claude), "absent");
+    assert!(store.skill_audit_history(10).unwrap().is_empty());
+}
+
+#[test]
+fn an_install_whose_later_target_cannot_be_written_leaves_the_earlier_target_as_it_was() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path());
+    let source = skill_folder(&dir.path().join("src"), "ship", "");
+    let agents = dir.path().join("agents");
+    skill_folder(&agents, "ship", "Previous copy.");
+    let agents_before = tree_digest(&agents);
+    // A file where the second target's root would be makes that root impossible to create.
+    fs::write(dir.path().join("blocked"), b"not a folder").unwrap();
+    let targets = vec![
+        ("user:agents".to_owned(), agents.clone()),
+        (
+            "user:claude".to_owned(),
+            dir.path().join("blocked").join("skills"),
+        ),
+    ];
+    let staged = stage_folder(dir.path(), &source, &targets, NOW).unwrap();
+
+    let result = install(
+        &store,
+        open_stage(dir.path(), &staged.record.id, NOW).unwrap(),
+        &targets,
+        true,
+        NOW,
+    );
+
+    assert!(matches!(result, Err(SkillError::Internal(_))));
+    assert_eq!(tree_digest(&agents), agents_before);
+    assert!(store.skill_audit_history(10).unwrap().is_empty());
+}
+
+#[test]
+fn an_uninstall_removes_the_folder_it_names_even_when_its_frontmatter_names_another_skill() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path());
+    let root = dir.path().join("agents");
+    let alpha = skill_folder(&dir.path().join("src"), "alpha", "");
+    let beta = skill_folder(&dir.path().join("src"), "beta", "");
+    install_folder(&store, dir.path(), &alpha, &root);
+    install_folder(&store, dir.path(), &beta, &root);
+    // The person edits the installed alpha so that its frontmatter names beta.
+    fs::write(
+        root.join("alpha").join("SKILL.md"),
+        "---\nname: beta\ndescription: Edited.\n---\n",
+    )
+    .unwrap();
+    let beta_before = tree_digest(&root.join("beta"));
+
+    uninstall(&store, "user:agents", &root, "alpha", NOW + 1).unwrap();
+
+    assert!(!root.join("alpha").exists());
+    assert_eq!(tree_digest(&root.join("beta")), beta_before);
+}
+
+#[test]
+fn an_uninstall_leaves_a_folder_that_no_install_wrote() {
+    let dir = TempDir::new().unwrap();
+    let store = open_store(dir.path());
+    let root = dir.path().join("agents");
+    let manual = skill_folder(&root, "manual", "");
+
+    let result = uninstall(&store, "user:agents", &root, "manual", NOW);
+
+    assert!(matches!(result, Err(SkillError::NotFound)));
+    assert!(manual.is_dir());
 }

@@ -319,7 +319,7 @@ All methods share a new `skills` capability. `skills.list` is open. The others a
 | `skills.uninstall` | `root_id`, `name`, `idempotency_key` | `removed`, one `{root_id, path}` |
 | `skills.discard` | `stage_id` | `{}` |
 
-- A root is `{id, label, path, scope, project_id, exists, install_target, loads, skill_count, error_count, skipped}`. `loads` is a list of `{agent, level, loaded}`, one per observed cell. `skipped` lists hidden entries with a reason.
+- A root is `{id, label, path, scope, project_id, exists, install_target, loads, skill_count, error_count, skipped}`. `loads` is a list of `{agent, level, loaded}`, one per observed cell. `skipped` lists hidden entries as `{path, reason}`, where `path` is the entry's full path.
 - A skill is `{name, description, root_id, path, loaded_by, shadowed_by, description_tokens, errors, warnings, installed}`. `loaded_by` is a list of `{agent, levels}`. `shadowed_by` is a list of `{agent, root_id, path, effect}`, where `effect` is `hidden` or `renamed`. `installed` holds the latest install record for that path, or null.
 - A history row is `{event, name, root_id, path, source_kind, source, commit, digest, replaced, at_ms}`. `event` is `install` or `uninstall`. `digest` is the SHA-256 over the sorted relative paths, bytes and executable bits of the staged folder.
 - A staged file is `{path, bytes, executable, text}`. `text` is null for a file that is not UTF-8 or is over 64 KiB.
@@ -331,7 +331,7 @@ All methods share a new `skills` capability. `skills.list` is open. The others a
 - Validation follows skills-ref at 83021e2, and each error is `{code, message}`. Any error makes the skill invalid, so MCAO's verdict matches skills-ref. Every error blocks an install except `unexpected_fields`. 199 skills on this machine fail only on extra keys and still load in all four harnesses, so refusing them would block real skills for no loading reason. The review screen shows that error before the person confirms.
 - A git source runs the user's own `git` with prompts off and a timeout. The resolved commit SHA is recorded.
 - A name that already exists in a target is a conflict. Install refuses it unless `overwrite` is true.
-- Install copies into a hidden temporary folder inside the target root, then renames it into place. A replaced folder is moved aside first and deleted after the rename. MCAO writes no lock or manifest into a root, so an install followed by an uninstall leaves the root as it was.
+- Install copies into a hidden temporary folder inside the target root, then renames it into place. A replaced folder is moved aside first and deleted only after every target and its audit rows are written, and a failure in any step puts every target back as it was. MCAO writes no lock or manifest into a root, so an install followed by an uninstall leaves the root as it was.
 - Uninstall removes one skill folder from an install-target root, and only a folder whose latest audit row is an MCAO install. A skill the person put there by hand stays theirs to remove. When the install created the root folder and the root is empty afterwards, uninstall removes the root too.
 
 ## Open questions

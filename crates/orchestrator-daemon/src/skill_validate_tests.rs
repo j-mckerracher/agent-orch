@@ -617,11 +617,14 @@ fn a_lowercase_skill_md_is_read_when_it_is_the_only_file() {
 }
 
 #[test]
-fn a_skill_md_that_is_a_directory_is_unreadable() {
+fn a_skill_md_that_is_a_directory_is_not_a_regular_file() {
     let root = tempfile::tempdir().expect("tempdir");
     let folder = root.path().join("ship");
     std::fs::create_dir_all(folder.join("SKILL.md")).expect("create directory");
-    assert_eq!(codes(&check_skill_folder(&folder)), ["unreadable"]);
+    assert_eq!(
+        codes(&check_skill_folder(&folder)),
+        ["skill_md_not_regular"]
+    );
 }
 
 #[test]
@@ -659,4 +662,83 @@ fn the_folder_name_is_the_directory_compared_with_the_skill_name() {
     )
     .expect("write SKILL.md");
     assert_eq!(codes(&check_skill_folder(&folder)), ["name_mismatch"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skill_md_that_is_a_fifo_is_refused_without_being_opened() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let folder = root.path().join("ship");
+    std::fs::create_dir(&folder).expect("create folder");
+    let made = std::process::Command::new("mkfifo")
+        .arg(folder.join("SKILL.md"))
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success());
+    assert_eq!(
+        codes(&check_skill_folder(&folder)),
+        ["skill_md_not_regular"]
+    );
+}
+
+#[test]
+fn a_skill_md_over_the_size_limit_is_too_large_and_not_parsed() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let folder = root.path().join("ship");
+    std::fs::create_dir(&folder).expect("create folder");
+    let oversized = vec![b' '; usize::try_from(MAX_SKILL_MD_BYTES + 1).expect("fits")];
+    std::fs::write(folder.join("SKILL.md"), oversized).expect("write SKILL.md");
+    assert_eq!(codes(&check_skill_folder(&folder)), ["skill_md_too_large"]);
+}
+
+#[test]
+fn a_skill_md_of_exactly_the_size_limit_is_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let folder = root.path().join("ship");
+    std::fs::create_dir(&folder).expect("create folder");
+    let mut text = b"---\nname: ship\ndescription: x\n---\n".to_vec();
+    text.resize(usize::try_from(MAX_SKILL_MD_BYTES).expect("fits"), b' ');
+    std::fs::write(folder.join("SKILL.md"), text).expect("write SKILL.md");
+    assert!(check_skill_folder(&folder).errors.is_empty());
+}
+
+#[test]
+fn a_raw_nul_in_the_frontmatter_is_invalid_yaml() {
+    let check = ship("name: ship\ndescription: a\u{0}b");
+    assert_eq!(codes(&check), ["invalid_yaml"]);
+}
+
+#[test]
+fn a_raw_control_character_in_a_comment_or_a_block_scalar_is_invalid_yaml() {
+    assert_eq!(
+        codes(&ship("# note\u{1}\nname: ship\ndescription: x")),
+        ["invalid_yaml"]
+    );
+    assert_eq!(
+        codes(&ship("name: ship\ndescription: |\n  a\u{1b}b")),
+        ["invalid_yaml"]
+    );
+}
+
+#[test]
+fn the_characters_yaml_forbids_are_refused_and_nel_is_read() {
+    for forbidden in ['\u{7f}', '\u{80}', '\u{9f}', '\u{fffe}', '\u{ffff}'] {
+        let check = ship(&format!("name: ship\ndescription: a{forbidden}b"));
+        assert_eq!(
+            codes(&check),
+            ["invalid_yaml"],
+            "U+{:04X}",
+            u32::from(forbidden)
+        );
+    }
+    let check = ship("name: ship\ndescription: a\u{85}b");
+    assert!(check.errors.is_empty());
+    assert_eq!(check.description.as_deref(), Some("a\u{85}b"));
+}
+
+#[test]
+fn an_escaped_nul_in_a_double_quoted_scalar_still_decodes() {
+    let check = ship("name: ship\ndescription: \"a\\0b\"");
+    assert!(check.errors.is_empty());
+    assert_eq!(check.description.as_deref(), Some("a\u{0}b"));
 }
