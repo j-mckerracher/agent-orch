@@ -1017,11 +1017,13 @@ revokes a grant.
   revoke it and create another.
 - **Scope.** One project or one workstream, never all projects. A workstream grant
   covers a task on any of its member projects, even one not linked to the workstream.
-- **Grantable kinds.** The code's `GRANTABLE_KINDS` list has six kinds:
+- **Grantable kinds.** The code's `GRANTABLE_KINDS` list has nine kinds:
   `workstream.update` (title and summary only, never a change of `state`),
-  `objective.add`, `objective.revise`, `task.propose`, `task.retry` and
-  `workstream.link_task`. A grant names at most 16 kinds. `decision.hold`,
-  `decision.ask`, `task.message` and `workstream.create` are not grantable in this build.
+  `objective.add`, `objective.revise`, `task.propose`, `task.retry`,
+  `workstream.link_task`, `workstream.add_repository`,
+  `workstream.remove_repository` and `delivery.merge`. A grant names at most
+  16 kinds. `decision.hold`, `decision.ask`, `task.message` and
+  `workstream.create` are not grantable in this build.
 - **Never grantable.** The code's `NEVER_GRANTABLE` list has three entries:
   `project.remove`, `task.cancel` and `task.revise`. `delivery.merge` is covered only by
   a merge grant, which may name no other kind (see `orchestrator-actions.md`).
