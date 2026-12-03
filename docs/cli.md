@@ -79,6 +79,14 @@ agent-orch cleanup <task-id>
 
 Cleanup removes a worktree only when it is clean and its commit is reachable from the base. Otherwise it exits nonzero and keeps the worktree.
 
+## Disarm SIEM export
+
+```sh
+agent-orch siem-disarm
+```
+
+Clears the SIEM spool's armed flag so audit rotation may drop journal rows again. It refuses while journal rows are not yet projected, with no override, and is a no-op if the spool is already disarmed. See [SIEM export](siem-export.md#disarm-export) for details.
+
 ## Recover a stuck owner
 
 If a run died and `inspect` still shows an unresolved owner, release it by hand once you have confirmed its processes exited. Copy the attempt ID, session ID, and generation from `inspect`.
