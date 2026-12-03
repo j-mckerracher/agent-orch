@@ -286,6 +286,15 @@ impl SqliteStore {
             match stored.as_deref() {
                 Some("merged") => return Ok(None),
                 Some("closed") => {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO pull_request_outcome_history \
+                         (project_id, number, state, merged_at, closed_at) \
+                         SELECT project_id, number, state, merged_at, closed_at \
+                         FROM pull_requests WHERE task_id = ?",
+                    )
+                    .bind(&seen.task_id)
+                    .execute(&mut *transaction)
+                    .await?;
                     sqlx::query("DELETE FROM pull_request_feedback WHERE task_id = ?")
                         .bind(&seen.task_id)
                         .execute(&mut *transaction)

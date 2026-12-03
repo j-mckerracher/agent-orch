@@ -60,6 +60,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Count merged and closed-unmerged pull requests by UTC day and week.
+    PrOutcomes {
+        /// Count only this project's pull requests.
+        #[arg(long)]
+        project: Option<String>,
+        /// Print the counts as JSON instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Request owner-routed cancellation of a running task's agent.
     Cancel {
         /// Task identifier.
@@ -137,6 +146,10 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::show_timeline(&data_dir, &task_id, json)?;
             Ok(0)
         }
+        Commands::PrOutcomes { project, json } => {
+            workflow::show_pr_outcomes(&data_dir, project.as_deref(), json)?;
+            Ok(0)
+        }
         Commands::Cancel { task_id } => {
             workflow::cancel_task(&data_dir, &task_id)?;
             Ok(0)
@@ -182,6 +195,8 @@ mod tests {
             vec!["tasks"],
             vec!["inspect", "task-1"],
             vec!["timeline", "task-1", "--json"],
+            vec!["pr-outcomes"],
+            vec!["pr-outcomes", "--project", "project-1", "--json"],
             vec!["cancel", "task-1"],
             vec![
                 "recover-owner",
