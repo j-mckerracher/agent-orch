@@ -317,6 +317,7 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
         connection,
         max_body,
     };
+    let mut last_activity = Instant::now();
     while !state.stopping.load(Ordering::Acquire) {
         let request = match protocol::read_optional_with_limit::<RpcRequest>(&mut stream, max_body)
         {
@@ -326,13 +327,16 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
                 eprintln!("orchestrator-ipc: request read failed, closing connection: {error}");
                 break;
             }
-            Ok(None) if subscription.is_none() => break,
+            Ok(None) if subscription.is_none() && last_activity.elapsed() >= state.idle_timeout => {
+                break;
+            }
             Ok(None) => None,
         };
         if state.stopping.load(Ordering::Acquire) {
             break;
         }
         if let Some(request) = request {
+            last_activity = Instant::now();
             state.touch();
             if !handle_request(&mut stream, &state, &session, request, &mut subscription) {
                 break;
