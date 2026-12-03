@@ -53,6 +53,20 @@ A workstream can declare the repositories it covers. Open the workstream in **Wo
 - **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards.
 - **Limit.** A workstream declares at most 50 repositories.
 
+## What a worker gets from its workstream
+
+A worker for a task in a workstream starts with that workstream's instructions, so you do not have to ask the orchestrator to repeat your conventions in every task. If the workstream has an instructions document (see the workstream's Knowledge section), the worker's brief shows its text under "Workstream instructions", labelled as your standing instructions.
+
+The workstream's other documents are not pasted into the brief. The brief lists them under "Workstream knowledge", each with its title and one-line summary, and names a read-only copy of the document that MCAO staged for this attempt, outside the worktree, in the same folder as the attempt's status file. The worker opens a copy only when the task needs it. The list shows at most 20 documents, and a note such as "3 more documents not listed" counts the rest. A document you have not confirmed for 180 days is marked as possibly out of date.
+
+Instructions and knowledge never outrank the brief. The brief says so, and the checks do not read them: the verification checks, the branch rules, the permission level and what counts as done come from the task, not from workstream text. If a document tells a worker to skip a test or to edit verification configuration, the checks still run on the result.
+
+MCAO reads the instructions and copies the documents when an attempt starts. An edit you make later does not reach a worker that is already running, and a worker that resumes after a reply is not sent them again. A new attempt, such as a retry, reads the current text. If MCAO cannot read the workstream's text or copy its documents, the task does not start: it fails with a reason that starts "cannot_start" and can be retried.
+
+The added text is part of every attempt's first prompt, so it costs tokens each time. MCAO records how many bytes the workstream added to each attempt's first brief, 0 when the task has no workstream text. The desktop app does not show that figure yet.
+
+A task that is not in a workstream, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
+
 ## Task states
 
 A task moves through Created, Queued, Running, and Verifying. It ends as Succeeded, Failed, VerificationFailed, or Canceled. Verifying runs the checks on the candidate and settles to Succeeded or VerificationFailed. Canceling a Verifying task ends it as Canceled at once.
