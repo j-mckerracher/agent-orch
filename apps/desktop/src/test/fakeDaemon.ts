@@ -8,6 +8,7 @@ import type { DaemonConnector, OpenedChannel, RpcChannel } from "../daemon/sessi
 import type {
   Approval,
   Capability,
+  EffectiveConfigurationWire,
   DaemonEvent,
   OutputLine,
   ProjectRow,
@@ -162,6 +163,8 @@ export const mkApproval = (id: string, taskId: string, state: "requested" | "rej
 export class FakeDaemon implements DaemonConnector {
   projects: ProjectRow[] = [];
   tasks: TaskRecord[] = [];
+  /** What `sessions.list` reports as a session's `effective_configuration`, by session id; a session with none reports none, like an older daemon. */
+  configurations: Record<string, EffectiveConfigurationWire> = {};
   /** Ids archived by `tasks.archive`: `tasks.list` and workstream links leave them out; `tasks.get` still returns them. */
   archived = new Set<string>();
   /** Ids with committed work that was not delivered: `tasks.archive` refuses them with Conflict until discarded. */
@@ -492,7 +495,12 @@ export class FakeDaemon implements DaemonConnector {
       case "sessions.list": {
         const entries: SessionEntry[] = this.tasks
           .filter((t) => params.task_id == null || t.contract.id === params.task_id)
-          .flatMap((t) => t.sessions.map((session) => ({ task_id: t.contract.id, session })));
+          .flatMap((t) =>
+            t.sessions.map((session) => {
+              const effective_configuration = this.configurations[session.id];
+              return { task_id: t.contract.id, session, ...(effective_configuration ? { effective_configuration } : {}) };
+            }),
+          );
         return reply(entries);
       }
       case "sessions.get": {

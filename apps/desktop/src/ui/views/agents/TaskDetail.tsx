@@ -17,6 +17,14 @@ import { useTaskActions } from "./TaskActions";
 import { taskSubtitle } from "./TaskList";
 
 const PAYLOAD_LIMIT = 200;
+const NOT_RECORDED = "Not recorded";
+
+/** A model or effort the session launched with: the value, or the adapter-default note, or not recorded. */
+function choice(field: { value: string | null; source: string } | undefined) {
+  if (!field) return NOT_RECORDED;
+  if (field.value !== null) return <code>{field.value}</code>;
+  return field.source === "adapter_default" ? "Adapter default" : NOT_RECORDED;
+}
 
 function payloadText(payload: unknown): string {
   const text = typeof payload === "string" ? payload : (JSON.stringify(payload) ?? "");
@@ -45,6 +53,9 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
   const sessions = row.sessions ?? [];
   const session = sessions.find((s) => s.id === chosen) ?? sessions[sessions.length - 1] ?? null;
   const running = session !== null && isRunningSession(session.state);
+  const configuration = session?.configuration ?? null;
+  // The session's own adapter wins: after a provider failover it is the backup, not the admitted contract's agent.
+  const harness = configuration?.agent ?? session?.adapter ?? row.agent;
   const actions = useTaskActions(row, live);
   // Steering needs a real selected session on a live daemon; a fixture row never reaches a mutation.
   const steerActions: SteerActions | null =
@@ -180,7 +191,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
         ]}
       />
 
-      <Disclosure summary="Technical details" count="ids, adapter, scope notes" data-testid="agents-technical">
+      <Disclosure summary="Technical details" count="ids, harness, model, skills, scope notes" data-testid="agents-technical">
         <dl className="agents-facts">
           <dt>Task</dt>
           <dd>
@@ -192,16 +203,28 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
               <dd>{row.objective}</dd>
             </>
           )}
-          <dt>Agent</dt>
+          <dt>Harness</dt>
           <dd>
-            {agentDisplayName(row.agent)} (<code>{row.agent}</code>)
+            {agentDisplayName(harness)} (<code>{harness}</code>)
           </dd>
+          <dt>Provider</dt>
+          <dd>{configuration?.provider ?? NOT_RECORDED}</dd>
+          <dt>Model</dt>
+          <dd>{choice(configuration?.model)}</dd>
+          <dt>Effort</dt>
+          <dd>{choice(configuration?.effort)}</dd>
+          <dt>Runs as</dt>
+          <dd>{configuration?.workflow_agent ? <code>{configuration.workflow_agent}</code> : NOT_RECORDED}</dd>
+          <dt>Skills</dt>
+          <dd>{configuration?.skills?.length ? <code>{configuration.skills.join(", ")}</code> : NOT_RECORDED}</dd>
           <dt>Source</dt>
           <dd>{live ? "Daemon" : "Placeholder preview data"}</dd>
         </dl>
         <p className="agents-sub">
-          Cancel applies to the whole task: the daemon has no attempt-level cancel. Side effects and supplied context are
-          not recorded by the daemon, so none are listed.
+          Harness, provider, model, effort, agent and skills describe the session picked above, so a backup run after a
+          provider failover shows the backup. Adapter default means the task chose none and the harness picked one,
+          which the daemon does not record. Cancel applies to the whole task: the daemon has no attempt-level cancel.
+          Side effects and supplied context are not recorded by the daemon, so none are listed.
         </p>
       </Disclosure>
     </section>

@@ -1,5 +1,5 @@
 /** Pure derivations for the Agents view (M7-14). No React, no I/O. */
-import { taskDisplayTitle, type Approval, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire, type WaitingOnWire } from "../../../daemon/types";
+import { taskDisplayTitle, type Approval, type EffectiveConfigurationWire, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire, type WaitingOnWire } from "../../../daemon/types";
 import type { PreviewTask, TaskRef } from "../../../sources/types";
 import type { PermissionLevel, TaskStall } from "../../../sources/surfaces/types";
 import { basename, matchesFilter } from "../../format";
@@ -22,6 +22,8 @@ export interface WorkSession {
   state: string;
   adapter: string | null;
   attemptId: string | null;
+  /** What this run launched with; null for a preview session, a task-record session the session list has not covered, and a daemon too old to say. */
+  configuration: EffectiveConfigurationWire | null;
 }
 
 export interface WorkAttempt {
@@ -97,10 +99,10 @@ export function taskRef(row: WorkRow): TaskRef {
 
 export function rowFromTask(task: TaskRecord, entries: readonly SessionEntry[] | null, blocked: boolean): WorkRow {
   const sessions = new Map<string, WorkSession>();
-  const add = ({ session }: { session: SessionEntry["session"] }) =>
-    sessions.set(session.id, { id: session.id, state: session.state, adapter: session.adapter, attemptId: session.attempt_id });
-  for (const session of task.sessions) add({ session });
-  for (const entry of entries ?? []) if (entry.task_id === task.contract.id) add(entry);
+  const add = (session: SessionEntry["session"], configuration: EffectiveConfigurationWire | null) =>
+    sessions.set(session.id, { id: session.id, state: session.state, adapter: session.adapter, attemptId: session.attempt_id, configuration });
+  for (const session of task.sessions) add(session, null);
+  for (const entry of entries ?? []) if (entry.task_id === task.contract.id) add(entry.session, entry.effective_configuration ?? null);
   return {
     id: task.contract.id,
     origin: "real",
@@ -140,7 +142,7 @@ export function rowsFromPreview(previews: readonly PreviewTask[]): WorkRow[] {
     project: null,
     state: task.state,
     attempts: task.attempts.map((a, index) => ({ id: a.id, state: a.state, number: index + 1 })),
-    sessions: task.sessions.map((s) => ({ id: s.id, state: s.state, adapter: null, attemptId: null })),
+    sessions: task.sessions.map((s) => ({ id: s.id, state: s.state, adapter: null, attemptId: null, configuration: null })),
     blocked: false,
     stalled: null,
     permission: null,

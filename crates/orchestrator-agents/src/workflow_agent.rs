@@ -12,6 +12,8 @@ pub const PSTACK_DIR_ENV: &str = "AGENT_ORCH_PSTACK_DIR";
 
 const AGENT_FILE: &str = "agents/workflow-agent.md";
 const SKILL_FILE: &str = "workflow-router/SKILL.md";
+/// The skill the staged plugin gives every run, named as its brief names it.
+pub const SKILL_ID: &str = "workflow-router";
 
 pub struct WorkflowAgent {
     /// Pstack plugin root, passed to `--plugin-dir`.
