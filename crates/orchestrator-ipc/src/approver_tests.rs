@@ -658,6 +658,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "storage.cleanup",
             "agents.login",
             "conversations.set_composer",
+            "mcp_servers.list",
             "mcp_servers.add",
             "mcp_servers.set_enabled",
             "mcp_servers.remove",

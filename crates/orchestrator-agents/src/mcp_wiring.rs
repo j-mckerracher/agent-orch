@@ -181,24 +181,23 @@ pub fn codex_mcp_args(internal: Option<&McpWiring>, external: &[McpServerRecord]
     }
     for record in external {
         let server = format!("mcp_servers.{}", record.name);
+        let mut entries: Vec<String> = vec!["enabled = true".to_owned()];
         match &record.transport {
             McpTransport::Stdio { command, args, env } => {
-                overrides.push(format!("{server}.command={}", toml_basic_string(command)));
-                overrides.push(format!("{server}.args={}", toml_array(args)));
+                entries.push(format!("command = {}", toml_basic_string(command)));
+                entries.push(format!("args = {}", toml_array(args)));
                 if !env.is_empty() {
-                    overrides.push(format!("{server}.env={}", toml_table(key_pairs(env))));
+                    entries.push(format!("env = {}", toml_table(key_pairs(env))));
                 }
             }
             McpTransport::Http { url, headers } | McpTransport::Sse { url, headers } => {
-                overrides.push(format!("{server}.url={}", toml_basic_string(url)));
+                entries.push(format!("url = {}", toml_basic_string(url)));
                 if !headers.is_empty() {
-                    overrides.push(format!(
-                        "{server}.http_headers={}",
-                        toml_table(key_pairs(headers))
-                    ));
+                    entries.push(format!("http_headers = {}", toml_table(key_pairs(headers))));
                 }
             }
         }
+        overrides.push(format!("{server}={{{}}}", entries.join(", ")));
     }
     overrides
         .into_iter()
@@ -508,19 +507,11 @@ mod tests {
             codex_mcp_args(None, &[remote, stdio, bare]),
             [
                 "-c",
-                r#"mcp_servers.jira.url="https://mcp.example.com/v1""#,
+                r#"mcp_servers.jira={enabled = true, url = "https://mcp.example.com/v1", http_headers = {"Authorization" = "Bearer t"}}"#,
                 "-c",
-                r#"mcp_servers.jira.http_headers={"Authorization" = "Bearer t"}"#,
+                r#"mcp_servers.tool={enabled = true, command = "/bin/tool", args = ["a", "b"], env = {"K" = "v"}}"#,
                 "-c",
-                r#"mcp_servers.tool.command="/bin/tool""#,
-                "-c",
-                r#"mcp_servers.tool.args=["a", "b"]"#,
-                "-c",
-                r#"mcp_servers.tool.env={"K" = "v"}"#,
-                "-c",
-                r#"mcp_servers.bare.command="/bin/bare""#,
-                "-c",
-                "mcp_servers.bare.args=[]",
+                r#"mcp_servers.bare={enabled = true, command = "/bin/bare", args = []}"#,
             ]
         );
     }

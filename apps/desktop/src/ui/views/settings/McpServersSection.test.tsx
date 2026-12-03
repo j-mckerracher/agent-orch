@@ -166,17 +166,23 @@ describe("McpServersSection", () => {
     expect(document.body).not.toHaveTextContent("Bearer secret-token");
   });
 
-  it("adds a stdio server with arguments and an environment variable", async () => {
+  it("adds a stdio server with verbatim arguments and environment variables including empty values", async () => {
     const { fake, user } = await renderSection({ servers: [] });
     await user.click(await screen.findByRole("button", { name: "Add MCP server" }));
     const dialog = screen.getByRole("dialog", { name: "Add MCP server" });
     await user.type(within(dialog).getByLabelText("Name"), "git");
     await user.selectOptions(within(dialog).getByLabelText("Transport"), "stdio");
     await user.type(within(dialog).getByLabelText("Command"), "npx");
-    await user.type(within(dialog).getByLabelText("Arguments"), "-y{enter}@modelcontextprotocol/server-git");
+    await user.click(within(dialog).getByRole("button", { name: "Add argument" }));
+    await user.type(within(dialog).getByLabelText("Argument 1"), "-y");
+    await user.click(within(dialog).getByRole("button", { name: "Add argument" }));
+    await user.type(within(dialog).getByLabelText("Argument 2"), "@modelcontextprotocol/server-git");
+    await user.click(within(dialog).getByRole("button", { name: "Add argument" }));
     await user.click(within(dialog).getByRole("button", { name: "Add variable" }));
     await user.type(within(dialog).getByLabelText("Variable 1 name"), "GITHUB_TOKEN");
-    await user.type(within(dialog).getByLabelText("Variable 1 value"), "ghp_secret");
+    await user.type(within(dialog).getByLabelText("Variable 1 value"), " ghp_secret ");
+    await user.click(within(dialog).getByRole("button", { name: "Add variable" }));
+    await user.type(within(dialog).getByLabelText("Variable 2 name"), "NO_COLOR");
     await user.click(within(dialog).getByRole("button", { name: "Save server" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -185,8 +191,11 @@ describe("McpServersSection", () => {
       transport: {
         kind: "stdio",
         command: "npx",
-        args: ["-y", "@modelcontextprotocol/server-git"],
-        env: [{ name: "GITHUB_TOKEN", value: "ghp_secret" }],
+        args: ["-y", "@modelcontextprotocol/server-git", ""],
+        env: [
+          { name: "GITHUB_TOKEN", value: " ghp_secret " },
+          { name: "NO_COLOR", value: "" },
+        ],
       },
     });
     expect(await screen.findByText("Added git.")).toBeInTheDocument();

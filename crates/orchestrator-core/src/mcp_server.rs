@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::cli_permission::MAX_PROJECT_CODE_CHARS;
 
 /// Names an external server may not take, compared without regard to ASCII case.
-pub const RESERVED_MCP_SERVER_NAMES: &[&str] = &["mcao"];
+/// Includes `mcao` (the built-in read-only chat server) and Copilot CLI's built-in tool selectors
+/// (`read`, `write`, `shell`, `url`, `memory`), which `--allow-tool <name>` would otherwise match.
+pub const RESERVED_MCP_SERVER_NAMES: &[&str] = &["mcao", "read", "write", "shell", "url", "memory"];
 
 /// Hosts that may be reached over plain `http://`. Any other host must use `https://`.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -114,6 +116,7 @@ pub enum McpServerRefusal {
     ArgTooLong,
     InvalidArg,
     InvalidKeyName,
+    DuplicateKeyName,
     KeyValueTooLong,
     InvalidKeyValue,
     TooManyKeys,
@@ -131,6 +134,7 @@ impl McpServerRefusal {
             Self::ArgTooLong => "arg_too_long",
             Self::InvalidArg => "invalid_arg",
             Self::InvalidKeyName => "invalid_key_name",
+            Self::DuplicateKeyName => "duplicate_key_name",
             Self::KeyValueTooLong => "key_value_too_long",
             Self::InvalidKeyValue => "invalid_key_value",
             Self::TooManyKeys => "too_many_keys",
@@ -149,6 +153,7 @@ impl McpServerRefusal {
             Self::ArgTooLong => "Each argument is at most 4096 characters.",
             Self::InvalidArg => "An argument contains a NUL character.",
             Self::InvalidKeyName => "A header or variable name is not valid.",
+            Self::DuplicateKeyName => "Duplicate header or variable name.",
             Self::KeyValueTooLong => "A header or variable value is at most 4096 characters.",
             Self::InvalidKeyValue => "A value contains a character that is not allowed.",
             Self::TooManyKeys => "At most 32 headers, or 64 variables, per server.",
@@ -259,13 +264,13 @@ fn validate_transport(transport: &McpTransport) -> Result<(), McpServerRefusal> 
 }
 
 /// `https://` to any host, or `http://` to a loopback host only. At most 2048 characters, with no
-/// whitespace or control characters.
+/// whitespace or control characters, a valid host, and an optional valid TCP port (1..=65535).
 fn url_allowed(url: &str) -> bool {
     if url.chars().count() > 2048 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
     if let Some(rest) = url.strip_prefix("https://") {
-        return !authority(rest).is_empty();
+        return is_valid_authority(authority(rest));
     }
     url.strip_prefix("http://")
         .is_some_and(|rest| is_loopback(authority(rest)))
@@ -276,7 +281,49 @@ fn authority(rest: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-/// `authority` is exactly a loopback host, or that host followed by a numeric port.
+/// Validates `host[:port]` with no userinfo (`@`), a non-empty host (IPv6 bracketed or host label),
+/// and an optional port in `1..=65535`.
+fn is_valid_authority(authority: &str) -> bool {
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, rest)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return false;
+        }
+        match rest {
+            "" => (ipv6, None),
+            _ => match rest.strip_prefix(':') {
+                Some(port) => (ipv6, Some(port)),
+                None => return false,
+            },
+        }
+    } else if let Some((host, port)) = authority.split_once(':') {
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    {
+        return false;
+    }
+    port.is_none_or(is_port)
+}
+
+/// `authority` is exactly a loopback host, or that host followed by a valid TCP port.
 fn is_loopback(authority: &str) -> bool {
     LOOPBACK_HOSTS
         .iter()
@@ -288,7 +335,9 @@ fn is_loopback(authority: &str) -> bool {
 }
 
 fn is_port(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && text.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
 fn validate_command(command: &str) -> Result<(), McpServerRefusal> {
@@ -318,10 +367,16 @@ fn validate_headers(headers: &[McpKeyValue]) -> Result<(), McpServerRefusal> {
     if headers.len() > 32 {
         return Err(McpServerRefusal::TooManyKeys);
     }
+    let mut seen: Vec<String> = Vec::with_capacity(headers.len());
     for header in headers {
         if !is_header_name(&header.name) {
             return Err(McpServerRefusal::InvalidKeyName);
         }
+        let lowered = header.name.to_ascii_lowercase();
+        if seen.contains(&lowered) {
+            return Err(McpServerRefusal::DuplicateKeyName);
+        }
+        seen.push(lowered);
         validate_value(&header.value, &['\r', '\n', '\0'])?;
     }
     Ok(())
@@ -331,10 +386,15 @@ fn validate_env(env: &[McpKeyValue]) -> Result<(), McpServerRefusal> {
     if env.len() > 64 {
         return Err(McpServerRefusal::TooManyKeys);
     }
+    let mut seen: Vec<&str> = Vec::with_capacity(env.len());
     for pair in env {
         if !is_env_name(&pair.name) {
             return Err(McpServerRefusal::InvalidKeyName);
         }
+        if seen.contains(&pair.name.as_str()) {
+            return Err(McpServerRefusal::DuplicateKeyName);
+        }
+        seen.push(&pair.name);
         validate_value(&pair.value, &['\0'])?;
     }
     Ok(())
@@ -350,9 +410,30 @@ fn validate_value(value: &str, forbidden: &[char]) -> Result<(), McpServerRefusa
     Ok(())
 }
 
-/// 1 to 128 printable ASCII characters, none of them `:`. Whitespace is not printable here.
+/// RFC 9110 HTTP token (`tchar`), 1 to 128 characters.
 fn is_header_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_graphic() && b != b':')
+    !name.is_empty() && name.len() <= 128 && name.bytes().all(is_http_tchar)
+}
+
+fn is_http_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 /// `[A-Za-z_][A-Za-z0-9_]*`, 1 to 128 characters.
@@ -462,7 +543,9 @@ mod tests {
 
     #[test]
     fn the_reserved_mcao_name_is_refused_in_any_case() {
-        for name in ["mcao", "MCAO", "Mcao"] {
+        for name in [
+            "mcao", "MCAO", "Mcao", "read", "WRITE", "Shell", "url", "memory",
+        ] {
             let server = spec(name, http("https://example.com/mcp", Vec::new()));
             assert_eq!(refusal(&server), McpServerRefusal::ReservedName, "{name}");
         }
@@ -497,6 +580,10 @@ mod tests {
             "http://localhost@evil.com/mcp",
             "http://localhost:80@evil.com/mcp",
             "https://",
+            "https://:443/mcp",
+            "https://example.com:99999/mcp",
+            "https://example.com:0/mcp",
+            "https://user@example.com/mcp",
             "https://mcp.example.com/a b",
             "ftp://example.com/mcp",
             "",
@@ -524,13 +611,33 @@ mod tests {
 
     #[test]
     fn header_names_values_and_counts_are_checked() {
-        for name in ["", "Bad:Name", "Bad Name", "Tab\tName"] {
+        for name in ["", "Bad:Name", "Bad Name", "Tab\tName", "X(Token)", "X/Key"] {
             assert_eq!(
                 refusal(&with_header(name, "v")),
                 McpServerRefusal::InvalidKeyName,
                 "{name:?}"
             );
         }
+        let dup_headers = spec(
+            "remote",
+            http(
+                "https://example.com/mcp",
+                vec![
+                    key_value("Authorization", "Bearer a"),
+                    key_value("authorization", "Bearer b"),
+                ],
+            ),
+        );
+        assert_eq!(refusal(&dup_headers), McpServerRefusal::DuplicateKeyName);
+        let dup_env = spec(
+            "local",
+            stdio(
+                "npx",
+                Vec::new(),
+                vec![key_value("TOKEN", "a"), key_value("TOKEN", "b")],
+            ),
+        );
+        assert_eq!(refusal(&dup_env), McpServerRefusal::DuplicateKeyName);
         assert_eq!(
             refusal(&with_header(&"H".repeat(129), "v")),
             McpServerRefusal::InvalidKeyName

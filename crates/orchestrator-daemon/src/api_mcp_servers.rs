@@ -1,5 +1,5 @@
 //! External MCP servers: `mcp_servers.list`, `mcp_servers.add`, `mcp_servers.set_enabled`, and
-//! `mcp_servers.remove`. The three writes are user-only in the ipc crate.
+//! `mcp_servers.remove`. All four are user-only in the ipc crate.
 //!
 //! A reply names each header and variable but never gives its value. A launch reads the values from
 //! the store, and a diagnostic records only the refusal code.

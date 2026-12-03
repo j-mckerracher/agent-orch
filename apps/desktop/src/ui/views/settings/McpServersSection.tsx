@@ -64,7 +64,7 @@ function McpServersBody({
   const [transport, setTransport] = useState<Transport>("http");
   const [url, setUrl] = useState("");
   const [command, setCommand] = useState("");
-  const [argLines, setArgLines] = useState("");
+  const [args, setArgs] = useState<Array<{ key: number; value: string }>>([]);
   const [pairs, setPairs] = useState<PairDraft[]>([]);
   const [scopeKind, setScopeKind] = useState<"machine" | "project">("machine");
   const [projectId, setProjectId] = useState("");
@@ -73,6 +73,7 @@ function McpServersBody({
 
   const working = useRef(false);
   const pairSeq = useRef(0);
+  const argSeq = useRef(0);
   const ids = {
     name: useId(),
     transport: useId(),
@@ -85,7 +86,7 @@ function McpServersBody({
 
   const trimmedName = name.trim();
   const pairNoun = transport === "stdio" ? "Variable" : "Header";
-  const pairIncomplete = pairs.some((pair) => (pair.name.trim() === "") !== (pair.value.trim() === ""));
+  const pairIncomplete = pairs.some((pair) => pair.name.trim() === "" && pair.value !== "");
   const endpointOk = transport === "stdio" ? command.trim() !== "" : isWebAddress(url.trim());
   const endpointReason = transport === "stdio" ? "Enter the command that starts the server." : "Enter an http or https address.";
   const reasons = [
@@ -93,7 +94,7 @@ function McpServersBody({
     locked ? APPROVER_REQUIRED_NOTICE : null,
     MCP_NAME_PATTERN.test(trimmedName) ? null : MCP_NAME_REASON,
     endpointOk ? null : endpointReason,
-    pairIncomplete ? `Each ${pairNoun.toLowerCase()} needs both a name and a value.` : null,
+    pairIncomplete ? `Each ${pairNoun.toLowerCase()} needs a name.` : null,
     scopeKind === "project" && projectId === "" ? "Choose a project." : null,
   ];
   const formBlocked = reasons.find((reason) => reason !== null) ?? null;
@@ -108,16 +109,13 @@ function McpServersBody({
     setAnnouncement(null);
     const entries = pairs
       .filter((pair) => pair.name.trim() !== "")
-      .map((pair) => ({ name: pair.name.trim(), value: pair.value.trim() }));
+      .map((pair) => ({ name: pair.name.trim(), value: pair.value }));
     const transportInput: McpServerTransportInput =
       transport === "stdio"
         ? {
             kind: "stdio",
             command: command.trim(),
-            args: argLines
-              .split("\n")
-              .map((line) => line.trim())
-              .filter((line) => line !== ""),
+            args: args.map((arg) => arg.value),
             env: entries,
           }
         : transport === "sse"
@@ -131,7 +129,7 @@ function McpServersBody({
       setTransport("http");
       setUrl("");
       setCommand("");
-      setArgLines("");
+      setArgs([]);
       setPairs([]);
       setScopeKind("machine");
       setProjectId("");
@@ -282,16 +280,43 @@ function McpServersBody({
                     />
                   </div>
                   <div className="settings-row">
-                    <label htmlFor={ids.args} className="settings-label">
+                    <span id={ids.args} className="settings-label">
                       Arguments
-                    </label>
-                    <textarea
-                      id={ids.args}
-                      rows={3}
-                      value={argLines}
-                      placeholder="One argument per line"
-                      onChange={(event) => setArgLines(event.target.value)}
-                    />
+                    </span>
+                    <div className="settings-field">
+                      {args.map((arg, index) => (
+                        <div key={arg.key} className="settings-grant-actions">
+                          <input
+                            type="text"
+                            aria-label={`Argument ${index + 1}`}
+                            value={arg.value}
+                            placeholder="-y"
+                            autoComplete="off"
+                            onChange={(event) =>
+                              setArgs((prev) =>
+                                prev.map((item) => (item.key === arg.key ? { ...item, value: event.target.value } : item)),
+                              )
+                            }
+                          />
+                          <Button
+                            variant="quiet"
+                            aria-label={`Remove argument ${index + 1}`}
+                            onClick={() => setArgs((prev) => prev.filter((item) => item.key !== arg.key))}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      ))}
+                      <Button
+                        variant="quiet"
+                        onClick={() => {
+                          const key = ++argSeq.current;
+                          setArgs((prev) => [...prev, { key, value: "" }]);
+                        }}
+                      >
+                        Add argument
+                      </Button>
+                    </div>
                   </div>
                 </>
               ) : (

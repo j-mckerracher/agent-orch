@@ -288,10 +288,12 @@ impl DaemonApi {
             &key,
             &request,
             || match check_mode {
-                Some(mode) => self
-                    .conversations
-                    .check_attachments(choice.as_ref(), &mode, has_images, has_files)
-                    .map_err(map_conversation_error),
+                Some(mode) => {
+                    let target = request.target.to_store();
+                    self.conversations
+                        .check_attachments(&target, choice.as_ref(), &mode, has_images, has_files)
+                        .map_err(map_conversation_error)
+                }
                 None => Ok(()),
             },
             || {

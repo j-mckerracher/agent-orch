@@ -168,6 +168,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "storage.cleanup",
     "agents.login",
     "conversations.set_composer",
+    "mcp_servers.list",
     "mcp_servers.add",
     "mcp_servers.set_enabled",
     "mcp_servers.remove",

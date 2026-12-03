@@ -207,15 +207,15 @@ fn mcp_servers_set_enabled_and_remove_change_the_stored_server() {
 }
 
 #[test]
-fn mcp_servers_writes_are_user_only_and_the_list_is_open() {
+fn mcp_servers_methods_are_all_user_only() {
     for method in [
+        "mcp_servers.list",
         "mcp_servers.add",
         "mcp_servers.set_enabled",
         "mcp_servers.remove",
     ] {
         assert!(USER_ONLY_METHODS.contains(&method), "{method}");
     }
-    assert!(!USER_ONLY_METHODS.contains(&"mcp_servers.list"));
 }
 
 #[test]

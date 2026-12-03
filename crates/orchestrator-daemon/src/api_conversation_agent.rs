@@ -919,6 +919,7 @@ impl ConversationRuntime for AgentRuntime {
     /// Why a turn with images cannot run for `choice` at `tier`: the route `start_turn` takes for it.
     fn images_refusal(
         &self,
+        target: &ConversationTarget,
         choice: Option<&Choice>,
         tier: PermissionLevel,
         offers_tools: bool,
@@ -927,6 +928,9 @@ impl ConversationRuntime for AgentRuntime {
         let Some(Selection::Ready(selected)) = self.current(choice) else {
             return None;
         };
+        let has_external = self
+            .external_mcp_for_turn(target, tier, selected.agent)
+            .is_ok_and(|servers| !servers.is_empty());
         let facts = super::conversation_session::RouteFacts {
             offers_tools,
             wake: false,
@@ -934,13 +938,14 @@ impl ConversationRuntime for AgentRuntime {
             wake_routed: false,
             files,
         };
-        let session = super::conversation_session::session_route_allowed(
-            &self.session_agents(),
-            selected.agent,
-            selected.model.as_deref(),
-            tier,
-            facts,
-        );
+        let session = !has_external
+            && super::conversation_session::session_route_allowed(
+                &self.session_agents(),
+                selected.agent,
+                selected.model.as_deref(),
+                tier,
+                facts,
+            );
         super::conversation_session::image_refusal(selected.agent, session)
     }
 
@@ -1584,7 +1589,7 @@ fn conversation_args(
             external,
             image_files,
         )
-            .map(|args| (args, None))
+        .map(|args| (args, None))
     } else {
         ClaudeCodeAdapter::conversation_turn(
             mode,
