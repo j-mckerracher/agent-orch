@@ -1,11 +1,18 @@
 //! The low-battery dispatch pause (DPES-1273): the platform battery read, cached for a
 //! short time, and the automatic pause it drives.
 //!
-//! The read happens on demand inside the scheduler's pass, so nothing samples between
-//! passes and the daemon's idle exit needs nothing from it. The decision is
-//! `orchestrator_core::battery::next_paused`; this module supplies the reading, keeps
-//! the pause state, and journals each start and end.
+//! Nothing samples between requests. While a threshold is set, the scheduler reads the
+//! battery when it decides, cached for `SAMPLE_TTL`. The settings request reads it at a
+//! slower rate, only to report whether the machine has a battery. The decision is
+//! `orchestrator_core::battery::next_paused`; this module supplies the reading, keeps the
+//! pause state, and journals each start and end.
 
+#[cfg(any(target_os = "macos", test))]
+use std::io::Read;
+#[cfg(any(target_os = "macos", test))]
+use std::path::Path;
+#[cfg(any(target_os = "macos", test))]
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,8 +21,15 @@ use orchestrator_diagnostics::Diagnostics;
 use serde_json::{json, Value};
 
 const LOG: &str = "low_battery";
-/// How long one platform read serves the decisions that follow it.
+/// How long one read serves the decisions that follow it while a threshold is set.
 pub(crate) const SAMPLE_TTL: Duration = Duration::from_secs(10);
+/// How long one read serves the settings request while no threshold is set.
+const PRESENCE_TTL: Duration = Duration::from_secs(600);
+/// The longest the macOS battery report may take. A report that runs longer reads as unknown.
+#[cfg(any(target_os = "macos", test))]
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "macos", test))]
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Supplies one battery reading: the platform read in production, a fixed one in tests.
 pub(crate) type BatterySource = Arc<dyn Fn() -> BatteryReading + Send + Sync>;
@@ -33,10 +47,11 @@ struct State {
     paused: bool,
 }
 
-/// Holds the automatic pause for one daemon. The scheduler observes it each pass; the API reads it.
+/// Holds the automatic pause for one daemon. The scheduler observes it; the settings request reads it.
 pub(crate) struct LowBatteryMonitor {
     source: BatterySource,
     diagnostics: Diagnostics,
+    /// How long a read serves the decisions taken while a threshold is set.
     ttl: Duration,
     state: Mutex<State>,
 }
@@ -51,37 +66,53 @@ impl LowBatteryMonitor {
         }
     }
 
-    /// The reading at `now`: the last platform read while it is fresh, else a new one.
-    pub(crate) fn reading(&self, now: Instant) -> BatteryReading {
-        let mut state = lock(&self.state);
-        if let Some((taken, reading)) = state.sample {
-            if now.saturating_duration_since(taken) < self.ttl {
-                return reading;
-            }
-        }
-        let reading = (self.source)();
-        state.sample = Some((now, reading));
-        reading
-    }
-
-    /// Moves the automatic pause to what the reading at `now` and `threshold` decide, and
-    /// journals each start and end. Returns whether the pause holds.
+    /// Applies `threshold` to the battery at `now`: starts, holds or ends the automatic pause, and journals each
+    /// start and end. With no threshold nothing is read and any pause ends. Returns whether the pause holds.
     pub(crate) fn observe(&self, threshold: Option<LowBatteryThreshold>, now: Instant) -> bool {
-        let reading = self.reading(now);
         let mut state = lock(&self.state);
-        let paused = next_paused(state.paused, reading, threshold);
-        if paused != state.paused {
-            state.paused = paused;
-            journal(&self.diagnostics, paused, reading, threshold);
+        // With no threshold the reading is not consulted: no threshold never holds.
+        let reading = match threshold {
+            Some(_) => read(&mut state, &self.source, now, self.ttl),
+            None => BatteryReading::Unavailable,
+        };
+        let next = next_paused(state.paused, reading, threshold);
+        if next != state.paused {
+            state.paused = next;
+            journal(&self.diagnostics, next, reading, threshold);
         }
-        paused
+        next
     }
 
-    /// The reading and whether the automatic pause holds, as last observed.
-    pub(crate) fn status(&self) -> (BatteryReading, bool) {
-        let reading = self.reading(Instant::now());
-        (reading, lock(&self.state).paused)
+    /// The reading the settings request reports, with the pause decision for that same reading. With a threshold the
+    /// reading is the pause's own. Without one it only says whether the machine has a battery, and is read at most
+    /// once per `PRESENCE_TTL`.
+    pub(crate) fn status(
+        &self,
+        threshold: Option<LowBatteryThreshold>,
+        now: Instant,
+    ) -> (BatteryReading, bool) {
+        let paused = self.observe(threshold, now);
+        let ttl = if threshold.is_some() {
+            self.ttl
+        } else {
+            PRESENCE_TTL
+        };
+        let reading = read(&mut lock(&self.state), &self.source, now, ttl);
+        (reading, paused)
     }
+}
+
+/// The reading at `now`: the sample while it is younger than `ttl`, else a new platform read. It runs under the state
+/// lock, so every decision applies the reading it was taken with, in order.
+fn read(state: &mut State, source: &BatterySource, now: Instant, ttl: Duration) -> BatteryReading {
+    if let Some((taken, reading)) = state.sample {
+        if now.saturating_duration_since(taken) < ttl {
+            return reading;
+        }
+    }
+    let reading = source();
+    state.sample = Some((now, reading));
+    reading
 }
 
 /// One journal line per change, in the daemon's diagnostics log beside `settings_changed`.
@@ -131,8 +162,8 @@ fn journal(
     );
 }
 
-/// The `low_battery` object of `settings.get`: whether this machine has a battery the pause
-/// can read, whether the automatic pause holds, and the reading behind it.
+/// The `low_battery` object of `settings.get`: whether this machine has a battery the pause can read,
+/// whether the automatic pause holds, and the reading behind it.
 pub(crate) fn status_wire(reading: BatteryReading, paused: bool) -> Value {
     let (percent, on_ac_power) = match reading {
         BatteryReading::Known {
@@ -155,15 +186,10 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 #[cfg(target_os = "macos")]
 fn platform_reading() -> BatteryReading {
-    // `pmset -g batt` is the platform's own battery report. It runs once per SAMPLE_TTL at most.
-    match std::process::Command::new("/usr/bin/pmset")
-        .args(["-g", "batt"])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
-            parse_pmset_batt(&String::from_utf8_lossy(&output.stdout))
-        }
-        _ => BatteryReading::Unknown,
+    // `pmset -g batt` is the platform's own battery report, bounded so a stalled report reads as unknown.
+    match run_bounded(Path::new("/usr/bin/pmset"), &["-g", "batt"], READ_TIMEOUT) {
+        Some(text) => parse_pmset_batt(&text),
+        None => BatteryReading::Unknown,
     }
 }
 
@@ -197,28 +223,67 @@ fn platform_reading() -> BatteryReading {
     BatteryReading::Unavailable
 }
 
-/// The reading in `pmset -g batt` output: the internal battery's charge and the power source
-/// the machine draws from. Output without an internal battery line is a machine with none.
+/// Runs `program` with `args` and returns its stdout when it exits successfully within `timeout`. A child still running
+/// at the deadline is killed and reaped, so a stalled report cannot hold the caller.
+#[cfg(any(target_os = "macos", test))]
+fn run_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = String::new();
+                let read_ok = child
+                    .stdout
+                    .take()
+                    .is_some_and(|mut pipe| pipe.read_to_string(&mut stdout).is_ok());
+                return (status.success() && read_ok).then_some(stdout);
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL_INTERVAL),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// The reading in `pmset -g batt` output. The report must name its power source. On AC power with no internal battery
+/// line, the machine has no battery. Otherwise a battery line must carry a charge, and the source must be recognized;
+/// anything else is unknown.
 #[cfg(any(target_os = "macos", test))]
 fn parse_pmset_batt(text: &str) -> BatteryReading {
+    let source = text
+        .split_once("drawing from '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(name, _)| name);
+    let Some(source) = source else {
+        return BatteryReading::Unknown;
+    };
     let Some(battery) = text.lines().find(|line| line.contains("InternalBattery")) else {
-        return BatteryReading::Unavailable;
+        return match source {
+            "AC Power" => BatteryReading::Unavailable,
+            _ => BatteryReading::Unknown,
+        };
     };
     let percent = battery
         .split_once('%')
         .and_then(|(before, _)| before.rsplit(|c: char| !c.is_ascii_digit()).next())
         .and_then(|digits| digits.parse::<u8>().ok())
         .filter(|percent| *percent <= 100);
-    let source = text
-        .split_once("drawing from '")
-        .and_then(|(_, rest)| rest.split_once('\''))
-        .map(|(name, _)| name);
     match (percent, source) {
-        (Some(percent), Some("AC Power")) => BatteryReading::Known {
+        (Some(percent), "AC Power") => BatteryReading::Known {
             percent,
             on_ac_power: true,
         },
-        (Some(percent), Some("Battery Power")) => BatteryReading::Known {
+        (Some(percent), "Battery Power") => BatteryReading::Known {
             percent,
             on_ac_power: false,
         },
@@ -292,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn pmset_without_an_internal_battery_reads_as_no_battery() {
+    fn pmset_on_mains_power_without_an_internal_battery_reads_as_no_battery() {
         assert_eq!(
             parse_pmset_batt("Now drawing from 'AC Power'\n"),
             BatteryReading::Unavailable
@@ -300,19 +365,45 @@ mod tests {
     }
 
     #[test]
-    fn pmset_without_a_charge_or_a_known_source_reads_as_unknown() {
+    fn pmset_output_without_a_recognized_power_source_is_unknown() {
+        assert_eq!(parse_pmset_batt(""), BatteryReading::Unknown);
+        assert_eq!(
+            parse_pmset_batt("unexpected text\n"),
+            BatteryReading::Unknown
+        );
+    }
+
+    #[test]
+    fn pmset_battery_line_without_a_charge_is_unknown() {
         assert_eq!(
             parse_pmset_batt(
                 "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\tdischarging\n"
             ),
             BatteryReading::Unknown
         );
+    }
+
+    #[test]
+    fn pmset_from_an_unrecognized_power_source_is_unknown() {
         assert_eq!(
             parse_pmset_batt(
                 "Now drawing from 'UPS Power'\n -InternalBattery-0 (id=1)\t55%; discharging\n"
             ),
             BatteryReading::Unknown
         );
+        assert_eq!(
+            parse_pmset_batt("Now drawing from 'UPS Power'\n"),
+            BatteryReading::Unknown
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_battery_report_is_abandoned_at_the_timeout() {
+        let started = Instant::now();
+        let text = run_bounded(Path::new("/bin/sleep"), &["5"], Duration::from_millis(100));
+        assert_eq!(text, None);
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
@@ -356,6 +447,17 @@ mod tests {
         assert_eq!(power_status_reading(1, 0, 255), BatteryReading::Unknown);
     }
 
+    /// A source that counts its reads and always returns `reading`.
+    fn counting(reading: BatteryReading) -> (BatterySource, Arc<AtomicUsize>) {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        let source: BatterySource = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            reading
+        });
+        (source, reads)
+    }
+
     fn monitor(source: BatterySource) -> LowBatteryMonitor {
         LowBatteryMonitor::new(source, Diagnostics::memory(), SAMPLE_TTL)
     }
@@ -365,19 +467,31 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_is_served_from_the_sample_until_the_ttl_passes() {
-        let reads = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&reads);
-        let monitor = monitor(Arc::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            BatteryReading::Unavailable
-        }));
+    fn a_sample_serves_decisions_until_the_ttl_passes() {
+        let (source, reads) = counting(BatteryReading::Known {
+            percent: 60,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
         let start = Instant::now();
-        monitor.reading(start);
-        monitor.reading(start + Duration::from_secs(1));
+        monitor.observe(threshold(20), start);
+        monitor.observe(threshold(20), start + Duration::from_secs(1));
         assert_eq!(reads.load(Ordering::SeqCst), 1);
-        monitor.reading(start + SAMPLE_TTL);
+        monitor.observe(threshold(20), start + SAMPLE_TTL);
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn no_threshold_reads_nothing_and_ends_a_running_pause() {
+        let (source, reads) = counting(BatteryReading::Known {
+            percent: 5,
+            on_ac_power: false,
+        });
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert!(monitor.observe(threshold(20), start));
+        assert!(!monitor.observe(None, start + SAMPLE_TTL * 2));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -414,13 +528,80 @@ mod tests {
 
     #[test]
     fn turning_the_threshold_off_lifts_a_running_pause() {
-        let monitor = monitor(Arc::new(|| BatteryReading::Known {
+        let (source, _) = counting(BatteryReading::Known {
             percent: 5,
             on_ac_power: false,
-        }));
+        });
+        let monitor = monitor(source);
         let start = Instant::now();
         assert!(monitor.observe(threshold(20), start));
         assert!(!monitor.observe(None, start + SAMPLE_TTL));
+    }
+
+    #[test]
+    fn status_reports_the_reading_and_the_decision_for_that_reading() {
+        let current = Arc::new(Mutex::new(BatteryReading::Known {
+            percent: 19,
+            on_ac_power: false,
+        }));
+        let source = Arc::clone(&current);
+        let monitor = monitor(Arc::new(move || *lock_reading(&source)));
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+
+        assert_eq!(
+            monitor.status(threshold(20), at(0)),
+            (
+                BatteryReading::Known {
+                    percent: 19,
+                    on_ac_power: false
+                },
+                true
+            )
+        );
+        *lock_reading(&current) = BatteryReading::Known {
+            percent: 24,
+            on_ac_power: false,
+        };
+        assert_eq!(
+            monitor.status(threshold(20), at(1)),
+            (
+                BatteryReading::Known {
+                    percent: 24,
+                    on_ac_power: false
+                },
+                true
+            )
+        );
+        *lock_reading(&current) = BatteryReading::Known {
+            percent: 14,
+            on_ac_power: true,
+        };
+        assert_eq!(
+            monitor.status(threshold(20), at(2)),
+            (
+                BatteryReading::Known {
+                    percent: 14,
+                    on_ac_power: true
+                },
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn status_without_a_threshold_reads_the_battery_once_per_presence_interval() {
+        let (source, reads) = counting(BatteryReading::Unavailable);
+        let monitor = monitor(source);
+        let start = Instant::now();
+        assert_eq!(
+            monitor.status(None, start),
+            (BatteryReading::Unavailable, false)
+        );
+        monitor.status(None, start + Duration::from_secs(60));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        monitor.status(None, start + PRESENCE_TTL);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     fn lock_reading(current: &Mutex<BatteryReading>) -> MutexGuard<'_, BatteryReading> {

@@ -62,7 +62,7 @@ use orchestrator_cloud::limits::{
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::assignment_profile::AgentSource;
-use orchestrator_core::battery::BatteryReading;
+use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
 use orchestrator_core::contract::{
     DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
@@ -1026,9 +1026,20 @@ impl Executor {
         self.inner.dispatch_hold()
     }
 
-    /// The battery reading and whether the automatic low-battery pause holds, as last observed.
-    pub(crate) fn low_battery_status(&self) -> (BatteryReading, bool) {
-        self.inner.low_battery.status()
+    /// Why new dispatch is held, given settings already read (see `Inner::dispatch_hold_for`).
+    pub(crate) fn dispatch_hold_for(
+        &self,
+        settings: &orchestrator_store::OrchestratorSettings,
+    ) -> Option<DispatchHold> {
+        self.inner.dispatch_hold_for(settings)
+    }
+
+    /// The battery reading and whether the automatic low-battery pause holds, as last observed for `threshold`.
+    pub(crate) fn low_battery_status(
+        &self,
+        threshold: Option<LowBatteryThreshold>,
+    ) -> (BatteryReading, bool) {
+        self.inner.low_battery.status(threshold, Instant::now())
     }
 
     /// Recent output of a session, read-only; see `output_ring.rs`.
@@ -1612,17 +1623,25 @@ impl Inner {
     }
 
     /// Why new dispatch is held now, if it is. A manual pause is reported ahead of a low battery.
-    /// The battery is observed even under a manual pause, so its start and end are journaled as they happen.
     fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
         let settings = self.store.orchestrator_settings()?;
+        Ok(self.dispatch_hold_for(&settings))
+    }
+
+    /// Why new dispatch is held, given settings already read. The battery is observed even under a manual pause,
+    /// so its start and end are journaled as they happen.
+    pub(crate) fn dispatch_hold_for(
+        &self,
+        settings: &orchestrator_store::OrchestratorSettings,
+    ) -> Option<DispatchHold> {
         let low_battery = self
             .low_battery
             .observe(settings.low_battery_threshold, Instant::now());
-        Ok(if settings.work_paused {
+        if settings.work_paused {
             Some(DispatchHold::Manual)
         } else {
             low_battery.then_some(DispatchHold::LowBattery)
-        })
+        }
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {

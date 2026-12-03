@@ -827,7 +827,7 @@ impl DaemonApi {
             .executor
             .as_ref()
             .map_or((BatteryReading::Unavailable, false), |executor| {
-                executor.low_battery_status()
+                executor.low_battery_status(settings.low_battery_threshold)
             });
         Ok(json!({
             "load": limits_wire(limits),

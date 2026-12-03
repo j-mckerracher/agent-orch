@@ -655,6 +655,15 @@ impl DaemonApi {
         Ok(Some(uploads))
     }
 
+    /// Whether new dispatch is held for `settings`: the manual pause, or the automatic low-battery pause (DPES-1273).
+    fn dispatch_held(&self, settings: &orchestrator_store::OrchestratorSettings) -> bool {
+        self.executor
+            .as_ref()
+            .map_or(settings.work_paused, |executor| {
+                executor.dispatch_hold_for(settings).is_some()
+            })
+    }
+
     /// Starts a cloud run for the queued cloud task `request.task_id` (DPES-882 decision 008), the one daemon path
     /// that starts a run a caller names. Its guards run in the dispatcher's order, the task's own checks first.
     /// Nothing is exported or uploaded before the grant, the replay and id checks, the run room and the derived
@@ -697,7 +706,7 @@ impl DaemonApi {
         }
         // The fast refusal, in the protocol's order. The claim below decides the room again, under the lock.
         self.cloud_run_room()?;
-        // Held until this call returns, on every path. The run room, upload bound, and work_paused are decided
+        // Held until this call returns, on every path. The run room, upload bound, and dispatch hold are decided
         // together under the pause and uploads locks so a concurrent pause stops new cloud runs while replays still succeed.
         let _claim = {
             let _pause = self
@@ -705,11 +714,8 @@ impl DaemonApi {
                 .work_pause_gate
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if self
-                .store
-                .orchestrator_settings()
-                .map_err(map_store_error)?
-                .work_paused
+            let settings = self.store.orchestrator_settings().map_err(map_store_error)?;
+            if self.dispatch_held(&settings)
                 || self
                     .store
                     .task_in_suspended_workstream(task_id)
@@ -849,7 +855,12 @@ impl Inner {
     /// allow (DPES-882). The tick only claims tasks: the grant, the export and every submit attempt, with
     /// its backoff, run on the worker.
     pub(crate) fn dispatch_cloud_tasks(&self) {
-        dispatch_cloud_queue(&self.store, &self.config, &spawn_cloud_worker);
+        dispatch_cloud_queue(
+            &self.store,
+            &self.config,
+            &|settings| self.dispatch_hold_for(settings).is_some(),
+            &spawn_cloud_worker,
+        );
     }
 }
 
@@ -866,6 +877,7 @@ pub(super) fn spawn_cloud_worker(
 pub(super) fn dispatch_cloud_queue(
     store: &Arc<SqliteStore>,
     config: &ExecutorConfig,
+    dispatch_held: &dyn Fn(&orchestrator_store::OrchestratorSettings) -> bool,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
 ) {
     let caps = config.cloud_caps;
@@ -938,7 +950,7 @@ pub(super) fn dispatch_cloud_queue(
             // suspended workstream) stays queued, and the pass goes on past it.
             let outcome = match held_back(store, &task_id, &held) {
                 Ok(true) => continue,
-                Ok(false) => start_cloud_upload(store, config, &task_id, spawn),
+                Ok(false) => start_cloud_upload(store, config, &task_id, spawn, dispatch_held),
                 Err(error) => Err(LaunchFailure::from(error)),
             };
             match outcome {
@@ -1005,6 +1017,7 @@ pub(super) fn start_cloud_upload(
     config: &ExecutorConfig,
     task_id: &str,
     spawn: &dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    dispatch_held: &dyn Fn(&orchestrator_store::OrchestratorSettings) -> bool,
 ) -> Result<Option<JoinHandle<()>>, LaunchFailure> {
     let claim = {
         let _pause = config
@@ -1012,7 +1025,7 @@ pub(super) fn start_cloud_upload(
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match store.orchestrator_settings() {
-            Ok(settings) if settings.work_paused => return Ok(None),
+            Ok(settings) if dispatch_held(&settings) => return Ok(None),
             Ok(_) => {}
             Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
         }
