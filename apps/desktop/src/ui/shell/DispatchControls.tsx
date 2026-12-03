@@ -289,7 +289,11 @@ export function DispatchControls() {
         ? "No running or queued tasks to stop."
         : null;
 
-  const statusText = batteryHolds ? "Paused: battery low" : workStatusLabel(workPauseState);
+  const statusText = batteryHolds
+    ? "Paused: battery low"
+    : workPauseState === "running"
+      ? "Dispatch active"
+      : workStatusLabel(workPauseState);
   const statusTone = workPauseState === "paused" || batteryHolds ? "warn" : workPauseState === "running" ? "ok" : "neutral";
   const hasFeedback = notice !== null || error !== null || receipts.length > 0;
 
@@ -322,6 +326,11 @@ export function DispatchControls() {
       >
         {statusText}
       </span>
+      {pauseReason && !menuOpen && (
+        <span id={pauseReasonId} className="top-sr">
+          {pauseReason}
+        </span>
+      )}
       <Button
         className="top-dispatch-pause"
         variant={workPauseState === "paused" ? "primary" : "secondary"}
@@ -339,7 +348,7 @@ export function DispatchControls() {
         className="top-dispatch-trigger"
         variant="secondary"
         aria-expanded={menuOpen}
-        aria-controls={menuId}
+        aria-controls={menuOpen ? menuId : undefined}
         aria-haspopup="true"
         onClick={() => {
           setMenuOpen((value) => !value);
@@ -350,7 +359,8 @@ export function DispatchControls() {
         Stop menu
       </Button>
 
-      <div id={menuId} className="top-dispatch-menu" data-testid="top-dispatch-menu" hidden={!menuOpen}>
+      {menuOpen && (
+      <div id={menuId} className="top-dispatch-menu" data-testid="top-dispatch-menu">
         <div className="top-dispatch-menu-status">
           <Pill tone={statusTone}>{statusText}</Pill>
           {pauseReason && (
@@ -428,6 +438,7 @@ export function DispatchControls() {
           Queue settings
         </Button>
       </div>
+      )}
 
       {hasFeedback && (
         <div className="top-dispatch-feedback" data-testid="top-dispatch-feedback">

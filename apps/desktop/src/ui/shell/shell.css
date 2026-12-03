@@ -262,7 +262,7 @@ body:has(.shell) {
 }
 
 .shell-topbar-search {
-  flex: 1 1 260px;
+  flex: 1 1 160px;
   /* The wireframe search is 681 px wide at 1440 (`.topbar .search`). */
   max-width: 681px;
 }
@@ -339,6 +339,7 @@ body:has(.shell) {
   }
 
   .shell-topbar {
+    gap: 8px 10px;
     padding-left: 22px;
     padding-right: 22px;
   }

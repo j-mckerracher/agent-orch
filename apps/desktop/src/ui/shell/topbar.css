@@ -322,13 +322,18 @@
 }
 
 .top-dispatch-trigger::after {
-  content: "▾";
-  font-size: 11px;
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
   transition: transform 0.14s ease;
 }
 
 .top-dispatch-trigger[aria-expanded="true"]::after {
-  transform: rotate(180deg);
+  transform: translateY(2px) rotate(225deg);
 }
 
 .top-dispatch-menu,
@@ -347,9 +352,6 @@
   font: 12px/1.5 var(--font-sans);
 }
 
-.top-dispatch-menu[hidden] {
-  display: none;
-}
 
 .top-dispatch-menu-status {
   display: grid;
