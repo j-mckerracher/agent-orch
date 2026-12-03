@@ -204,6 +204,20 @@ export interface TaskRecord {
   assignment?: TaskAssignmentWire | null;
   /** DPES-1108. What a Waiting task waits for; null for any other task, and absent from older daemons. */
   waiting_on?: WaitingOnWire | null;
+  /** DPES-940. What the worker launched as and with. Absent from older daemons. */
+  launch?: TaskLaunchWire;
+}
+
+/** What the worker launched as and with, read from the task's stored contract. A null field is unknown, never a default the daemon made up. */
+export interface TaskLaunchWire {
+  harness: string;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  /** The workflow agent the run launched as; null when the daemon cannot say. */
+  workflow_agent: string | null;
+  /** The skills the run launched with; null when the daemon cannot say. */
+  skills: string[] | null;
 }
 
 /** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */

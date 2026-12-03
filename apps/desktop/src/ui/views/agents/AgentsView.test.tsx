@@ -569,6 +569,48 @@ describe("Agents, the task view", () => {
     expect(within(technical).getByText(/no attempt-level cancel/)).toBeInTheDocument();
   });
 
+  const technicalFacts = (technical: HTMLElement) =>
+    Object.fromEntries([...technical.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent]));
+
+  it("lists the harness, provider, model, effort, workflow agent and skills the daemon reports", async () => {
+    const fake = seeded();
+    fake.tasks[0] = mkTask("t-run", REPO, {
+      state: "Running",
+      sessions: [mkSession("s-1")],
+      contract: { agent: "omp" },
+      launch: {
+        harness: "omp",
+        provider: "anthropic",
+        model: "claude-opus-4-5",
+        effort: "high",
+        workflow_agent: "pstack:workflow-agent",
+        skills: ["workflow-router"],
+      },
+    });
+    const { user } = await liveView(fake);
+    const detail = within(await openTask(user, "t-run"));
+    expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({
+      Harness: "OMP (omp)",
+      Provider: "anthropic",
+      Model: "claude-opus-4-5",
+      Effort: "high",
+      "Runs as": "pstack:workflow-agent",
+      Skills: "workflow-router",
+    });
+  });
+
+  it("says not recorded, never a made-up value, for a launch the daemon does not report", async () => {
+    const { user } = await liveView();
+    const detail = within(await openTask(user, "t-run"));
+    expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({
+      Provider: "Not recorded",
+      Model: "Not recorded",
+      Effort: "Not recorded",
+      "Runs as": "Not recorded",
+      Skills: "Not recorded",
+    });
+  });
+
   it("says sessions are unknown, not none, while the session list cannot load", async () => {
     const fake = seeded();
     fake.failNext("sessions.list", { code: -32603, message: "sessions failed" }, 2);
