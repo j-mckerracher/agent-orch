@@ -764,6 +764,8 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
+    // A send now would leave out the attachments still being read, and they would stage for the next message.
+    else if (pendingAttachments.reading) blocked = "Wait for the attachments to finish loading, then send.";
     // Attachments go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
     else if (staged.length > 0 && userRunning)
       blocked = staged.every((attachment) => attachment.kind === "image")

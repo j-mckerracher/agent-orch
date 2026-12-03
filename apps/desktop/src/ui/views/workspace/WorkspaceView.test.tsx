@@ -1928,6 +1928,48 @@ describe("pictures in the composer", () => {
     });
   });
 
+  it("holds the send while a picture is still being read, then sends it with the message", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "what is this?");
+
+    let finishRead = () => {};
+    const readAs = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      finishRead = () => {
+        Object.defineProperty(this, "result", { value: `data:image/png;base64,${PNG_BASE64}` });
+        this.dispatchEvent(new Event("load"));
+      };
+    });
+    try {
+      await user.click(await screen.findByRole("button", { name: "Attach files" }));
+      const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File([bytes], "dot.png", { type: "image/png" })] },
+      });
+
+      expect(await screen.findByText(/Wait for the attachments to finish loading/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeDisabled();
+      expect(fake.callsTo("conversations.send")).toHaveLength(0);
+
+      act(() => finishRead());
+      await screen.findByRole("button", { name: "Remove dot.png" });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeEnabled());
+      await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+      await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+      expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+        text: "what is this?",
+        images: [{ mime_type: "image/png", data: PNG_BASE64 }],
+      });
+    } finally {
+      readAs.mockRestore();
+    }
+  });
+
   it("clears the picture once its message is sent, and a text-only message after it carries no images", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "completed");

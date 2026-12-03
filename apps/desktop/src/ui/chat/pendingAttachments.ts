@@ -138,12 +138,16 @@ export async function readPendingAttachments(
 export function usePendingAttachments(): {
   attachments: PendingAttachment[];
   addFiles: (files: readonly File[]) => Promise<void>;
+  /** True while any add is still reading files, so a send taken now would leave them out. */
+  reading: boolean;
   remove: (id: string) => void;
   clear: () => void;
   notice: string | null;
 } {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  // Adds started and not yet finished. A cleared add still counts until its read ends, since the queue is still busy with it.
+  const [reads, setReads] = useState(0);
   // Mirrors `attachments` so an add that finishes later builds on the newest list, not the one it started from.
   const latest = useRef<PendingAttachment[]>([]);
   // Bumped by clear(), so an add still reading when the target changes drops its files instead of staging them there.
@@ -159,15 +163,21 @@ export function usePendingAttachments(): {
     attachments,
     addFiles: (files) => {
       const started = generation.current;
+      setReads((count) => count + 1);
       const run = queue.current.then(async () => {
-        const result = await readPendingAttachments(files, latest.current);
-        if (started !== generation.current) return;
-        commit([...latest.current, ...result.added]);
-        setNotice(result.error);
+        try {
+          const result = await readPendingAttachments(files, latest.current);
+          if (started !== generation.current) return;
+          commit([...latest.current, ...result.added]);
+          setNotice(result.error);
+        } finally {
+          setReads((count) => count - 1);
+        }
       });
       queue.current = run;
       return run;
     },
+    reading: reads > 0,
     remove: (id) => commit(latest.current.filter((attachment) => attachment.id !== id)),
     clear: () => {
       generation.current += 1;
