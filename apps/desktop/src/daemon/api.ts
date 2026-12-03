@@ -331,6 +331,11 @@ export class DaemonApi {
     });
   }
 
+  /** The skills a message to the task's worker can invoke with `/name`, sorted by name. */
+  async tasksSkills(taskId: string): Promise<{ skills: SkillSummary[] }> {
+    return this.session.request("tasks.skills", { task_id: realId(taskId) });
+  }
+
   async tasksInterrupt(taskId: string, idempotencyKey: string): Promise<TaskInterruptWire> {
     return this.session.request("tasks.interrupt", {
       task_id: realId(taskId),

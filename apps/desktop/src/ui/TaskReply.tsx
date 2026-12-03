@@ -1,7 +1,7 @@
 /** Reply box on the task window (DPES-1106, DPES-1133): answers the agent's open question, or sends it a message. A message sent while the agent works is queued or steered; not offered while verification runs. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, type DaemonError } from "../daemon/errors";
-import type { TaskState } from "../daemon/types";
+import type { SkillSummary, TaskState } from "../daemon/types";
 import type { QuestionItem } from "../sources/surfaces/types";
 import { ChatComposer } from "./chat/ChatComposer";
 import { type Gate, useGate, useServices, useStore } from "./services";
@@ -90,6 +90,23 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
   const canSend = reason === null && !busy && text.trim() !== "";
+  // The skills a message can invoke with `/name`, read each time the draft starts with `/`. An answer invokes none.
+  const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
+  const slashDraft = !question && text.startsWith("/");
+  useEffect(() => setSkills([]), [taskId]);
+  useEffect(() => {
+    if (!slashDraft) return;
+    let current = true;
+    data.taskSkills(taskId).then(
+      (list) => {
+        if (current) setSkills(list);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [data, taskId, slashDraft]);
 
   const send = async () => {
     if (question) {
@@ -179,6 +196,7 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
         disabled={reason !== null || locked}
         blocked={reason}
         history={historyEntries}
+        skills={question ? undefined : skills}
         running={running}
         onSteer={running ? () => void steer() : undefined}
         onInterrupt={running ? () => void interrupt() : undefined}

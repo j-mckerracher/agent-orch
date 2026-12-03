@@ -203,7 +203,7 @@ pub(crate) fn claude_home() -> Option<PathBuf> {
 
 /// Copilot's config folder, `~/.copilot`. Copilot always runs with it: redirecting it breaks the
 /// stored login (see `copilot_adapter`), so the daemon never sets `COPILOT_HOME`.
-fn copilot_home() -> Option<PathBuf> {
+pub(crate) fn copilot_home() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".copilot"))
 }
 

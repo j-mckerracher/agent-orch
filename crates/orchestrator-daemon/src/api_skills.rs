@@ -1,24 +1,29 @@
-//! Skills the user invokes from a chat message that starts with `/name`, as in Claude Code.
+//! Skills the user invokes from a message that starts with `/name`, as in Claude Code.
 //!
-//! A skill is a folder with a `SKILL.md`. The user's own skills come first, then the
-//! conversation's project skills, and the first skill of a name wins (Claude Code also gives
-//! personal skills precedence over project skills). A chat turn runs in an empty folder with few
-//! or no tools, so the turn's prompt carries the skill's text instead of a path to it.
+//! A skill is a folder with a `SKILL.md`. The user's own skill folders come first (Claude Code,
+//! `.agents`, OMP, Codex, Copilot), then the project's, then the skills of installed Claude Code
+//! and OMP plugins, and the first skill of a name wins (Claude Code also gives personal skills
+//! precedence over project skills). Chat turns run in an empty folder with few or no tools, and
+//! workers may be confined to their worktree, so the message carries the skill's text instead of
+//! a path to it.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use orchestrator_store::{ConversationTarget, SqliteStore};
+use orchestrator_core::brief::MAX_RESUME_BYTES;
 
-use super::conversation_agent::{claude_home, home_dir};
-use super::conversation_runtime::full_turn_working_dir;
+use super::conversation_agent::{claude_home, copilot_home, home_dir, sanitize};
 use super::conversations::TargetParam;
 use super::*;
 
 /// Larger files are not offered: the prompt carries the whole skill.
 const MAX_SKILL_BYTES: u64 = 128 * 1024;
+
+/// The replies a worker resumes with share one turn of [`MAX_RESUME_BYTES`], and a reply that
+/// does not fit fails the resume, so a worker message carries a skill only up to this size.
+const MAX_WORKER_SKILL_BYTES: usize = MAX_RESUME_BYTES / 2;
 
 pub(crate) const SKILL_BEGIN: &str = "=== INVOKED SKILL ===";
 pub(crate) const SKILL_END: &str = "=== END INVOKED SKILL ===";
@@ -30,34 +35,161 @@ pub(crate) struct Skill {
     pub file: PathBuf,
 }
 
-/// A folder skills are read from.
+/// A folder skills are read from: a folder of skill folders, or one skill folder itself.
 pub(crate) struct SkillRoot {
     pub dir: PathBuf,
     /// Set for a project's folders: a skill there must resolve inside the project, so a link in
-    /// a cloned repository cannot put another file into the prompt. The user's own folders are
-    /// often links, so they are not confined.
+    /// a cloned repository cannot put another file into the prompt. The user's own folders and
+    /// installed plugins are often links, so they are not confined.
     pub within: Option<PathBuf>,
 }
 
-/// The folders skills are read from for `target`, in precedence order.
-pub(crate) fn skill_roots(store: &SqliteStore, target: &ConversationTarget) -> Vec<SkillRoot> {
-    let mut roots: Vec<SkillRoot> = [
-        claude_home().map(|home| home.join("skills")),
-        home_dir().map(|home| home.join(".agents").join("skills")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|dir| SkillRoot { dir, within: None })
-    .collect();
-    if let Some(project) = full_turn_working_dir(store, target) {
-        for dir in [project.join(".claude"), project.join(".agents")] {
+impl SkillRoot {
+    fn open(dir: PathBuf) -> Self {
+        Self { dir, within: None }
+    }
+}
+
+/// Where each tool keeps the user's files.
+struct Homes {
+    claude: PathBuf,
+    agents: PathBuf,
+    omp: PathBuf,
+    /// `PI_CODING_AGENT_DIR`, else `~/.omp/agent`.
+    omp_agent: PathBuf,
+    /// `CODEX_HOME`, else `~/.codex`.
+    codex: PathBuf,
+    copilot: PathBuf,
+}
+
+impl Homes {
+    fn from_env() -> Option<Self> {
+        let home = home_dir()?;
+        let omp = home.join(".omp");
+        Some(Self {
+            claude: claude_home()?,
+            agents: home.join(".agents"),
+            omp_agent: env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| omp.join("agent")),
+            codex: env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+            copilot: copilot_home()?,
+            omp,
+        })
+    }
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// A registered project's folder, when it is on disk.
+pub(crate) fn project_dir(project_id: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(project_id)).filter(|dir| dir.is_dir())
+}
+
+/// The folders skills are read from, in precedence order, for a message about `project`.
+pub(crate) fn skill_roots(project: Option<&Path>) -> Vec<SkillRoot> {
+    roots_from(Homes::from_env().as_ref(), project)
+}
+
+fn roots_from(homes: Option<&Homes>, project: Option<&Path>) -> Vec<SkillRoot> {
+    let mut roots = Vec::new();
+    if let Some(homes) = homes {
+        roots.extend(
+            [
+                homes.claude.join("skills"),
+                homes.agents.join("skills"),
+                homes.omp_agent.join("skills"),
+                homes.omp_agent.join("managed-skills"),
+                homes.codex.join("skills"),
+                homes.copilot.join("skills"),
+            ]
+            .map(SkillRoot::open),
+        );
+    }
+    if let Some(project) = project {
+        for tool in [".claude", ".agents", ".omp", ".github"] {
             roots.push(SkillRoot {
-                dir: dir.join("skills"),
-                within: Some(project.clone()),
+                dir: project.join(tool).join("skills"),
+                within: Some(project.to_path_buf()),
             });
         }
     }
+    if let Some(homes) = homes {
+        for plugins in [homes.claude.join("plugins"), homes.omp.join("plugins")] {
+            installed_plugins(&plugins.join("installed_plugins.json"), project, &mut roots);
+        }
+        npm_plugins(&homes.omp.join("plugins"), &mut roots);
+    }
     roots
+}
+
+/// The skill folders of each plugin an `installed_plugins.json` lists (Claude Code and OMP share
+/// the format): the plugin's `skills` folder and whatever its manifest names. A plugin installed
+/// for another project is skipped.
+fn installed_plugins(index: &Path, project: Option<&Path>, roots: &mut Vec<SkillRoot>) {
+    let Some(index) = read_json(index) else {
+        return;
+    };
+    let Some(plugins) = index.get("plugins").and_then(Value::as_object) else {
+        return;
+    };
+    for install in plugins.values().filter_map(Value::as_array).flatten() {
+        let elsewhere = install
+            .get("projectPath")
+            .and_then(Value::as_str)
+            .is_some_and(|path| project != Some(Path::new(path)));
+        let Some(root) = install.get("installPath").and_then(Value::as_str) else {
+            continue;
+        };
+        if elsewhere {
+            continue;
+        }
+        let root = Path::new(root);
+        roots.push(SkillRoot::open(root.join("skills")));
+        let manifest = read_json(&root.join(".claude-plugin").join("plugin.json"));
+        declared(root, manifest.as_ref().and_then(|m| m.get("skills")), roots);
+    }
+}
+
+/// OMP's npm plugins: each dependency of `plugins/package.json` whose own `package.json` names
+/// skill folders under `omp` or `pi`.
+fn npm_plugins(plugins: &Path, roots: &mut Vec<SkillRoot>) {
+    let Some(index) = read_json(&plugins.join("package.json")) else {
+        return;
+    };
+    let Some(dependencies) = index.get("dependencies").and_then(Value::as_object) else {
+        return;
+    };
+    for name in dependencies.keys() {
+        let root = plugins.join("node_modules").join(name);
+        let Some(package) = read_json(&root.join("package.json")) else {
+            continue;
+        };
+        let skills = ["omp", "pi"]
+            .iter()
+            .find_map(|key| package.get(*key)?.get("skills"));
+        declared(&root, skills, roots);
+    }
+}
+
+/// The folders a manifest's `skills` value names: one path or a list, relative to `root`.
+fn declared(root: &Path, skills: Option<&Value>, roots: &mut Vec<SkillRoot>) {
+    let paths: Vec<&str> = match skills {
+        Some(Value::String(path)) => vec![path.as_str()],
+        Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    roots.extend(
+        paths
+            .into_iter()
+            .map(|path| SkillRoot::open(root.join(path))),
+    );
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 /// Every skill under `roots`, sorted by name. A name an earlier root already has is skipped.
@@ -71,12 +203,17 @@ pub(crate) fn discover(roots: &[SkillRoot]) -> Vec<Skill> {
             },
             None => None,
         };
-        let Ok(entries) = fs::read_dir(&root.dir) else {
-            continue;
+        let folders = if root.dir.join("SKILL.md").is_file() {
+            vec![root.dir.clone()]
+        } else {
+            let Ok(entries) = fs::read_dir(&root.dir) else {
+                continue;
+            };
+            // Sorted, so two folders that declare one name resolve the same way on every machine.
+            let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+            folders.sort();
+            folders
         };
-        // Sorted, so two folders that declare one name resolve the same way on every machine.
-        let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        folders.sort();
         for folder in folders {
             if let Some(skill) = read_skill(&folder, within.as_deref()) {
                 skills.entry(skill.name.clone()).or_insert(skill);
@@ -86,25 +223,60 @@ pub(crate) fn discover(roots: &[SkillRoot]) -> Vec<Skill> {
     skills.into_values().collect()
 }
 
-/// The prompt block for a message that starts with `/name` naming a known skill, else `None`.
-/// Any other message that starts with `/`, such as a path, stays plain text.
-pub(crate) fn invocation(roots: &[SkillRoot], text: &str) -> Option<String> {
+/// The skill a message invokes: its first word is `/name` for a known skill. Any other message
+/// that starts with `/`, such as a path, invokes nothing.
+fn invoked(roots: &[SkillRoot], text: &str) -> Option<Skill> {
     let name = text
         .strip_prefix('/')?
         .split(char::is_whitespace)
         .next()
         .filter(|name| !name.is_empty())?;
-    let skill = discover(roots)
-        .into_iter()
-        .find(|skill| skill.name == name)?;
+    discover(roots).into_iter().find(|skill| skill.name == name)
+}
+
+fn block(skill: &Skill) -> Option<String> {
     let markdown = fs::read_to_string(&skill.file).ok()?;
+    let name = &skill.name;
     let folder = skill.file.parent()?.display();
-    Some(format!(
+    Some(sanitize(&format!(
         "{SKILL_BEGIN}\nThe user invoked the {name} skill by starting the current message with \
          /{name}. Follow the skill for that message. Relative paths in it start at {folder}.\n\n\
          {}\n{SKILL_END}",
         after_frontmatter(&markdown)
-    ))
+    )))
+}
+
+/// The prompt block for a message that invokes a skill, else `None`.
+pub(crate) fn invocation(roots: &[SkillRoot], text: &str) -> Option<String> {
+    block(&invoked(roots, text)?)
+}
+
+/// A steer goes into a running session, which no command line bounds, so it carries the whole
+/// skill ahead of the message.
+pub(crate) fn with_skill(roots: &[SkillRoot], text: &str) -> String {
+    match invocation(roots, text) {
+        Some(block) => format!("{block}\n\n{text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// What a worker reads for the user's message: the invoked skill ahead of it, or, when the skill
+/// is too large for a resume turn, a line naming the skill's file.
+pub(crate) fn worker_message(roots: &[SkillRoot], text: &str) -> String {
+    let Some(skill) = invoked(roots, text) else {
+        return text.to_owned();
+    };
+    match block(&skill) {
+        Some(block) if block.len() + text.len() <= MAX_WORKER_SKILL_BYTES => {
+            format!("{block}\n\n{text}")
+        }
+        _ => format!(
+            "{text}\n\nThe user invoked the {} skill, which is too large to include here. Its \
+             file is {}.",
+            skill.name,
+            skill.file.display()
+        ),
+    }
 }
 
 /// The skill in `folder`: its frontmatter `name` (else the folder name) and `description`.
@@ -184,17 +356,36 @@ struct ConversationSkillsParams {
     target: TargetParam,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskSkillsParams {
+    task_id: String,
+}
+
+fn skills_json(roots: &[SkillRoot]) -> Value {
+    let skills: Vec<Value> = discover(roots)
+        .into_iter()
+        .map(|skill| json!({ "name": skill.name, "description": skill.description }))
+        .collect();
+    json!({ "skills": skills })
+}
+
 impl DaemonApi {
     /// `conversations.skills`: the skills a message to the conversation can invoke with `/name`.
     pub(super) fn conversations_skills(&self, params: Value) -> Result<Value, RpcError> {
         let request: ConversationSkillsParams = parse_params(params)?;
         let target = request.target.to_store();
         self.conversations.require_target(&target)?;
-        let skills: Vec<Value> = discover(&skill_roots(&self.store, &target))
-            .into_iter()
-            .map(|skill| json!({ "name": skill.name, "description": skill.description }))
-            .collect();
-        Ok(json!({ "skills": skills }))
+        let project = super::conversation_runtime::full_turn_working_dir(&self.store, &target);
+        Ok(skills_json(&skill_roots(project.as_deref())))
+    }
+
+    /// `tasks.skills`: the skills a message to the task's worker can invoke with `/name`.
+    pub(super) fn tasks_skills(&self, params: Value) -> Result<Value, RpcError> {
+        let request: TaskSkillsParams = parse_params(params)?;
+        let task = self.store.get(&request.task_id).map_err(map_store_error)?;
+        let project = project_dir(&task.contract.project_id);
+        Ok(skills_json(&skill_roots(project.as_deref())))
     }
 }
 
@@ -217,10 +408,138 @@ mod tests {
     }
 
     fn user_root(dir: &Path) -> SkillRoot {
-        SkillRoot {
-            dir: dir.to_path_buf(),
-            within: None,
-        }
+        SkillRoot::open(dir.to_path_buf())
+    }
+
+    fn write_json(path: &Path, value: Value) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+    }
+
+    #[test]
+    fn every_tool_folder_the_project_and_installed_plugins_are_read_in_precedence_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        let homes = Homes {
+            claude: at("claude"),
+            agents: at("agents"),
+            omp: at("omp"),
+            omp_agent: at("omp/agent"),
+            codex: at("codex"),
+            copilot: at("copilot"),
+        };
+        let project = at("project");
+        let skill = |root: &str, folder: &str, description: &str| {
+            write_skill(
+                &at(root),
+                folder,
+                &format!("---\nname: {folder}\ndescription: {description}\n---\n"),
+            );
+        };
+        skill("claude/skills", "shared", "Claude wins.");
+        skill("agents/skills", "agents-skill", "Agents.");
+        skill("omp/agent/skills", "omp-skill", "OMP.");
+        skill("omp/agent/managed-skills", "managed", "Managed.");
+        skill("codex/skills", "codex-skill", "Codex.");
+        skill("copilot/skills", "copilot-skill", "Copilot.");
+        skill("copilot/skills", "shared", "Copilot loses.");
+        skill("project/.omp/skills", "project-omp", "Project OMP.");
+        skill(
+            "project/.github/skills",
+            "project-github",
+            "Project Copilot.",
+        );
+        skill("cc-plugin/skills", "cc-plugin-skill", "Claude plugin.");
+        skill(
+            "other-plugin/skills",
+            "other-project",
+            "Another project's plugin.",
+        );
+        skill("hve/router", "claude-code", "Listed by the manifest.");
+        skill(
+            "omp/plugins/node_modules/pkg/skills",
+            "npm-skill",
+            "OMP npm plugin.",
+        );
+        skill(
+            "omp/plugins/node_modules/dep/skills",
+            "undeclared",
+            "Not declared.",
+        );
+        write_json(
+            &at("claude/plugins/installed_plugins.json"),
+            json!({"version": 2, "plugins": {
+                "a@market": [{"scope": "user", "installPath": at("cc-plugin")}],
+                "b@market": [{"scope": "project", "projectPath": at("elsewhere"),
+                              "installPath": at("other-plugin")}],
+            }}),
+        );
+        write_json(
+            &at("omp/plugins/installed_plugins.json"),
+            json!({"version": 2, "plugins": {"hve@mayo": [{"installPath": at("hve")}]}}),
+        );
+        write_json(
+            &at("hve/.claude-plugin/plugin.json"),
+            json!({"name": "hve", "skills": ["./router/claude-code"]}),
+        );
+        write_json(
+            &at("omp/plugins/package.json"),
+            json!({"dependencies": {"pkg": "1.0.0"}}),
+        );
+        write_json(
+            &at("omp/plugins/node_modules/pkg/package.json"),
+            json!({"name": "pkg", "pi": {"skills": ["./skills"]}}),
+        );
+
+        let skills = discover(&roots_from(Some(&homes), Some(&project)));
+        assert_eq!(
+            summary(&skills),
+            [
+                ("agents-skill", "Agents."),
+                ("cc-plugin-skill", "Claude plugin."),
+                ("claude-code", "Listed by the manifest."),
+                ("codex-skill", "Codex."),
+                ("copilot-skill", "Copilot."),
+                ("managed", "Managed."),
+                ("npm-skill", "OMP npm plugin."),
+                ("omp-skill", "OMP."),
+                ("project-github", "Project Copilot."),
+                ("project-omp", "Project OMP."),
+                ("shared", "Claude wins."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_worker_message_carries_a_small_skill_and_names_the_file_of_a_large_one() {
+        let root = tempfile::tempdir().unwrap();
+        write_skill(
+            root.path(),
+            "small",
+            "---\nname: small\n---\nDo the small thing.",
+        );
+        let large = write_skill(
+            root.path(),
+            "large",
+            &format!(
+                "---\nname: large\n---\n{}",
+                "x".repeat(MAX_WORKER_SKILL_BYTES)
+            ),
+        );
+        let roots = [user_root(root.path())];
+
+        let small = worker_message(&roots, "/small now");
+        assert!(small.starts_with(SKILL_BEGIN), "{small}");
+        assert!(small.ends_with(&format!("Do the small thing.\n{SKILL_END}\n\n/small now")));
+        assert_eq!(
+            worker_message(&roots, "/large now"),
+            format!(
+                "/large now\n\nThe user invoked the large skill, which is too large to include \
+                 here. Its file is {}.",
+                large.join("SKILL.md").display()
+            )
+        );
+        assert_eq!(worker_message(&roots, "/missing now"), "/missing now");
     }
 
     #[test]

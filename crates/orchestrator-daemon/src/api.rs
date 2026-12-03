@@ -661,6 +661,7 @@ impl RpcHandler for DaemonApi {
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
             "tasks.message" => self.message_task(params),
+            "tasks.skills" => self.tasks_skills(params),
             "tasks.interrupt" => self.interrupt_task(params),
             "tasks.steer" => self.steer_task(params),
             "tasks.recover" => self.recover_task(params),
@@ -2556,7 +2557,8 @@ impl DaemonApi {
         self.store
             .queue_message(&task.contract.id, key, text, MessageAuthor::User, false)
             .map_err(map_wait_error)?;
-        executor.steer_task(&task.contract.id, text.to_owned())?;
+        let skills = skills::skill_roots(skills::project_dir(&task.contract.project_id).as_deref());
+        executor.steer_task(&task.contract.id, skills::with_skill(&skills, text))?;
         self.wake_resumes();
         Ok(json!({"task_id": task.contract.id, "steered": true}))
     }
@@ -3713,7 +3715,7 @@ pub(crate) mod project_root;
 #[path = "api_settings.rs"]
 mod settings;
 #[path = "api_skills.rs"]
-mod skills;
+pub(crate) mod skills;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]
