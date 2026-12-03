@@ -1970,6 +1970,23 @@ describe("pictures in the composer", () => {
     }
   });
 
+  it("offers no attach control on a daemon without conversation_images, and still sends text", async () => {
+    const fake = liveDaemon();
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "conversation_images");
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
+
+    expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).not.toHaveProperty("images");
+  });
+
   it("clears the picture once its message is sent, and a text-only message after it carries no images", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "completed");

@@ -63,6 +63,9 @@ pub enum Capability {
     ConversationHistory,
     /// A model and effort chosen for one `conversations.send` (DPES-1105).
     ConversationSelection,
+    /// Images and files attached to one `conversations.send` (DPES-1250). Not advertised by an
+    /// older daemon, which rejects the unknown `images` and `files` fields.
+    ConversationImages,
     /// Project coordinator targets on the shared conversation runtime.
     ProjectConversations,
     /// A permission level chosen for one `conversations.send` (DPES-1105). Not
@@ -102,7 +105,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -119,6 +122,7 @@ impl Capability {
         Self::Workstreams,
         Self::ConversationHistory,
         Self::ConversationSelection,
+        Self::ConversationImages,
         Self::ProjectConversations,
         Self::PermissionLevels,
         Self::ChatModes,
@@ -150,6 +154,7 @@ impl Capability {
             Self::Workstreams => "workstreams",
             Self::ConversationHistory => "conversation_history",
             Self::ConversationSelection => "conversation_selection",
+            Self::ConversationImages => "conversation_images",
             Self::ProjectConversations => "project_conversations",
             Self::PermissionLevels => "permission_levels",
             Self::ChatModes => "chat_modes",

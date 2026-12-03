@@ -104,6 +104,18 @@ fn the_selection_capability_is_named_and_round_trips() {
 }
 
 #[test]
+fn the_images_capability_is_named_and_round_trips() {
+    assert!(Capability::ALL.contains(&Capability::ConversationImages));
+    assert_eq!(Capability::ConversationImages.as_str(), "conversation_images");
+    assert_eq!(
+        Capability::from_name("conversation_images"),
+        Some(Capability::ConversationImages)
+    );
+    let encoded = serde_json::to_value(Capability::ConversationImages).unwrap();
+    assert_eq!(encoded, json!("conversation_images"));
+}
+
+#[test]
 fn every_history_method_is_gated_by_the_negotiated_capability() {
     let dir = TempDir::new().unwrap();
     let (handler, daemon) = serve(
