@@ -102,7 +102,7 @@ describe("CliPermissionsSection", () => {
     await renderSection();
     const list = await screen.findByRole("list", { name: "CLI permissions" });
     expect(within(list).getByText("gh")).toBeInTheDocument();
-    expect(within(list).getByText("All projects")).toBeInTheDocument();
+    expect(within(list).getByText("All repositories")).toBeInTheDocument();
     expect(within(list).getByText("Active")).toBeInTheDocument();
     expect(screen.getByText(/Codex does not enforce per-CLI blocks/i)).toBeInTheDocument();
   });
@@ -129,9 +129,9 @@ describe("CliPermissionsSection", () => {
     expect(within(dialog2).getByLabelText("CLI")).toHaveValue("");
     await user.type(within(dialog2).getByLabelText("CLI"), "kubectl");
     await user.selectOptions(within(dialog2).getByLabelText("Duration"), "forever");
-    await user.click(within(dialog2).getByRole("radio", { name: "One project" }));
+    await user.click(within(dialog2).getByRole("radio", { name: "One repository" }));
     await waitFor(() => expect(within(dialog2).getAllByRole("option", { name: "repo" })).toHaveLength(1));
-    await user.selectOptions(within(dialog2).getByLabelText("Project"), CODE);
+    await user.selectOptions(within(dialog2).getByLabelText("Repository"), CODE);
     await user.click(within(dialog2).getByRole("button", { name: "Save permission" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

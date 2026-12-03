@@ -228,7 +228,7 @@ export function WorkspaceView() {
       <h1 className="ws-visually-hidden">Orchestrator Workspace</h1>
       {listError !== null && (
         <p role="status" className="ws-note">
-          Project conversations could not be listed: {listError}
+          Repository conversations could not be listed: {listError}
           {listErrorObservation && (
             <>
               {" "}· observed <time dateTime={listErrorObservation.observedAt}>{formatAge(listErrorObservation.observedAt, listErrorObservation.ageMs, Date.now())}</time>
@@ -1120,7 +1120,7 @@ function Conversation({
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
         {/* Outside ConversationActions: its children sit in a menu that stays hidden until opened. */}
         {target.kind === "project" && live && (
-          <NavLink to={{ name: "defaults", projectId: target.projectId }}>Project settings</NavLink>
+          <NavLink to={{ name: "defaults", projectId: target.projectId }}>Repository settings</NavLink>
         )}
         <ConversationActions
           option={option}

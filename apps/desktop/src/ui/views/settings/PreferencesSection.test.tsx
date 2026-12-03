@@ -168,7 +168,7 @@ describe("preferences section", () => {
     const learnings = await screen.findByRole("list", { name: "Learnings" });
     expect(within(learnings).getByText("Stale")).toBeInTheDocument();
     expect(screen.getByText(/confirmed for 180 days is marked stale/)).toBeInTheDocument();
-    expect(screen.getByText("Choose a project or workstream to see its preferences.")).toBeInTheDocument();
+    expect(screen.getByText("Choose a repository or workstream to see its preferences.")).toBeInTheDocument();
   });
 
   it("add_sends_the_key_and_text_with_an_idempotency_key_and_announces_it", async () => {
@@ -350,9 +350,9 @@ describe("preferences section", () => {
     await waitFor(() => expect(within(picker).getAllByRole("option", { name: "First stream" })).toHaveLength(1));
     await user.selectOptions(picker, "workstream:ws-1");
     expect(await screen.findByText("Ship behind a flag.")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "New project or workstream preference key" }), "second");
-    await user.type(screen.getByRole("textbox", { name: "New project or workstream preference text" }), "Second line.");
-    await user.click(screen.getByRole("button", { name: "Add project or workstream preference" }));
+    await user.type(screen.getByRole("textbox", { name: "New repository or workstream preference key" }), "second");
+    await user.type(screen.getByRole("textbox", { name: "New repository or workstream preference text" }), "Second line.");
+    await user.click(screen.getByRole("button", { name: "Add repository or workstream preference" }));
     await waitFor(() => expect(fake.callsTo("memory.set")).toHaveLength(1));
     expect(fake.callsTo("memory.set")[0]!.params).toMatchObject({ kind: "preference", scope: "workstream:ws-1", key: "second" });
     // The learnings picker offers Global, the project and the workstream.

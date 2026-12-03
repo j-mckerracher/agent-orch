@@ -28,7 +28,7 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
       isCurrent: globalItem("workspace"),
     },
     {
-      label: "Projects",
+      label: "Repositories",
       icon: "▤",
       to: { name: "projects" },
       isCurrent: (current) => current.name !== "global",

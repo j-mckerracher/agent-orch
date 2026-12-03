@@ -25,15 +25,15 @@ export const SHARED_LIST: ListCopy = {
   kind: "preference",
   title: "Shared preferences",
   caption:
-    "Your standing defaults. Every conversation follows them unless a message says otherwise. Project coordinators and workstream conversations can read them but cannot change them.",
+    "Your standing defaults. Every conversation follows them unless a message says otherwise. Repository coordinators and workstream conversations can read them but cannot change them.",
   noun: "shared preference",
 };
 
 export const LOCAL_LIST: ListCopy = {
   kind: "preference",
-  title: "Project and workstream preferences",
-  caption: "Preferences for one project or one workstream. Its conversation follows them together with the shared preferences.",
-  noun: "project or workstream preference",
+  title: "Repository and workstream preferences",
+  caption: "Preferences for one repository or one workstream. Its conversation follows them together with the shared preferences.",
+  noun: "repository or workstream preference",
 };
 
 export const LEARNINGS_LIST: ListCopy = {
@@ -137,7 +137,7 @@ export function changeFailureText(error: DaemonError): string {
     case "invalid-params":
       return REFUSED_TEXT;
     case "not-found":
-      return "This project or workstream is gone. Nothing was changed.";
+      return "This repository or workstream is gone. Nothing was changed.";
     case "conflict":
       return "This entry cannot be restored: its key is in use again, or it was already restored. Nothing was changed.";
     case "timeout":

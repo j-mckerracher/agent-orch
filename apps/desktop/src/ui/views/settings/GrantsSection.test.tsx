@@ -85,7 +85,7 @@ const create = () => screen.findByRole("button", { name: CREATE });
 async function fill(user: ReturnType<typeof userEvent.setup>, kinds: string[] = ["Propose a task", "Retry a task"]) {
   await create();
   await waitFor(() => expect(screen.getAllByRole("option", { name: "repo" })).toHaveLength(1));
-  await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), CODE);
+  await user.selectOptions(screen.getByRole("combobox", { name: "Repository" }), CODE);
   for (const kind of kinds) await user.click(screen.getByRole("checkbox", { name: kind }));
   await user.type(screen.getByRole("textbox", { name: "Token budget" }), "2000000");
 }
@@ -130,7 +130,7 @@ describe("standing approvals section", () => {
     expect(labels).toEqual(POLICY.grantable_kinds);
     expect(within(form).getByRole("checkbox", { name: "Update a workstream (title and summary only)" })).toBeInTheDocument();
     expect(screen.getByText(NEVER_GRANTED_TEXT)).toBeInTheDocument();
-    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a project.");
+    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a repository.");
     for (const word of [/cancel/i, /remove/i, /merge/i, /revise a task/i]) {
       expect(within(form).queryByRole("checkbox", { name: word })).not.toBeInTheDocument();
       expect(within(form).queryByRole("radio", { name: word })).not.toBeInTheDocument();
@@ -157,7 +157,7 @@ describe("standing approvals section", () => {
     const { user } = await section();
     const button = await create();
     expect(button).toBeDisabled();
-    expect(button).toHaveAccessibleDescription(/Choose a project or workstream/);
+    expect(button).toHaveAccessibleDescription(/Choose a repository or workstream/);
     await user.type(screen.getByRole("textbox", { name: "Token budget" }), "0");
     expect(screen.getByRole("textbox", { name: "Token budget" })).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("textbox", { name: "Expires in (hours)" })).toHaveValue("8");
@@ -177,7 +177,7 @@ describe("standing approvals section", () => {
       token_budget: 2_000_000,
     });
     const region = screen.getByRole("status", { name: "Standing approvals result" });
-    await waitFor(() => expect(region).toHaveTextContent(/Standing approval created\. It covers Project repo until /));
+    await waitFor(() => expect(region).toHaveTextContent(/Standing approval created\. It covers Repository repo until /));
     expect(region).toHaveAttribute("aria-live", "polite");
   });
 
@@ -216,7 +216,7 @@ describe("standing approvals section", () => {
 
   it("grants_section_revoke_announces_in_a_polite_region_and_sends_the_id", async () => {
     const { fake, user } = await section();
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Project repo/ }));
+    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ }));
     await waitFor(() => expect(fake.callsTo("grants.revoke")).toHaveLength(1));
     expect(fake.callsTo("grants.revoke")[0]!.params).toMatchObject({ grant_id: "grant-9f2c1d7e3a" });
     const region = screen.getByRole("status", { name: "Standing approvals result" });
@@ -226,8 +226,8 @@ describe("standing approvals section", () => {
 
   it("grants_section_revoke_shows_pending_on_its_button_and_keeps_the_result", async () => {
     const { fake, user } = await section({ configure: (daemon) => daemon.delayNext("grants.revoke", 200) });
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Project repo/ }));
-    expect(screen.getByRole("button", { name: /Revoke standing approval: Project repo/ })).toHaveAttribute("aria-busy", "true");
+    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ }));
+    expect(screen.getByRole("button", { name: /Revoke standing approval: Repository repo/ })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("Revoking…")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("status", { name: "Standing approvals result" })).toHaveTextContent("Standing approval revoked. 2 pending actions stopped."));
     expect(fake.callsTo("grants.revoke")).toHaveLength(1);
@@ -235,7 +235,7 @@ describe("standing approvals section", () => {
 
   it("grants_section_revoke_failure_is_an_alert_that_says_what_to_check", async () => {
     const { user } = await section({ configure: (daemon) => daemon.failNext("grants.revoke", "hang") });
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Project repo/ }));
+    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The daemon did not answer. The standing approval may still be on. Check the list.");
   });
 
@@ -260,7 +260,7 @@ describe("standing approvals section", () => {
         });
       },
     });
-    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo, grant-ende/ }));
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Repository repo, grant-ende/ }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await waitFor(() => expect(fake.callsTo("grants.delete")).toHaveLength(1));
     expect(fake.callsTo("grants.delete")[0]!.params).toMatchObject({ grant_id: "grant-ended0001" });
@@ -280,7 +280,7 @@ describe("standing approvals section", () => {
         });
       },
     });
-    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo/ }));
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Repository repo/ }));
     const dialog = await screen.findByRole("dialog", { name: "Delete active standing approval?" });
     expect(dialog).toHaveTextContent(/revokes it immediately/i);
     expect(fake.callsTo("grants.delete")).toHaveLength(0);
@@ -299,7 +299,7 @@ describe("standing approvals section", () => {
       grants: [{ ...GRANT, id: "grant-ended0001", status: "revoked" }],
       configure: (daemon) => daemon.failNext("grants.delete", { code: -32024, message: "grant not found" }),
     });
-    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Project repo/ }));
+    await user.click(await screen.findByRole("button", { name: /Delete standing approval: Repository repo/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This standing approval no longer exists. Refresh the list.");
   });
 });
@@ -320,8 +320,8 @@ const mergeForm = () => screen.findByRole("form", { name: "Allow unattended merg
 const saveMerge = () => screen.findByRole("button", { name: "Save unattended merge approval" });
 
 async function fillMerge(user: ReturnType<typeof userEvent.setup>) {
-  await waitFor(() => expect(within(screen.getByRole("combobox", { name: "Project for unattended merges" })).getAllByRole("option")).toHaveLength(2));
-  await user.selectOptions(screen.getByRole("combobox", { name: "Project for unattended merges" }), CODE);
+  await waitFor(() => expect(within(screen.getByRole("combobox", { name: "Repository for unattended merges" })).getAllByRole("option")).toHaveLength(2));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Repository for unattended merges" }), CODE);
   await user.type(screen.getByRole("textbox", { name: "Merge approval token budget" }), "2000000");
 }
 
@@ -332,7 +332,7 @@ describe("unattended merge grant form", () => {
     const values = within(form).getAllByRole("checkbox").map((box) => box.getAttribute("value"));
     expect(values).toEqual(POLICY.grantable_kinds);
     expect(values).not.toContain("delivery.merge");
-    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a project.");
+    expect(NEVER_GRANTED_TEXT).toBe("A standing approval never covers these: cancel a task, revise a task, remove a repository.");
   });
 
   it("mergegrant_the_merge_form_appears_for_the_daemons_real_policy", async () => {
@@ -436,7 +436,7 @@ describe("unattended merge grant form", () => {
     expect(save).toBeEnabled();
     expect(save).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
     expect(screen.getByRole("checkbox", { name: MERGE_CONFIRM_TEXT })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Project for unattended merges" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Repository for unattended merges" })).toBeDisabled();
   });
 
   it("mergegrant_list_shows_the_badge_and_the_branch_prefix", async () => {

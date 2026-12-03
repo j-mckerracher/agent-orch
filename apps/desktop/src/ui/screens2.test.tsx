@@ -98,7 +98,7 @@ describe("S3 task list", () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];
     await mount(fake, { route: tasksRoute() });
-    expect(await screen.findByText("No tasks in this project yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No tasks in this repository yet.")).toBeInTheDocument();
   });
 
   it("opens a real task", async () => {
@@ -299,7 +299,7 @@ describe("S4 task and session detail", () => {
   it.each([
     ["dependency", "t-dependency", null, /Waiting for t-dependency/, /dependencies succeed/],
     ["global_cap", null, null, /All 2 worker slots/, /running task to finish/],
-    ["approval", null, "project_not_registered", /project is not registered/, /Register the project/],
+    ["approval", null, "project_not_registered", /repository is not registered/, /Register the repository/],
     ["other", "t-owner", "worktree_owned", /t-owner to release the shared worktree/, /Do not delete/],
     ["future_reason", null, null, /does not recognize: future_reason/, /check the daemon log/],
   ] as const)("shows %s queue feedback with a next step", async (reason, on, detail, message, action) => {

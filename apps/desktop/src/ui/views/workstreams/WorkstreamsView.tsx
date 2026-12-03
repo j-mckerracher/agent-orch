@@ -61,7 +61,7 @@ function WorkstreamRow({ group, now, onOpen }: { group: WsGroup; now: number; on
         <span className="ws-dot" data-tone={status.tone} aria-hidden="true" />
         <span className="ws-row-main">
           <span className="ws-row-name">{group.title}</span>
-          <small>{projects.length > 3 ? `${projects.length} projects` : projects.join(", ")}</small>
+          <small>{projects.length > 3 ? `${projects.length} repositories` : projects.join(", ")}</small>
         </span>
         <Pill tone={status.tone}>{status.label}</Pill>
         <span className="ws-progress">
@@ -141,7 +141,7 @@ export function WorkstreamsView() {
           {count !== null && <span className="ws-subtle">{count} active</span>}
           {marker}
         </div>
-        <p className="ws-head-summary">Each workstream groups related projects and tasks toward one goal.</p>
+        <p className="ws-head-summary">Each workstream groups related repositories and tasks toward one goal.</p>
       </div>
       <div className="ws-head-actions">
         <NewWorkstreamButton

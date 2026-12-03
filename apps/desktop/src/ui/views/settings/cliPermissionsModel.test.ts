@@ -151,7 +151,7 @@ describe("detectBlockedClisInEntries", () => {
   it("supports raw tool items with ok === false", () => {
     const blocked = detectBlockedClisInEntries(
       [
-        { name: "Bash", summary: "gcloud projects list", ok: false },
+        { name: "Bash", summary: "gcloud repositories list", ok: false },
         { name: "Bash", summary: "git status", ok: false },
         { name: "Bash", summary: "az login", ok: true },
       ],
@@ -169,7 +169,7 @@ describe("formatting helpers", () => {
 
     const active = mkGrant();
     expect(cliStatusChip(active, NOW)).toEqual({ text: "Active", tone: "ok" });
-    expect(cliScopeText(active)).toBe("All projects");
+    expect(cliScopeText(active)).toBe("All repositories");
     expect(cliExpiryText(active, NOW)).toBe("30d left");
 
     const forever = mkGrant({ duration: "forever", expiresAtMs: null, scope: { kind: "project", id: "p-11111111", label: "my-app" } });

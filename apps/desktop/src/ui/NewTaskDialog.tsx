@@ -18,7 +18,7 @@ import { TASK_PREFERENCE_KEY, browserStorage, permissionForSend, readSavedLevel,
 
 const LAYER_TEXT: Record<PolicyLayer, string> = {
   task: "set on this task",
-  project: "from this project's defaults",
+  project: "from this repository's defaults",
   machine: "from the machine default",
   role: "from an Agents role default",
 };

@@ -70,7 +70,7 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
           {summary && <span className="muted" data-testid="task-total">{summary}</span>}
           <span className="pt-spacer" />
           <ActionMenu
-            label="Project actions"
+            label="Repository actions"
             trigger={<span aria-hidden="true">⋯</span>}
             items={[
               {
@@ -85,11 +85,11 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
         </div>
         {known === false && (
           <Notice tone="bad" role="alert">
-            This repository is not in the returned project list; it may have been removed. Refresh to confirm.
+            This repository is not in the returned repository list; it may have been removed. Refresh to confirm.
           </Notice>
         )}
       </header>
-      <div role="tablist" aria-label="Project pages" className="pt-tabs">
+      <div role="tablist" aria-label="Repository pages" className="pt-tabs">
         {tabs.map((id) => (
           <button
             key={id}

@@ -493,7 +493,7 @@ export function ListMenu({ controls, live, onRefresh }: { controls: Controls; li
   const { run, busy } = controls;
   const finished = (tasks.data ?? []).filter((task) => canArchive(task.state)).map((task) => task.contract.id);
   const busyReason = busy ? "Another change is still being recorded." : null;
-  const items: MenuItem[] = [{ label: "Manage projects", onSelect: () => router.navigate({ name: "projects" }) }];
+  const items: MenuItem[] = [{ label: "Manage repositories", onSelect: () => router.navigate({ name: "projects" }) }];
   if (live) {
     if (!archiveUnsupported) {
       items.push({

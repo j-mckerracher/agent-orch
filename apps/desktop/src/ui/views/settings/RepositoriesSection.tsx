@@ -284,13 +284,13 @@ export function RepositoriesSection() {
                 <strong>{basename(row.id)}</strong> <code>{row.id}</code>
                 {row.root_state !== undefined && <Pill tone="warn">{ROOT_STATE_LABEL[row.root_state]}</Pill>}
                 <Button
-                  aria-label={`Open project: ${basename(row.id)}`}
+                  aria-label={`Open repository: ${basename(row.id)}`}
                   onClick={() => router.navigate({ name: "project", projectId: row.id })}
                 >
                   Open
                 </Button>
                 <Button
-                  aria-label={`Project defaults: ${basename(row.id)}`}
+                  aria-label={`Repository defaults: ${basename(row.id)}`}
                   onClick={() => router.navigate({ name: "defaults", projectId: row.id })}
                 >
                   Defaults
@@ -322,7 +322,7 @@ export function RepositoriesSection() {
             setConfirmFlagged(flagged.map((row) => row.id));
           }}
         >
-          Remove all missing and worktree projects ({flagged.length})
+          Remove all missing and worktree repositories ({flagged.length})
         </Button>
       )}
       {gate.connected && removeLocked && (

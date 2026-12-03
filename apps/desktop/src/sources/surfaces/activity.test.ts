@@ -54,8 +54,8 @@ describe("live D11 activity adapter", () => {
     fake.tasks = [mkTask("r1", ALPHA, { state: "Running" }), mkTask("q1", ALPHA, { state: "Queued" })];
     const data = await okActivity(fake);
     expect(data.slots).toMatchObject({ status: "ok", value: { used: 1, limit: 4 } });
-    expect(data.queued[0]!.waiting).toMatchObject({ reason: "capacity", summary: "Project worker limit reached" });
-    expect(data.queued[0]!.waiting!.detail).toMatch(/per-project limit/);
+    expect(data.queued[0]!.waiting).toMatchObject({ reason: "capacity", summary: "Repository worker limit reached" });
+    expect(data.queued[0]!.waiting!.detail).toMatch(/per-repository limit/);
   });
 
   it("maps every daemon waiting reason without guessing", async () => {
@@ -86,7 +86,7 @@ describe("live D11 activity adapter", () => {
     expect(waiting.map((wait) => wait.reason)).toEqual(["approval", "approval", "unknown", "unknown", "unknown", "unknown", "unknown"]);
     expect(waiting.map((wait) => wait.summary)).toEqual([
       "Start authorization withheld",
-      "Project not registered",
+      "Repository not registered",
       "Shared worktree in use",
       "Restart gate blocking launches",
       "No longer queued",

@@ -174,7 +174,7 @@ describe("clear history confirmation", () => {
     const dialog = screen.getByRole("dialog", { name: "Clear history for auth coordinator?" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(within(dialog).getByText(/cannot be undone/)).toBeVisible();
-    expect(within(dialog).getByText(/Other conversations, the project and its tasks are not changed/)).toBeVisible();
+    expect(within(dialog).getByText(/Other conversations, the repository and its tasks are not changed/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Clear history permanently" })).toHaveClass("ui-btn-danger");
   });
@@ -266,7 +266,7 @@ describe("remove coordinator confirmation", () => {
     const dialog = screen.getByRole("dialog", { name: "Remove auth coordinator?" });
     expect(within(dialog).getByText(/permanently deletes every message and reply in its conversation/)).toBeVisible();
     expect(
-      within(dialog).getByText(/its tasks, the coordinator's scope sentence and the project's preferences and learnings are kept/),
+      within(dialog).getByText(/its tasks, the coordinator's scope sentence and the repository's preferences and learnings are kept/),
     ).toBeVisible();
     expect(within(dialog).getByText(/starts with an empty conversation/)).toBeVisible();
     expect(dialog).not.toHaveTextContent(/notes/);
@@ -288,9 +288,9 @@ describe("add coordinator dialog", () => {
         onClose={vi.fn()}
       />,
     );
-    expect(screen.getByText(/keeps its scope sentence and the project's preferences and learnings/)).toBeVisible();
+    expect(screen.getByText(/keeps its scope sentence and the repository's preferences and learnings/)).toBeVisible();
     expect(screen.queryByText(/notes/)).toBeNull();
-    const list = screen.getByRole("list", { name: "Projects without a coordinator" });
+    const list = screen.getByRole("list", { name: "Repositories without a coordinator" });
     await u.click(within(list).getByRole("button", { name: "Add auth coordinator" }));
     expect(onAdd).toHaveBeenCalledWith("auth");
   });
@@ -299,7 +299,7 @@ describe("add coordinator dialog", () => {
     const { rerender } = render(
       <AddCoordinatorDialog projects={[]} busyId={null} onAdd={vi.fn()} onClose={vi.fn()} />,
     );
-    expect(screen.getByText("Every project already has an active coordinator.")).toBeVisible();
+    expect(screen.getByText("Every repository already has an active coordinator.")).toBeVisible();
     rerender(
       <AddCoordinatorDialog
         projects={[{ id: "auth", label: "auth coordinator" }]}
