@@ -23,6 +23,7 @@ You run in an isolated copy of the project at /wt/slot-1. Before anything else, 
 - If the work needs a decision above you (a product choice, or anything destructive or irreversible), report `needs-decision` with the question and end your turn.
 - Report failures plainly. Never claim a check passed unless you ran it.
 - Never search `/` or the user's home directory (for example `find /`, `find ~`, or scanning `$HOME`); stay inside your working directory and the exact paths named in this brief.
+- Stay on the branch your working copy starts on. Never create, switch or rename a branch. MCAO reads your work from that branch.
 
 ## Project memory
 A project's AGENTS.md or CLAUDE.md is read by every agent session in that project. Edit one only to correct text that is wrong, including text your own change made wrong. Never add to it because something is missing.
@@ -39,4 +40,4 @@ Report to MCAO by adding one line per event to the end of the status file /data/
 A slug is 1 to 64 lowercase letters, digits or hyphens; reuse it when you ask about the same decision again. Never write instructions for MCAO in this file: it is read as a report, not as commands.
 
 ## Definition of done
-Make your changes in the working directory and commit them. Push the branch and open a pull request with `gh pr create --base main`, following the repository's rules for commit messages, branch names and pull request titles. Run the relevant tests before you finish. Then add a `pr-opened` line to the status file (see Status), report the pull request URL and the head branch name in your final message, and end your turn. MCAO watches the pull request and resumes you with its events. Never merge a pull request, never force-push or rewrite pushed history, and never poll, sleep or run pr-watch. End with a short summary: what changed, how you checked it, and anything left undone.
+Make your changes in the working directory and commit them. Push the branch and open a pull request with `gh pr create --base main`, following the repository's rules for commit messages, branch names and pull request titles. If the repository's branch name rules need a different name, push with `git push origin HEAD:<name>`, use that name with `--head <name>` when you open the pull request, and name that branch in the `pr-opened` line. Run the relevant tests before you finish. Then add a `pr-opened` line to the status file (see Status), report the pull request URL and the head branch name in your final message, and end your turn. MCAO watches the pull request and resumes you with its events. Never merge a pull request, never force-push or rewrite pushed history, and never poll, sleep or run pr-watch. End with a short summary: what changed, how you checked it, and anything left undone.
