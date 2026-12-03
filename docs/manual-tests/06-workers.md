@@ -191,7 +191,7 @@ Purpose: the status channel works when the worker writes the question itself, no
 
 ## Workstream context: instructions and knowledge in the worker brief
 
-A worker for a task in a workstream starts with that workstream's instructions, plus a list of its knowledge documents that points to read-only copies. The cases below use a workstream called `Brief test` with these documents in its **Knowledge** section: an **Instructions** document with the text `Always end your final message with the word NORTHSTAR.` and a reference document with key `conventions`, title `Conventions` and summary `Naming and layout.` whose body is `Use snake_case for every name.` Sources: `docs/tasks.md` "What a worker gets from its workstream"; `crates/orchestrator-core/src/brief.rs`.
+A worker for a task in a workstream starts with that workstream's instructions, plus a list of its knowledge documents that points to read-only copies. The cases below use a workstream called `Brief test`. Create it as in TC-K-01 ([13-knowledge.md](13-knowledge.md)), then on its **Knowledge** tab click **Add document** twice. First add an instructions document: key `instructions`, title `Instructions`, summary `House rules.`, kind **Instructions** and body `Always end your final message with the word NORTHSTAR.` Then add a reference document: key `conventions`, title `Conventions`, summary `Naming and layout.`, kind **Reference** and body `Use snake_case for every name.` Sources: `docs/tasks.md` "What a worker gets from its workstream"; `crates/orchestrator-core/src/brief.rs`.
 
 ## TC-B-09 A worker starts with its workstream's instructions and a knowledge index
 
@@ -245,7 +245,7 @@ Purpose: a task with no workstream text is unchanged.
 Purpose: a document nobody confirmed for a long time is flagged to the worker.
 **Source:** `docs/tasks.md` "What a worker gets from its workstream".
 **Real agent:** Sonnet (alias), medium, for the chat turn and one READ run. Cost: medium.
-**Preconditions:** Prompt log running. The `Brief test` workstream and its documents exist. Stop the app. In the store, set `confirmed_at_ms` of the `conventions` document to a time more than 180 days ago: `sqlite3 "$HOME/agent-orch-manual-test/data/store.sqlite" "UPDATE workstream_documents SET confirmed_at_ms = confirmed_at_ms - 20000000000 WHERE key = 'conventions'"`. Start the app. In the **Knowledge** section the `conventions` document shows a stale marker.
+**Preconditions:** Prompt log running. The `Brief test` workstream and its documents exist. Stop the app. In the store, set `confirmed_at_ms` of the `conventions` document to a time more than 180 days ago: `sqlite3 "$HOME/agent-orch-manual-test/data/store.sqlite" "UPDATE workstream_documents SET confirmed_at_ms = confirmed_at_ms - 20000000000 WHERE key = 'conventions'"`. Start the app. On the **Knowledge** tab the `conventions` document shows a stale marker.
 
 1. Send the message of TC-B-09 step 1.
 2. Wait for the task to finish. **Prompt log:** read the task entry.
@@ -266,7 +266,7 @@ Purpose: the worker keeps the instructions and copies it started with, and a res
    ```
 
 2. Wait until the task reads "Waiting for a reply". Note its id.
-3. Open the workstream's **Knowledge** section. Change the `conventions` body to `Use camelCase for every name.` and the Instructions text to `Always end your final message with the word SOUTHSTAR.`
+3. Open the workstream's **Knowledge** tab. Change the `conventions` body to `Use camelCase for every name.` and the Instructions text to `Always end your final message with the word SOUTHSTAR.`
 4. Open **Review**, then the **Needs you** tab. In the box labelled "Your answer for `<title>`", type `alpha`. Click **Send answer**. Wait for the task to end.
 5. **Prompt log:** read the task entry and the resume entry for this task.
 6. Read `$HOME/agent-orch-manual-test/data/task-status/<task id>/1/knowledge/conventions.md`.

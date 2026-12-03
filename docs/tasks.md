@@ -55,7 +55,7 @@ A workstream can declare the repositories it covers. Open the workstream in **Wo
 
 ## What a worker gets from its workstream
 
-A worker for a task in a workstream starts with that workstream's instructions, so you do not have to ask the orchestrator to repeat your conventions in every task. If the workstream has an instructions document (see the workstream's Knowledge section), the worker's brief shows its text under "Workstream instructions", labelled as your standing instructions.
+A worker for a task in a workstream starts with that workstream's instructions, so you do not have to ask the orchestrator to repeat your conventions in every task. If the workstream has an instructions document (see the workstream's Knowledge tab), the worker's brief shows its text under "Workstream instructions", labelled as your standing instructions.
 
 The workstream's other documents are not pasted into the brief. The brief lists them under "Workstream knowledge", each with its title and one-line summary, and names a read-only copy of the document that MCAO staged for this attempt, outside the worktree, in the same folder as the attempt's status file. The worker opens a copy only when the task needs it. The list shows at most 20 documents, and a note such as "3 more documents not listed" counts the rest. A document you have not confirmed for 180 days is marked as possibly out of date.
 
