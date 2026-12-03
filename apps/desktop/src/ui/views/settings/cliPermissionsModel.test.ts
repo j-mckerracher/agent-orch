@@ -151,7 +151,7 @@ describe("detectBlockedClisInEntries", () => {
   it("supports raw tool items with ok === false", () => {
     const blocked = detectBlockedClisInEntries(
       [
-        { name: "Bash", summary: "gcloud repositories list", ok: false },
+        { name: "Bash", summary: "gcloud projects list", ok: false },
         { name: "Bash", summary: "git status", ok: false },
         { name: "Bash", summary: "az login", ok: true },
       ],

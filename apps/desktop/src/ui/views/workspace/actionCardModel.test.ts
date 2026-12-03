@@ -384,7 +384,7 @@ describe("failure detail", () => {
 
   it("says a bare repository cannot be a project when the registration is refused as invalid", () => {
     expect(failureText(proposal({ kind: "project.register", state: "failed", errorCode: "invalid" }))).toBe(
-      "The folder is not a Git repository with a working tree (a bare repository cannot be a repository), or it is already a repository. Nothing was added.",
+      "The folder is not a Git repository with a working tree (a bare repository cannot be registered), or it is already registered. Nothing was added.",
     );
   });
 });
