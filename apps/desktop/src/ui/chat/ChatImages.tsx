@@ -106,6 +106,8 @@ function AttachedImage({
   const [load, setLoad] = useState<ImageLoad>({ status: "loading" });
   const figure = useRef<HTMLElement>(null);
   const seen = useSeen(figure);
+  // Bumped by Retry. The failed fetch is already evicted from the cache, so rerunning the effect fetches it again.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!seen) return;
@@ -121,14 +123,26 @@ function AttachedImage({
     return () => {
       active = false;
     };
-  }, [seen, attachment.id, fetchAttachment]);
+  }, [seen, attachment.id, fetchAttachment, attempt]);
+
+  const retry = () => {
+    setLoad({ status: "loading" });
+    setAttempt((count) => count + 1);
+  };
 
   return (
     <figure ref={figure} className="ws-chat-image">
       {load.status === "loaded" ? (
         <img src={`data:${attachment.mimeType};base64,${load.base64}`} alt={alt} />
+      ) : load.status === "loading" ? (
+        <span className="ws-chat-image-state">Loading image…</span>
       ) : (
-        <span className="ws-chat-image-state">{load.status === "loading" ? "Loading image…" : "Image unavailable"}</span>
+        <>
+          <span className="ws-chat-image-state">Image unavailable</span>
+          <button type="button" className="ws-chat-image-retry" onClick={retry}>
+            Retry
+          </button>
+        </>
       )}
     </figure>
   );

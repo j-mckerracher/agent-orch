@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatImages, MAX_CACHED_IMAGES, MAX_CONCURRENT_IMAGE_FETCHES } from "./ChatImages";
 
@@ -137,6 +138,21 @@ describe("ChatImages", () => {
     render(<ChatImages attachments={[attachment("retry-1")]} fetchAttachment={fetchAttachment} />);
     expect(await screen.findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
     expect(fetchAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches a failed image again when Retry is pressed", async () => {
+    const fetchAttachment = vi
+      .fn<(id: string) => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("YWJj");
+    render(<ChatImages attachments={[attachment("retry-button-1")]} fetchAttachment={fetchAttachment} />);
+    await screen.findByText("Image unavailable");
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("img", { name: "Attached image 1" })).toHaveAttribute("src", src);
+    expect(fetchAttachment).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
   it("fetches an attachment once and reuses it across renders", async () => {

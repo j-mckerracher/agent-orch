@@ -424,3 +424,9 @@
   font-size: 12px;
   text-align: center;
 }
+
+.ws-chat-image-retry {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
