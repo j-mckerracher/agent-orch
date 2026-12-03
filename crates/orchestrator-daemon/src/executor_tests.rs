@@ -6419,7 +6419,7 @@ fn update_idle_is_refused_while_a_battery_hold_keeps_a_task_ready_to_resume() {
     api.dispatch(
         "settings.set",
         json!({
-            "idempotency_key": "battery-resume",
+            "idempotency_key": "battery-resume-threshold",
             "low_battery_threshold_percent": 50,
         }),
     )
