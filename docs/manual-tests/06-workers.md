@@ -65,7 +65,7 @@ Purpose: a scout's brief asks for a report and no changes.
 Purpose: a wait costs no turns and keeps no worker running.
 **Source:** `docs/tasks.md` "Task states" ("No agent runs while a task waits").
 **Real agent:** Sonnet (alias), medium, for the chat turns and one ASK run. Cost: medium.
-**Preconditions:** Prompt log running. Monitoring **On**. Add a coordinator for `manual-test-project` (target picker, **Add coordinator…**, **Add**) so you have a second target.
+**Preconditions:** Prompt log running. Monitoring **On**. A second target exists: `Second target orchestrator`, created as in [02-wake.md](02-wake.md) before TC-W-01.
 
 1. Send this message to Global orchestrator:
 
@@ -73,7 +73,7 @@ Purpose: a wait costs no turns and keeps no worker running.
    Propose exactly one action and nothing else: task.propose for project manual-test-project, task_kind Investigate, delivery ReportOnly, objective "ASK-1: Change no file. Add the line 'needs-decision [key=readme-word] Should the README line say alpha or beta?' to the end of your status file, then end your turn. When MCAO resumes you, report the answer you got and finish."
    ```
 
-2. Choose **manual-test-project coordinator** in the target picker. Wait until the task reads "Waiting for a reply" (up to the task limit of RUNNER.md rule 7).
+2. Choose **Second target orchestrator** in the target picker. Wait until the task reads "Waiting for a reply" (up to the task limit of RUNNER.md rule 7).
 3. On the Agents page, open the task (tabs Chat, Output, Attempts, Event feed). Read the state.
 4. Open **Review**, then the **Needs you** tab. Read the row.
 5. Choose **Global orchestrator**. Read the newest notice.

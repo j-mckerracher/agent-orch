@@ -4,25 +4,31 @@ The Orchestrator Workspace is where you talk to an agent. Each message can use a
 
 ## Choose who you talk to
 
-The target picker lists Global, repository coordinators, and workstreams. Click anywhere on a target's row to load its conversation and restore its unsent draft. The header shows "Talking to:" and the target's name. A repository coordinator is scoped to that repository and appears only after you add it; registering a repository alone does not create one.
+The target picker lists Global, workstreams, and any repository coordinator that already exists. Click anywhere on a target's row to load its conversation and restore its unsent draft. The header shows "Talking to:" and the target's name. Registering a repository creates no coordinator, and none can be added (DPES-1108).
 
 Repository coordinators answer through the same agent runtime as Global and workstreams, using your chosen model and permission level. Earlier coordinator notes remain visible above new exchanges. If the daemon predates repository conversations, update it before sending; the app keeps your draft instead of saving an unanswered note.
 
 ## Work with a repository coordinator
 
-A repository coordinator is an orchestrator for one repository. It proposes actions like Global does, but only inside its repository: it proposes that repository's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the repository's preferences and learnings, and reports to Global. It cannot create workstreams, remove the repository, or hand work to another coordinator.
+A repository coordinator is an orchestrator for one repository. It proposes actions like Global does, but only inside its repository: it proposes that repository's tasks, retries, messages, revises or cancels them, asks you questions about them, proposes the repository's preferences and learnings, and reports to Global. It cannot create workstreams, remove the repository, or hand work to another repository.
 
 Its actions follow the same rules as Global's. With "Let the orchestrator act on its own" on in Settings, the actions it may take on its own run at once after your message, at most 5 a turn, and the card says "Done on its own". These are starting a task, retrying a task, messaging a waiting task, asking you a question, recording a learning, and reporting to Global. Cancelling or revising a task, merging, holding a decision, and saving a preference always wait for you to click **Approve**. Starting a task that ends in a pull request also waits, unless "Run pull-request tasks without asking" is on in [Settings](settings.md#agent-permissions). A task at the Full level also needs "Run full-permission tasks without asking", and a task at the Extended level or with a work item attached always waits. An automatic turn, such as an update about its running tasks, or a turn that read a worker's report, acts on its own only on existing work: it may retry, message, ask or report. The one exception is a task for an open routed request, described below. With the switch off, every action waits for your approval, unless a standing approval covers it.
 
 In Review, **Ask about this** on an approval or a question opens the agent's chat (or the task page for a task's question) with a draft that names the item; the card stays open for Approve or Reject while you discuss it. The chat scrolls to the card and focuses the message box. On a task page the box answers the question you asked about, even when the task has several open. An item has no button when its chat is not one the Workspace offers, such as a suspended workstream's.
 
-Give each coordinator a scope sentence, one line that says what the repository covers. Set it in the coordinator panel above the message box. The coordinator is told its scope, and Global uses it to decide which work to hand over.
-
-When you ask Global for work that a coordinator's scope covers, Global routes it there. With "Acting on its own" on in Settings, a route from your message happens at once; otherwise it is a card you approve. The coordinator receives the request with an id, starts the tasks it needs, and owns them. A task for an open request starts on its own (at most 5 per request) while the switch is on, even from an automatic turn; past that, it waits for you. Global stops watching that work. It learns about it only from the coordinator's reports: the app reports when the coordinator's tasks are ready, finish, fail or wait, when a question is raised or answered, and when work merges. The coordinator adds its own answer, a caveat, or a blocker. A routed request stays open until the coordinator answers it.
+Give an existing repository coordinator a scope sentence, one line that says what the repository covers. Set it in the coordinator panel above the message box. The coordinator is told its scope.
 
 A coordinator does not look for work. With no routed request and no message from you, it stays idle and gets no periodic check. A message you send in its conversation is answered there.
 
 The coordinator panel shows the scope, how many of its tasks are not finished, its open requests and its newest reports. Remove coordinator is refused while the coordinator owns unfinished tasks or an unanswered request.
+
+## Route work from Global
+
+Global routes work to workstreams only (DPES-1108). When you ask Global for work that fits an active workstream, it routes the work to that workstream. When no workstream fits, Global creates one and routes to it in the same reply. With "Let the orchestrator act on its own" on in Settings, a route from your message happens at once and needs no approval. Otherwise each card waits for you to approve it. Global never routes work to a repository coordinator.
+
+The receiving orchestrator starts the tasks it needs, and owns them. A task for an open request starts on its own (at most 5 per request) while the switch is on, even from an automatic turn; past that, it waits for you. Global stops watching that work. It learns about it only from the receiving orchestrator's reports: the app reports when its tasks are ready, finish, fail or wait, when a question is raised or answered, and when work merges. The orchestrator adds its own answer, a caveat, or a blocker. A routed request stays open until it is answered.
+
+A repository coordinator that existed before DPES-1108 keeps the requests routed to it. It finishes them and reports to Global. Nothing new is routed to it.
 
 ## Choose a harness, provider, and model
 
@@ -78,7 +84,7 @@ Each message shows the time it was recorded, in your device's timezone with its 
 
 ## Clear history or remove a coordinator
 
-The conversation header menu has Clear history and, for a repository coordinator, Remove coordinator. Both ask for confirmation first.
+The conversation header menu has Clear history and, for a repository coordinator, Remove coordinator. Both ask for confirmation first. A removed coordinator cannot be added back.
 
 ## Limit how long a reply may take
 

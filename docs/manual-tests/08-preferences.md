@@ -101,13 +101,13 @@ Purpose: learnings are data the orchestrator may keep; preferences are the user'
 Purpose: coordinators and workstreams read shared preferences but cannot write them.
 **Source:** `docs/settings.md` "Preferences and learnings" (quote "A repository coordinator or a workstream conversation can read them but not propose a change"); `docs/design/firstmate-behavior-decisions.md` "Phase 6: preferences and learnings", item 11.
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** TC-P-04 done. Add a coordinator for `manual-test-project` (target picker, **Add coordinator…**, **Add**). Create the workstream `Auto stream`: send this message to Global orchestrator; its card reads "Done on its own".
+**Preconditions:** TC-P-04 done. Create the workstream `Auto stream`: send this message to Global orchestrator; its card reads "Done on its own".
 
 ```text
 Propose exactly one action and nothing else: workstream.create with title "Auto stream", summary "Made on its own" and ref "a".
 ```
 
-1. Choose **manual-test-project coordinator** in the target picker. Send this message:
+1. Choose **manual-test-project coordinator** in the target picker, or **Auto stream orchestrator** if no repository coordinator from before DPES-1108 exists. Send this message:
 
    ```text
    Propose exactly three actions and nothing else: memory.set with document shared, key "tone" and text "Use long sentences"; memory.set with document local, key "branch" and text "Branch from main"; memory.set with document learnings, key "test-cmd" and text "The tests run with make test".

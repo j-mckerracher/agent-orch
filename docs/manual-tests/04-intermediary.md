@@ -39,13 +39,13 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 
 **Source:** `docs/chat.md` "Choose who you talk to".
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Add a coordinator for `manual-test-project` (target picker, **Add coordinator…**, **Add**). In Global, send the workstream message and approve the card.
+**Preconditions:** In Global, send the workstream message and approve the card.
 
 1. Click the target picker.
 2. Type `Post-MVP` in the search box "Search orchestrators and coordinators". Only `Post-MVP work orchestrator` stays in the list. Clear the box.
 3. Read the full list.
 
-**Expected:** The list shows `Global orchestrator`, `manual-test-project coordinator`, and `Post-MVP work orchestrator`. The picker button shows the chosen name. **Screenshot.**
+**Expected:** The list shows `Global orchestrator` and `Post-MVP work orchestrator`, and `manual-test-project coordinator` only if a repository coordinator from before DPES-1108 exists. The picker button shows the chosen name. **Screenshot.**
 
 ## TC-I-02 The user can talk to a workstream directly
 
@@ -57,11 +57,11 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 
 **Expected:** The message and a reply appear in the workstream conversation. Nothing appears in the Global conversation.
 
-## TC-I-03 A repository coordinator answers
+## TC-I-03 An existing repository coordinator answers
 
 **Source:** `docs/chat.md` "Choose who you talk to" ("Repository coordinators answer through the same agent runtime"); `docs/chat.md` "Work with a repository coordinator" ("A message you send in its conversation is answered there").
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** TC-I-01.
+**Preconditions:** TC-I-01, and an existing repository coordinator from before DPES-1108. If the picker does not list `manual-test-project coordinator`, mark this test `BLOCKED` and say why.
 
 1. Choose `manual-test-project coordinator`. Send `Status? Reply in one sentence and propose no action.` with the send button (glyph `↑`, labelled "Send message to manual-test-project coordinator").
 
@@ -129,7 +129,7 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 1. In Global, send the workstream message. Approve the card.
 2. In Global, send the failing workstream task message. Approve the task card (routed to the workstream).
 3. Choose `Post-MVP work orchestrator`. Confirm the "Routed here by the global orchestrator" strip, below the transcript, lists the task.
-4. Choose `manual-test-project coordinator` (add its coordinator first if it is not in the picker). Wait until the task has failed, then up to 5 minutes.
+4. Stay on `Post-MVP work orchestrator`, or choose the second target from [02-wake.md](02-wake.md). Wait until the task has failed, then up to 5 minutes.
 5. Choose **Global orchestrator**. Read the wake notice.
 6. Send this message and approve the card:
 

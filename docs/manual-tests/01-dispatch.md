@@ -274,9 +274,9 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 
 **Source:** `docs/chat.md` "Work with a repository coordinator" ("It proposes actions like Global does, but only inside its repository").
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** The switch **Let the orchestrator act on its own** is off. Add a coordinator for `manual-test-project`: open the target picker, choose **Add coordinator…**, and click **Add** next to `manual-test-project` in the **Add a coordinator** dialog.
+**Preconditions:** The switch **Let the orchestrator act on its own** is off. An existing repository coordinator for `manual-test-project`, added before DPES-1108: a current build cannot add one. If the target picker does not list `manual-test-project coordinator`, mark this test `BLOCKED` and say why.
 
-1. Choose `manual-test-project` in the target picker. The header reads "Talking to: manual-test-project". Open the **Model settings** chip and set **Harness** to `Claude Code`, **Model** to `Sonnet (alias)` and **Effort** to `medium`. The chip reads `Claude Code · Sonnet (alias) · medium`.
+1. Choose `manual-test-project coordinator` in the target picker. The header reads "Talking to: manual-test-project coordinator". Open the **Model settings** chip and set **Harness** to `Claude Code`, **Model** to `Sonnet (alias)` and **Effort** to `medium`. The chip reads `Claude Code · Sonnet (alias) · medium`.
 2. Send the standard task message.
 
 **Expected:** A card "Proposed: Create task" for `manual-test-project` appears under the reply, with **Approve** and **Reject**. Nothing runs until you approve. A message that names another repository, or a `workstream.create`, is not accepted: see TC-C-04 in `09-coordinators.md`.
