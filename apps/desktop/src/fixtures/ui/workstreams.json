@@ -12,6 +12,7 @@
             "state": "active",
             "revision": 3,
             "projectIds": ["fixture:project-alpha"],
+            "repositories": ["fixture:project-alpha"],
             "objectives": {
               "status": "ok",
               "ageMs": 3000,
@@ -48,6 +49,7 @@
             "state": "suspended",
             "revision": 1,
             "projectIds": ["fixture:project-alpha"],
+            "repositories": [],
             "objectives": {
               "status": "ok",
               "ageMs": 3000,
@@ -67,6 +69,7 @@
             "state": "active",
             "revision": 1,
             "projectIds": ["fixture:project-beta"],
+            "repositories": ["fixture:project-beta"],
             "objectives": { "status": "unknown", "reason": "The objective text was not recorded for this workstream." },
             "tasks": [
               { "id": "fixture:task-infra-1", "projectId": "fixture:project-beta", "objectiveId": null, "objective": "Cache dependency downloads", "state": "Verifying", "agent": "codex", "dependencies": [] }

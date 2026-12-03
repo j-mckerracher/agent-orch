@@ -40,8 +40,8 @@ function daemon() {
   fake.approvals = [mkApproval("a1", "t1"), mkApproval("a2", "t2", "approved")];
   const state = installFakeWorkstreams(fake, {
     workstreams: [
-      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1 },
-      { id: "ws-b", title: "Other stream", summary: "", state: "active", revision: 1 },
+      { id: "ws-a", title: "Alpha stream", summary: "", state: "active", revision: 1, repositories: [] },
+      { id: "ws-b", title: "Other stream", summary: "", state: "active", revision: 1, repositories: [] },
     ],
     links: [
       { task_id: "t1", workstream_id: "ws-a", objective_id: null },

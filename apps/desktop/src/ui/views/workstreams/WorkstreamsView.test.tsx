@@ -35,6 +35,7 @@ function d9CountSurfaces(): SurfaceSources {
     state: "active",
     revision: 2,
     projectIds: [A],
+    repositories: [],
     tasks: [
       {
         id: "a2",
@@ -116,8 +117,8 @@ function daemon(extra: (fake: FakeDaemon, state: FakeWorkstreams) => void = () =
   ];
   const state = installFakeWorkstreams(fake, {
     workstreams: [
-      { id: "ws-a", title: "Alpha stream", summary: "Parser and CLI", state: "active", revision: 2 },
-      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1 },
+      { id: "ws-a", title: "Alpha stream", summary: "Parser and CLI", state: "active", revision: 2, repositories: [] },
+      { id: "ws-b", title: "Beta stream", summary: "", state: "active", revision: 1, repositories: [] },
     ],
     objectives: [
       {
@@ -439,7 +440,7 @@ describe("list screen", () => {
   it("lists the Global tasks workstream first, in the order the daemon returns", async () => {
     await mount(
       daemon((_, state) => {
-        state.workstreams.unshift({ id: "ws-global", title: "Global tasks", summary: "", state: "active", revision: 1 });
+        state.workstreams.unshift({ id: "ws-global", title: "Global tasks", summary: "", state: "active", revision: 1, repositories: [] });
       }),
     );
     await screen.findAllByTestId("ws-row");
@@ -450,7 +451,7 @@ describe("list screen", () => {
     const { user } = await mount(
       daemon((_, state) => {
         state.workstreams[0]!.state = "suspended";
-        state.workstreams.push({ id: "ws-c", title: "Gamma stream", summary: "", state: "archived", revision: 1 });
+        state.workstreams.push({ id: "ws-c", title: "Gamma stream", summary: "", state: "archived", revision: 1, repositories: [] });
       }),
     );
     await screen.findAllByTestId("ws-row");

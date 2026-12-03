@@ -221,6 +221,8 @@ function workstreamSource(ctx: Ctx): WorkstreamSource {
     setGate: () => notMutable(),
     linkTask: () => notMutable(),
     unlinkTask: () => notMutable(),
+    addRepository: () => notMutable(),
+    removeRepository: () => notMutable(),
     addTask: () => notMutable(),
     splitTask: () => notMutable(),
     combineTasks: () => notMutable(),

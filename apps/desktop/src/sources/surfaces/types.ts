@@ -107,6 +107,8 @@ export interface Workstream {
   /** Optimistic-concurrency token required by `workstreams.update`. */
   revision: number;
   projectIds: string[];
+  /** Declared repositories as project ids, sorted. Linked tasks may touch others, which `projectIds` lists. */
+  repositories: string[];
   /** The daemon's workstream id for `conversations.*`. Absent until the workstream lookup (M7-07) supplies it. */
   workstreamId?: string;
   tasks: WorkstreamTask[];
@@ -162,7 +164,7 @@ export interface WorkstreamSource {
    * `fixture:` ids before any request. Every mutation carries an idempotency key; writes carry
    * the revision the caller last read, and a stale one is a `conflict` the caller resolves by re-reading.
    */
-  create(title: string, summary?: string): Promise<WorkstreamMutation>;
+  create(title: string, summary?: string, repositories?: string[]): Promise<WorkstreamMutation>;
   update(
     target: { id: string; revision: number },
     change: { title?: string; summary?: string; state?: WorkstreamLifecycle },
@@ -182,6 +184,10 @@ export interface WorkstreamSource {
   ): Promise<WorkstreamMutation>;
   linkTask(workstreamId: string, taskId: string, objectiveId?: string): Promise<WorkstreamMutation>;
   unlinkTask(workstreamId: string, taskId: string): Promise<WorkstreamMutation>;
+  /** Declares a registered repository on the workstream. A stale revision or an existing declaration is a conflict. */
+  addRepository(target: { id: string; revision: number }, projectId: string): Promise<WorkstreamMutation>;
+  /** Removes a declared repository. The repository need not still be registered. */
+  removeRepository(target: { id: string; revision: number }, projectId: string): Promise<WorkstreamMutation>;
   /*
    * Plan edits (OX-W9). The daemon queues the new tasks, links them under the same objective and
    * cancels a replaced task that had not started; the replaced task stays linked as history.

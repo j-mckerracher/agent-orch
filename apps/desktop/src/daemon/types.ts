@@ -652,6 +652,8 @@ export interface WorkstreamWire {
   summary: string;
   state: WorkstreamStateWire;
   revision: number;
+  /** Declared repositories as project ids, sorted. Linked tasks may touch others; the detail's `project_ids` lists those. */
+  repositories: string[];
 }
 
 export interface AcceptanceGateWire {
@@ -692,6 +694,16 @@ export interface WorkstreamUpdateRequest {
   title?: string;
   summary?: string;
   state?: WorkstreamStateWire;
+}
+
+/** The most repositories one workstream declares. The daemon refuses a create or an add beyond it. */
+export const MAX_WORKSTREAM_REPOSITORIES = 50;
+
+/** Params of `workstreams.add_repository` and `workstreams.remove_repository`. */
+export interface WorkstreamRepositoryRequest {
+  workstream_id: string;
+  project_id: string;
+  expected_revision: number;
 }
 
 export interface GateDraft {
@@ -1136,6 +1148,8 @@ export type ActionKindWire =
   | "memory.remove"
   | "workstream.unlink_task"
   | "workstream.prioritize"
+  | "workstream.add_repository"
+  | "workstream.remove_repository"
   | "coordinator.route"
   | "coordinator.report";
 

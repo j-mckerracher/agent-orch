@@ -338,7 +338,7 @@ describe("preferences section", () => {
       },
       configure: (daemon) => {
         daemon.projects = [{ id: PROJECT }];
-        installFakeWorkstreams(daemon, { workstreams: [{ id: "ws-1", title: "First stream", summary: "", state: "active", revision: 1 }] });
+        installFakeWorkstreams(daemon, { workstreams: [{ id: "ws-1", title: "First stream", summary: "", state: "active", revision: 1, repositories: [] }] });
       },
     });
     await addShared();
