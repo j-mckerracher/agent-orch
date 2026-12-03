@@ -534,7 +534,7 @@ fn siem_disarm(fixture: &Fixture, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn siem_disarm_refuses_unprojected_rows_until_the_loss_is_accepted() {
+fn siem_disarm_refuses_unprojected_rows_and_offers_no_loss_override() {
     let fixture = fixture(successful_script());
     run_success(&fixture, "journaled-task");
     arm_siem_spool(&fixture);
@@ -543,20 +543,15 @@ fn siem_disarm_refuses_unprojected_rows_until_the_loss_is_accepted() {
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not yet projected"), "{stderr}");
-    assert!(stderr.contains("--accept-unexported-loss"), "{stderr}");
+    assert!(!stderr.contains("--accept-unexported-loss"), "{stderr}");
     assert!(
         siem_spool_armed(&fixture),
         "a refused disarm changes nothing"
     );
 
-    let accepted = siem_disarm(&fixture, &["--accept-unexported-loss"]);
-    assert!(
-        accepted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    assert!(String::from_utf8_lossy(&accepted.stdout).contains("SIEM export disarmed"));
-    assert!(!siem_spool_armed(&fixture));
+    let override_attempt = siem_disarm(&fixture, &["--accept-unexported-loss"]);
+    assert!(!override_attempt.status.success());
+    assert!(siem_spool_armed(&fixture));
 }
 
 #[test]
@@ -593,7 +588,7 @@ fn siem_disarm_refuses_a_held_data_directory_lock_with_holder_pid() {
     arm_siem_spool(&fixture);
     let _lock = DataDirectoryLock::acquire(&fixture.data).unwrap();
 
-    let output = siem_disarm(&fixture, &["--accept-unexported-loss"]);
+    let output = siem_disarm(&fixture, &[]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

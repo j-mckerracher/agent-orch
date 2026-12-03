@@ -63,16 +63,16 @@ Once export has started, audit rotation refuses to drop journal rows the spool h
 
 ```sh
 agent-orch siem-disarm
-agent-orch siem-disarm --accept-unexported-loss
 ```
 
-- **Rows not yet projected:** the command refuses and leaves export armed, and the error gives the row count. Rotation after a disarm may drop those rows before the SIEM sees them. Pass `--accept-unexported-loss` only when that loss is intended.
+- **Rows not yet projected:** the command refuses and leaves export armed, and the error gives the row count. There is no override. Re-enable export with `"enabled": true` and let the exporter project the journal, then run the command again.
+- **Rows added after the disarm:** while the spool is disarmed, rotation may drop rows the exporter has not projected. Export them by starting the daemon with export enabled before you rotate.
 - **Already disarmed:** the command reports it and changes nothing, so it is safe to repeat.
 - **Daemon running:** the command takes the data-directory lock like the other commands, so it refuses while a daemon or another command owns the store. Stop the daemon first.
 - **Arms again on start:** the exporter arms the spool each time the daemon starts with `"enabled": true`. To keep export off, set `"enabled": false` in `siem-export.json`.
 - **Required sink:** with `"required": true` and `"enabled": true`, a disarmed spool holds pull requests (`NotArmed`) until the daemon starts again. See [Required sink](#required-sink).
 
-Dropping unexported rows without a disarm is not supported.
+Dropping unexported rows is not supported. Recording an accepted loss, with its journal range visible to the receiver, is a follow-up.
 
 ## Required sink
 

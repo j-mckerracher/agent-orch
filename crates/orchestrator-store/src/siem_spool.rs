@@ -37,8 +37,8 @@ const PROBE_OVERFLOW_BYTES: i64 = 4096;
 pub struct SiemDisarm {
     /// The spool was armed before the call. `false` means nothing was changed.
     pub was_armed: bool,
-    /// Journal rows past the projection cursor. After a disarm they are the rows rotation may drop
-    /// without the SIEM ever seeing them.
+    /// Journal rows past the projection cursor. Always `0` when `was_armed` is `true`, because an
+    /// armed spool with unprojected rows is never disarmed.
     pub unexported_rows: u64,
 }
 
@@ -205,9 +205,10 @@ impl SqliteStore {
     /// chain head stay as they are, so arming again later resumes the same chain.
     ///
     /// Journal rows the spool has not projected would be lost to the SIEM once rotation drops them.
-    /// While any exist, an armed spool is left armed and the call is refused, unless
-    /// `accept_unexported_loss` is set. A spool that is already disarmed is never written.
-    pub fn siem_disarm(&self, accept_unexported_loss: bool) -> Result<SiemDisarm, StoreError> {
+    /// While any exist, an armed spool is left armed and the call is refused. There is no override:
+    /// drain the journal by running the exporter first. A spool that is already disarmed is never
+    /// written.
+    pub fn siem_disarm(&self) -> Result<SiemDisarm, StoreError> {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let (projected_through, armed): (i64, i64) = sqlx::query_as(
@@ -221,10 +222,10 @@ impl SqliteStore {
                     .fetch_one(&mut *transaction)
                     .await?;
             let was_armed = armed == 1;
-            if was_armed && unexported_rows > 0 && !accept_unexported_loss {
+            if was_armed && unexported_rows > 0 {
                 return Err(StoreError::SiemSpool(format!(
                     "{unexported_rows} journal rows are not yet projected to the SIEM spool; \
-                     disarming lets audit rotation drop them"
+                     disarming lets audit rotation drop them, so let the exporter project them first"
                 )));
             }
             if was_armed {

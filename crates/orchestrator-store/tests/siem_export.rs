@@ -186,7 +186,7 @@ fn disarm_is_refused_while_journal_rows_are_unprojected_and_leaves_the_spool_arm
     let _exporter = site.exporter(Arc::clone(&store));
 
     assert!(matches!(
-        store.siem_disarm(false),
+        store.siem_disarm(),
         Err(StoreError::SiemSpool(_))
     ));
     assert!(matches!(
@@ -196,17 +196,21 @@ fn disarm_is_refused_while_journal_rows_are_unprojected_and_leaves_the_spool_arm
 }
 
 #[test]
-fn accepting_the_loss_disarms_so_rotation_may_drop_unprojected_rows() {
+fn disarm_after_the_journal_is_projected_lets_rotation_proceed() {
     let site = Site::new();
     let store = site.open_store();
     seed_project_and_task(&store);
     add_session(&store, "session-1");
     let through = store.latest_event_sequence().expect("latest sequence");
-    let _exporter = site.exporter(Arc::clone(&store));
+    let exporter = site.exporter(Arc::clone(&store));
+    assert!(matches!(
+        store.siem_disarm(),
+        Err(StoreError::SiemSpool(_))
+    ));
 
-    let outcome = store.siem_disarm(true).expect("disarm with loss accepted");
-    assert!(outcome.was_armed);
-    assert_eq!(outcome.unexported_rows, through as u64);
+    assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
+    store.siem_disarm().expect("disarm once projected");
+
     store
         .rotate_audit_chain(through)
         .expect("rotation allowed once disarmed");
@@ -221,9 +225,9 @@ fn disarm_after_projection_needs_no_acceptance_and_a_repeat_changes_nothing() {
     let exporter = site.exporter(Arc::clone(&store));
     assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
 
-    let first = store.siem_disarm(false).expect("disarm a projected spool");
+    let first = store.siem_disarm().expect("disarm a projected spool");
     assert_eq!((first.was_armed, first.unexported_rows), (true, 0));
-    let repeat = store.siem_disarm(false).expect("repeat disarm");
+    let repeat = store.siem_disarm().expect("repeat disarm");
     assert!(!repeat.was_armed);
 }
 
@@ -234,7 +238,7 @@ fn disarm_of_a_spool_that_never_armed_reports_it_and_never_refuses() {
     seed_project_and_task(&store);
     add_session(&store, "session-1");
 
-    let outcome = store.siem_disarm(false).expect("disarm an unarmed spool");
+    let outcome = store.siem_disarm().expect("disarm an unarmed spool");
     assert!(!outcome.was_armed);
     assert!(outcome.unexported_rows > 0);
 }
@@ -248,7 +252,7 @@ fn a_disarmed_spool_arms_again_when_the_exporter_starts() {
     add_session(&store, "session-1");
     let exporter = site.exporter(Arc::clone(&store));
     assert_eq!(exporter.run_once().expect("projection"), RETRY_AFTER);
-    store.siem_disarm(false).expect("disarm");
+    store.siem_disarm().expect("disarm");
     assert_eq!(
         siem_export::delivery_sink_ready(&store, site.dir.path()),
         Err(SinkUnavailable::NotArmed)
