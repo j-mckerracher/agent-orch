@@ -874,4 +874,29 @@ mod tests {
         assert_eq!(reports[0].first_prompt_tokens, Some(1500));
         assert_eq!(reports[0].peak_prompt_tokens, None);
     }
+
+    const SYNTHETIC_NOTICE: &str = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_notice","model":"<synthetic>","role":"assistant","content":[],"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}}"#;
+
+    #[test]
+    fn a_synthetic_notice_is_not_an_api_call() {
+        let mut parser = StreamParser::new();
+        parser.feed(&assistant_line(None, "msg_a", &usage_json(1000, 0, 0)));
+        parser.feed(SYNTHETIC_NOTICE);
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, Some(1));
+        assert_eq!(reports[0].first_prompt_tokens, Some(1000));
+        assert_eq!(reports[0].peak_prompt_tokens, Some(1000));
+    }
+
+    #[test]
+    fn a_turn_with_only_a_synthetic_notice_reports_no_call_detail() {
+        let mut parser = StreamParser::new();
+        parser.feed(SYNTHETIC_NOTICE);
+        parser.feed(TURN_RESULT);
+        let reports = parser.take_usage();
+        assert_eq!(reports[0].api_calls, None);
+        assert_eq!(reports[0].first_prompt_tokens, None);
+        assert_eq!(reports[0].peak_prompt_tokens, None);
+    }
 }
