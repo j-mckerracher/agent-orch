@@ -1707,12 +1707,8 @@ impl DaemonApi {
                     return Err(RpcError::Conflict);
                 }
                 let executor = self.executor.as_ref().ok_or(RpcError::Conflict)?;
-                let work_paused = self
-                    .store
-                    .orchestrator_settings()
-                    .map_err(map_store_error)?
-                    .work_paused;
-                if work_paused
+                let held = executor.dispatch_hold().map_err(map_store_error)?.is_some();
+                if held
                     || task.state != TaskState::Queued
                     || executor.dispatch_state().1
                     || !self.can_start_forced(&request.task_id)?

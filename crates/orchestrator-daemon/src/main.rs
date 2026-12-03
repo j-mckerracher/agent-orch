@@ -15,6 +15,7 @@
 mod activity;
 mod api;
 mod base_resolver;
+mod battery;
 mod executor;
 mod health_audit;
 mod idempotency;

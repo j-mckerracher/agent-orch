@@ -135,6 +135,7 @@ impl Fixture {
             treehouse_pools: Vec::new(),
             admission: Default::default(),
             poll: Duration::from_millis(25),
+            battery_source: None,
             wait_for_exit_before_identity: false,
             probe_timeout: Duration::from_secs(5),
             harness_check_timeout: super::HARNESS_CHECK_TIMEOUT,
@@ -6245,4 +6246,76 @@ fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
         "---\nname: mcao-reply-probe\n---\nProbe body."
     );
     assert_eq!(rendered[1].text, "/mcao-reply-probe go");
+}
+
+#[test]
+fn a_low_battery_holds_new_dispatch_and_lifts_when_the_machine_is_plugged_in() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    // The battery reading is set by the test; the scheduler reads it through the config seam.
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 90,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        config.poll = Duration::from_millis(25);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+    });
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "battery-threshold", "low_battery_threshold_percent": 50}),
+    )
+    .unwrap();
+    *battery.lock().unwrap() = BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    };
+
+    let queued = fixture.submit(&api, "battery-queued", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &queued)["state"], "Queued");
+    assert_eq!(queued_waiting_detail(&api, &queued), "battery_low");
+    assert_eq!(
+        api.dispatch("settings.get", Value::Null).unwrap()["low_battery"]["paused"],
+        true
+    );
+
+    // A manual pause is reported ahead of the low battery, and lifting it does not lift the battery pause.
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "battery-manual-on", "work_paused": true}),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(queued_waiting_detail(&api, &queued), "work_paused");
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "battery-manual-off", "work_paused": false}),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(task(&api, &queued)["state"], "Queued");
+    assert_eq!(queued_waiting_detail(&api, &queued), "battery_low");
+
+    // Mains power lifts the automatic pause at the next pass, and the queued task starts.
+    *battery.lock().unwrap() = BatteryReading::Known {
+        percent: 30,
+        on_ac_power: true,
+    };
+    wait_state(&api, &queued, "Running");
+    fs::write(&release, "go").unwrap();
+    wait_state(&api, &queued, "Succeeded");
+    api.shutdown();
+}
+
+fn queued_waiting_detail(api: &DaemonApi, task_id: &str) -> Value {
+    let snapshot = api.dispatch("queue.snapshot", Value::Null).unwrap();
+    snapshot["queued"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["task_id"] == task_id)
+        .unwrap()["waiting_detail"]
+        .clone()
 }

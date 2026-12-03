@@ -172,6 +172,8 @@ pub(crate) struct ExecutorConfig {
     pub(crate) work_pause_gate: Arc<Mutex<()>>,
     /// Host-resource thresholds checked before each start; all off by default.
     pub(crate) admission: AdmissionConfig,
+    /// The battery the low-battery pause reads. `None` reads this machine's battery (see `battery`).
+    pub(crate) battery_source: Option<BatterySource>,
     pub(crate) poll: Duration,
     #[cfg(test)]
     pub(crate) wait_for_exit_before_identity: bool,
@@ -660,6 +662,7 @@ impl ExecutorConfig {
             limits: WorkerLimits::default(),
             // The daemon sets this from the validated environment at startup (main.rs).
             admission: AdmissionConfig::default(),
+            battery_source: None,
             poll: Duration::from_millis(500),
             compatibility: Arc::default(),
             #[cfg(test)]
@@ -801,6 +804,7 @@ pub(crate) struct Inner {
     /// and the wake scheduler's stall check.
     board: Arc<ActivityBoard>,
     admission: AdmissionGate,
+    low_battery: LowBatteryMonitor,
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
@@ -862,6 +866,7 @@ impl Executor {
             config,
             treehouse,
             admission,
+            low_battery,
             dirty: Mutex::new(true),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -1001,6 +1006,16 @@ impl Executor {
     /// deferred task ids.
     pub(crate) fn admission_json(&self) -> serde_json::Value {
         self.inner.admission.to_json()
+    }
+
+    /// Why new dispatch is held now, if it is (see `Inner::dispatch_hold`).
+    pub(crate) fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        self.inner.dispatch_hold()
+    }
+
+    /// The battery reading and whether the automatic low-battery pause holds, as last observed.
+    pub(crate) fn low_battery_status(&self) -> (BatteryReading, bool) {
+        self.inner.low_battery.status()
     }
 
     /// Recent output of a session, read-only; see `output_ring.rs`.
@@ -1148,6 +1163,23 @@ fn interrupted_between(before: Option<&[String]>, after: Option<&[String]>) -> O
 
 fn join_or_unknown(ids: Option<&[String]>) -> String {
     ids.map_or_else(|| "unknown".to_owned(), |ids| ids.join(","))
+}
+
+/// Why new dispatch is held. A manual pause is reported ahead of a low battery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DispatchHold {
+    Manual,
+    LowBattery,
+}
+
+impl DispatchHold {
+    /// The queue's `waiting_detail` for a task this hold keeps waiting.
+    pub(crate) fn waiting_detail(self) -> &'static str {
+        match self {
+            Self::Manual => "work_paused",
+            Self::LowBattery => "battery_low",
+        }
+    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1561,10 +1593,23 @@ impl Inner {
         }
     }
 
+    /// Whether new dispatch is held now: by the manual pause or by the automatic low-battery pause.
     fn work_is_paused(&self) -> Result<bool, StoreError> {
-        self.store
-            .orchestrator_settings()
-            .map(|settings| settings.work_paused)
+        self.dispatch_hold().map(|hold| hold.is_some())
+    }
+
+    /// Why new dispatch is held now, if it is. A manual pause is reported ahead of a low battery.
+    /// The battery is observed even under a manual pause, so its start and end are journaled as they happen.
+    fn dispatch_hold(&self) -> Result<Option<DispatchHold>, StoreError> {
+        let settings = self.store.orchestrator_settings()?;
+        let low_battery = self
+            .low_battery
+            .observe(settings.low_battery_threshold, Instant::now());
+        Ok(if settings.work_paused {
+            Some(DispatchHold::Manual)
+        } else {
+            low_battery.then_some(DispatchHold::LowBattery)
+        })
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {

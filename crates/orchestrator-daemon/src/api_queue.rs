@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::time::Instant;
 
-use crate::executor::{local_scheduler_records, local_scheduler_state};
+use crate::executor::{local_scheduler_records, local_scheduler_state, DispatchHold};
 use orchestrator_core::load_gate::LoadHold;
 use orchestrator_core::scheduler::{
     RejectionReason, SchedulerLimits, SchedulerSnapshot, StartGate, WaitingReason,
@@ -148,18 +148,22 @@ impl DaemonApi {
             .collect();
         // Same rule as the executor: a task may start while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
-        let work_paused = self
-            .store
-            .orchestrator_settings()
-            .map_err(map_store_error)?
-            .work_paused;
+        let hold = match self.executor.as_ref() {
+            Some(executor) => executor.dispatch_hold().map_err(map_store_error)?,
+            None => self
+                .store
+                .orchestrator_settings()
+                .map_err(map_store_error)?
+                .work_paused
+                .then_some(DispatchHold::Manual),
+        };
         let mut snapshot = build_snapshot(
             &reading,
             self.store.store_epoch().map_err(map_store_error)?,
             self.config.limits.get(),
             cursor.as_deref(),
             dispatch_blocked,
-            work_paused,
+            hold,
             self.config.load.start_gate(Instant::now()),
             &authorization,
         )?;
@@ -283,7 +287,7 @@ pub(super) fn build_snapshot(
     limits: SchedulerLimits,
     cursor: Option<&str>,
     dispatch_blocked: bool,
-    work_paused: bool,
+    hold: Option<DispatchHold>,
     gate: StartGate,
     authorization: &dyn Fn(&str, &str) -> bool,
 ) -> Result<QueueSnapshot, RpcError> {
@@ -358,9 +362,12 @@ pub(super) fn build_snapshot(
                 None if pending.contains(task_id) && dispatch_blocked => {
                     (WaitingReason::Other, None, Some("dispatch_blocked"), None)
                 }
-                None if pending.contains(task_id) && work_paused => {
-                    (WaitingReason::Other, None, Some("work_paused"), None)
-                }
+                None if pending.contains(task_id) && hold.is_some() => (
+                    WaitingReason::Other,
+                    None,
+                    hold.map(DispatchHold::waiting_detail),
+                    None,
+                ),
                 None => (WaitingReason::Other, None, Some("dispatch_pending"), None),
             };
             QueuedEntry {

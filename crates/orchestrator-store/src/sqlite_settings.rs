@@ -15,6 +15,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use orchestrator_core::battery::LowBatteryThreshold;
 use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
@@ -78,6 +79,8 @@ pub struct OrchestratorSettings {
     pub pr_resume_max_per_check: u32,
     /// Migration 0111: the most resumes a pull request may cause in all before the watch asks.
     pub pr_resume_max_per_pr: u32,
+    /// Migration 0125 (DPES-1273): dispatch pauses while the battery is below this percent on battery power. `None` is off.
+    pub low_battery_threshold: Option<LowBatteryThreshold>,
 }
 
 /// The most workers running at once, machine-wide and per project (migration 0101). Each is 1 to 64.
@@ -382,6 +385,8 @@ pub struct SettingsPatch {
     pub pr_resume_max_per_check: Option<u32>,
     /// Migration 0111: the most resumes a pull request may cause in all. Each cap is 1 to 50.
     pub pr_resume_max_per_pr: Option<u32>,
+    /// Migration 0125 (DPES-1273): `Some(None)` turns the low-battery pause off.
+    pub low_battery_threshold: Option<Option<LowBatteryThreshold>>,
 }
 
 impl SettingsPatch {
@@ -411,7 +416,7 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
     auto_create_pull_requests, work_paused, question_stance, pr_resume_max_per_check, \
-    pr_resume_max_per_pr, open_work_check_minutes, idle_check_minutes";
+    pr_resume_max_per_pr, open_work_check_minutes, idle_check_minutes, low_battery_threshold_percent";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -681,6 +686,12 @@ impl SqliteStore {
                     named.push((column, Bound::Integer(i64::from(cap))));
                 }
             }
+            if let Some(threshold) = patch.low_battery_threshold {
+                named.push((
+                    "low_battery_threshold_percent",
+                    Bound::optional(threshold.map(|value| i64::from(value.percent()))),
+                ));
+            }
 
             // Set only the columns the patch names. A write must never touch a column it was
             // not given, the wake cursor above all.
@@ -904,11 +915,24 @@ pub(crate) async fn read_settings(
         question_stance,
         pr_resume_max_per_check: small("pr_resume_max_per_check")?,
         pr_resume_max_per_pr: small("pr_resume_max_per_pr")?,
+        low_battery_threshold: stored_threshold(row.try_get("low_battery_threshold_percent")?)?,
     })
 }
 
 fn damaged() -> StoreError {
     corrupt("the stored orchestrator settings are not valid".to_owned())
+}
+
+/// The stored low-battery threshold. The table's CHECK keeps it to 5 to 95; anything else reads as damage.
+fn stored_threshold(value: Option<i64>) -> Result<Option<LowBatteryThreshold>, StoreError> {
+    value
+        .map(|percent| {
+            u8::try_from(percent)
+                .ok()
+                .and_then(LowBatteryThreshold::new)
+                .ok_or_else(damaged)
+        })
+        .transpose()
 }
 
 /// The stored default task level. The table's CHECK keeps it to the three defaults; a stored Extended
