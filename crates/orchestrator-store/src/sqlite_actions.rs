@@ -151,7 +151,7 @@ pub struct ActionProposal {
     pub error_detail: Option<String>,
     /// The orchestrator's one-line reason for the person, shown on the card. Never part of the
     /// params or the digest. Null when the agent gave none, and for every proposal stored before
-    /// migration 0120.
+    /// migration 0121.
     pub why: Option<String>,
     pub created_at: String,
     pub updated_at: String,
