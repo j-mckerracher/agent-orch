@@ -1279,6 +1279,18 @@ export interface SettingsWire {
   auto_create_pull_requests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from an older daemon. */
   work_paused?: boolean;
+  /** Dispatch pauses while the battery is below this percent on battery power. `null` is off. Absent from an older daemon. */
+  low_battery_threshold_percent?: number | null;
+  /** The automatic low-battery pause and the reading behind it. Absent from an older daemon. */
+  low_battery?: LowBatteryWire;
+}
+
+/** `settings.get` `low_battery`: whether the battery can be read, whether the automatic pause holds, and the reading behind it. */
+export interface LowBatteryWire {
+  supported: boolean;
+  paused: boolean;
+  percent: number | null;
+  on_ac_power: boolean | null;
 }
 
 /** `settings.get` and `settings.set` worker limits: whole numbers from 1 to 64, always sent as a pair. */
@@ -1361,6 +1373,8 @@ export interface SettingsPatchWire {
   worker_limits?: WorkerLimitsWire;
   auto_create_pull_requests?: boolean;
   work_paused?: boolean;
+  /** `null` turns the low-battery pause off; a whole number from 5 to 95 sets the threshold. */
+  low_battery_threshold_percent?: number | null;
 }
 
 /** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */

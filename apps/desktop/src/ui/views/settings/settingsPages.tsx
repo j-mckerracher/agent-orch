@@ -16,6 +16,7 @@ import { DispatchDefaultsSection } from "./DispatchDefaultsSection";
 import { GrantsSection } from "./GrantsSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
 import { LimitsMachineLoadSection } from "./LimitsMachineLoadSection";
+import { LowBatterySection } from "./LowBatterySection";
 import { MachineLoadSection } from "./MachineLoadSection";
 import { PreferencesSection } from "./PreferencesSection";
 import { RepositoriesSection } from "./RepositoriesSection";
@@ -38,7 +39,7 @@ const Notifications = () => <NotificationsSection client={useServices().notifica
 
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
-  { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, WorkerLimitsSection, SupervisionSections] },
+  { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, LowBatterySection, WorkerLimitsSection, SupervisionSections] },
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },

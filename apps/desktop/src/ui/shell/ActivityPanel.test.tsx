@@ -687,3 +687,37 @@ describe("pending decision count", () => {
     expect(within(panel).getByRole("link", { name: /^Attention: 1 require attention$/ })).toBeInTheDocument();
   });
 });
+
+describe("Activity panel low-battery pause", () => {
+  it("shows a low-battery pause as its own status, apart from a manual pause", async () => {
+    const fake = liveDaemon();
+    fake.stub("settings.get", () => ({
+      load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
+      gate: { state: "open", hold: null, meters: [] },
+      feed: "sampler",
+      work_paused: false,
+      low_battery_threshold_percent: 20,
+      low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
+    }));
+    const { panel } = await mountPanel(fake);
+    const status = await within(panel).findByRole("status", { name: "Work status: paused for low battery" });
+    expect(status).toHaveTextContent("Paused: battery low");
+    expect(status.closest(".activity-work-status")).toHaveAttribute("data-battery-pause", "true");
+    expect(within(panel).getByRole("button", { name: "Pause new dispatch" })).toBeInTheDocument();
+  });
+
+  it("reports a manual pause ahead of a low-battery pause", async () => {
+    const fake = liveDaemon();
+    fake.stub("settings.get", () => ({
+      load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
+      gate: { state: "open", hold: null, meters: [] },
+      feed: "sampler",
+      work_paused: true,
+      low_battery_threshold_percent: 20,
+      low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
+    }));
+    const { panel } = await mountPanel(fake);
+    expect(await within(panel).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
+    expect(within(panel).getByRole("button", { name: "Resume dispatch" })).toBeInTheDocument();
+  });
+});

@@ -416,6 +416,9 @@ export function ActivityPanel() {
         : "running"
       : "unknown"
     : workPauseStateOf(liveWorkPaused);
+  // The automatic low-battery pause also holds new dispatch; a manual pause is the one the user sees first.
+  const lowBatteryPaused = !fixture && settingsResult.status === "ok" && settingsResult.data.lowBattery?.paused === true;
+  const batteryHolds = lowBatteryPaused && workPauseState !== "paused";
   const canTogglePause = fixture || (gate.connected && gate.can("settings") && gate.connection.approver && daemonSupportsWorkPause);
   const toggleWorkPause = useCallback(async () => {
     setError(null);
@@ -733,18 +736,20 @@ export function ActivityPanel() {
             ) : (
               <p data-testid="activity-slots-value">Slots: not available{slotsReason ? ` (${slotsReason})` : ""}</p>
             )}
-            <div className="activity-work-status" data-work-state={workPauseState}>
+            <div className="activity-work-status" data-work-state={workPauseState} data-battery-pause={batteryHolds ? "true" : undefined}>
               <Pill
-                tone={workPauseState === "paused" ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
+                tone={workPauseState === "paused" || batteryHolds ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
                 role="status"
                 aria-live="polite"
-                aria-label={`Work status: ${workPauseState}`}
+                aria-label={`Work status: ${batteryHolds ? "paused for low battery" : workPauseState}`}
               >
                 {workPauseState === "paused"
                   ? "Work paused"
-                  : workPauseState === "running"
-                    ? "Work running"
-                    : "Work status unknown"}
+                  : batteryHolds
+                    ? "Paused: battery low"
+                    : workPauseState === "running"
+                      ? "Work running"
+                      : "Work status unknown"}
               </Pill>
             </div>
             {budget && (
