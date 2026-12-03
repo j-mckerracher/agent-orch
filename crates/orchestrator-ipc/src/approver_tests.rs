@@ -26,7 +26,7 @@ const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
 /// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 15] = [
+const NEGOTIATED: [Capability; 16] = [
     Capability::Health,
     Capability::Tasks,
     Capability::Agents,
@@ -42,6 +42,7 @@ const NEGOTIATED: [Capability; 15] = [
     Capability::ConversationHistory,
     Capability::Sessions,
     Capability::CliPermissions,
+    Capability::McpServers,
 ];
 
 /// Answers with the method name and records every call that reaches it, so a
