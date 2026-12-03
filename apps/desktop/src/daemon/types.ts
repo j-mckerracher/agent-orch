@@ -204,20 +204,6 @@ export interface TaskRecord {
   assignment?: TaskAssignmentWire | null;
   /** DPES-1108. What a Waiting task waits for; null for any other task, and absent from older daemons. */
   waiting_on?: WaitingOnWire | null;
-  /** DPES-940. What the worker launched as and with. Absent from older daemons. */
-  launch?: TaskLaunchWire;
-}
-
-/** What the worker launched as and with, read from the task's stored contract. A null field is unknown, never a default the daemon made up. */
-export interface TaskLaunchWire {
-  harness: string;
-  provider: string | null;
-  model: string | null;
-  effort: string | null;
-  /** The workflow agent the run launched as; null when the daemon cannot say. */
-  workflow_agent: string | null;
-  /** The skills the run launched with; null when the daemon cannot say. */
-  skills: string[] | null;
 }
 
 /** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */
@@ -307,9 +293,24 @@ export interface ProjectDefaultsResultWire {
   defaults: ProjectDefaultsWire;
 }
 
+/** What one run launched with (DPES-1106): its own session's adapter and launch selection, so a backup run after a provider failover reports the backup, not the admitted contract. A null field is unknown. */
+export interface EffectiveConfigurationWire {
+  agent: string;
+  provider: string | null;
+  /** `adapter_default` means the task chose none and the harness picked, which the daemon does not record. */
+  model: { value: string | null; source: string };
+  effort: { value: string | null; source: string };
+  /** The workflow agent the run launched as; null when the daemon cannot say. */
+  workflow_agent: string | null;
+  /** The skills the run launched with; null when the daemon cannot say. */
+  skills: string[] | null;
+}
+
 export interface SessionEntry {
   task_id: string;
   session: Session;
+  /** Absent from `sessions.list` rows of older daemons. */
+  effective_configuration?: EffectiveConfigurationWire;
 }
 
 export interface DaemonEvent {

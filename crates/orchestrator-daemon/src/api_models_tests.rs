@@ -870,6 +870,8 @@ fn accepted_selection_reaches_the_agent_and_shows_in_the_effective_configuration
             "provider": "openai",
             "model": {"value": "gpt-6-luna", "source": "task_selection"},
             "effort": {"value": "low", "source": "task_selection"},
+            "workflow_agent": null,
+            "skills": null,
         })
     );
     let listed = api

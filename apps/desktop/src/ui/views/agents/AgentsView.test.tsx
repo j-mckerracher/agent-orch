@@ -559,47 +559,87 @@ describe("Agents, the task view", () => {
     expect(detail.getByRole("combobox", { name: "Session" })).toHaveValue("s-2");
   });
 
-  it("keeps ids, agent and scope notes in a collapsed Technical details section", async () => {
+  it("keeps ids, harness and scope notes in a collapsed Technical details section", async () => {
     const { user } = await liveView();
     const detail = within(await openTask(user, "t-run"));
     const technical = detail.getByTestId("agents-technical");
     expect(technical).not.toHaveAttribute("open");
     expect(within(technical).getByText("t-run")).toBeInTheDocument();
-    expect(within(technical).getByText("fake-agent")).toBeInTheDocument();
+    expect(within(technical).getAllByText("fake-adapter")).not.toHaveLength(0);
     expect(within(technical).getByText(/no attempt-level cancel/)).toBeInTheDocument();
   });
 
   const technicalFacts = (technical: HTMLElement) =>
     Object.fromEntries([...technical.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent]));
 
-  it("lists the harness, provider, model, effort, workflow agent and skills the daemon reports", async () => {
+  it("lists the harness, provider, model, effort, workflow agent and skills the session launched with", async () => {
     const fake = seeded();
     fake.tasks[0] = mkTask("t-run", REPO, {
       state: "Running",
-      sessions: [mkSession("s-1")],
+      sessions: [mkSession("s-1", { adapter: "omp" })],
       contract: { agent: "omp" },
-      launch: {
-        harness: "omp",
-        provider: "anthropic",
-        model: "claude-opus-4-5",
-        effort: "high",
-        workflow_agent: "pstack:workflow-agent",
-        skills: ["workflow-router"],
-      },
     });
+    fake.configurations["s-1"] = {
+      agent: "omp",
+      provider: "anthropic",
+      model: { value: "anthropic/claude-opus-4-5", source: "task_selection" },
+      effort: { value: "high", source: "task_selection" },
+      workflow_agent: "pstack:workflow-agent",
+      skills: ["workflow-router"],
+    };
     const { user } = await liveView(fake);
     const detail = within(await openTask(user, "t-run"));
     expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({
       Harness: "OMP (omp)",
       Provider: "anthropic",
-      Model: "claude-opus-4-5",
+      Model: "anthropic/claude-opus-4-5",
       Effort: "high",
       "Runs as": "pstack:workflow-agent",
       Skills: "workflow-router",
     });
   });
 
-  it("says not recorded, never a made-up value, for a launch the daemon does not report", async () => {
+  it("reports the backup after a provider failover, not the admitted agent, and the primary again when its session is picked", async () => {
+    const fake = seeded();
+    fake.tasks[0] = mkTask("t-run", REPO, {
+      state: "Running",
+      sessions: [mkSession("s-1", { adapter: "codex" }), mkSession("s-2", { adapter: "claude-code" })],
+      contract: { agent: "codex" },
+    });
+    fake.configurations["s-1"] = {
+      agent: "codex",
+      provider: "openai",
+      model: { value: "gpt-6-luna", source: "task_selection" },
+      effort: { value: "low", source: "task_selection" },
+      workflow_agent: null,
+      skills: null,
+    };
+    fake.configurations["s-2"] = {
+      agent: "claude-code",
+      provider: "anthropic",
+      model: { value: null, source: "adapter_default" },
+      effort: { value: null, source: "adapter_default" },
+      workflow_agent: null,
+      skills: null,
+    };
+    const { user } = await liveView(fake);
+    const detail = within(await openTask(user, "t-run"));
+    expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({
+      Harness: "Claude Code (claude-code)",
+      Provider: "anthropic",
+      Model: "Adapter default",
+      Effort: "Adapter default",
+    });
+    await user.selectOptions(detail.getByRole("combobox", { name: "Session" }), "s-1");
+    expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({
+      Harness: "Codex (codex)",
+      Provider: "openai",
+      Model: "gpt-6-luna",
+      Effort: "low",
+    });
+  });
+
+  it("says not recorded, never a made-up value, for a session the daemon reports no configuration for", async () => {
     const { user } = await liveView();
     const detail = within(await openTask(user, "t-run"));
     expect(technicalFacts(detail.getByTestId("agents-technical"))).toMatchObject({

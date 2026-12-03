@@ -586,18 +586,76 @@ pub(super) fn check(
 }
 
 /// The configuration a run launched with. A backup run reports the backup's agent and selection, not
-/// the admitted contract's (DPES-1106).
+/// the admitted contract's (DPES-1106). An agent with no vendor of its own, such as OMP, takes the
+/// provider from its model id's prefix. The workflow agent and its skill are named only for OMP,
+/// which launches with both every time; Claude Code and Copilot launch plain when the installed CLI
+/// lacks the flags, which the record does not keep, so theirs are `null` and read as unknown.
 pub(super) fn effective_run_configuration(agent: &str, selected: Option<&ModelSelection>) -> Value {
     let field = |value: Option<&String>| match value {
         Some(value) => json!({"value": value, "source": "task_selection"}),
         None => json!({"value": null, "source": "adapter_default"}),
     };
+    let model = selected.and_then(|s| s.model.as_ref());
+    let provider = provider_of(agent).or_else(|| {
+        let (provider, _) = model?.split_once('/')?;
+        Some(provider)
+    });
+    let with_workflow_agent = agent == OMP_AGENT;
     json!({
         "agent": agent,
-        "provider": provider_of(agent),
-        "model": field(selected.and_then(|s| s.model.as_ref())),
+        "provider": provider,
+        "model": field(model),
         "effort": field(selected.and_then(|s| s.effort.as_ref())),
+        "workflow_agent": with_workflow_agent.then_some(orchestrator_agents::workflow_agent::AGENT_ID),
+        "skills": with_workflow_agent.then_some([orchestrator_agents::workflow_agent::SKILL_ID]),
     })
+}
+
+#[cfg(test)]
+mod effective_configuration_tests {
+    use super::*;
+
+    fn choosing(model: Option<&str>, effort: Option<&str>) -> ModelSelection {
+        ModelSelection {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_omp_run_names_the_provider_in_its_model_id_the_workflow_agent_and_its_skill() {
+        let selection = choosing(Some("anthropic/claude-opus-4-5"), Some("high"));
+        assert_eq!(
+            effective_run_configuration("omp", Some(&selection)),
+            json!({
+                "agent": "omp",
+                "provider": "anthropic",
+                "model": {"value": "anthropic/claude-opus-4-5", "source": "task_selection"},
+                "effort": {"value": "high", "source": "task_selection"},
+                "workflow_agent": "pstack:workflow-agent",
+                "skills": ["workflow-router"],
+            })
+        );
+    }
+
+    #[test]
+    fn an_omp_run_with_no_selection_has_no_provider_and_reports_adapter_defaults() {
+        let configuration = effective_run_configuration("omp", None);
+        assert_eq!(configuration["provider"], Value::Null);
+        assert_eq!(
+            configuration["model"],
+            json!({"value": null, "source": "adapter_default"})
+        );
+    }
+
+    #[test]
+    fn a_run_of_another_agent_makes_no_workflow_agent_claim() {
+        let selection = choosing(Some("claude-opus-4-5"), None);
+        let configuration = effective_run_configuration("claude-code", Some(&selection));
+        assert_eq!(configuration["agent"], "claude-code");
+        assert_eq!(configuration["workflow_agent"], Value::Null);
+        assert_eq!(configuration["skills"], Value::Null);
+    }
 }
 
 #[cfg(test)]
