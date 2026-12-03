@@ -91,6 +91,8 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "workstreams.get": "workstreams",
   "workstreams.create": "workstreams",
   "workstreams.update": "workstreams",
+  "workstreams.add_repository": "workstreams",
+  "workstreams.remove_repository": "workstreams",
   "workstreams.prioritize": "workstreams",
   "workstreams.add_objective": "workstreams",
   "workstreams.revise_objective": "workstreams",

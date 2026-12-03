@@ -47,6 +47,8 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "memory.remove": { heading: "Remove a saved entry", done: "Removed" },
   "workstream.unlink_task": { heading: "Take a task out of a workstream", done: "Taken out" },
   "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
+  "workstream.add_repository": { heading: "Add repository to workstream", done: "Added" },
+  "workstream.remove_repository": { heading: "Remove repository from workstream", done: "Removed" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to the repository coordinator", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
@@ -175,6 +177,16 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     conflict: "The repository still has running work or decisions waiting, so it was not removed. Nothing was changed.",
     invalid: "The request is outside this conversation. Nothing was changed.",
   },
+  "workstream.add_repository": {
+    not_found: "The workstream is gone, or the repository is no longer registered. Nothing was changed.",
+    conflict: "The workstream changed or is archived, or it already declares this repository. Nothing was changed.",
+    invalid: "The workstream already declares the most repositories it can, or the change is not valid. Nothing was changed.",
+  },
+  "workstream.remove_repository": {
+    not_found: "The workstream is gone. Nothing was changed.",
+    conflict: "The workstream changed or is archived, or it does not declare this repository. Nothing was changed.",
+    invalid: "The change is not valid. Nothing was changed. Ask the orchestrator to propose again.",
+  },
 };
 
 /** Why the app refused a task before it reached the user, by the daemon's `denial` key. */
@@ -224,6 +236,8 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
   "coordinator.route": ROUTE_EFFECT,
   "coordinator.report": REPORT_EFFECT,
   "project.remove": REMOVE_EFFECT,
+  "workstream.add_repository": "The repository joins this workstream's declared repositories. Its folder is not changed.",
+  "workstream.remove_repository": "The repository leaves this workstream's declared repositories. Its folder and linked tasks are not changed.",
   "project.register": "The folder joins the repository list, so orchestrators can run tasks in it.",
   "task.archive": "The finished task is hidden from the task lists.",
   "task.discard": "The task's work is marked as not wanted.",
@@ -328,6 +342,23 @@ function idsOf(value: unknown): string {
   return Array.isArray(value) ? value.map(text).filter((id) => id !== "").join(", ") : "";
 }
 
+/**
+ * Repository codes, each with its folder name when the daemon read one, as `name (p-code)`. The names follow the codes'
+ * order. A code with no name, or whose name is the code itself (the daemon's answer for a code that no longer resolves),
+ * is shown bare.
+ */
+function repositoriesOf(value: unknown, names: readonly string[] | null | undefined): string {
+  if (!Array.isArray(value)) return "";
+  return value
+    .map((entry, index) => {
+      const code = text(entry);
+      const name = names?.[index];
+      return name && name !== code && code !== "" ? `${name} (${code})` : code;
+    })
+    .filter((item) => item !== "")
+    .join(", ");
+}
+
 function lookup(table: Readonly<Record<string, string>>, key: string | null): string | null {
   return key !== null && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
 }
@@ -375,6 +406,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   }
   if (p.kind === "decision.answer" || p.kind === "decision.escalate") return text(p.params.question_id);
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
+  if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set") return shorten(text(p.params.key));
   if (p.kind === "project.remove" || p.kind === "coordinator.route") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
@@ -476,8 +508,14 @@ export function questionDraft(q: QuestionItem): string {
 export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field[] {
   const x = p.params;
   switch (p.kind) {
-    case "workstream.create":
-      return [field("Title", text(x.title)), field("Summary", text(x.summary))];
+    case "workstream.create": {
+      const repositories = repositoriesOf(x.repositories, p.target?.repositoryNames);
+      return [
+        field("Title", text(x.title)),
+        field("Summary", text(x.summary)),
+        ...(repositories !== "" ? [field("Repositories", repositories)] : []),
+      ];
+    }
     case "workstream.update": {
       const id = text(x.workstream_id);
       return [
@@ -663,6 +701,17 @@ export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: Acti
       return [field("Workstream id", text(x.workstream_id)), field("Task id", text(x.task_id))];
     case "workstream.prioritize":
       return [field("Workstream id", text(x.workstream_id))];
+    case "workstream.add_repository":
+    case "workstream.remove_repository": {
+      const id = text(x.workstream_id);
+      const project = text(x.project);
+      const name = p.target?.projectName;
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field("Repository", name ? `${name} (${project})` : project),
+        field("Based on revision", text(x.expected_revision)),
+      ];
+    }
     case "project.remove": {
       const project = text(x.project);
       const name = p.target?.projectName;
@@ -833,6 +882,10 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Took the task out of the workstream “${subjectOf(p, names)}”.`;
     case "workstream.prioritize":
       return `Moved the workstream “${subjectOf(p, names)}” to the top.`;
+    case "workstream.add_repository":
+      return `Added the repository “${subjectOf(p, names)}” to the workstream.`;
+    case "workstream.remove_repository":
+      return `Removed the repository “${subjectOf(p, names)}” from the workstream.`;
     case "memory.set":
       return text(p.params.document) === "learnings"
         ? `Recorded the learning “${subjectOf(p, names)}”.`

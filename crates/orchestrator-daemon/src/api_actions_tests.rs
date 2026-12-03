@@ -4,6 +4,8 @@ use orchestrator_store::{
     DEPENDENCY_NOT_EXECUTED,
 };
 
+use super::actions::project_code;
+use super::actions_task_tests::{assert_executed, assert_failed, register_project, ALPHA};
 use super::conversation_agent::build_prompt;
 use super::conversation_runtime::{
     level_may_propose_actions, turn_actions, RuntimeIdentity, TurnRequest,
@@ -14,6 +16,7 @@ use orchestrator_agents::modes::{self, ModeRequest};
 
 const CREATE: &str = r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha"}"#;
 const PLAN: &str = r#"{"kind": "objective.add", "workstream_ref": "w1", "title": "Plan"}"#;
+const BETA: &str = "/private/canary-root/beta";
 
 pub(super) fn new_api() -> (tempfile::TempDir, DaemonApi) {
     let directory = tempfile::tempdir().unwrap();
@@ -636,4 +639,228 @@ fn every_approval_and_rejection_writes_a_decision_naming_who_made_it() {
         Some("memory.set: shared pr-size")
     );
     assert!(decisions.iter().all(|decision| decision.scope_id.is_none()));
+}
+
+/// A `workstream.add_repository` or `workstream.remove_repository` action for one workstream,
+/// repository code and expected revision.
+pub(super) fn repository_action(
+    kind: &str,
+    workstream: &str,
+    code: &str,
+    expected_revision: i64,
+) -> String {
+    json!({
+        "kind": kind,
+        "workstream_id": workstream,
+        "project": code,
+        "expected_revision": expected_revision,
+    })
+    .to_string()
+}
+
+#[test]
+fn an_approved_repository_add_and_remove_change_the_declared_list_and_its_revision() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &repository_action("workstream.add_repository", &workstream, &code, 1),
+    );
+
+    let added = resolve(&api, &ids[0], "approve", "k-add").unwrap();
+    assert_executed(&added, &workstream);
+    let stored = api.store.get_workstream(&workstream).unwrap();
+    assert_eq!(stored.repositories, [ALPHA]);
+    assert_eq!(stored.revision, 2);
+    let revisions = api
+        .store
+        .workstream_revisions("workstream", &workstream)
+        .unwrap();
+    let last = revisions.last().unwrap();
+    assert_eq!(last.revision, 2);
+    assert_eq!(last.actor, format!("action:{}", ids[0]));
+    assert_eq!(last.snapshot["repositories"], json!([ALPHA]));
+
+    let ids = propose(
+        &api,
+        "t2",
+        &repository_action("workstream.remove_repository", &workstream, &code, 2),
+    );
+    let removed = resolve(&api, &ids[0], "approve", "k-remove").unwrap();
+    assert_executed(&removed, &workstream);
+    let stored = api.store.get_workstream(&workstream).unwrap();
+    assert!(stored.repositories.is_empty());
+    assert_eq!(stored.revision, 3);
+}
+
+#[test]
+fn a_repository_change_with_a_stale_revision_fails_stale_and_writes_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &repository_action("workstream.add_repository", &workstream, &code, 1),
+    );
+    // Another write moves the workstream past the revision the proposal read.
+    call(
+        &api,
+        "workstreams.update",
+        json!({"workstream_id": workstream, "expected_revision": 1, "title": "Gamma", "idempotency_key": "w-2"}),
+    )
+    .unwrap();
+
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "stale_revision");
+    let stored = api.store.get_workstream(&workstream).unwrap();
+    assert!(stored.repositories.is_empty());
+    assert_eq!(stored.title, "Gamma");
+    assert_eq!(stored.revision, 2);
+}
+
+#[test]
+fn an_undeclared_removal_fails_conflict_and_an_unknown_code_fails_not_found() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &repository_action("workstream.remove_repository", &workstream, &code, 1),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&result, "conflict");
+
+    let ids = propose(
+        &api,
+        "t2",
+        &repository_action("workstream.add_repository", &workstream, "p-00000000", 1),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-2").unwrap();
+    assert_failed(&result, "not_found");
+
+    let stored = api.store.get_workstream(&workstream).unwrap();
+    assert!(stored.repositories.is_empty());
+    assert_eq!(stored.revision, 1);
+}
+
+#[test]
+fn a_create_with_repositories_declares_them_and_an_unknown_code_creates_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let ids = propose(
+        &api,
+        "t1",
+        &format!(
+            r#"{{"kind": "workstream.create", "title": "Alpha", "repositories": ["{code}"]}}, {{"kind": "workstream.create", "title": "Beta", "repositories": ["p-00000000"]}}"#
+        ),
+    );
+
+    let created = resolve(&api, &ids[0], "approve", "k-alpha").unwrap();
+    let alpha = created["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        api.store.get_workstream(&alpha).unwrap().repositories,
+        [ALPHA]
+    );
+    let refused = resolve(&api, &ids[1], "approve", "k-beta").unwrap();
+    assert_failed(&refused, "not_found");
+    assert_eq!(api.store.list_workstreams(None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_repository_change_outside_its_conversations_workstream_fails_invalid() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let own = create_workstream(&api, "Own", "w-1");
+    let other = create_workstream(&api, "Other", "w-2");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(own.clone()),
+        "t1",
+        PermissionLevel::Restricted,
+        &format!(
+            "{}, {}",
+            repository_action("workstream.add_repository", &other, &code, 1),
+            repository_action("workstream.add_repository", &own, &code, 1)
+        ),
+    );
+
+    let refused = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_failed(&refused, "invalid");
+    assert!(api
+        .store
+        .get_workstream(&other)
+        .unwrap()
+        .repositories
+        .is_empty());
+    let added = resolve(&api, &ids[1], "approve", "k-2").unwrap();
+    assert_executed(&added, &own);
+}
+
+#[test]
+fn a_repository_card_names_the_repository_by_its_folder_and_never_by_its_path() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let added = propose(
+        &api,
+        "t1",
+        &repository_action("workstream.add_repository", &workstream, &code, 1),
+    );
+
+    let pending = call(&api, "actions.pending", json!({})).unwrap();
+    let card = &pending["proposals"][0];
+    assert_eq!(card["kind"], "workstream.add_repository");
+    assert_eq!(card["params"]["project"], code.as_str());
+    assert_eq!(card["target"], json!({"project_name": "alpha"}));
+    assert!(!card.to_string().contains("/private/canary-root"), "{card}");
+
+    resolve(&api, &added[0], "approve", "k-add").unwrap();
+    propose(
+        &api,
+        "t2",
+        &repository_action("workstream.remove_repository", &workstream, &code, 2),
+    );
+
+    let pending = call(&api, "actions.pending", json!({})).unwrap();
+    let card = &pending["proposals"][0];
+    assert_eq!(card["kind"], "workstream.remove_repository");
+    assert_eq!(card["target"], json!({"project_name": "alpha"}));
+    assert!(!card.to_string().contains("/private/canary-root"), "{card}");
+}
+
+#[test]
+fn a_create_card_names_its_repositories_by_folder_in_order_and_never_by_path() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    register_project(&api, BETA);
+    let (alpha, beta) = (project_code(ALPHA), project_code(BETA));
+    propose(
+        &api,
+        "t1",
+        &format!(
+            r#"{{"kind": "workstream.create", "title": "Ship M7", "repositories": ["{beta}", "p-00000000", "{alpha}"]}}"#
+        ),
+    );
+
+    let pending = call(&api, "actions.pending", json!({})).unwrap();
+    let card = &pending["proposals"][0];
+    assert_eq!(card["kind"], "workstream.create");
+    assert_eq!(
+        card["target"],
+        json!({"repository_names": ["beta", "p-00000000", "alpha"]})
+    );
+    assert!(!card.to_string().contains("/private/canary-root"), "{card}");
 }

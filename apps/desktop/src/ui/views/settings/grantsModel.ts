@@ -33,6 +33,8 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
   "task.propose": "Propose a task",
   "task.retry": "Retry a task",
   "workstream.link_task": "Link a task to a workstream",
+  "workstream.add_repository": "Add a repository to a workstream",
+  "workstream.remove_repository": "Remove a repository from a workstream",
   "decision.hold": "Hold a decision",
   "delivery.merge": "Merge pull requests without asking",
 };

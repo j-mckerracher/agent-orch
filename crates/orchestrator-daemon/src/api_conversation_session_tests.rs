@@ -180,6 +180,7 @@ fn add_workstream(api: &DaemonApi, id: &str) {
                 state: WorkstreamState::Active,
                 // Creation takes the store's initial revision.
                 revision: 1,
+                repositories: Vec::new(),
             },
             "user",
         )

@@ -115,3 +115,4 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |
 | Upgrade keeps notes, tasks, cards; migrations 0064 to 0074 | Integration I0, I1 | TC-M-01 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
+| Workstream repositories: declare, remove, touched but not declared, archived refusal, choice at creation | `docs/tasks.md` "Workstream repositories" | TC-S-12 to TC-S-16 |
