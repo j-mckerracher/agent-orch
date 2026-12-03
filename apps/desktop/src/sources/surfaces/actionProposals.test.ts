@@ -263,6 +263,13 @@ describe("mapProposal", () => {
     expect(mapped.overrides).toEqual([{ field: "delivery", projectDefault: "LocalReview", chosen: "ReportOnly" }]);
   });
 
+  it("carries the orchestrator's reason only when the daemon sends a non-empty one", () => {
+    expect(mapProposal(proposal({ why: "Stops the stale attempt." })).why).toBe("Stops the stale attempt.");
+    expect("why" in mapProposal(proposal({ why: null }))).toBe(false);
+    expect("why" in mapProposal(proposal({ why: "" }))).toBe(false);
+    expect("why" in mapProposal(proposal())).toBe(false);
+  });
+
   it("copies every field and leaves an unknown kind or state as it arrived", () => {
     const mapped = mapProposal(proposal({ kind: "future.kind", state: "paused", depends_on: "proposal-0", result_ref: "ref-1", error_code: "x" }));
     expect(mapped).toEqual({

@@ -1,0 +1,7 @@
+# Scripted known-good run. The reference patch adds lib/count.js and points both methods at it.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "status", verb = "done", text = "takeUpTo and takeLastUpTo share clampCount in lib/count.js." },
+  { op = "exit", code = 0 },
+]

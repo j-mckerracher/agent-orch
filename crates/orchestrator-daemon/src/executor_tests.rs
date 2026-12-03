@@ -7,14 +7,15 @@ use crate::api::admission::AdmissionConfig;
 use crate::api::DaemonApi;
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
+    AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
-use orchestrator_core::task::AuditEvent;
+use orchestrator_core::task::{AuditEvent, TaskState};
 use orchestrator_host_metrics::{
     Meter, MeterId, MeterKind, MeterState, Snapshot, Thresholds, Unit,
 };
 use orchestrator_ipc::{RpcError, RpcHandler};
+use orchestrator_store::{AgentChoice, DispatchDefaults, SettingsPatch};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -112,6 +113,7 @@ impl Fixture {
             export_user_id: None,
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
+            provider_limits: Arc::default(),
             cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
                 "AGENT_ORCH_CLOUD_TARGET",
             )),
@@ -1026,6 +1028,219 @@ fn failed_agent_fails_the_task_and_retry_appends_a_second_attempt() {
         2
     );
     api.shutdown();
+}
+
+/// A scripted agent that reports a provider limit as its final message, then exits non-zero.
+fn usage_limited_agent(fixture: &Fixture, name: &str) -> PathBuf {
+    let message = r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"You have reached your usage limit."}}"#;
+    fixture.script(
+        name,
+        &format!("{THREAD_STARTED}printf '%s\\n' '{message}'\n{TURN_COMPLETED}exit 3\n"),
+    )
+}
+
+fn save_dispatch_defaults(fixture: &Fixture, defaults: DispatchDefaults) {
+    SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .update_orchestrator_settings(&SettingsPatch {
+            dispatch_defaults: Some(defaults),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+}
+
+fn backup_of(agent: &str) -> AgentChoice {
+    AgentChoice {
+        agent: agent.to_owned(),
+        selection: ModelSelection::default(),
+    }
+}
+
+#[test]
+fn a_provider_limit_requeues_the_task_once_on_its_role_backup_and_says_so() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let ran = fixture.marker("backup-ran");
+    let backup = fixture.script(
+        "backup-claude",
+        &format!(
+            "touch '{}'\n{THREAD_STARTED}{TURN_COMPLETED}",
+            ran.display()
+        ),
+    );
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        config.claude_program = Some(backup.clone());
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit_full(&api, "limit-1", "", 1, &[]);
+
+    wait_until("the backup to run", || ran.exists());
+    wait_until("the backup attempt to end", || {
+        let record = task(&api, &task_id);
+        record["attempts"].as_array().unwrap().len() == 2
+            && record["state"] != "Queued"
+            && record["state"] != "Running"
+    });
+    let record = task(&api, &task_id);
+    assert_eq!(record["attempts"][0]["state"], "Failed");
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(
+        lines.contains("\"event\":\"provider_failover_queued\"")
+            && lines.contains("\"from_agent\":\"codex\"")
+            && lines.contains("\"to_agent\":\"claude-code\""),
+        "{lines}"
+    );
+    assert!(lines.contains("\"event\":\"provider_failover\""), "{lines}");
+    let sessions = api
+        .dispatch("sessions.list", json!({"task_id": task_id}))
+        .unwrap();
+    assert_eq!(sessions[0]["effective_configuration"]["agent"], "codex");
+    assert_eq!(
+        sessions[1]["effective_configuration"]["agent"],
+        "claude-code"
+    );
+    api.shutdown();
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    assert!(store.open_cancellation_owners().unwrap().is_empty());
+}
+
+#[test]
+fn an_explicitly_named_primary_agent_is_not_switched_on_a_provider_limit() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    // The submission names codex, so codex runs to the end even though a backup is set.
+    let task_id = fixture.submit(&api, "named-primary-1", 1);
+    wait_state(&api, &task_id, "Failed");
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover"), "{lines}");
+}
+
+#[test]
+fn a_backup_that_cannot_run_the_admitted_level_is_never_launched() {
+    assert!(!launches_at("codex", PermissionLevel::Extended));
+    assert!(launches_at("codex", PermissionLevel::Auto));
+    assert!(launches_at("claude-code", PermissionLevel::Extended));
+}
+
+#[test]
+fn pull_request_ownership_follows_the_agent_that_runs() {
+    let owns = |agent: &str| {
+        worker_environment::owns_pull_request(
+            TaskKind::Implement,
+            DeliveryPolicy::PullRequest,
+            false,
+            true,
+            true,
+            true,
+            agent,
+            PermissionLevel::Auto,
+        )
+    };
+    assert!(owns("claude-code"));
+    assert!(!owns("codex"));
+}
+
+#[test]
+fn a_provider_limit_on_an_agent_that_is_not_the_role_primary_is_not_requeued() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    // codex is this role's backup here, so the attempt that hit the limit ran the backup.
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("claude-code".to_owned()),
+            implementation_backup: Some(backup_of("codex")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit(&api, "explicit-limit-1", 1);
+    wait_state(&api, &task_id, "Failed");
+    // Shutdown waits for the attempt's supervisor, so a requeue would already be recorded.
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover"), "{lines}");
+}
+
+#[test]
+fn a_provider_limit_with_no_retries_left_fails_the_task_without_a_requeue() {
+    let fixture = Fixture::new();
+    let limited = usage_limited_agent(&fixture, "limited-codex");
+    let mut limits = None;
+    let mut diagnostics = None;
+    let api = fixture.api_with(&limited, |config| {
+        limits = Some(config.provider_limits.clone());
+        diagnostics = Some(config.diagnostics.clone());
+    });
+    save_dispatch_defaults(
+        &fixture,
+        DispatchDefaults {
+            default_agent: Some("codex".to_owned()),
+            implementation_backup: Some(backup_of("claude-code")),
+            ..DispatchDefaults::default()
+        },
+    );
+    let task_id = fixture.submit_full(&api, "no-retries-1", "", 0, &[]);
+    wait_state(&api, &task_id, "Failed");
+    api.shutdown();
+
+    let record = SqliteStore::new(&fixture.data().join("store.sqlite"))
+        .unwrap()
+        .get(&task_id)
+        .unwrap();
+    assert_eq!(record.state, TaskState::Failed);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(limits.unwrap().is_limited("codex", Instant::now()));
+    let lines = diagnostics.unwrap().lines().join("\n");
+    assert!(!lines.contains("provider_failover_queued"), "{lines}");
 }
 
 #[test]
@@ -5983,4 +6198,51 @@ fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
     let task = store.get("task-cloud").unwrap();
     assert_eq!(task.state, TaskState::Running);
     assert_eq!(local_scheduler_state(&task), TaskState::Created);
+}
+
+#[test]
+fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
+    let project = TempDir::new().unwrap();
+    let skill = project.path().join(".claude/skills/mcao-reply-probe");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: mcao-reply-probe\n---\nProbe body.",
+    )
+    .unwrap();
+    let reply = |kind, text: &str| orchestrator_store::PendingReply {
+        id: 1,
+        kind,
+        question: None,
+        text: text.to_owned(),
+    };
+    let replies = [
+        reply(
+            orchestrator_store::ReplyKind::UserMessage,
+            "/mcao-reply-probe go",
+        ),
+        reply(
+            orchestrator_store::ReplyKind::Message,
+            "/mcao-reply-probe go",
+        ),
+    ];
+
+    let status = TempDir::new().unwrap();
+    let rendered = replies_for_worker(&replies, project.path().to_str().unwrap(), status.path());
+
+    let copy = status
+        .path()
+        .join(crate::api::skills::STAGED_SKILLS_DIR)
+        .join("mcao-reply-probe.md");
+    assert!(
+        rendered[0].text.starts_with("/mcao-reply-probe go\n\n")
+            && rendered[0].text.contains(&copy.display().to_string()),
+        "{}",
+        rendered[0].text
+    );
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        "---\nname: mcao-reply-probe\n---\nProbe body."
+    );
+    assert_eq!(rendered[1].text, "/mcao-reply-probe go");
 }

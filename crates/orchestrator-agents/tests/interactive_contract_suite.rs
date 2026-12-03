@@ -147,3 +147,25 @@ contract_suite!(
         child_exiting_before_the_handshake_fails_spawn,
     ]
 );
+
+mod claude_code_reason {
+    use super::{contracts, providers};
+
+    #[tokio::test]
+    async fn failed_turn_reason_carries_the_error_text() {
+        contracts::failed_turn_reason_carries_the_error_text(&providers::ClaudeCode, "boom").await;
+    }
+}
+
+mod copilot_acp_reason {
+    use super::{contracts, providers};
+
+    #[tokio::test]
+    async fn failed_turn_reason_carries_the_error_text() {
+        contracts::failed_turn_reason_carries_the_error_text(
+            &providers::CopilotAcp,
+            "model unavailable",
+        )
+        .await;
+    }
+}

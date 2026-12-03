@@ -617,7 +617,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-673: draft normalization shares the capability of the submit it feeds.
         "tasks.submit" | "tasks.list" | "tasks.get" | "tasks.cancel" | "tasks.retry"
         | "tasks.archive" | "tasks.discard" | "tasks.message" | "tasks.interrupt"
-        | "tasks.steer" | "tasks.recover" | "tasks.force_start" | "intake.normalize" => {
+        | "tasks.steer" | "tasks.recover" | "tasks.force_start" | "intake.normalize"
+        // Only skill names and descriptions, so not user-only.
+        | "tasks.skills" => {
             Some(Capability::Tasks)
         }
         "agents.capabilities"
@@ -721,6 +723,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "conversations.cancel"
         | "conversations.interrupt"
         | "conversations.set_composer"
+        // Only skill names and descriptions, so not user-only.
+        | "conversations.skills"
         | "conversations.steer" => Some(Capability::Coordinator),
         // DPES-1105 phase 4a: reading scout reports, and asking the orchestrator to relay one.
         // They share the coordinator capability. None is user-only: the desktop reads data it

@@ -1,0 +1,7 @@
+# Scripted known-good run. The reference patch makes drain yield to the event loop, not wait a millisecond per item.
+[[attempts]]
+steps = [
+  { op = "apply_patch", file = "reference.patch" },
+  { op = "status", verb = "done", text = "drain yields to the event loop without waiting a millisecond per item." },
+  { op = "exit", code = 0 },
+]

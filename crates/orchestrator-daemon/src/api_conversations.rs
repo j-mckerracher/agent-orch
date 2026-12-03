@@ -31,6 +31,9 @@ use orchestrator_store::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+use super::conversation_files::{
+    files_not_queueable_message, files_unsupported_message, validate_files, FileParam,
+};
 use super::conversation_images::{
     images_not_queueable_message, images_unsupported_message, validate_images, ImageParam,
 };
@@ -131,6 +134,10 @@ struct ConversationSendParams {
     /// as it did before and its idempotency fingerprint is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     images: Option<Vec<ImageParam>>,
+    /// The files the message carries (attachments). Omitted when there are none, so the request serializes
+    /// as it did before and its idempotency fingerprint is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<FileParam>>,
 }
 
 #[derive(Deserialize)]
@@ -226,17 +233,29 @@ impl DaemonApi {
             Some(images) => validate_images(images)?,
             None => Vec::new(),
         };
-        // Text may be empty only when images travel with it.
+        let files = match &request.files {
+            Some(files) => {
+                validate_files(files, images.iter().map(|image| image.data.len()).sum())?
+            }
+            None => Vec::new(),
+        };
+        // Text may be empty only when images travel with it. Files need words, which the store keeps.
         if (request.text.trim().is_empty() && images.is_empty())
             || request.text.len() > MAX_CONVERSATION_MESSAGE_BYTES
         {
             return Err(RpcError::InvalidParams);
         }
-        let choice = request
+        // A queued message keeps only the selection the user sent. The inherited choice resolves
+        // here for this send, and again when a queued message starts (`drain_next_queued`).
+        let selection = request
             .selection
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
+        let choice = self
+            .conversations
+            .turn_choice(&request.target.to_store(), selection.clone())
+            .map_err(map_conversation_error)?;
         let mode = match (request.permission, request.mode.as_ref()) {
             (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
             (Some(level), None) => ModeRequest::Legacy(level),
@@ -245,17 +264,21 @@ impl DaemonApi {
             (None, None) => ModeRequest::Legacy(PermissionLevel::Restricted),
         };
         let delivery = request.delivery.unwrap_or(SendDelivery::Send);
-        // Images travel only with a message sent to an idle conversation. A queued or steered message
-        // has no images of its own, so it is refused rather than sent without them.
+        // Attachments travel only with a message sent to an idle conversation. A queued or steered message
+        // has none of its own, so it is refused rather than sent without them.
         if !images.is_empty() && delivery != SendDelivery::Send {
             return Err(RpcError::InvalidParamsDetail(images_not_queueable_message()));
+        }
+        if !files.is_empty() && delivery != SendDelivery::Send {
+            return Err(RpcError::InvalidParamsDetail(files_not_queueable_message()));
         }
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
         // The support check runs under the gate, after the replay check and before the key is
         // claimed. A refused message records nothing, so a retry with another agent is not replayed
         // as a refusal.
-        let check_mode = (!images.is_empty()).then(|| mode.clone());
+        let check_mode = (!images.is_empty() || !files.is_empty()).then(|| mode.clone());
+        let (has_images, has_files) = (!images.is_empty(), !files.is_empty());
         // The idempotency record keeps references only, never the message text
         // (DPES-1105). Every reply, the first one included, is read back from the store.
         let reference = idempotency::run_guarded(
@@ -267,7 +290,7 @@ impl DaemonApi {
             || match check_mode {
                 Some(mode) => self
                     .conversations
-                    .check_images(choice.as_ref(), &mode)
+                    .check_attachments(choice.as_ref(), &mode, has_images, has_files)
                     .map_err(map_conversation_error),
                 None => Ok(()),
             },
@@ -285,6 +308,7 @@ impl DaemonApi {
                     mode.clone(),
                     actions,
                     images,
+                    files,
                 ) {
                     Ok(begun) => Ok(json!({
                         "entry_id": begun.user_entry.id,
@@ -305,7 +329,7 @@ impl DaemonApi {
                                 &queued_id,
                                 &request.idempotency_key,
                                 &request.text,
-                                choice.as_ref(),
+                                selection.as_ref(),
                                 &mode,
                                 actions,
                             )
@@ -687,6 +711,10 @@ impl DaemonApi {
             .as_ref()
             .map(SelectionParam::to_choice)
             .transpose()?;
+        let choice = self
+            .conversations
+            .turn_choice(&request.target.to_store(), choice)
+            .map_err(map_conversation_error)?;
         let mode = match (request.permission, request.mode.as_ref()) {
             (Some(_), Some(_)) => return Err(RpcError::InvalidParams),
             (Some(level), None) => ModeRequest::Legacy(level),
@@ -793,6 +821,9 @@ pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
         | ConversationError::InvalidInput(_) => RpcError::InvalidParams,
         ConversationError::ImagesUnsupported { agent, detail } => {
             RpcError::InvalidParamsDetail(images_unsupported_message(&agent, &detail))
+        }
+        ConversationError::FilesUnsupported { agent } => {
+            RpcError::InvalidParamsDetail(files_unsupported_message(&agent))
         }
     }
 }

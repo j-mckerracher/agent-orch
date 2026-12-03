@@ -580,12 +580,15 @@ impl Execution {
             ),
             Self::MessageTask(request) => {
                 let task = api.store.get(&request.task_id)?;
+                let run_agent = task
+                    .sessions
+                    .last()
+                    .map_or(task.contract.agent.as_str(), |session| {
+                        session.adapter.as_str()
+                    });
                 if task.state == TaskState::Running
-                    && orchestrator_agents::resume_refusal(
-                        &task.contract.agent,
-                        task.contract.permission,
-                    )
-                    .is_some()
+                    && orchestrator_agents::resume_refusal(run_agent, task.contract.permission)
+                        .is_some()
                 {
                     return Err(RpcError::Conflict.into());
                 }
@@ -2419,6 +2422,7 @@ impl DaemonApi {
                 submit: TaskSubmitParams {
                     idempotency_key: key,
                     contract: TaskSubmission {
+                        agent_source: Default::default(),
                         execution_target: old.contract.execution_target,
                         profile: Some(profile_for_copy(old.assignment.as_ref())),
                         project_id: old.contract.project_id,
@@ -2545,6 +2549,7 @@ impl DaemonApi {
             submit: TaskSubmitParams {
                 idempotency_key: key,
                 contract: TaskSubmission {
+                    agent_source: Default::default(),
                     execution_target: propose.execution_target,
                     project_id,
                     parent_id: propose.parent_id,
@@ -2668,6 +2673,7 @@ impl DaemonApi {
             "error_code": proposal.error_code,
             "denial": proposal.denial,
             "error_detail": proposal.error_detail,
+            "why": proposal.why,
             "grant_id": approved_by
                 .as_deref()
                 .and_then(|actor| actor.strip_prefix("grant:"))

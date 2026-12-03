@@ -181,6 +181,11 @@ export function gatesFor(platform) {
           "-TargetDir", "{target}", "-RunRoot", "{testTmp}\\p12", "-EvidenceDir", "{evidence}",
         ],
       },
+      {
+        // Compiles the eval harness and its tests on Windows, since the macOS workspace shards run them.
+        name: "evals-build", mode: "exit", cwd: ".", exe: "cargo", timeout: 1800,
+        args: ["build", "--locked", "-p", "orchestrator-evals", "--all-targets"],
+      },
     );
   }
 
@@ -198,7 +203,7 @@ export function gatesFor(platform) {
   if (!win) {
     const workspaceShard = process.env.WORKSPACE_TEST_SHARD;
     const workspaceArgs = workspaceShard === "1/2"
-      ? ["test", "--locked", "-p", "orchestrator-core", "-p", "orchestrator-agents", "-p", "orchestrator-git", "-p", "orchestrator-private-fs", "-p", "orchestrator-runtime", "-p", "orchestrator-diagnostics"]
+      ? ["test", "--locked", "-p", "orchestrator-core", "-p", "orchestrator-agents", "-p", "orchestrator-git", "-p", "orchestrator-private-fs", "-p", "orchestrator-runtime", "-p", "orchestrator-diagnostics", "-p", "orchestrator-fake-agent", "-p", "orchestrator-evals"]
       : workspaceShard === "2/2"
         ? ["test", "--locked", "-p", "orchestrator-engine", "-p", "orchestrator-host-metrics", "-p", "orchestrator-local-usage", "-p", "orchestrator-cli", "-p", "orchestrator-cloud"]
         : [

@@ -281,7 +281,7 @@ type ConversationData = {
   coordinator?: CoordinatorState;
 };
 
-type TaskCardFields = Pick<ActionProposal, "kind" | "params" | "target"> & Partial<Pick<ActionProposal, "state" | "errorCode" | "denial">>;
+type TaskCardFields = Pick<ActionProposal, "kind" | "params" | "target"> & Partial<Pick<ActionProposal, "state" | "errorCode" | "denial" | "why">>;
 
 /** A Global card on the fixture reply's turn, after the two workstream cards. */
 function taskCard(index: number, fields: TaskCardFields): ActionProposal {
@@ -345,6 +345,7 @@ const TASK_CARDS: ActionProposal[] = [
   taskCard(7, {
     kind: "task.revise",
     params: { task_id: "fixture:task-auth-2", added_intent: "Also cover the refresh token that expires during a request." },
+    why: "Sign-in fails when a refresh token expires mid-request, so the retry has to cover that case.",
     target: { taskTitle: "Add refresh-token expiry", taskState: "Running" },
   }),
   taskCard(8, {
@@ -622,6 +623,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
   const envelope = settingsFixture as unknown as Envelope<Record<"open" | "closed", SettingsSnapshot>>;
   // Mutable in-memory pause flag for fixture sessions; nothing reaches a daemon.
   let fixtureWorkPaused = false;
+  const NO_ROLE = { primary: null, backup: null };
   // The Phase 3 groups are the daemon's defaults (10 minutes, 1 minute, 120 minutes, and 15 and 60 minutes for the global checks; 6 and 40 replies, no budget).
   const snapshotOf = (data: Record<"open" | "closed", SettingsSnapshot>): SettingsSnapshot => ({
     ...data[gate],
@@ -631,7 +633,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     autonomousActions: true,
     mcpEnabled: false,
     homeDirectory: null,
-    dispatchDefaults: { defaultAgent: null, providers: {} },
+    dispatchDefaults: { defaultAgent: null, providers: {}, implementationBackup: null, scout: NO_ROLE, subOrchestrator: NO_ROLE },
     orchestratorRules: null,
     retention: DEFAULT_RETENTION,
     questionStance: "always_ask_user",

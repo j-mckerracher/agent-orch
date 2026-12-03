@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../daemon/errors";
-import type { EffectivePolicyResult } from "../daemon/types";
+import type { EffectivePolicyChoice, EffectivePolicyResult } from "../daemon/types";
 import { createFixtureSurfaces } from "../sources/surfaces/fixtures";
 import { notOk, observation, okResult } from "../sources/surfaces/result";
 import type { ProjectDefaults, ProjectDefaultsSource, SurfaceSources } from "../sources/surfaces/types";
@@ -250,7 +250,7 @@ describe("effective policy in the New task form", () => {
     expect(
       await screen.findByText("Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: none set."),
     ).toBeInTheDocument();
-    expect(effective).toHaveBeenCalledWith(PROJECT, {});
+    expect(effective).toHaveBeenCalledWith(PROJECT, { kind: "Implement" });
   });
 
   it("policy_form_asks_for_only_the_delivery_the_user_picked", async () => {
@@ -259,7 +259,7 @@ describe("effective policy in the New task form", () => {
     const newTask = await openNewTask(user);
     await screen.findByText(/Delivery: PullRequest/);
     await user.selectOptions(newTask.getByRole("combobox", { name: /^Delivery/ }), "ReportOnly");
-    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { delivery: "ReportOnly" }));
+    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Implement", delivery: "ReportOnly" }));
   });
 
   it("policy_form_names_a_verification_pick_with_no_command_instead_of_resolving_it", async () => {
@@ -282,7 +282,7 @@ describe("effective policy in the New task form", () => {
     ).toBeInTheDocument();
     expect(newTask.queryByLabelText("Delivery")).not.toBeInTheDocument();
     expect(newTask.getByText(/This folder is the home directory/)).toBeInTheDocument();
-    expect(effective).toHaveBeenCalledWith(PROJECT, { delivery: "ReportOnly" });
+    expect(effective).toHaveBeenCalledWith(PROJECT, { kind: "Implement", delivery: "ReportOnly" });
   });
 
   it("policy_form_shows_the_agent_a_task_would_get_and_the_layer_that_decides_it", async () => {
@@ -302,6 +302,24 @@ describe("effective policy in the New task form", () => {
     const newTask = await openNewTask(user);
     await screen.findByText(/Delivery: PullRequest/);
     await user.type(newTask.getByRole("textbox", { name: "Agent" }), "codex");
-    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { agent: "codex" }));
+    await waitFor(() => expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Implement", agent: "codex" }));
+  });
+
+  it("policy_form_asks_for_the_kind_the_user_picked_and_shows_the_role_that_decides_the_agent", async () => {
+    const investigate: EffectivePolicyResult = { ...RESOLVED, agent: { value: "codex", layer: "role" } };
+    const effective = vi.fn((_projectId: string, choice: EffectivePolicyChoice) =>
+      Promise.resolve(okResult(DAEMON, choice.kind === "Investigate" ? investigate : RESOLVED, observation(0))),
+    );
+    const user = await page(source(answering(SAVED), vi.fn(), effective));
+    const newTask = await openNewTask(user);
+    await screen.findByText(/Delivery: PullRequest/);
+    expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Implement" });
+    await user.selectOptions(newTask.getByRole("combobox", { name: /^Kind/ }), "Investigate");
+    expect(
+      await screen.findByText(
+        "Delivery: PullRequest (from this project's defaults). Verification: None (from the machine default). Agent: Codex (from an Agents role default).",
+      ),
+    ).toBeInTheDocument();
+    expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Investigate" });
   });
 });

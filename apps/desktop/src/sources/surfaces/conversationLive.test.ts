@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
-import type { ConversationWireEntry } from "../../daemon/types";
+import { ALL_CAPABILITIES, type ConversationWireEntry } from "../../daemon/types";
 import { DaemonError } from "../../daemon/errors";
-import { imageRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, attachmentRefusalOf, mapEntries, mapWakeRecord, turnInfo, unverifiedWarning } from "./conversationLive";
 import { connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -263,6 +263,14 @@ describe("mapEntries", () => {
     );
   });
 
+  it("says the agent took no images, and offers the way out", () => {
+    const entries = mapEntries([wire(1, "t1", "user_message", "hi"), wire(2, "t1", "turn_failed", "", "images_unsupported")]);
+    expect(entries[1]).toMatchObject({ kind: "status", role: "system", errorCode: "images_unsupported" });
+    expect(entries[1]!.text).toBe(
+      "This agent cannot take the message's images. Send the message without them, or choose another agent. No reply was produced.",
+    );
+  });
+
   it("marks a completed turn without a reply and a canceled turn as statuses", () => {
     const entries = mapEntries([wire(1, "t1", "turn_completed"), wire(2, "t2", "turn_cancelled")]);
     expect(entries.map((e) => e.kind)).toEqual(["status", "status"]);
@@ -497,6 +505,23 @@ describe("live conversation adapter", () => {
       convo.finishRunning(null, "done");
       expect((await read(s)).activity).toBeUndefined();
     });
+  });
+
+  it("refuses to send images to a daemon without conversation_images, and sends nothing", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake);
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "conversation_images");
+    const s = await live(fake);
+    const image = { id: "img-1", mimeType: "image/png", data: "YWJj" };
+
+    await expect(s.conversation.send({ kind: "global" }, "look", undefined, undefined, undefined, undefined, [image])).rejects.toMatchObject({
+      kind: "capability-unavailable",
+      message: IMAGES_REQUIRE_NEWER_DAEMON,
+    });
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+
+    await s.conversation.send({ kind: "global" }, "text only");
+    expect(fake.callsTo("conversations.send")).toHaveLength(1);
   });
 
   it("sends the wire target and a key, and shows the runtime-unavailable outcome as recorded, not replied", async () => {
@@ -847,13 +872,19 @@ describe("message images", () => {
     expect(other!.idempotency_key).not.toBe(retried!.idempotency_key);
   });
 
-  it("reads a daemon refusal of pictures by its code prefix, and treats any other error as no refusal", () => {
-    const refusal = (kind: "invalid-params" | "conflict", message: string) => imageRefusalOf(new DaemonError(kind, message));
+  it("reads a daemon refusal of attachments by its code prefix, and treats any other error as no refusal", () => {
+    const refusal = (kind: "invalid-params" | "conflict", message: string) =>
+      attachmentRefusalOf(new DaemonError(kind, message));
     expect(refusal("invalid-params", "images_unsupported: Codex cannot take pictures. Remove them or pick another agent.")).toBe(
       "Codex cannot take pictures. Remove them or pick another agent.",
     );
     expect(refusal("invalid-params", "images_not_queueable: Pictures cannot wait for a turn.")).toBe("Pictures cannot wait for a turn.");
+    expect(
+      refusal("invalid-params", "files_unsupported: claude-code cannot read attached files at the Restricted permission level."),
+    ).toBe("claude-code cannot read attached files at the Restricted permission level.");
+    expect(refusal("invalid-params", "files_not_queueable: Files cannot wait for a turn.")).toBe("Files cannot wait for a turn.");
     expect(refusal("invalid-params", "bad input: images_unsupported: nested")).toBeNull();
-    expect(refusal("conflict", "images_unsupported: a conflict is not a refusal")).toBeNull();
+    expect(refusal("invalid-params", "bad input: files_unsupported: nested")).toBeNull();
+    expect(refusal("conflict", "files_unsupported: a conflict is not a refusal")).toBeNull();
   });
 });

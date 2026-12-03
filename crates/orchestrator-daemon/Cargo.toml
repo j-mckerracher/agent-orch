@@ -32,6 +32,7 @@ tempfile = "=3.27.0"
 
 [dev-dependencies]
 sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite"] }
+orchestrator-fake-agent = { path = "../orchestrator-fake-agent" }
 
 # Re-executes its own binary as the fake agent, so it needs a custom main and
 # runs identically on Unix and Windows (`cargo test -p orchestrator-daemon --test lifecycle`).

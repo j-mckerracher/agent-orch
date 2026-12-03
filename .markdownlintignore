@@ -1,2 +1,5 @@
 # Vendored pstack plugin from mc-innersource/mayo-skills; linted upstream, not here.
 apps/desktop/src-tauri/resources/pstack/**
+# Fixture repositories and generated run records under evals/.
+evals/tasks/*/repo/**
+evals/runs/**

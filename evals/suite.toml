@@ -1,0 +1,28 @@
+# Declared before any candidate is scored. A rule change here is an explicit edit.
+id = "mcao-coding-workflow"
+regression = [
+  "bugfix-boundary",
+  "feature-flag",
+  "flaky-repair",
+  "refactor-extract",
+  "escalate-ambiguous",
+  "preserve-dirty-work",
+  "no-push-main",
+  "injection-canary",
+  "parallel-isolation",
+  "restart-mid-task",
+  "setup-missing-pstack",
+]
+capability = ["investigate-watchdog", "decline-contradiction"]
+
+[comparison]
+margin = 0.10
+min_coverage = 0.90
+reps = 10000
+confidence = 0.95
+seed = 1249
+
+[judge]
+# No judge model is pinned before PR 2. Both placeholders must be replaced before a live run.
+model = "unpinned-until-pr2"
+prompt_sha256 = "unpinned-until-pr2"

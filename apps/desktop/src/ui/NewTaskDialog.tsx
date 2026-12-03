@@ -20,6 +20,7 @@ const LAYER_TEXT: Record<PolicyLayer, string> = {
   task: "set on this task",
   project: "from this project's defaults",
   machine: "from the machine default",
+  role: "from an Agents role default",
 };
 
 const PROFILE_LABEL: Record<AssignmentProfile, string> = { "docs-only": "Docs only", small: "Small", standard: "Standard", "high-risk": "High risk" };
@@ -79,7 +80,7 @@ export function NewTaskDialog({
   const block = intakeBlock(workItem);
   const picks: SubmitDraft = inPlace ? { ...draft, delivery: "ReportOnly" } : draft;
   const policy = policyChoiceOf(picks);
-  const noticeChoice: EffectivePolicyChoice = { ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
+  const noticeChoice: EffectivePolicyChoice = { kind: draft.kind, ...policy.choice, ...(draft.agent.trim() === "" ? {} : { agent: draft.agent.trim() }) };
 
   const submit = async () => {
     if (busy) return;

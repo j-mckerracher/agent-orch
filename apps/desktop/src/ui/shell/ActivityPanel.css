@@ -156,6 +156,24 @@
   padding: 0 4px 12px 18px;
 }
 
+/* The reason no queued task starts, first in Agent slots, in the amber of its flashing row. */
+.activity-blocked {
+  margin: 4px 0 8px;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: var(--amber-bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.activity-blocked p {
+  margin: 0 0 4px;
+}
+
+.activity-blocked p:last-child {
+  margin-bottom: 0;
+}
+
 /* Queue groups are labeled, not collapsible. Each row is one compact disclosure: collapsed it is a
    single line (state and objective), so the queue reads like the wireframe's queue cards. */
 .activity-queue-group + .activity-queue-group {

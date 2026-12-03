@@ -1885,7 +1885,7 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk
 
 /** Stages one picture the way the composer does: its attach button, then the file the chooser returns. */
 async function attachPicture(user: UserEvent, name = "dot.png") {
-  await user.click(await screen.findByRole("button", { name: "Attach images" }));
+  await user.click(await screen.findByRole("button", { name: "Attach files" }));
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
   const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
   fireEvent.change(input, { target: { files: [new File([bytes], name, { type: "image/png" })] } });
@@ -1926,6 +1926,53 @@ describe("pictures in the composer", () => {
       text: "",
       images: [{ mime_type: "image/png", data: PNG_BASE64 }],
     });
+  });
+
+  it("holds sending while a picture is still being read, then sends the message with it", async () => {
+    const fake = liveDaemon();
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "look");
+    await user.click(await screen.findByRole("button", { name: "Attach files" }));
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
+    fireEvent.change(input, { target: { files: [new File([bytes], "dot.png", { type: "image/png" })] } });
+
+    expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeDisabled();
+    expect(screen.getByText(/Attachments are still being read\./)).toBeInTheDocument();
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+
+    await screen.findByRole("button", { name: "Remove dot.png" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      text: "look",
+      images: [{ mime_type: "image/png", data: PNG_BASE64 }],
+    });
+  });
+
+  it("says an older daemon needs updating when a picture is attached, and stages nothing", async () => {
+    const fake = liveDaemon();
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "conversation_images");
+    stubConversation(fake, "completed");
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Global orchestrator/);
+    await user.click(await screen.findByRole("button", { name: "Attach files" }));
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const bytes = Uint8Array.from(atob(PNG_BASE64), (char) => char.charCodeAt(0));
+    fireEvent.change(input, { target: { files: [new File([bytes], "dot.png", { type: "image/png" })] } });
+
+    expect(await screen.findByText(/Update the daemon to send images\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull();
+    expect(fake.callsTo("conversations.send")).toHaveLength(0);
   });
 
   it("clears the picture once its message is sent, and a text-only message after it carries no images", async () => {

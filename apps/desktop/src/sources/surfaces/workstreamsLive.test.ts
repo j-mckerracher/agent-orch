@@ -58,7 +58,7 @@ describe("live workstreams adapter", () => {
     const connected = await connect(fake);
     stops.push(connected.stop);
     expect(connected.connection.getSnapshot().status).toBe("connected");
-    expect(fake.openRequests).toHaveLength(2);
+    expect(fake.openRequests).toHaveLength(3);
     expect(await connected.surfaces.workstreams.workstreams()).toMatchObject({ status: "unsupported", provenance: { kind: "daemon" } });
     expect(await connected.surfaces.metrics.metrics()).toMatchObject({ status: "unsupported", provenance: { kind: "daemon" } });
     const activity = await connected.surfaces.activity.activity();

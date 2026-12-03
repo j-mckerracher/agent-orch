@@ -46,6 +46,14 @@ Under the OMP harness, each Provider has its own "Provider sign-in" panel listin
 
 After an update to Copilot, Claude Code, or Codex, an unfamiliar version can still run. The daemon checks the installed CLI's help for the command options and permission controls the operation needs. When it cannot confirm those options, it does not start the agent. Retry the check or change your selection. MCAO does not silently replace a saved provider or weaken the requested permissions.
 
+## Invoke a skill
+
+Start a message with `/` and a skill name to run that skill for the message, as in Claude Code: `/ship the login fix`. This works in orchestrator chats and in a task window's message box, and a queued message or a steer that starts this way carries the skill too. While the message is only `/` and part of a name, a list shows matching skills. Tab completes the highlighted one, the Up and Down arrows move the highlight, and Esc closes the list.
+
+Skills come from your own folders first: `~/.claude/skills`, `~/.agents/skills`, OMP's `~/.omp/agent/skills` and `~/.omp/agent/managed-skills`, `~/.codex/skills`, and `~/.copilot/skills`. Then come the project's `.claude/skills`, `.agents/skills`, `.omp/skills`, and `.github/skills` folders, and last the skills of plugins installed in Claude Code or OMP. A name found earlier wins. A plugin you turned off or blocked, or one installed for a different project, is skipped.
+
+A chat prompt carries the skill's `SKILL.md` text, because a chat agent cannot always read files outside its working folder. A worker instead gets your message and a line telling it to read a copy of the skill that MCAO puts in the task's status folder, where it reads its other staged files. A message whose first word is not a known skill, such as a file path, is sent as plain text. A `SKILL.md` over 128 KiB, or a project or plugin skill that links to a file outside its folder, is not offered. When a skill is too large for a chat agent's command line, the turn fails with that reason and nothing starts; OMP has no such limit.
+
 ## How the orchestrator writes to you
 
 Every reply, including automatic updates, follows the same rules. It states outcomes, what they mean for you and the decision you have next, without internal terms or task ids. Its last paragraph restates every outcome and every decision still waiting on you, so you can read only that. A failure is reported with its evidence. Worker output and reports are summarized, never passed on word for word. Automatic check-ins act proactively to unblock stuck or failed work and assign available work, and post nothing when nothing is blocked, no work is available to assign, and nothing needs your word.

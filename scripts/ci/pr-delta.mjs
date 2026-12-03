@@ -15,6 +15,10 @@ const SHA = /^[0-9a-f]{40,64}$/;
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
 
+// Harness fixtures and run records reach no Rust gate; they sit ahead of RUNS_EVERYTHING, whose fixture manifests
+// (Cargo.toml, package.json) would otherwise run every gate.
+const EVALS = /^evals\//;
+
 // Paths that can change every gate: the harness and CI definitions, the toolchains, and the dependency manifests.
 const RUNS_EVERYTHING = [
   /^(?:scripts|\.github|\.cargo)\//,
@@ -46,6 +50,7 @@ export function groupsForDeltaFiles(files) {
   if (!Array.isArray(files)) return { ...ALL, reason: "no verified baseline" };
   const picked = { ...NONE };
   for (const file of files) {
+    if (EVALS.test(file)) continue;
     if (RUNS_EVERYTHING.some((re) => re.test(file))) return { ...ALL, reason: `${file} is a global input` };
     if (surfaceOf(file)?.kind === "ordinary_prose") continue;
     const rule = GATE_RULES.find(({ match }) => match.test(file));

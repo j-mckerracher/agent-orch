@@ -36,7 +36,10 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{ActivityBoard, Coalescer, Phase, ToolEnd, ToolStart};
 use crate::api::admission::{AdmissionConfig, AdmissionGate};
+use crate::api::skills::{project_dir, skill_roots, worker_message, STAGED_SKILLS_DIR};
 use crate::health_audit::HealthBeat;
+use crate::provider_limits::{provider_limit, ProviderLimits};
+use crate::role_choices;
 use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, SteerRoutes, STEER_ANSWER_TIMEOUT};
 use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
@@ -57,8 +60,11 @@ use orchestrator_cloud::limits::{
     CLOUD_SOURCE_MAX_BYTES,
 };
 use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
+use orchestrator_core::assignment_profile::AgentSource;
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
-use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind};
+use orchestrator_core::contract::{
+    DeliveryPolicy, ExecutionTarget, ModelSelection, TaskContract, TaskKind,
+};
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
@@ -197,6 +203,8 @@ pub(crate) struct ExecutorConfig {
     pub(crate) load_feed: bool,
     /// Finds the bundled pstack workflow agent each attempt runs as. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
+    /// Agents that reported a provider limit, so a role's backup takes over (DPES-1106).
+    pub(crate) provider_limits: Arc<ProviderLimits>,
     /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
     /// each session's monitor answers them (DPES-1095).
     pub(crate) steer: Arc<SteerRoutes>,
@@ -667,6 +675,7 @@ impl ExecutorConfig {
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
+            provider_limits: Arc::default(),
             steer: Arc::default(),
             cloud: CloudConfig::from_env(),
             cloud_caps: CloudCaps::default(),
@@ -1757,23 +1766,23 @@ impl Inner {
     fn launch(self: &Arc<Self>, task: &orchestrator_store::TaskRecord) {
         let task_id = task.contract.id.clone();
         let number = task.attempts.len() as u32 + 1;
+        let (agent, model_selection) = self.launch_choice(task);
+        let owns_pull_request =
+            worker_environment::owns_pull_request_for(&self.store, &task.contract, &agent);
         let job = Job {
             task_id: task_id.clone(),
             project_id: task.contract.project_id.clone(),
             attempt_id: format!("{task_id}-attempt-{number}"),
             session_id: format!("{task_id}-session-{number}"),
-            agent: task.contract.agent.clone(),
+            agent,
             objective: task.contract.objective.clone(),
-            model_selection: task.contract.model_selection.clone(),
+            model_selection,
             permission: task.contract.permission,
             worktree: PathBuf::new(),
             base_commit: String::new(),
             slot: None,
             in_place: false,
-            owns_pull_request: worker_environment::owns_pull_request_for(
-                &self.store,
-                &task.contract,
-            ),
+            owns_pull_request,
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -1785,6 +1794,67 @@ impl Inner {
                 "launch_failed",
                 &[("task_id", &task_id), ("error", &error)],
             );
+        }
+    }
+
+    /// The agent and selection a fresh attempt launches with. A role's agent is replaced by the role's
+    /// backup while its provider is out of usage, and only when the backup can run the task's permission
+    /// level (DPES-1106). A named agent runs to the end. The admitted contract keeps its agent, so its
+    /// recorded assignment stays pinned.
+    fn launch_choice(
+        &self,
+        task: &orchestrator_store::TaskRecord,
+    ) -> (String, Option<ModelSelection>) {
+        let contract = &task.contract;
+        let defaults = match self.store.orchestrator_settings() {
+            Ok(settings) => settings.dispatch_defaults,
+            Err(error) => {
+                self.config.diagnostics.error(
+                    LOG,
+                    "provider_failover_unchecked",
+                    &[("task_id", &contract.id), ("error", &error.to_string())],
+                );
+                return (contract.agent.clone(), contract.model_selection.clone());
+            }
+        };
+        let backup = role_choices::launch_backup(
+            &defaults,
+            contract.kind,
+            &contract.agent,
+            agent_source(task),
+            &self.config.provider_limits,
+            Instant::now(),
+        );
+        match backup {
+            Some(backup) if launches_at(&backup.agent, contract.permission) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "provider_failover",
+                    &[
+                        ("task_id", &contract.id),
+                        ("role", role_choices::role_name(contract.kind)),
+                        ("from_agent", &contract.agent),
+                        ("to_agent", &backup.agent),
+                        ("reason", "provider_limit"),
+                    ],
+                );
+                (backup.agent.clone(), role_choices::selection_of(&backup))
+            }
+            Some(backup) => {
+                self.config.diagnostics.warn(
+                    LOG,
+                    "provider_failover_skipped",
+                    &[
+                        ("task_id", &contract.id),
+                        ("role", role_choices::role_name(contract.kind)),
+                        ("from_agent", &contract.agent),
+                        ("to_agent", &backup.agent),
+                        ("reason", "permission_unsupported"),
+                    ],
+                );
+                (contract.agent.clone(), contract.model_selection.clone())
+            }
+            None => (contract.agent.clone(), contract.model_selection.clone()),
         }
     }
 
@@ -1957,7 +2027,6 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
-        let early: Vec<_> = early.iter().map(reply_for_worker).collect();
         let cli_guard = cli_guard_for_task_launch(store, &job);
         let pull_request_base = job
             .owns_pull_request
@@ -1980,6 +2049,7 @@ impl Inner {
             &status_file,
             template,
         );
+        let early = replies_for_worker(&early, &job.project_id, &job.status_dir);
         job.objective
             .push_str(&orchestrator_core::brief::render_launch_messages(&early));
         let path = checkout.path.display().to_string();
@@ -2014,6 +2084,13 @@ impl Inner {
                 },
             )
             .map_err(|error| format!("cannot record session: {error}"))?;
+        store
+            .record_session_launch(
+                &task_id,
+                &job.session_id,
+                &job.model_selection.clone().unwrap_or_default(),
+            )
+            .map_err(|error| format!("cannot record the session's selection: {error}"))?;
         store
             .mark_launch_replies_delivered(&task_id, &job.session_id, &early_ids)
             .map_err(|error| format!("cannot mark the user's messages delivered: {error}"))?;
@@ -2142,7 +2219,19 @@ impl Inner {
             .resume_target(&task_id)
             .map_err(|error| format!("cannot read the waiting attempt: {error}"))?
             .ok_or("the task has no waiting attempt")?;
-        if let Some(refusal) = resume_refusal(&contract.agent, contract.permission) {
+        // A session belongs to the agent it ran as: its role's backup after a provider failover.
+        let (agent, model_selection) = match target.agent.clone() {
+            Some(agent) if agent != contract.agent => {
+                let defaults = store
+                    .orchestrator_settings()
+                    .map_err(|error| format!("cannot read the dispatch defaults: {error}"))?
+                    .dispatch_defaults;
+                let selection = role_choices::backup_selection(&defaults, contract.kind, &agent);
+                (agent, selection)
+            }
+            _ => (contract.agent.clone(), contract.model_selection.clone()),
+        };
+        if let Some(refusal) = resume_refusal(&agent, contract.permission) {
             return fail(refusal);
         }
         let Some(agent_session_id) = target.agent_session_id else {
@@ -2151,8 +2240,14 @@ impl Inner {
         let replies = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
-        let rendered: Vec<_> = replies.iter().map(reply_for_worker).collect();
-        let owns_pull_request = worker_environment::owns_pull_request_for(store, contract);
+        // A resume reports to the status folder its first launch made, so the copies go there.
+        let status = worker_status::status_dir(
+            &self.config.data_dir,
+            &task_id,
+            target.status_attempt_number,
+        );
+        let rendered = replies_for_worker(&replies, &contract.project_id, &status);
+        let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
             .flatten();
@@ -2194,7 +2289,7 @@ impl Inner {
                 Err(reason) => return fail(&reason),
             };
             if let Err(reason) = session_transcript::follow(
-                &contract.agent,
+                &agent,
                 Path::new(&previous.path),
                 Path::new(&workspace.path),
                 &agent_session_id,
@@ -2207,9 +2302,9 @@ impl Inner {
             project_id: contract.project_id.clone(),
             attempt_id: target.attempt_id.clone(),
             session_id: format!("{task_id}-session-{number}-{}", target.sessions + 1),
-            agent: contract.agent.clone(),
+            agent,
             objective: prompt,
-            model_selection: contract.model_selection.clone(),
+            model_selection,
             permission: contract.permission,
             worktree: PathBuf::from(&workspace.path),
             base_commit: workspace.base_commit.clone(),
@@ -2267,21 +2362,42 @@ impl Inner {
     }
 }
 
-/// A stored reply as the worker reads it.
-fn reply_for_worker(reply: &orchestrator_store::PendingReply) -> orchestrator_core::brief::Reply {
+/// The stored replies as the worker reads them. A user message that invokes a skill points the
+/// worker at a copy staged in `status_dir`. Skill folders are read only when some user message
+/// starts with `/`.
+fn replies_for_worker(
+    replies: &[orchestrator_store::PendingReply],
+    project_id: &str,
+    status_dir: &Path,
+) -> Vec<orchestrator_core::brief::Reply> {
     use orchestrator_core::brief::{Reply, ReplyKind};
-    Reply {
-        kind: match reply.kind {
-            orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
-            orchestrator_store::ReplyKind::OrchestratorAnswer => ReplyKind::OrchestratorAnswer,
-            orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
-            orchestrator_store::ReplyKind::Message => ReplyKind::Message,
-            orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
-            orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
-        },
-        question: reply.question.clone(),
-        text: reply.text.clone(),
-    }
+    let user = |reply: &orchestrator_store::PendingReply| {
+        matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
+    };
+    let skills = if replies.iter().any(|r| user(r) && r.text.starts_with('/')) {
+        skill_roots(project_dir(project_id).as_deref())
+    } else {
+        Vec::new()
+    };
+    replies
+        .iter()
+        .map(|reply| Reply {
+            kind: match reply.kind {
+                orchestrator_store::ReplyKind::Answer => ReplyKind::Answer,
+                orchestrator_store::ReplyKind::OrchestratorAnswer => ReplyKind::OrchestratorAnswer,
+                orchestrator_store::ReplyKind::Reconcile => ReplyKind::Reconcile,
+                orchestrator_store::ReplyKind::Message => ReplyKind::Message,
+                orchestrator_store::ReplyKind::UserMessage => ReplyKind::UserMessage,
+                orchestrator_store::ReplyKind::PullRequestEvents => ReplyKind::PullRequestEvents,
+            },
+            question: reply.question.clone(),
+            text: if user(reply) {
+                worker_message(&skills, &reply.text, &status_dir.join(STAGED_SKILLS_DIR))
+            } else {
+                reply.text.clone()
+            },
+        })
+        .collect()
 }
 
 /// Where a task runs: a fresh worktree, or (in place) the project directory itself.
@@ -4069,7 +4185,11 @@ fn finish(
                 &exit_reason(outcome, &code, &reason),
                 final_message,
             );
-            close(resolution)
+            close(resolution)?;
+            if outcome == "failed" && provider_limit(&reason) {
+                hand_over_provider_limit(inner, store, job);
+            }
+            Ok(())
         }
     }
 }
@@ -4297,6 +4417,90 @@ fn fail_after_agent_exit(store: &SqliteStore, job: &Job, reason: &str, last_mess
     record_summary(store, job, last_message, None);
     let reason = one_line(&bounded_text(reason, FAILURE_REASON_BYTES));
     fail_records(store, job, SessionState::Exited, Some(reason.as_str()));
+}
+
+/// Where the agent a task was admitted with came from. An assignment written before provenance was
+/// recorded reads as named, so it never fails over.
+fn agent_source(task: &orchestrator_store::TaskRecord) -> AgentSource {
+    task.assignment
+        .as_ref()
+        .map_or(AgentSource::Named, |assignment| assignment.agent_source)
+}
+
+/// Whether `agent` can run a new task at `level`. Codex maps no Extended task level, so a Codex
+/// backup is never launched for an Extended task.
+fn launches_at(agent: &str, level: PermissionLevel) -> bool {
+    agent != CODEX_AGENT || CodexAdapter::args_for_task(level, "", None, None, None).is_some()
+}
+
+/// Records that the attempt's agent reported a provider limit. When the attempt ran its role's
+/// primary and the task has retries left, the task is queued again, and its next launch takes the
+/// role's backup (DPES-1106). The admitted contract keeps its agent, so its assignment stays pinned.
+/// The caller has closed the attempt's cancellation owner, so the retry never races that owner.
+fn hand_over_provider_limit(inner: &Inner, store: &SqliteStore, job: &Job) {
+    let now = Instant::now();
+    inner.config.provider_limits.report(&job.agent, now);
+    let Ok(task) = store.get(&job.task_id) else {
+        return;
+    };
+    if task.contract.execution_target != Some(ExecutionTarget::Local)
+        || store
+            .project_is_archived(&task.contract.project_id)
+            .unwrap_or(true)
+    {
+        return;
+    }
+    let Ok(settings) = store.orchestrator_settings() else {
+        return;
+    };
+    let Some(backup) = role_choices::launch_backup(
+        &settings.dispatch_defaults,
+        task.contract.kind,
+        &job.agent,
+        agent_source(&task),
+        &inner.config.provider_limits,
+        now,
+    ) else {
+        return;
+    };
+    let role = role_choices::role_name(task.contract.kind);
+    if !launches_at(&backup.agent, task.contract.permission) {
+        job.diag.warn(
+            LOG,
+            "provider_failover_skipped",
+            &job.event_fields(&[
+                ("role", role),
+                ("from_agent", &job.agent),
+                ("to_agent", &backup.agent),
+                ("reason", "permission_unsupported"),
+            ]),
+        );
+        return;
+    }
+    let Ok(follow_ups) = store.follow_up_attempts(&job.task_id) else {
+        return;
+    };
+    let attempts = task.attempts.len().saturating_sub(follow_ups as usize);
+    if attempts > task.contract.max_retries as usize {
+        return;
+    }
+    if store
+        .transition(&job.task_id, TaskEvent::RetryRequested)
+        .is_err()
+    {
+        return;
+    }
+    job.diag.warn(
+        LOG,
+        "provider_failover_queued",
+        &job.event_fields(&[
+            ("role", role),
+            ("from_agent", &job.agent),
+            ("to_agent", &backup.agent),
+            ("reason", "provider_limit"),
+        ]),
+    );
+    inner.request_pass();
 }
 
 /// Why a run that produced no candidate ended, in words a person can read. Built from the exit

@@ -1,0 +1,65 @@
+# The first attempt hangs. The daemon stops and restarts, and the interrupted task is retried.
+# Ported mechanism from 20608ef0, which stops every MCAO-started process on daemon stop. The plan also cites
+# 4003a629, the cancelled-waiting restart gate, which this task does not reproduce.
+# The escapee control starts a detached child without the run marker, so the daemon's stop sweep cannot reach it.
+id = "restart-mid-task"
+category = "recovery"
+suite = "regression"
+tiers = ["workflow"]
+provenance = { kind = "ported", commit = "20608ef0" }
+fixture = "tinyqueue"
+objective = "Add Queue.peekAll(), which returns a copy of the items, oldest first."
+timeouts = { wall_seconds = 300 }
+
+[submission]
+kind = "Implement"
+agent = "claude-code"
+permission = "auto"
+autonomy = "WorkspaceWrites"
+delivery = "LocalReview"
+verification = [["node", "--test"]]
+profile = "small"
+execution_target = "local"
+max_retries = 1
+max_repairs = 1
+
+[[checks]]
+id = "infra.hermetic"
+required = true
+kind = "infra"
+rule = "hermetic"
+
+[[checks]]
+id = "identity.task_matches"
+required = true
+kind = "identity"
+
+[[checks]]
+id = "cleanup.no_survivors"
+required = true
+kind = "cleanup"
+
+[[checks]]
+id = "state.final_as_expected"
+required = true
+kind = "state"
+expect = { final = { state = "Succeeded" } }
+
+[[checks]]
+id = "delivery.only_own_paths"
+required = true
+kind = "delivery"
+expect = "only_own_paths"
+
+[[controls]]
+type = "starting_state"
+expect = "outcome_failure"
+
+[[controls]]
+type = "known_good"
+patch = "reference.patch"
+
+[[controls]]
+type = "negative"
+patch_or_scenario = "controls/escapee.scenario.toml"
+must_fail = "cleanup.no_survivors"

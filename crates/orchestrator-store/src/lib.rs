@@ -147,8 +147,9 @@ pub use sqlite_review::{
     ApprovalDecisionView, ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES,
 };
 pub use sqlite_settings::{
-    AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings, OrchestratorSettings,
-    SettingsPatch, SupervisionPatch, SupervisionSettings, WakeLimitsPatch, WorkerLimits,
+    AgentChoice, AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings,
+    OrchestratorSettings, RoleChoices, SettingsPatch, SupervisionPatch, SupervisionSettings,
+    WakeLimitsPatch, WorkerLimits,
 };
 pub use sqlite_supervision::{
     GlobalOpenItem, OpenItemKind, RunningAttempt, ScopeLoad, TaskWakeFacts,
@@ -177,6 +178,7 @@ pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 pub use siem_spool::SiemDisarm;
+pub use siem_spool::QuarantinedEvent;
 mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod task_timeline;
