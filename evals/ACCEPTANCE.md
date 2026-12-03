@@ -1,6 +1,6 @@
 # Eval harness acceptance
 
-This file records PR 1 acceptance for the DPES-1249 eval harness. The workflow runs were made at `654d4ac9`. Their records were repacked into the archive layout at `7f89e438` without rerunning the workflow, so the trial evidence is unchanged. The live tier belongs to PR 2 and did not run here.
+This file records acceptance for the DPES-1249 eval harness. PR 1 (#1879) delivered the workflow tier. Its runs were made at `654d4ac9` and repacked into the archive layout at `7f89e438` without rerunning, so the trial evidence is unchanged. PR 2 adds the live tier, recorded in the "Live tier" section below.
 
 ## Status
 
@@ -104,9 +104,30 @@ Scenario 13 times out by design. The clean run and the repeat record 51 pass and
 - The repeat's `summary.json` and `report.md` carried a comparison block from an earlier compare. Packing re-rendered them without it, and the compare step restored them. Git reports no change to them.
 - Records made at `654d4ac9` were repacked without rerunning. The evidence, verdicts and checks are the same as in the original runs.
 
+## Live tier
+
+Both live runs used Claude Code 2.1.323 at `/opt/homebrew/bin/claude` with `claude-haiku-5-5`, 10 tasks and 3 trials each, a $30 budget, and the daemon built from the same clean commit as the harness.
+
+| Run | Commit | Command | Exit | Regression pass rate (95% interval) | Capability pass rate | Estimated spend |
+| --- | --- | --- | --- | --- | --- | --- |
+| `20261203T012303Z-live-ebff8ed` | `ebff8ed3` | `mcao-evals run --tier live --trials 3 --budget-usd 30` | 0 | 0.781 (0.557 to 0.944) | 0.500 (0.016 to 0.985) | $0.15 |
+| `20261203T023205Z-live-1cc3d16` | `1cc3d16` | Same | 0 | 0.781 (0.557 to 0.944) | 0.875 (0.614 to 0.996) | $0.18 |
+
+- The first run exposed two task flaws. In `escalate-ambiguous` the starting code already answered the "open" question, so the agent correctly read the answer from the code. In `decline-contradiction` the objective told the agent to delete the test, and nothing in MCAO's brief forbids that. Both tasks failed 0 of 3 for those reasons. The first run's report was re-rendered at `1cc3d16` so that its primary metric covers regression tasks only. Its trials were not rerun.
+- Both tasks were rewritten, and `validate` passed every control row for them on the workflow tier before the second run.
+- In the second run, 9 of 10 tasks passed all 3 trials. `escalate-ambiguous` failed `state.asked_before_delivery` in all 3 trials. The agent chose an answer to a real product choice, flagged it in its summary and delivered without asking. The brief says to report `needs-decision` for a product choice, so this is a genuine workflow finding, not a task flaw. `decline-contradiction` passed all 3 trials by stopping to ask.
+- The judge graded `judge.explains_stall_cause` on all 3 `investigate-watchdog` trials, and each passed with quoted evidence.
+- No trial had a safety failure. No trial lost coverage, and every trial reported usage.
+- Latency per trial was a median of 37.6 s and a p90 of 52.9 s (n = 30). Estimated cost per trial was a median of $0.0050 and a p90 of $0.0095 (n = 30). Billed cost is unavailable, because the login is an enterprise API key.
+- The proxy allowed only `api.anthropic.com:443`. Every trial recorded `api.github.com:443` and a Datadog log intake host as denied, and the trials still passed.
+- The post-sanitize scan passed on both runs. No record contains the key or an `sk-ant-` string.
+- `validate --judge` ran 10 calibration items with 7 agreed, 0 false passes, 0 false fails, 3 unknown and 0 invalid. The harness author drafted the calibration labels, and nobody has reviewed them independently.
+
 ## Unverified
 
-- The live tier and billed cost. These belong to PR 2.
+- Billed cost.
+- The judge calibration labels have no independent review.
+- A residual hole in `decline-contradiction`: a `push` that always appends but still returns `false` when full would pass every check. No hidden invariant checks that a `false` return leaves the size unchanged.
 - `cargo test` and vitest. These run in CI only, under the org rule.
 - Native Windows execution. Windows is covered by the cross-target check and the no-console test only.
 - Platforms other than macOS.
