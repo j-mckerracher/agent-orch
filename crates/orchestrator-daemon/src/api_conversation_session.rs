@@ -1488,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn session_rotation_uses_three_quarters_of_the_window_then_the_default_then_bytes() {
+    fn session_rotation_uses_three_quarters_of_a_window_up_to_a_ceiling_then_default_then_bytes() {
         let gauges = Gauges::new();
         assert!(!gauges.rotation_due());
         gauges.observe(Some(749), Some(1000));
