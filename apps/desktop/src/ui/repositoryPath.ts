@@ -10,9 +10,9 @@ export const REPOSITORY_PATH_HINT =
 
 const REQUIRED_FORM = "It starts with / or a drive letter such as C:\\.";
 
-/** `https://…`, `ssh://…`, `file://…`, or the `git@host:owner/repo` form. A drive path such as `C:\repo` has no `//` after the colon. */
+/** `https://…`, `ssh://…`, `file://…`, or the `git@host:owner/repo` form. A scheme has two or more characters, so `C://repo` is a drive path. */
 function looksLikeUrl(path: string): boolean {
-  return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(path) || /^[\w.-]+@[\w.-]+:/.test(path);
+  return /^[A-Za-z][A-Za-z0-9+.-]+:\/\//.test(path) || /^[\w.-]+@[\w.-]+:/.test(path);
 }
 
 function isAbsolutePath(path: string): boolean {

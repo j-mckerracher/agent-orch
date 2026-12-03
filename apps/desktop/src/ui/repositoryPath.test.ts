@@ -15,7 +15,7 @@ describe("repositoryPathProblem", () => {
     expect(repositoryPathProblem(path)).toMatch(/^Enter the full path to the repository's folder on this computer\./);
   });
 
-  it.each(["/work/repo", "C:\\work\\repo", "c:/work/repo", "\\\\server\\share\\repo"])("accepts the folder path %s", (path) => {
+  it.each(["/work/repo", "C:\\work\\repo", "c:/work/repo", "C://work/repo", "\\\\server\\share\\repo"])("accepts the folder path %s", (path) => {
     expect(repositoryPathProblem(path)).toBeNull();
   });
 });
