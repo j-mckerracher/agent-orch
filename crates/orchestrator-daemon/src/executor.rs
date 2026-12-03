@@ -1044,16 +1044,25 @@ impl Executor {
         self.inner.reported_dispatch_hold()
     }
 
-    /// Whether the automatic low-battery pause holds, or may hold, for the current threshold. Reads the settings, never
-    /// the battery, and never waits on a read in progress; see `LowBatteryMonitor::may_hold`.
+    /// Whether the scheduler would start or resume queued work with the battery pause lifted (see
+    /// `Inner::queued_work_would_start`).
+    pub(crate) fn queued_work_would_start(&self) -> Result<bool, StoreError> {
+        self.inner.queued_work_would_start()
+    }
+
+    /// Whether the automatic low-battery pause holds, or may hold, for the current threshold. A manual pause is not the
+    /// battery's to hold, so it answers false. Reads the settings, never the battery, and never waits on a read in
+    /// progress; see `LowBatteryMonitor::may_hold`.
     pub(crate) fn battery_may_hold(&self) -> bool {
         self.inner
             .store
             .orchestrator_settings()
             .map_or(true, |settings| {
-                self.inner
-                    .low_battery
-                    .may_hold(settings.low_battery_threshold, Instant::now())
+                !settings.work_paused
+                    && self
+                        .inner
+                        .low_battery
+                        .may_hold(settings.low_battery_threshold, Instant::now())
             })
     }
 
@@ -1668,6 +1677,49 @@ impl Inner {
             .low_battery
             .readout(settings.low_battery_threshold, Instant::now());
         Ok(low_battery.then_some(DispatchHold::LowBattery))
+    }
+
+    /// Whether the scheduler would start or resume queued work with the battery pause lifted: the same inputs and gates
+    /// as a pass, with no launch, no hold change and no forced start taken. Work that a manual pause, a failed
+    /// dependency or a suspended workstream holds back answers false, since battery recovery cannot start it.
+    fn queued_work_would_start(&self) -> Result<bool, StoreError> {
+        let tasks = local_scheduler_records(&self.store)?;
+        let workspaces = self.store.list_workspaces()?;
+        let projects = self.store.list_projects()?;
+        let open_questions = self.store.tasks_with_open_questions()?;
+        let resumable = self.store.tasks_ready_to_resume()?;
+        let suspended = self.store.tasks_in_suspended_workstreams()?;
+        let registered: BTreeSet<&str> =
+            projects.iter().map(|project| project.id.as_str()).collect();
+        let snapshots: Vec<_> = tasks
+            .iter()
+            .map(|task| TaskSnapshot {
+                contract: &task.contract,
+                state: local_scheduler_state(task),
+                workspace: workspaces
+                    .iter()
+                    .rev()
+                    .find(|workspace| workspace.task_id == task.contract.id),
+            })
+            .collect();
+        let Ok(scheduler) = Scheduler::new(
+            SchedulerSnapshot {
+                tasks: &snapshots,
+                last_started_project: None,
+            },
+            self.config.limits.get(),
+        ) else {
+            return Ok(false);
+        };
+        let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
+        let no_forced: BTreeSet<String> = BTreeSet::new();
+        let scheduler = scheduler
+            .with_start_gate(self.config.load.start_gate(Instant::now()))
+            .with_open_questions(&open_questions)
+            .with_suspended(&suspended)
+            .with_resumable(&resumable)
+            .with_forced(&no_forced);
+        Ok(!scheduler.schedule(Some(&authorization)).started.is_empty())
     }
 
     fn schedule_pass(self: &Arc<Self>, last_started_project: &mut Option<String>) {

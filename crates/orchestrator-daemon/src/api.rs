@@ -872,23 +872,16 @@ impl RpcHandler for DaemonApi {
 }
 
 impl DaemonApi {
-    /// True while the low-battery pause holds work the scheduler would start or resume. The idle check runs under
-    /// the IPC activity lock, so it reads no battery and waits on no read. The monitor answers from the scheduler's
-    /// last decision and a fresh cached reading, and counts what it cannot know as held (DPES-1273). The daemon stays
-    /// up while the pause holds, so the queue resumes when the machine is plugged in or the battery recovers.
+    /// True while the low-battery pause holds work the scheduler would start or resume: the pause must hold, and the
+    /// scheduler must have queued or resumable work it would start with the pause lifted. A queue that a manual pause,
+    /// a failed dependency or a suspended workstream holds back does not keep the daemon up, since battery recovery
+    /// cannot start it (DPES-1273). The idle check runs under the IPC activity lock, so it reads no battery and waits
+    /// on no read.
     fn battery_holds_queue(&self) -> bool {
         let Some(executor) = self.executor.as_ref() else {
             return false;
         };
-        executor.battery_may_hold()
-            && (self
-                .store
-                .count_tasks_in_states(&[TaskState::Queued])
-                .map_or(true, |queued| queued > 0)
-                || self
-                    .store
-                    .tasks_ready_to_resume()
-                    .map_or(true, |ready| !ready.is_empty()))
+        executor.battery_may_hold() && executor.queued_work_would_start().unwrap_or(true)
     }
 
     fn projects_list(&self, params: Value) -> Result<Value, RpcError> {

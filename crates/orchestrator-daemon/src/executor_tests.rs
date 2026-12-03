@@ -6560,3 +6560,35 @@ fn force_start_is_refused_while_the_battery_pause_holds_the_task() {
     ));
     api.shutdown();
 }
+
+#[test]
+fn update_idle_is_not_held_by_the_battery_while_work_is_manually_paused() {
+    let fixture = Fixture::new();
+    let release = fixture.marker("release");
+    let battery = Arc::new(Mutex::new(BatteryReading::Known {
+        percent: 30,
+        on_ac_power: false,
+    }));
+    let reading = Arc::clone(&battery);
+    let api = fixture.api_with(&waiting_agent(&fixture, &release), move |config| {
+        // A long poll keeps a background pass from changing the idle answer while the test runs.
+        config.poll = Duration::from_secs(60);
+        config.battery_source = Some(Arc::new(move || *reading.lock().unwrap()));
+        config.battery_sample_ttl = Duration::ZERO;
+    });
+    api.dispatch(
+        "settings.set",
+        json!({
+            "idempotency_key": "battery-manual-idle",
+            "low_battery_threshold_percent": 50,
+            "work_paused": true,
+        }),
+    )
+    .unwrap();
+    let task_id = fixture.submit(&api, "battery-manual-idle-task", 0);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(task(&api, &task_id)["state"], "Queued");
+    // The manual pause holds the queue and battery recovery cannot start it, so the daemon may idle out.
+    assert!(api.try_begin_idle_shutdown());
+    api.shutdown();
+}
