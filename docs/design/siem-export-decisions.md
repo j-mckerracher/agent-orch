@@ -19,7 +19,7 @@ Each home owns one `siem_spool` table and one cursor row, `siem_export_state`. O
   - **Why only content refusals:** a store failure may clear on the next run, and quarantining it would drop a row that projects fine.
   - **Why keep the payload:** the quarantine record explains the skip without a lookup in the journal.
   - **Why rotation refuses a quarantined row:** the audit chain over `durable_events` detects an edit to a row, and the `siem_quarantine` copy is outside that chain. Dropping the source row would leave an editable copy as the only record. Rotation through a quarantined sequence is refused until a follow-up adds a way to anchor or release quarantined rows. The cost is that one quarantined row holds the journal from that sequence onward.
-- **Rotation:** once armed, rotation refuses to drop journal rows beyond `projected_through`, so the journal cannot lose an event before it is spooled. The cost is that rotation is blocked while export is paused or off after it has started. Re-enable export to drain, then rotate. A disarm command is a follow-up.
+- **Rotation:** once armed, rotation refuses to drop journal rows beyond `projected_through`, so the journal cannot lose an event before it is spooled. The cost is that rotation is blocked while export is paused or off after it has started. Re-enable export to drain, then rotate, or run `agent-orch siem-disarm`, which refuses while rows are unprojected and has no override. Accepting the loss of unprojected rows needs a recorded decision and a receiver-visible gap, so it is a follow-up.
 
 ### 2. Signed batch v2, receipt required
 
