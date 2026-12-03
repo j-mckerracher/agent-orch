@@ -70,3 +70,43 @@ fn a_slot_whose_project_was_removed_stays_removed() {
     assert!(listed(&api).is_empty());
     assert!(api.store.archived_project_ids().unwrap().contains(&id));
 }
+
+#[test]
+fn a_slot_read_before_treehouse_made_its_work_tree_is_listed_once_the_tree_exists() {
+    let pools = tempfile::tempdir().unwrap();
+    let (_directory, mut api) = new_api();
+    api.config.treehouse_pools = vec![pools.path().to_owned()];
+    std::fs::create_dir_all(pools.path().join("repo-aaaaaa").join("1")).unwrap();
+    assert!(listed(&api).is_empty());
+
+    let id = slot(pools.path(), "repo-aaaaaa", "1");
+
+    assert_eq!(listed(&api), vec![id]);
+}
+
+#[test]
+fn a_broken_slot_is_listed_once_treehouse_rebuilds_it() {
+    let pools = tempfile::tempdir().unwrap();
+    let (_directory, mut api) = new_api();
+    api.config.treehouse_pools = vec![pools.path().to_owned()];
+    let tree = pools.path().join("repo-aaaaaa").join("1").join("repo");
+    std::fs::create_dir_all(&tree).unwrap();
+    let missing = pools
+        .path()
+        .join("gone")
+        .join(".git")
+        .join("worktrees")
+        .join("repo");
+    std::fs::write(
+        tree.join(".git"),
+        format!("gitdir: {}\n", missing.display()),
+    )
+    .unwrap();
+    assert!(listed(&api).is_empty());
+    assert!(listed(&api).is_empty());
+
+    std::fs::remove_dir_all(&tree).unwrap();
+    let id = slot(pools.path(), "repo-aaaaaa", "1");
+
+    assert_eq!(listed(&api), vec![id]);
+}
