@@ -222,6 +222,10 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
   "coordinator.route": ROUTE_EFFECT,
   "coordinator.report": REPORT_EFFECT,
   "project.remove": REMOVE_EFFECT,
+  "project.register": "The folder joins the project list, so orchestrators can run tasks in it.",
+  "task.archive": "The finished task is hidden from the task lists.",
+  "task.discard": "The task's work is marked as not wanted.",
+  "memory.remove": "The entry is archived and leaves its document.",
 };
 
 /** The reason a card shows while it waits, when the orchestrator gave none. */
