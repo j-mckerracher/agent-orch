@@ -19,6 +19,10 @@ Permission levels restrict which tools OMP can run and how approvals are enforce
 
 Full gives OMP the same access as your account (`--approval-mode yolo`): any command and any file you can edit. MCAO adds no sandbox, no approval checks, and no review step. OMP runs inherit your `~/.omp` configuration (extensions, MCP servers, skills).
 
+## External MCP servers
+
+Settings > Agent Permissions lets you configure external MCP servers (see [Settings](settings.md#mcp-servers)). Active machine-scoped and project-matching servers are wired into Auto and Full chats and tasks for Claude Code, Codex, and GitHub Copilot. Restricted and Extended never receive them. OMP chat does not yet have a CLI flag for external MCP servers, so it is not wired in there.
+
 ## What is remembered and how wakes run
 
 The desktop app saves each conversation's composer selection (agent, model, effort, and mode or permission level) in the daemon per conversation scope. Automatic wakes run at that stored selection rather than forcing Restricted, and if the selected agent is unavailable or signed out the wake is skipped with a visible notice instead of silently switching agents or levels.

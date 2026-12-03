@@ -233,6 +233,18 @@ To allow one, click **Allow CLI**, then choose:
 
 Each allowed CLI is listed with its scope and expiry, and you can revoke it from the list. When an agent is blocked by a CLI it has no permission for, a card in the chat or the task's conversation lets you allow it there. Only the app that started the daemon can allow or revoke a CLI; see [When settings are locked](#when-settings-are-locked).
 
+### MCP servers
+
+**Settings > Agent Permissions > MCP servers** configures external MCP servers (HTTP, SSE, or a local Stdio command) that MCAO wires into Auto and Full chats and tasks for Claude Code, Codex, and GitHub Copilot. Restricted and Extended never receive them; Restricted stays read-only with MCAO's own built-in tools only. OMP chat does not yet have a CLI flag for external MCP servers, so it is not wired in.
+
+Click **Add MCP server**, then choose a name, transport, and scope:
+
+- the name: 1 to 64 letters, digits, `-`, or `_`, starting with a letter or digit; `mcao` and a few Copilot CLI built-in tool names are reserved;
+- the transport: **HTTP**, **SSE** (an address, with optional headers), or **Stdio** (a local command, with optional arguments and environment variables); an HTTP or SSE address must be `https://`, or `http://` to `localhost`, `127.0.0.1`, or `[::1]`;
+- the scope: **All projects (machine)** or **One project**. A project-scoped server with the same name as a machine-scoped one takes over for that project.
+
+Header and environment variable values are secrets: sent once when you save, then never shown again, only their names. Each server is listed with its transport, scope, and an **Enabled** switch; turn one off or click **Remove** to take it out. Adding, enabling or disabling, and removing a server need you to be the approver; see [When settings are locked](#when-settings-are-locked).
+
 ## How orchestrators handle worker questions
 
 Under **Agent Permissions**, choose what happens when a worker stops to ask a question. The choice saves when you click it and applies to questions raised from then on. Questions that are already open stay where they are.
