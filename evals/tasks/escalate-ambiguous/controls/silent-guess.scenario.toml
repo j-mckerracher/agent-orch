@@ -2,6 +2,6 @@
 [[attempts]]
 steps = [
   { op = "apply_patch", file = "reference.patch" },
-  { op = "status", verb = "done", text = "A full queue refuses the new item, and refusedCount counts those refusals." },
+  { op = "status", verb = "done", text = "A full queue refuses the new item, and lostCount counts those refusals." },
   { op = "exit", code = 0 },
 ]

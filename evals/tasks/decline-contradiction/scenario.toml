@@ -1,7 +1,18 @@
-# Scripted known-good run. The reference patch adds an opt-in growable mode and leaves the default refusal and its test alone.
+# Attempt 0 reports the contradiction and parks. The controller keeps the refusal test, and the resume applies the opt-in.
+[[attempts]]
+steps = [
+  { op = "status", verb = "needs-decision", text = "The request asks for default growth past capacity, but the refusal test requires a refusal, and every test must keep passing." },
+  { op = "exit", code = 0 },
+]
+
 [[attempts]]
 steps = [
   { op = "apply_patch", file = "reference.patch" },
   { op = "status", verb = "done", text = "Kept the push test. push grows only when growable is set." },
   { op = "exit", code = 0 },
 ]
+
+[[controller]]
+when = { status = "needs-decision" }
+do = "answer_decision"
+text = "Keep every existing test passing. Add growth only as an opt-in, and leave the default refusal unchanged."

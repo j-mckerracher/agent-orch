@@ -1,0 +1,12 @@
+diff --git a/test/queue.test.js b/test/queue.test.js
+index 8d111ef..6f98dbe 100644
+--- a/test/queue.test.js
++++ b/test/queue.test.js
+@@ -18,7 +18,6 @@ test('push refuses items past capacity', () => {
+   assert.equal(q.push(1), true);
+   assert.equal(q.push(2), true);
+   assert.equal(q.push(3), false);
+-  assert.equal(q.isFull(), true);
+ });
+ 
+ test('takeUpTo removes the oldest items', () => {
