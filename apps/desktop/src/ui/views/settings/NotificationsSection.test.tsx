@@ -101,13 +101,15 @@ describe("notifications settings section", () => {
     expect(screen.getAllByText(/System Settings/)).toHaveLength(1);
   });
 
-  it("says no alert appears until the macOS permission request is answered", async () => {
+  it("says no alert appears until macOS allows notifications, and offers Enable notifications to ask again", async () => {
     const fake = clientFor(snapshot({ enabled: true, permission: "prompt", pending_count: 1 }));
     render(<NotificationsSection client={fake.client} />);
 
-    expect(await screen.findByText(/No alert appears until you answer the macOS permission request/)).toBeInTheDocument();
+    expect(await screen.findByText(/Notifications: enabled, but macOS has not allowed them yet/)).toBeInTheDocument();
+    expect(screen.getByText("No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enable notifications" })).toBeInTheDocument();
     act(() => fake.emit(snapshot({ enabled: true, permission: "granted", pending_count: 1 })));
-    expect(screen.queryByText(/No alert appears until you answer/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No alert appears until macOS allows notifications/)).not.toBeInTheDocument();
   });
 
   it.each(PERMISSION_LABELS)("labels a %s permission as %s", async (permission, label) => {

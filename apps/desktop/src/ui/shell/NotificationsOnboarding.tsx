@@ -1,15 +1,16 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DecisionNotificationSnapshot } from "../../native/decisionNotifications";
 import type { Outcome } from "../action";
+import { Dialog } from "../Dialog";
 import { useServices } from "../services";
 import { Button } from "../theme";
 import { Notice } from "../widgets";
 import { enableOutcome } from "../views/settings/NotificationsSection";
-import "./NotificationsOnboarding.css";
 
 /**
- * Where the card stands. Until the person answers, it shows while the host still owes the step. The host answers the
- * step as soon as it saves a turn-on or a turn-off, so after an answer the card keeps its own step: the outcome, until Close.
+ * `ask` while the host still owes the step. A turn-on keeps the dialog up while its request is pending, then shows the
+ * outcome until Close. `hidden` is this session's close (Not now, Close, or Escape); the host still owes the step, so
+ * the next launch shows the card again.
  */
 type Step = { kind: "ask" } | { kind: "turningOn" } | { kind: "answered"; outcome: Outcome } | { kind: "hidden" };
 
@@ -26,19 +27,22 @@ function cardOutcome(next: DecisionNotificationSnapshot): Outcome {
 }
 
 /**
- * The first-run step that asks for notifications, above the page content. The host owes it only where macOS asks for
- * permission, so it renders nothing in the browser preview and on the other platforms.
+ * The first-run step that asks for notifications, as a modal dialog. The host owes it only where macOS asks for
+ * permission, so the browser preview and the other platforms show nothing. The shell mounts it at its root, outside the
+ * page's `<main>`, so a route change never remounts it and a pending answer survives navigation.
  */
 export function NotificationsOnboarding() {
   const { notifications: client } = useServices();
   const [snapshot, setSnapshot] = useState<DecisionNotificationSnapshot | null>(null);
   const [step, setStep] = useState<Step>({ kind: "ask" });
-  const headingId = useId();
+  const closeSlot = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     let active = true;
     let fromEvent = false;
     let stopListening: (() => void) | undefined;
+    // Subscribe first, then read. A change made between the two arrives as an event, and an event that lands during the
+    // read is newer than it, so the read never replaces an event.
     void client
       .listen(
         (next) => {
@@ -55,20 +59,27 @@ export function NotificationsOnboarding() {
         },
         // Without live updates the card still reads the host's state once.
         () => undefined,
-      );
-    // An event that lands while this read is in flight is newer than the read, so the read must not replace it.
-    void client.get().then(
-      (initial) => {
-        if (active && !fromEvent) setSnapshot(initial);
-      },
-      // A state that cannot be read leaves the card hidden; the Settings page reports the failure.
-      () => undefined,
-    );
+      )
+      .then(() => {
+        if (!active) return;
+        return client.get().then(
+          (initial) => {
+            if (active && !fromEvent) setSnapshot(initial);
+          },
+          // A state that cannot be read leaves the card hidden; the Settings page reports the failure.
+          () => undefined,
+        );
+      });
     return () => {
       active = false;
       stopListening?.();
     };
   }, [client]);
+
+  // After an answer, focus moves to Close: the Turn on button that held focus has just been replaced.
+  useEffect(() => {
+    if (step.kind === "answered") closeSlot.current?.querySelector("button")?.focus();
+  }, [step.kind]);
 
   async function turnOn() {
     setStep({ kind: "turningOn" });
@@ -80,9 +91,13 @@ export function NotificationsOnboarding() {
   }
 
   async function notNow() {
-    // Hidden at once. Only a save that fails brings the card back, with its reason.
+    // Hidden at once. The host's state is read before anything is written: this card can hold a stale snapshot (its
+    // subscription may have failed), and a stale snapshot must not switch off a turn-on made in Settings. A read or a
+    // write that fails brings the card back with its reason.
     setStep({ kind: "hidden" });
     try {
+      const current = await client.get();
+      if (current.enabled || !current.onboarding) return;
       await client.set({ enabled: false, request_permission: false });
     } catch (error) {
       setStep({ kind: "answered", outcome: failure(error) });
@@ -92,22 +107,37 @@ export function NotificationsOnboarding() {
   const visible = step.kind === "turningOn" || step.kind === "answered" || (step.kind === "ask" && snapshot?.onboarding === true);
   if (!visible) return null;
 
+  const outcome = step.kind === "answered" ? step.outcome : null;
+  // The dialog's close path (Escape). A turn-on still in flight keeps the card up until its answer.
   return (
-    <section className="notifications-onboarding" aria-labelledby={headingId}>
-      <h2 id={headingId}>Get alerts when a decision needs you?</h2>
-      {step.kind === "answered" ? (
-        <>
-          {step.outcome.kind === "failed" ? (
-            <Notice tone="bad" role="alert">
-              {step.outcome.text}
-            </Notice>
-          ) : (
-            <Notice tone="ok" role="status">
-              {step.outcome.text}
-            </Notice>
-          )}
-          <Button onClick={() => setStep({ kind: "hidden" })}>Close</Button>
-        </>
+    <Dialog
+      title="Get alerts when a decision needs you?"
+      onClose={() => setStep((current) => (current.kind === "turningOn" ? current : { kind: "hidden" }))}
+      footer={
+        outcome ? (
+          <span ref={closeSlot}>
+            <Button onClick={() => setStep({ kind: "hidden" })}>Close</Button>
+          </span>
+        ) : (
+          <>
+            {step.kind === "ask" && <Button onClick={() => void notNow()}>Not now</Button>}
+            <Button variant="primary" pending={step.kind === "turningOn"} onClick={() => void turnOn()}>
+              Turn on notifications
+            </Button>
+          </>
+        )
+      }
+    >
+      {outcome ? (
+        outcome.kind === "failed" ? (
+          <Notice tone="bad" role="alert">
+            {outcome.text}
+          </Notice>
+        ) : (
+          <Notice tone="ok" role="status">
+            {outcome.text}
+          </Notice>
+        )
       ) : (
         <>
           <p>
@@ -115,14 +145,8 @@ export function NotificationsOnboarding() {
             by default). Notifications stay off until you turn them on. Turning them on asks macOS for permission.
           </p>
           {step.kind === "turningOn" && <p role="status">Turning on…</p>}
-          <div className="notifications-onboarding-actions">
-            <Button variant="primary" pending={step.kind === "turningOn"} onClick={() => void turnOn()}>
-              Turn on notifications
-            </Button>
-            {step.kind === "ask" && <Button onClick={() => void notNow()}>Not now</Button>}
-          </div>
         </>
       )}
-    </section>
+    </Dialog>
   );
 }

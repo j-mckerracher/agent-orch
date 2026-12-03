@@ -37,12 +37,12 @@ const PERMISSION_LABEL: Record<NotificationPermission, string> = {
   unavailable: "unavailable",
 };
 
-/** The first part of the status line. Enabled alone is not enough: macOS may block alerts, or not have been asked yet. */
+/** The first part of the status line. Enabled alone is not enough: macOS may block alerts, or may not have allowed them yet. */
 function stateText(snapshot: DecisionNotificationSnapshot): string {
   if (snapshot.permission === "unavailable") return "Notifications: unavailable";
   if (!snapshot.enabled) return "Notifications: disabled";
   if (snapshot.permission === "denied") return "Notifications: enabled, but blocked by macOS";
-  if (snapshot.permission === "prompt") return "Notifications: enabled, waiting for macOS permission";
+  if (snapshot.permission === "prompt") return "Notifications: enabled, but macOS has not allowed them yet";
   return "Notifications: enabled";
 }
 
@@ -334,7 +334,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
           {snapshot.error &&<p role={unavailable ? undefined : "alert"}>{snapshot.error}</p>}
           {unavailable && <p>Reminders cannot be changed while notifications are unavailable. Reopen Settings to check again.</p>}
           {retryPermission && !permission.pending && <p>No alerts or reminders appear while macOS blocks them. Allow them in System Settings → Notifications → MCAO, then choose Retry permission.</p>}
-          {snapshot.enabled && snapshot.permission === "prompt" && <p>No alert appears until you answer the macOS permission request.</p>}
+          {snapshot.enabled && snapshot.permission === "prompt" && <p>No alert appears until macOS allows notifications. Choose Enable notifications to ask macOS again.</p>}
           <div ref={controlsRef} className="settings-notification-controls">
             {!unavailable && (
               <>
