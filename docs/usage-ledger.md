@@ -24,6 +24,12 @@ currency. A report with no tokens and no cost is dropped. A zero cost or an
 all-zero token count is treated as unknown, because a runtime that has no price
 or no figures cannot be told apart from a free call.
 
+Claude Code reports `total_cost_usd` as the session's running total on every
+`result`, so a long-lived chat session stores each turn's cost as its rise over
+the previous total. A total below the previous one means the CLI restarted its
+count, so the whole total is that turn's cost. Receipts written before this
+change are not rewritten and keep the running total they stored.
+
 No price table exists in the agents crate. Estimated cost is derived in the
 store crate at summary time (see "Estimated cost" below); `estimated` receipts
 written by something else are still supported by the schema and summary.
