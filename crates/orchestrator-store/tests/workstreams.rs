@@ -6,6 +6,7 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task::{TaskEvent, TaskState};
 use orchestrator_core::workstream::{
     AcceptanceGate, GateState, Objective, Workstream, WorkstreamRuleError, WorkstreamState,
+    MAX_REPOSITORIES,
 };
 use orchestrator_store::{SqliteStore, Store, WorkstreamStoreError};
 use serde_json::json;
@@ -554,4 +555,294 @@ fn workstream_task_overview_lists_only_linked_tasks_newest_first_with_terminal_o
 
     let empty = store.workstream_task_overview("w-missing", 5).unwrap();
     assert!(empty.counts.is_empty() && empty.newest.is_empty());
+}
+
+fn register(store: &SqliteStore, id: &str) {
+    store
+        .register_project(&Project {
+            id: id.into(),
+            root_path: format!("/work/{id}"),
+            settings: json!({}),
+        })
+        .unwrap();
+}
+
+fn declared(store: &SqliteStore, id: &str) -> Vec<String> {
+    store.get_workstream(id).unwrap().repositories
+}
+
+#[test]
+fn create_with_repositories_stores_them_sorted_and_snapshots_the_list() {
+    let (_directory, store) = new_store();
+    let workstream = Workstream::new("w1", "Initiative", "")
+        .unwrap()
+        .with_repositories(vec!["p2".into(), "p1".into()])
+        .unwrap();
+    let created = store.create_workstream(&workstream, "user").unwrap();
+    assert_eq!(
+        (created.revision, created.repositories),
+        (1, vec!["p1".to_owned(), "p2".to_owned()])
+    );
+    assert_eq!(declared(&store, "w1"), ["p1", "p2"]);
+    let history = store.workstream_revisions("workstream", "w1").unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].snapshot["repositories"], json!(["p1", "p2"]));
+}
+
+#[test]
+fn list_gives_each_workstream_only_its_own_repositories() {
+    let (_directory, store) = new_store();
+    for (id, repositories) in [("wa", vec!["p2"]), ("wb", vec![]), ("wc", vec!["p1", "p2"])] {
+        let workstream = Workstream::new(id, id, "")
+            .unwrap()
+            .with_repositories(repositories.into_iter().map(str::to_owned).collect())
+            .unwrap();
+        store.create_workstream(&workstream, "user").unwrap();
+    }
+    let listed: Vec<(String, Vec<String>)> = store
+        .list_workstreams(None)
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.id, w.repositories))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("wa".to_owned(), vec!["p2".to_owned()]),
+            ("wb".to_owned(), vec![]),
+            ("wc".to_owned(), vec!["p1".to_owned(), "p2".to_owned()]),
+        ]
+    );
+}
+
+#[test]
+fn create_refuses_an_unknown_or_removed_project_and_creates_nothing() {
+    let (_directory, store) = new_store();
+    register(&store, "p3");
+    store.archive_project("p3").unwrap();
+    for bad in ["nope", "p3"] {
+        let workstream = Workstream::new("w1", "Initiative", "")
+            .unwrap()
+            .with_repositories(vec!["p1".into(), bad.into()])
+            .unwrap();
+        assert!(matches!(
+            store.create_workstream(&workstream, "user"),
+            Err(WorkstreamStoreError::NotFound {
+                entity: "project",
+                ..
+            })
+        ));
+        assert!(matches!(
+            store.get_workstream("w1"),
+            Err(WorkstreamStoreError::NotFound {
+                entity: "workstream",
+                ..
+            })
+        ));
+    }
+    assert!(store
+        .workstream_revisions("workstream", "w1")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn each_repository_change_bumps_the_revision_and_snapshots_the_sorted_list() {
+    let (_directory, store) = seeded();
+    let added = store
+        .add_workstream_repository("w1", 1, "p2", "user")
+        .unwrap();
+    assert_eq!(
+        (added.revision, added.repositories),
+        (2, vec!["p2".to_owned()])
+    );
+    store
+        .add_workstream_repository("w1", 2, "p1", "alice")
+        .unwrap();
+    let removed = store
+        .remove_workstream_repository("w1", 3, "p2", "bob")
+        .unwrap();
+    assert_eq!(
+        (removed.revision, removed.repositories),
+        (4, vec!["p1".to_owned()])
+    );
+    assert_eq!(declared(&store, "w1"), ["p1"]);
+
+    let history = store.workstream_revisions("workstream", "w1").unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| (
+                r.revision,
+                r.actor.as_str(),
+                r.snapshot["repositories"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (1, "user", json!([])),
+            (2, "user", json!(["p2"])),
+            (3, "alice", json!(["p1", "p2"])),
+            (4, "bob", json!(["p1"])),
+        ]
+    );
+}
+
+#[test]
+fn a_stale_repository_change_is_refused_and_writes_nothing() {
+    let (_directory, store) = seeded();
+    store
+        .add_workstream_repository("w1", 1, "p1", "user")
+        .unwrap();
+    for stale in [
+        store.add_workstream_repository("w1", 1, "p2", "user"),
+        store.remove_workstream_repository("w1", 1, "p1", "user"),
+    ] {
+        assert!(matches!(
+            stale,
+            Err(WorkstreamStoreError::Stale {
+                expected: 1,
+                actual: 2,
+                ..
+            })
+        ));
+    }
+    assert_eq!(declared(&store, "w1"), ["p1"]);
+    assert_eq!(store.get_workstream("w1").unwrap().revision, 2);
+    assert_eq!(
+        store
+            .workstream_revisions("workstream", "w1")
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn repeat_add_and_missing_remove_are_refused_without_a_revision_bump() {
+    let (_directory, store) = seeded();
+    store
+        .add_workstream_repository("w1", 1, "p1", "user")
+        .unwrap();
+    assert!(matches!(
+        store.add_workstream_repository("w1", 2, "p1", "user"),
+        Err(WorkstreamStoreError::Rule(WorkstreamRuleError::RepositoryAlreadyDeclared(id))) if id == "p1"
+    ));
+    assert!(matches!(
+        store.remove_workstream_repository("w1", 2, "p2", "user"),
+        Err(WorkstreamStoreError::Rule(WorkstreamRuleError::RepositoryNotDeclared(id))) if id == "p2"
+    ));
+    assert_eq!(store.get_workstream("w1").unwrap().revision, 2);
+    assert_eq!(
+        store
+            .workstream_revisions("workstream", "w1")
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn an_unknown_project_is_refused_on_add_and_writes_nothing() {
+    let (_directory, store) = seeded();
+    assert!(matches!(
+        store.add_workstream_repository("w1", 1, "nope", "user"),
+        Err(WorkstreamStoreError::NotFound {
+            entity: "project",
+            ..
+        })
+    ));
+    assert!(matches!(
+        store.add_workstream_repository("missing", 1, "p1", "user"),
+        Err(WorkstreamStoreError::NotFound {
+            entity: "workstream",
+            ..
+        })
+    ));
+    assert!(declared(&store, "w1").is_empty());
+    assert_eq!(store.get_workstream("w1").unwrap().revision, 1);
+}
+
+#[test]
+fn an_archived_workstream_refuses_repository_changes() {
+    let (_directory, store) = seeded();
+    store
+        .add_workstream_repository("w1", 1, "p1", "user")
+        .unwrap();
+    store
+        .update_workstream("w1", 2, None, None, Some(WorkstreamState::Archived), "user")
+        .unwrap();
+    assert!(matches!(
+        store.add_workstream_repository("w1", 3, "p2", "user"),
+        Err(WorkstreamStoreError::Rule(
+            WorkstreamRuleError::WorkstreamArchived
+        ))
+    ));
+    assert!(matches!(
+        store.remove_workstream_repository("w1", 3, "p1", "user"),
+        Err(WorkstreamStoreError::Rule(
+            WorkstreamRuleError::WorkstreamArchived
+        ))
+    ));
+    assert_eq!(declared(&store, "w1"), ["p1"]);
+    assert_eq!(store.get_workstream("w1").unwrap().revision, 3);
+}
+
+#[test]
+fn the_repository_list_stops_at_the_cap_without_a_revision_bump() {
+    let (_directory, store) = seeded();
+    let ids: Vec<String> = (0..=MAX_REPOSITORIES)
+        .map(|i| format!("cap-{i:02}"))
+        .collect();
+    for id in &ids {
+        register(&store, id);
+    }
+    for (index, id) in ids[..MAX_REPOSITORIES].iter().enumerate() {
+        let revision = i64::try_from(index).unwrap() + 1;
+        store
+            .add_workstream_repository("w1", revision, id, "user")
+            .unwrap();
+    }
+    let at_cap = i64::try_from(MAX_REPOSITORIES).unwrap() + 1;
+    assert!(matches!(
+        store.add_workstream_repository("w1", at_cap, &ids[MAX_REPOSITORIES], "user"),
+        Err(WorkstreamStoreError::Rule(
+            WorkstreamRuleError::TooManyRepositories {
+                max: MAX_REPOSITORIES
+            }
+        ))
+    ));
+    assert_eq!(declared(&store, "w1").len(), MAX_REPOSITORIES);
+    assert_eq!(store.get_workstream("w1").unwrap().revision, at_cap);
+}
+
+#[test]
+fn removing_a_registered_project_keeps_its_declaration_and_it_can_still_be_undeclared() {
+    let (_directory, store) = seeded();
+    register(&store, "p3");
+    store
+        .add_workstream_repository("w1", 1, "p3", "user")
+        .unwrap();
+    assert!(store.archive_project("p3").unwrap());
+    assert_eq!(declared(&store, "w1"), ["p3"]);
+    assert_eq!(
+        store.list_workstreams(None).unwrap()[0].repositories,
+        ["p3"]
+    );
+    assert!(matches!(
+        store.add_workstream_repository("w1", 2, "p3", "user"),
+        Err(WorkstreamStoreError::Rule(
+            WorkstreamRuleError::RepositoryAlreadyDeclared(_)
+        ))
+    ));
+    store
+        .remove_workstream_repository("w1", 2, "p3", "user")
+        .unwrap();
+    assert!(declared(&store, "w1").is_empty());
+    assert!(matches!(
+        store.add_workstream_repository("w1", 3, "p3", "user"),
+        Err(WorkstreamStoreError::NotFound {
+            entity: "project",
+            ..
+        })
+    ));
 }

@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-const WORKSTREAM_METHODS: [&str; 16] = [
+const WORKSTREAM_METHODS: [&str; 18] = [
     "workstreams.create",
     "workstreams.list",
     "workstreams.get",
@@ -23,6 +23,8 @@ const WORKSTREAM_METHODS: [&str; 16] = [
     "workstreams.unlink_task",
     "workstreams.add_task",
     "workstreams.split_task",
+    "workstreams.add_repository",
+    "workstreams.remove_repository",
     "workstreams.combine_tasks",
     "workstreams.remove_task",
     "workstreams.reassign_task",

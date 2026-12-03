@@ -30,8 +30,8 @@ use super::authority::is_autonomous_actor;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::envelope_for;
 use super::workstreams::{
-    AddObjectiveParams, CreateParams, GateParams, LinkTaskParams, ReviseObjectiveParams,
-    UpdateParams,
+    AddObjectiveParams, CreateParams, GateParams, LinkTaskParams, RepositoryParams,
+    ReviseObjectiveParams, UpdateParams,
 };
 use super::*;
 
@@ -192,6 +192,8 @@ enum Execution {
     SetMemory(MemoryParams),
     Route(RouteParams),
     Report(ReportParams),
+    AddRepository(RepositoryParams),
+    RemoveRepository(RepositoryParams),
 }
 
 /// A `task.propose`: the `tasks.submit` request it stands for, and the workstream
@@ -431,6 +433,8 @@ impl Execution {
             Self::SetMemory(_) => "memory.set",
             Self::Route(_) => "coordinator.route",
             Self::Report(_) => "coordinator.report",
+            Self::AddRepository(_) => "workstreams.add_repository",
+            Self::RemoveRepository(_) => "workstreams.remove_repository",
         }
     }
 
@@ -468,6 +472,9 @@ impl Execution {
             Self::SetMemory(request) => serde_json::to_value(request),
             Self::Route(request) => serde_json::to_value(request),
             Self::Report(request) => serde_json::to_value(request),
+            Self::AddRepository(request) | Self::RemoveRepository(request) => {
+                serde_json::to_value(request)
+            }
         };
         value.map_err(|_| RpcError::Internal)
     }
@@ -481,6 +488,14 @@ impl Execution {
                 .map_err(ActionError::from),
             Self::Update(request) => api
                 .update_inner(request, actor)
+                .map(|workstream| workstream.id)
+                .map_err(ActionError::from),
+            Self::AddRepository(request) => api
+                .add_repository_inner(request, actor)
+                .map(|workstream| workstream.id)
+                .map_err(ActionError::from),
+            Self::RemoveRepository(request) => api
+                .remove_repository_inner(request, actor)
                 .map(|workstream| workstream.id)
                 .map_err(ActionError::from),
             Self::AddObjective(request) => api
@@ -725,6 +740,16 @@ impl Execution {
                 ))
                 .map(|objective| objective.id),
             Self::Update(request) => {
+                return revised_by(
+                    api,
+                    "workstream",
+                    &request.workstream_id,
+                    request.expected_revision,
+                    actor,
+                )
+                .map_err(ActionError::from)
+            }
+            Self::AddRepository(request) | Self::RemoveRepository(request) => {
                 return revised_by(
                     api,
                     "workstream",
@@ -1903,6 +1928,9 @@ impl DaemonApi {
         Ok(match execution {
             Execution::Create(_) => false,
             Execution::Update(request) => request.workstream_id == workstream,
+            Execution::AddRepository(request) | Execution::RemoveRepository(request) => {
+                request.workstream_id == workstream
+            }
             Execution::AddObjective(request) => request.workstream_id == workstream,
             Execution::Revise(request) => {
                 self.store
@@ -1997,6 +2025,8 @@ impl DaemonApi {
             }
             Execution::Create(_)
             | Execution::Update(_)
+            | Execution::AddRepository(_)
+            | Execution::RemoveRepository(_)
             | Execution::AddObjective(_)
             | Execution::Revise(_)
             | Execution::Link(_)
@@ -2099,6 +2129,7 @@ impl DaemonApi {
             Action::WorkstreamCreate(create) => Execution::Create(CreateParams {
                 title: create.title,
                 summary: create.summary,
+                repositories: self.resolve_projects(&create.repositories)?,
                 idempotency_key: key,
             }),
             Action::WorkstreamUpdate(update) => {
@@ -2111,6 +2142,20 @@ impl DaemonApi {
                     title: update.title,
                     summary: update.summary,
                     state: update.state,
+                    idempotency_key: key,
+                })
+            }
+            Action::WorkstreamAddRepository(add) => Execution::AddRepository(RepositoryParams {
+                workstream_id: add.workstream_id,
+                project_id: self.resolve_project(&add.project)?,
+                expected_revision: add.expected_revision,
+                idempotency_key: key,
+            }),
+            Action::WorkstreamRemoveRepository(remove) => {
+                Execution::RemoveRepository(RepositoryParams {
+                    workstream_id: remove.workstream_id,
+                    project_id: self.resolve_project(&remove.project)?,
+                    expected_revision: remove.expected_revision,
                     idempotency_key: key,
                 })
             }
@@ -2609,6 +2654,14 @@ impl DaemonApi {
         })
     }
 
+    /// What a repository card shows: the folder name of the project it names, never its path.
+    fn repository_target(&self, code: &str) -> Value {
+        match self.resolve_project(code) {
+            Ok(project_id) => json!({"project_name": project_name(&project_id)}),
+            Err(_) => Value::Null,
+        }
+    }
+
     /// What a `coordinator.route` card shows: the project's folder name or workstream title and
     /// whether it has an active coordinator now (the route fails closed without one).
     fn route_target(&self, route: &orchestrator_core::orchestrator_action::RouteWork) -> Value {
@@ -2654,6 +2707,14 @@ impl DaemonApi {
             (Some(_), Some(_)) => Err("conflict"),
             (None, _) => Err("not_found"),
         }
+    }
+
+    /// Each code's registered project, in order. One unknown code fails the whole list.
+    fn resolve_projects(&self, tokens: &[String]) -> Result<Vec<String>, &'static str> {
+        tokens
+            .iter()
+            .map(|token| self.resolve_project(token))
+            .collect()
     }
 
     /// A proposal as the wire shows it. `params` is the canonical action the digest binds.
@@ -2771,6 +2832,10 @@ impl DaemonApi {
                 return target;
             }
             Action::ProjectRemove(remove) => return self.remove_target(&remove.project),
+            Action::WorkstreamAddRepository(add) => return self.repository_target(&add.project),
+            Action::WorkstreamRemoveRepository(remove) => {
+                return self.repository_target(&remove.project)
+            }
             Action::CoordinatorRoute(route) => return self.route_target(route),
             Action::CoordinatorReport(report) => {
                 return report
@@ -2883,7 +2948,9 @@ fn error_code(error: &WorkstreamStoreError) -> &'static str {
         | WorkstreamStoreError::Rule(
             WorkstreamRuleError::IllegalWorkstreamTransition { .. }
             | WorkstreamRuleError::IllegalGateTransition { .. }
-            | WorkstreamRuleError::WorkstreamArchived,
+            | WorkstreamRuleError::WorkstreamArchived
+            | WorkstreamRuleError::RepositoryAlreadyDeclared(_)
+            | WorkstreamRuleError::RepositoryNotDeclared(_),
         ) => "conflict",
         WorkstreamStoreError::Store(_) => "internal",
         _ => INVALID,
@@ -2945,6 +3012,8 @@ fn action_decision_summary(action: &Action) -> String {
         Action::MemoryRemove(a) => format!("{} {}", a.document.as_str(), a.key),
         Action::WorkstreamUnlinkTask(a) => format!("{} <- {}", a.task_id, a.workstream_id),
         Action::WorkstreamPrioritize(a) => a.workstream_id.clone(),
+        Action::WorkstreamAddRepository(a) => format!("{} {}", a.workstream_id, a.project),
+        Action::WorkstreamRemoveRepository(a) => format!("{} {}", a.workstream_id, a.project),
         Action::DecisionHold(a) => format!("{} until {}", a.task_id, a.until),
         Action::DecisionAsk(a) => match a.task_id.as_deref() {
             Some(task_id) => format!("{task_id} {}", a.question),
