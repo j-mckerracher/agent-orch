@@ -70,12 +70,12 @@ Status: **NOT RUN.** The manual macOS and Windows runs are still owed. No row be
 
 ### C-11 Still shown after a restart
 
-- Steps: Quit the app completely (macOS: Cmd+Q; Windows: File > Exit, or quit from the tray). Stop the daemon, start it again, start the app, and open conversation A.
+- Steps: Quit the app: Cmd+Q on macOS (or the app menu's Quit, or Dock > Quit), or close the last window on Windows. If the app asks about running work, choose Stop, which shuts the daemon down. Start the app again, which starts the daemon, and open conversation A.
 - Expected: The image is shown inline under its message. The app loads the bytes from the daemon again.
 
 ### C-12 No Content Security Policy violations
 
-- Steps: Open the developer tools (macOS: Cmd+Option+I; Windows: Ctrl+Shift+I or F12) and open the Console tab. Run C-04 through C-11 with it open. Filter the console for "Content Security Policy" or "violates".
+- Steps: Use a debug build of the bundled app (`npm run tauri -- build --debug`), where Tauri enables developer tools by default. A release build has no developer tools, because this repo does not enable Tauri's devtools feature; if you can only run a release build, record C-12 as BLOCKED. Open the developer tools with the platform shortcut (macOS: Cmd+Option+I; Windows: Ctrl+Shift+I or F12) and open the Console tab. Run C-04 through C-11 with it open. Filter the console for "Content Security Policy" or "violates".
 - Expected: No CSP violation messages. Keep one console capture per platform.
 
 ### C-13 Known gap: the task window has no picture control
@@ -87,7 +87,7 @@ Status: **NOT RUN.** The manual macOS and Windows runs are still owed. No row be
 
 - Run C-01 once with a screenshot copied from Snipping Tool, and once with an image file copied from File Explorer.
 - Run C-03 through the Windows file picker.
-- Record the WebView2 Runtime version from the app's About page.
+- Record the WebView2 Runtime version from Windows Settings > Apps > Installed apps: find the Microsoft Edge WebView2 Runtime entry and write down its version.
 
 ## 4. Results
 
