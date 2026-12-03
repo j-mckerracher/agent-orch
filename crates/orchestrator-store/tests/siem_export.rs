@@ -308,7 +308,7 @@ fn the_export_worker_stops_when_the_spool_holds_rows_written_under_another_key_i
 
     set_member(site.dir.path(), "signing_key_id", json!(ROTATED_KEY_ID));
     let started = siem_export::start(store, site.dir.path(), Diagnostics::stderr())
-        .expect("the exporter starts, then disarms itself");
+        .expect("the exporter starts, then stops signing");
     let worker = started.worker.expect("export is enabled");
     let (stopped, finished) = std::sync::mpsc::channel();
     thread::spawn(move || {

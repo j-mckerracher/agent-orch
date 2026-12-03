@@ -33,10 +33,10 @@ The cursor moves only after a 200 with a checksummed receipt that names this bat
 
 ### 3. Each spool record keeps the signing key ID it was written under
 
-`siem_spool.signing_key_id` (migration 0124) holds the `signing_key_id` from `siem-export.json` at the time the exporter wrote the row. The exporter signs a batch only from the leading run of records whose key ID equals the one it holds. When the oldest unacknowledged record carries another key ID, the exporter returns `SigningKeyMismatch`, sends nothing, and its worker stops.
+`siem_spool.signing_key_id` (migration 0124) holds the `signing_key_id` from `siem-export.json` at the time the exporter wrote the row. The exporter signs a batch only from the leading run of records whose key ID equals the one it holds. When the oldest unacknowledged record carries another key ID, the exporter returns `SigningKeyMismatch`, sends nothing, and its worker stops signing. The spool stays armed.
 
 - **Why:** a batch is signed at send time, so a rotation between spooling and sending would otherwise sign old records under the new key and present them as written under it. Verification would pass and the receiver could not tell.
-- **Why stop instead of retry:** the config is read once at start, so a retry sees the same mismatch. The worker stops and logs `disarmed`, and a restart re-reads the config.
+- **Why stop instead of retry:** the config is read once at start, so a retry sees the same mismatch. The worker stops signing and logs `signing_stopped`. The spool stays armed, and a daemon restart re-reads the config.
 - **Why the armed flag stays set:** clearing it would let audit rotation drop journal rows the spool has not projected, which is the loss the flag exists to prevent. `siem-disarm` stays the only way to clear it, and it still refuses while rows are unprojected.
 - **Why only a leading run:** with the old key ID restored, the records written under it drain in order, and the first record under another key ID stops the batch. A batch never mixes key IDs.
 - **Legacy rows:** rows spooled before the migration have no key ID, and the migration invents none. The exporter stamps each of them with the key ID it starts with, once. That treats the key configured at the first start after the upgrade as the key they were written under, which is the best the spool can know. The cost is that rows spooled under an earlier key and still unsent at that start are signed under the configured one.

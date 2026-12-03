@@ -7,8 +7,9 @@
 //!
 //! Every spool record carries the `signing_key_id` configured when it was written, and a batch is
 //! signed only with the key whose ID the records carry. A record stamped with another key ID is
-//! never re-signed: the exporter stops, which is what disarms it, until the configuration names
-//! the key the record was written under.
+//! never re-signed: signing stops and the export worker exits, and the spool stays armed. After the
+//! configuration is changed to name the key the record was written under, the daemon must restart,
+//! because the configuration is read once at start.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,10 +69,12 @@ pub enum ExportError {
     #[error("receipt rejected: {0}")]
     Receipt(&'static str),
     /// The spool holds a record written under another `signing_key_id`. Signing it with the key
-    /// held now would present it as signed under the new key, so the exporter disarms instead.
+    /// held now would present it as signed under the new key, so signing stops instead. The spool stays
+    /// armed.
     #[error(
         "spool record {seq} was written under a different signing_key_id than the configured one; \
-         export is disarmed, so restore the previous signing_key_id and key_path and let the exporter drain the spool"
+         signing stopped and the spool stays armed; restore the previous signing_key_id and key_path, \
+         then restart the daemon so the exporter drains the spool"
     )]
     SigningKeyMismatch { seq: i64 },
 }
@@ -391,7 +394,11 @@ impl Exporter {
                     delay
                 }
                 Err(error @ ExportError::SigningKeyMismatch { .. }) => {
-                    diagnostics.error("siem_export", "disarmed", &[("reason", &error.to_string())]);
+                    diagnostics.error(
+                        "siem_export",
+                        "signing_stopped",
+                        &[("reason", &error.to_string())],
+                    );
                     return;
                 }
                 Err(error) => {
