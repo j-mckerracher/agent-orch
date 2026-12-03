@@ -119,6 +119,26 @@ describe("ChatImages", () => {
     expect(fetchAttachment).toHaveBeenCalledTimes(ids.length + 1);
   });
 
+  it("fetches an attachment once when a second view asks for it while its request is pending", async () => {
+    // More ids than the cache holds: a cache that also held pending fetches would drop the first one.
+    const ids = Array.from({ length: MAX_CACHED_IMAGES + 2 }, (_, index) => `pending-${index}`);
+    const gates = new Map<string, ReturnType<typeof deferred>>();
+    const fetchAttachment = vi.fn((id: string) => {
+      const gate = deferred();
+      gates.set(id, gate);
+      return gate.promise;
+    });
+    render(<ChatImages attachments={ids.map(attachment)} fetchAttachment={fetchAttachment} />);
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(MAX_CONCURRENT_IMAGE_FETCHES));
+    render(<ChatImages attachments={[attachment(ids[0]!)]} fetchAttachment={fetchAttachment} />);
+
+    await waitFor(() => {
+      for (const gate of gates.values()) gate.resolve("YWJj");
+      expect(screen.getAllByRole("img")).toHaveLength(ids.length + 1);
+    });
+    expect(fetchAttachment.mock.calls.filter(([id]) => id === ids[0])).toHaveLength(1);
+  });
+
   it("says the image is unavailable when its fetch fails", async () => {
     const fetchAttachment = vi.fn(() => Promise.reject(new Error("not found")));
     render(<ChatImages attachments={[attachment("failed-1")]} fetchAttachment={fetchAttachment} />);

@@ -19,8 +19,10 @@ export const MAX_CONCURRENT_IMAGE_FETCHES = 3;
 export const MAX_CACHED_IMAGES = 24;
 
 // Module-level, so a remount or re-render never fetches the same bytes twice. Map order is use order: a hit moves its entry last.
-// A failed fetch is evicted, so a Retry fetches it again.
-const cache = new Map<string, Promise<string>>();
+// Only finished images are kept here, so the size limit never drops a fetch that is still queued or running.
+const cache = new Map<string, string>();
+// Fetches queued or running, by id. An entry leaves when its fetch settles, so a failed fetch is fetched again by a Retry.
+const pending = new Map<string, Promise<string>>();
 
 let activeFetches = 0;
 const waitingFetches: Array<() => void> = [];
@@ -43,22 +45,30 @@ function limited(task: () => Promise<string>): Promise<string> {
   });
 }
 
-function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): Promise<string> {
-  const cached = cache.get(id);
-  if (cached) {
-    cache.delete(id);
-    cache.set(id, cached);
-    return cached;
-  }
-  const loading = limited(() => fetchAttachment(id));
-  cache.set(id, loading);
+function remember(id: string, base64: string): void {
+  cache.set(id, base64);
   for (const oldest of cache.keys()) {
     if (cache.size <= MAX_CACHED_IMAGES) break;
     cache.delete(oldest);
   }
-  loading.catch(() => {
-    if (cache.get(id) === loading) cache.delete(id);
-  });
+}
+
+function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): Promise<string> {
+  const cached = cache.get(id);
+  if (cached !== undefined) {
+    cache.delete(id);
+    cache.set(id, cached);
+    return Promise.resolve(cached);
+  }
+  const inFlight = pending.get(id);
+  if (inFlight) return inFlight;
+  const loading = limited(() => fetchAttachment(id))
+    .then((base64) => {
+      remember(id, base64);
+      return base64;
+    })
+    .finally(() => pending.delete(id));
+  pending.set(id, loading);
   return loading;
 }
 
