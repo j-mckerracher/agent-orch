@@ -23,48 +23,101 @@ const MAX_CACHED_ATTACHMENTS = 24;
 /** How far outside the viewport an image still counts as near enough to fetch. */
 const NEAR_VIEWPORT_MARGIN = "200px";
 
-// Module-level, so a remount or re-render never fetches the same bytes twice. A failed fetch is evicted, so a retry fetches it again.
-const cache = new Map<string, Promise<string>>();
+// Module-level, so a remount or re-render never fetches the same bytes twice.
+/** Finished payloads, least recently used first. Fetches still queued or in flight are not here, so the limit never evicts one. */
+const loaded = new Map<string, string>();
 
-let fetchesInFlight = 0;
-const waitingFetches: Array<() => void> = [];
-
-function runWithinLimit<T>(task: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const start = () => {
-      fetchesInFlight += 1;
-      // Deferring the call through then turns a synchronous throw from the task into a rejection.
-      Promise.resolve()
-        .then(task)
-        .then(resolve, reject)
-        .finally(() => {
-          fetchesInFlight -= 1;
-          waitingFetches.shift()?.();
-        });
-    };
-    if (fetchesInFlight < MAX_CONCURRENT_FETCHES) start();
-    else waitingFetches.push(start);
-  });
+interface QueuedFetch {
+  promise: Promise<string>;
+  /** Images waiting on or holding this fetch. A queued fetch nobody holds is dropped before it starts. */
+  subscribers: number;
+  started: boolean;
+  start: () => void;
 }
 
-function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): Promise<string> {
-  const cached = cache.get(id);
-  if (cached) {
-    // Re-inserting moves the entry to the newest end of the map's insertion order.
-    cache.delete(id);
-    cache.set(id, cached);
-    return cached;
+/** Fetches waiting for a slot, or in flight, by attachment id. A failed fetch leaves the map, so a retry fetches again. */
+const fetches = new Map<string, QueuedFetch>();
+let fetchesInFlight = 0;
+const waitingFetches: QueuedFetch[] = [];
+
+function remember(id: string, base64: string): void {
+  loaded.delete(id);
+  loaded.set(id, base64);
+  while (loaded.size > MAX_CACHED_ATTACHMENTS) {
+    const oldest = loaded.keys().next().value;
+    if (oldest === undefined) break;
+    loaded.delete(oldest);
   }
-  const loading = runWithinLimit(() => fetchAttachment(id));
-  cache.set(id, loading);
-  if (cache.size > MAX_CACHED_ATTACHMENTS) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+}
+
+function startWaitingFetches(): void {
+  while (fetchesInFlight < MAX_CONCURRENT_FETCHES) {
+    const next = waitingFetches.shift();
+    if (next === undefined) return;
+    next.start();
   }
-  loading.catch(() => {
-    if (cache.get(id) === loading) cache.delete(id);
+}
+
+function queueFetch(id: string, fetchAttachment: (id: string) => Promise<string>): QueuedFetch {
+  let start = () => {};
+  const promise = new Promise<string>((resolve, reject) => {
+    start = () => {
+      queued.started = true;
+      fetchesInFlight += 1;
+      // Deferring the call through then turns a synchronous throw from the fetch into a rejection.
+      Promise.resolve()
+        .then(() => fetchAttachment(id))
+        .then((base64) => {
+          remember(id, base64);
+          resolve(base64);
+        }, reject)
+        .finally(() => {
+          fetchesInFlight -= 1;
+          if (fetches.get(id) === queued) fetches.delete(id);
+          startWaitingFetches();
+        });
+    };
   });
-  return loading;
+  // A fetch whose images all unmounted still runs and may fail with no one listening.
+  promise.catch(() => {});
+  const queued: QueuedFetch = { promise, subscribers: 0, started: false, start };
+  return queued;
+}
+
+interface AttachmentLoad {
+  promise: Promise<string>;
+  /** Called when the image stops waiting. A fetch still in the queue with no one left is dropped. */
+  release: () => void;
+}
+
+function loadAttachment(id: string, fetchAttachment: (id: string) => Promise<string>): AttachmentLoad {
+  const finished = loaded.get(id);
+  if (finished !== undefined) {
+    remember(id, finished);
+    return { promise: Promise.resolve(finished), release: () => {} };
+  }
+  let queued = fetches.get(id);
+  if (queued === undefined) {
+    queued = queueFetch(id, fetchAttachment);
+    fetches.set(id, queued);
+    waitingFetches.push(queued);
+    startWaitingFetches();
+  }
+  queued.subscribers += 1;
+  const joined = queued;
+  let released = false;
+  return {
+    promise: joined.promise,
+    release: () => {
+      if (released) return;
+      released = true;
+      joined.subscribers -= 1;
+      if (joined.subscribers > 0 || joined.started) return;
+      const position = waitingFetches.indexOf(joined);
+      if (position >= 0) waitingFetches.splice(position, 1);
+      if (fetches.get(id) === joined) fetches.delete(id);
+    },
+  };
 }
 
 /** True once the element is near the viewport, and stays true. Without IntersectionObserver the element counts as visible. */
@@ -126,7 +179,8 @@ function AttachedImage({
   useEffect(() => {
     if (!near) return;
     let active = true;
-    loadAttachment(attachment.id, fetchAttachment).then(
+    const load = loadAttachment(attachment.id, fetchAttachment);
+    load.promise.then(
       (base64) => {
         if (active) setLoad({ status: "loaded", base64 });
       },
@@ -136,6 +190,7 @@ function AttachedImage({
     );
     return () => {
       active = false;
+      load.release();
     };
   }, [attachment.id, fetchAttachment, near, attempt]);
 

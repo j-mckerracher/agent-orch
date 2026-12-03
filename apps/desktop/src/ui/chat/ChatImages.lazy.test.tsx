@@ -106,4 +106,48 @@ describe("ChatImages loading", () => {
     await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(2));
     expect(fetchAttachment).toHaveBeenCalledTimes(26);
   });
+
+  it("drops a queued fetch whose image unmounts before it starts, and lets the started ones finish", async () => {
+    const resolvers: Array<(base64: string) => void> = [];
+    const fetchAttachment = vi.fn(() => new Promise<string>((resolve) => resolvers.push(resolve)));
+    const ids = ["withdraw-1", "withdraw-2", "withdraw-3", "withdraw-4"];
+    const view = render(<ChatImages attachments={ids.map(attachment)} fetchAttachment={fetchAttachment} />);
+    for (const observer of FakeIntersectionObserver.instances) observer.show();
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledTimes(3));
+
+    view.unmount();
+    await act(async () => {
+      for (const resolve of resolvers) resolve("YWJj");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(fetchAttachment).toHaveBeenCalledTimes(3);
+  });
+
+  it("shares a fetch still in flight with a remount, however many other images load meanwhile", async () => {
+    let resolveSlow: (base64: string) => void = () => {};
+    const fetchAttachment = vi.fn((id: string) =>
+      id === "shared-slow" ? new Promise<string>((resolve) => (resolveSlow = resolve)) : Promise.resolve("YWJj"),
+    );
+    const first = render(<ChatImages attachments={[attachment("shared-slow")]} fetchAttachment={fetchAttachment} />);
+    lastObserver().show();
+    await waitFor(() => expect(fetchAttachment).toHaveBeenCalledWith("shared-slow"));
+    first.unmount();
+
+    for (let index = 0; index < 25; index += 1) {
+      const view = render(<ChatImages attachments={[attachment(`shared-${index}`)]} fetchAttachment={fetchAttachment} />);
+      lastObserver().show();
+      await screen.findByRole("img", { name: "Attached image 1" });
+      view.unmount();
+    }
+
+    render(<ChatImages attachments={[attachment("shared-slow")]} fetchAttachment={fetchAttachment} />);
+    lastObserver().show();
+    await act(async () => resolveSlow("YWJj"));
+
+    expect(await screen.findByRole("img", { name: "Attached image 1" })).toBeInTheDocument();
+    expect(fetchAttachment.mock.calls.filter(([id]) => id === "shared-slow")).toHaveLength(1);
+  });
 });
