@@ -1063,6 +1063,7 @@ fn a_copilot_session_without_image_support_refuses_images_and_keeps_its_process(
 
 /// An image turn whose session folder cannot be made fails as `runtime_failed`. The runtime has room,
 /// so it must not tell the person to wait for other conversations with `runtime_busy`.
+#[cfg(unix)]
 #[test]
 fn an_image_turn_whose_session_folder_cannot_be_made_fails_instead_of_reporting_busy() {
     let dir = tempfile::tempdir().unwrap();
