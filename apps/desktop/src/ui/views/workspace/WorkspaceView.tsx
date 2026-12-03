@@ -770,10 +770,11 @@ function Conversation({
     else if (choiceBlocked !== null) blocked = `Your agent choice cannot be used. ${choiceBlocked}`;
     else if (draftBytes > MAX_MESSAGE_BYTES)
       blocked = `This message is ${draftBytes.toLocaleString("en-US")} bytes; the orchestrator accepts at most ${MAX_MESSAGE_BYTES.toLocaleString("en-US")}. Shorten it.`;
-    // Images staged before a reconnect to an older daemon stay visible and removable, but cannot be sent.
-    else if (imagesUnsupported && staged.some((attachment) => attachment.kind === "image")) blocked = IMAGES_REQUIRE_NEWER_DAEMON;
-    // An attachment still being read is not in `staged` yet, so a send now would leave it behind for the next message.
+    // A send now would leave out the attachments still being read, and they would stage for the next message.
     else if (pendingAttachments.reading) blocked = ATTACHMENTS_READING;
+    // An older daemon rejects the `images` and `files` fields as invalid params, so a send that holds any stays blocked.
+    else if (staged.length > 0 && !gate.can("conversation_images"))
+      blocked = "This daemon cannot receive attachments. Remove them, or update the daemon.";
     // Attachments go only with a message that starts a turn: the daemon refuses them with `queue` or `steer`.
     else if (staged.length > 0 && userRunning)
       blocked = staged.every((attachment) => attachment.kind === "image")
@@ -1236,7 +1237,7 @@ function Conversation({
         focusToken={focusToken}
         skills={skills}
         attachments={staged}
-        onAddAttachments={live ? addAttachments : undefined}
+        onAddAttachments={live && gate.can("conversation_images") ? addAttachments : undefined}
         onRemoveAttachment={removeAttachment}
         attachmentNotice={attachmentRefusal ?? pendingAttachments.notice}
         controls={

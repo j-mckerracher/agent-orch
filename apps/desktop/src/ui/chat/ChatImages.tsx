@@ -17,9 +17,9 @@ export interface ChatImagesProps {
 }
 
 /** Fetches in flight at once. The rest wait, so a burst of visible images does not fill the daemon connection. */
-const MAX_CONCURRENT_FETCHES = 3;
+export const MAX_CONCURRENT_IMAGE_FETCHES = 3;
 /** Decoded payloads kept for reuse. The least recently used one is dropped past this, so a long session holds a bounded number. */
-const MAX_CACHED_ATTACHMENTS = 24;
+export const MAX_CACHED_IMAGES = 24;
 /** How far outside the viewport an image still counts as near enough to fetch. */
 const NEAR_VIEWPORT_MARGIN = "200px";
 /** The transcript's scrolling element (`.ws-log` in chat.css). Outside one, the viewport is the root. */
@@ -45,7 +45,7 @@ const waitingFetches: QueuedFetch[] = [];
 function remember(id: string, base64: string): void {
   loaded.delete(id);
   loaded.set(id, base64);
-  while (loaded.size > MAX_CACHED_ATTACHMENTS) {
+  while (loaded.size > MAX_CACHED_IMAGES) {
     const oldest = loaded.keys().next().value;
     if (oldest === undefined) break;
     loaded.delete(oldest);
@@ -53,7 +53,7 @@ function remember(id: string, base64: string): void {
 }
 
 function startWaitingFetches(): void {
-  while (fetchesInFlight < MAX_CONCURRENT_FETCHES) {
+  while (fetchesInFlight < MAX_CONCURRENT_IMAGE_FETCHES) {
     const next = waitingFetches.shift();
     if (next === undefined) return;
     next.start();

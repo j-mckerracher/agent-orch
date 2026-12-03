@@ -65,7 +65,7 @@ export interface ChatComposerProps {
   focusToken?: string | null;
   /** Skills a draft that starts with `/` is completed from: Tab takes the highlighted one, Up/Down move, Esc closes. */
   skills?: readonly SkillSummary[];
-  /** Attachments staged for the next message: image thumbnails, and a chip with the name and size for each file. Shown only when `onAddAttachments` is set. */
+  /** Attachments staged for the next message: image thumbnails, and a chip with the name and size for each file. Shown whenever any are staged, so a draft keeps its Remove buttons when adding is no longer offered. */
   attachments?: readonly PendingAttachment[];
   /** Gets files of any type from the attach button or a paste. Without it there is no attachment UI and paste is untouched. */
   onAddAttachments?: (files: File[]) => void;
@@ -319,7 +319,7 @@ export function ChatComposer({
           </ul>
         </div>
       )}
-      {onAddAttachments && attachments && attachments.length > 0 && (
+      {attachments && attachments.length > 0 && (
         <ul className="ws-composer-attachments" aria-label="Attached files and images">
           {attachments.map((attachment) =>
             attachment.previewUrl === undefined ? (

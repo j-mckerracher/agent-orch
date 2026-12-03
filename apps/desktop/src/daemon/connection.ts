@@ -4,10 +4,9 @@
  * Behavior:
  * - every (re)connect goes through {@link DaemonConnector.open}, which
  *   authenticates and negotiates capabilities again;
- * - optional capabilities (`queue`, `host`, `workstreams`) are dropped from the handshake when the
- *   daemon refuses it with `capability-unavailable`, so an older daemon
- *   degrades that feature instead of making the app incompatible. The newest one is dropped alone first,
- *   so a daemon that lacks only it keeps the rest;
+ * - optional capabilities (`queue`, `host`, `workstreams`) the daemon does not offer are dropped from the
+ *   handshake when it refuses with `capability-unavailable`, so an older daemon
+ *   degrades those features instead of making the app incompatible;
  * - the event stream resumes after the last applied sequence and is
  *   deduplicated by {@link DaemonSession}; `events.error` (slow consumer,
  *   gap, internal) marks history incomplete and reconnects;
@@ -23,7 +22,7 @@ import { DaemonApi } from "./api";
 import { DaemonError, asDaemonError, type DaemonErrorKind } from "./errors";
 import { DaemonSession, type DaemonConnector, type OpenedChannel } from "./session";
 import { Store } from "./store";
-import { M5_03_CAPABILITIES, NEWEST_OPTIONAL_CAPABILITY, OPTIONAL_CAPABILITIES, type AgentCapabilityEntry, type Capability, type DaemonEvent } from "./types";
+import { M5_03_CAPABILITIES, OPTIONAL_CAPABILITIES, type AgentCapabilityEntry, type Capability, type DaemonEvent } from "./types";
 
 export type ConnectionStatus =
   | "idle"
@@ -62,7 +61,7 @@ export interface ConnectionOptions {
   capabilities?: readonly Capability[];
   /**
    * Requested capabilities the app can run without. When the daemon refuses the handshake with
-   * `capability-unavailable`, it is repeated without the newest of them, then without all of them. Defaults to {@link OPTIONAL_CAPABILITIES}.
+   * `capability-unavailable`, it is repeated with only the ones the daemon offers. Defaults to {@link OPTIONAL_CAPABILITIES}.
    */
   optionalCapabilities?: readonly Capability[];
   now?: () => number;
@@ -204,33 +203,48 @@ export class ConnectionManager extends Store<ConnectionSnapshot> {
 
   /**
    * Asks for every requested capability first, so a daemon that has them is always used in full. A daemon
-   * that refuses (it rejects capability names it does not know) is asked again without the newest optional one,
-   * then without all the optional ones.
+   * that refuses (it rejects capability names it does not know) is asked again with only the optional
+   * capabilities it does offer.
    */
   private async openNegotiated(): Promise<OpenedChannel> {
-    const withoutNewest = this.requested.filter(
-      (capability) => capability !== NEWEST_OPTIONAL_CAPABILITY || !this.optional.includes(capability),
-    );
-    const required = this.requested.filter((capability) => !this.optional.includes(capability));
-    const fallbacks: (readonly Capability[])[] = [];
-    for (const candidate of [withoutNewest, required]) {
-      if (candidate.length < (fallbacks.at(-1) ?? this.requested).length) fallbacks.push(candidate);
-    }
     try {
       return await this.connector.open(this.requested);
     } catch (error) {
-      if (asDaemonError(error).kind !== "capability-unavailable" || fallbacks.length === 0) throw error;
-      return this.openFallback(fallbacks);
+      const required = this.requested.filter((capability) => !this.optional.includes(capability));
+      if (asDaemonError(error).kind !== "capability-unavailable" || required.length === this.requested.length) throw error;
+      return this.openWithSupportedOptional(required);
     }
   }
 
-  private async openFallback(fallbacks: readonly (readonly Capability[])[]): Promise<OpenedChannel> {
-    const [next, ...rest] = fallbacks;
+  /**
+   * A refusal does not name the capability behind it, so each optional capability is tried on its own
+   * connection. One the daemon does not know is dropped; the others stay, so a daemon one release behind
+   * keeps every feature it has. A refused required capability still fails the first open.
+   */
+  private async openWithSupportedOptional(required: readonly Capability[]): Promise<OpenedChannel> {
+    const bare = await this.connector.open(required);
     try {
-      return await this.connector.open(next);
+      const optional = this.requested.filter((capability) => this.optional.includes(capability));
+      const offered = await Promise.all(optional.map((capability) => this.offers(required, capability)));
+      const kept = new Set(optional.filter((_, index) => offered[index]));
+      if (kept.size === 0) return bare;
+      bare.channel.close();
+      return await this.connector.open(
+        this.requested.filter((capability) => !this.optional.includes(capability) || kept.has(capability)),
+      );
     } catch (error) {
-      if (asDaemonError(error).kind !== "capability-unavailable" || rest.length === 0) throw error;
-      return this.openFallback(rest);
+      bare.channel.close();
+      throw error;
+    }
+  }
+
+  private async offers(required: readonly Capability[], capability: Capability): Promise<boolean> {
+    try {
+      (await this.connector.open([...required, capability])).channel.close();
+      return true;
+    } catch (error) {
+      if (asDaemonError(error).kind === "capability-unavailable") return false;
+      throw error;
     }
   }
 

@@ -570,6 +570,12 @@ by state, and reports what it changed.
 the desktop then blocks a non-default choice instead of sending the message
 without it. A send with no choice needs no capability.
 
+**Images and files capability.** `conversations.send` with `images` or `files`
+needs `conversation_images` (DPES-1250). An older daemon does not advertise it
+and rejects the unknown fields as invalid params, so the desktop hides the attach
+control and blocks a send that already holds attachments. A send with neither
+field needs no capability.
+
 **Permission levels (DPES-1105).** `conversations.send` takes an optional
 `permission`: `restricted`, `extended`, `auto` or `full`, the level the message
 runs at. Rules:

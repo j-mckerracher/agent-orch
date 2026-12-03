@@ -24,10 +24,10 @@ export type Capability =
   | "workstreams"
   | "conversation_history"
   | "conversation_selection"
+  | "conversation_images"
   | "project_conversations"
   | "permission_levels"
   | "chat_modes"
-  | "conversation_images"
   | "orchestrator_actions"
   | "settings"
   | "monitoring"
@@ -54,10 +54,10 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "workstreams",
   "conversation_history",
   "conversation_selection",
+  "conversation_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",
-  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -73,8 +73,8 @@ export const M5_03_CAPABILITIES: readonly Capability[] = ALL_CAPABILITIES;
 
 /**
  * Capabilities a daemon may lack without making the app unusable. The handshake asks for them, and
- * `ConnectionManager` repeats it once without them when the daemon refuses; the matching feature then
- * degrades to `unsupported`. Older daemons reject any capability name they do not know.
+ * `ConnectionManager` repeats it with only the ones the daemon offers when it refuses; each missing feature
+ * then degrades to `unsupported`. Older daemons reject any capability name they do not know.
  */
 export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "queue",
@@ -82,10 +82,10 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "workstreams",
   "conversation_history",
   "conversation_selection",
+  "conversation_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",
-  "conversation_images",
   "orchestrator_actions",
   "settings",
   "monitoring",
@@ -95,12 +95,6 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "cli_permissions",
   "cloud",
 ];
-
-/**
- * The optional capability added most recently. A daemon from just before it is asked again without this one alone,
- * so it keeps every other optional feature, before the handshake gives up all of them.
- */
-export const NEWEST_OPTIONAL_CAPABILITY: Capability = "conversation_images";
 
 export interface Welcome {
   version: number;

@@ -63,6 +63,9 @@ pub enum Capability {
     ConversationHistory,
     /// A model and effort chosen for one `conversations.send` (DPES-1105).
     ConversationSelection,
+    /// Images and files attached to `conversations.send` and the `conversations.attachment` read
+    /// (DPES-1250). An older daemon rejects the unknown `images` and `files` fields.
+    ConversationImages,
     /// Project coordinator targets on the shared conversation runtime.
     ProjectConversations,
     /// A permission level chosen for one `conversations.send` (DPES-1105). Not
@@ -72,9 +75,6 @@ pub enum Capability {
     /// `mode` on the send and `modes` in the catalog. Not advertised by an older
     /// daemon, which takes only `permission`.
     ChatModes,
-    /// `images` on `conversations.send` and the `conversations.attachment` read (DPES-1250).
-    /// Not advertised by an older daemon, which rejects the unknown `images` field.
-    ConversationImages,
     /// A completed reply may end in one `mcao-actions` block that becomes
     /// pending proposals (DPES-1105). Not advertised by an older daemon, which
     /// never parses a reply.
@@ -122,10 +122,10 @@ impl Capability {
         Self::Workstreams,
         Self::ConversationHistory,
         Self::ConversationSelection,
+        Self::ConversationImages,
         Self::ProjectConversations,
         Self::PermissionLevels,
         Self::ChatModes,
-        Self::ConversationImages,
         Self::OrchestratorActions,
         Self::Settings,
         Self::Monitoring,
@@ -154,10 +154,10 @@ impl Capability {
             Self::Workstreams => "workstreams",
             Self::ConversationHistory => "conversation_history",
             Self::ConversationSelection => "conversation_selection",
+            Self::ConversationImages => "conversation_images",
             Self::ProjectConversations => "project_conversations",
             Self::PermissionLevels => "permission_levels",
             Self::ChatModes => "chat_modes",
-            Self::ConversationImages => "conversation_images",
             Self::OrchestratorActions => "orchestrator_actions",
             Self::Settings => "settings",
             Self::Monitoring => "monitoring",
