@@ -336,11 +336,11 @@ pub(crate) fn serve(mut stream: Box<dyn IpcStream>, state: Arc<State>) {
             break;
         }
         if let Some(request) = request {
-            last_activity = Instant::now();
             state.touch();
             if !handle_request(&mut stream, &state, &session, request, &mut subscription) {
                 break;
             }
+            last_activity = Instant::now();
         }
         if let Some(subscription) = &mut subscription {
             if !send_pending_events(&mut stream, &state, subscription, max_body) {
