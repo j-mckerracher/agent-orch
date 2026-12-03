@@ -328,6 +328,7 @@ Bounds, all checked by the daemon (`api_authority.rs`, `autonomy_check` in core)
 - The project must be registered and not removed; a task an action names must exist in such a project. A route needs the project's coordinator to be active. The approve-time envelope and promotion re-checks apply.
 - The pass looks at a turn's own new cards once, right after the turn completes, and before the grant matcher. A card it leaves is never picked up later, so turning the switch on does not run old cards.
 - Caps, the load gate, attempt limits, the wake budget (per scope, so each coordinator has its own) and token budget are unchanged.
+- Under "Always decide and log" (DPES-1105), a card this pass would otherwise leave pending is instead refused back to its orchestrator, with denial `always_decide_refused` and a reason, unless the card needs the user's word: `task.revise`, `decision.hold`, or a card already excluded above (a pull-request task, a task above Auto, a task with a work item, or one from a turn that read web content). The orchestrator reads the reason in its next turn and decides another way; the user's Review queue holds only cards that need the user.
 
 The snapshot tells each turn which kinds run at once ("Run at once: ..."); the preamble says the rest wait for the user's approval.
 
