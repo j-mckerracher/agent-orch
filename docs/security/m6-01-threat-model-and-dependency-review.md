@@ -41,6 +41,7 @@ user's environment, and the integrity of the approval record.
 | Validation commands | Contract content | Deny by default: exact argv plus digest must match a trusted entry; environment allowlist (F1) | git verification tests |
 | Delivery | A completed agent attempt | Requires an approval, a passing verification run, and a digest-bound approval; only `report_only` and `local_review` exist; the approval actor is fixed server-side as `local-user` | store and daemon delivery tests |
 | Desktop shell | The web view | Capability `default` allows only daemon open, send, and close; no shell, fs, or other plugins; strict CSP; the bridge forbids `handshake` and `shutdown` and caps connections at 8; the sidecar path override is debug-only | `apps/desktop/src-tauri` |
+| Agent skill roots | Workers at Full, the orchestrator's sessions, and other local processes that run as the user | Only the person installs or removes, through user-only methods behind the approver secret; the review shows every file before confirm; staging refuses links and oversize folders; each change is audited | section 8 |
 
 ## 3. Environment allowlist (F1)
 
@@ -185,3 +186,114 @@ Raw outputs live in `.agent-worktrees/evidence-m6-01-20261110T045853Z/`
 `cargo-deny-workspace.txt`, `cargo-deny-tauri.txt`, `npm-audit.txt`,
 `workspace-test-final.log`, `vitest.log`, `e2e.log`, `clippy-final.log`,
 `windows-cross-check.log`, and `OWNER-REPORT.md`.
+
+## 8. Agent skills
+
+This section covers the Skills view: listing the skills on the machine, and installing or removing one. A skill is a folder with a `SKILL.md` and any scripts, references and assets it holds. The decision record is [`../design/skills-inventory.md`](../design/skills-inventory.md). It holds the observation matrix, the install roots and the IPC methods. The manual tests are in [`../manual-tests/13-skills.md`](../manual-tests/13-skills.md), and the acceptance checks are in `scripts/skills/skills-acceptance.mjs`.
+
+### 8.1 A skill is executable instruction
+
+A harness copies a skill's name and description into the context of every session that loads its root. It follows the body when a session loads the skill. A script in the skill folder runs only when something runs it, and then with that process's permissions: the user's account, its files and its network.
+
+A skill is therefore code and prompt text, not data. Installing one changes what each later session is told, and it can change what a worker runs. Section 8.6 lists the sessions each root reaches.
+
+### 8.2 Who can install and remove
+
+Only the person installs or removes a skill. The Skills view is the only caller the design allows.
+
+- `skills.stage`, `skills.install`, `skills.uninstall` and `skills.discard` are user-only methods. They are listed in `USER_ONLY_METHODS` (`crates/orchestrator-ipc/src/approver.rs`), and the daemon refuses each one to a session that lacks the desktop approver secret. Removing a name from that list removes the protection, so a test pins the list.
+- No MCP tool, orchestrator action or CLI command reaches these methods (design, Alignment).
+- `skills.list` is open to any session. Its response holds the roots, the skill entries (names, descriptions, paths, errors) and the history, and no file content (design, Data shape).
+
+The desktop host generates the approver secret and writes it to the daemon's stdin, then closes the pipe. It is never written to disk or to the environment. This stops misuse through the IPC protocol. It does not stop a process that runs as the user and reads the daemon's memory or store (S9, and R1 in section 5).
+
+### 8.3 What the person sees before confirming
+
+Staging copies the source into MCAO's data folder, and the review shows that copy. Before confirm the person sees:
+
+- the full `SKILL.md` text;
+- every other staged file, with its path, size, executable flag and text;
+- the resolved source: the folder path, or the git URL, subfolder and full commit SHA;
+- every validation error and warning.
+
+Staging refuses symbolic links, special files, folders with more than 500 files, and folders over 5 MiB in total. A symbolic link is refused because it can make the copy read a file outside the folder.
+
+A file that is not valid UTF-8, or is over 64 KiB, shows no text. The review shows only its name and size (S4).
+
+Every validation error blocks an install except `unexpected_fields`. Extra frontmatter keys do not stop a skill from loading in any of the four harnesses. On the machine the design was measured on, 199 skills have only those errors. Such a skill installs after the person confirms, with the error on screen.
+
+A name that already exists in a target is a conflict, and the install refuses it. Replacing the copy is a separate, explicit choice. The install then records `replaced`.
+
+### 8.4 Provenance
+
+- A folder install copies the folder. Later edits to the source folder do not reach the installed copy. The audit row records the source path and the content digest.
+- A git install resolves a ref to a full commit SHA, with the user's own `git` and sign-in, with prompts off and a timeout. The audit row records the URL, the commit and the digest. It does not record the subfolder, so it does not say which folder of the repository was installed (S10).
+- Every install and uninstall writes one row to the append-only `skill_audit` table and one diagnostics line. The Skills view shows the history.
+- MCAO writes no lock or manifest into a skill root. The record of who installed a skill, and from where, lives only in MCAO's data folder. Nothing in the root records it.
+
+The design calls the digest "a content hash of the folder". The audit table stores it as 64 hexadecimal characters, which fits SHA-256, but the design does not name the algorithm or say whether the hash covers paths, modes and bytes. This section assumes it covers every staged file. That assumption needs a test before anyone relies on the digest as evidence (S6).
+
+### 8.5 Supply chain
+
+A pinned SHA fixes the bytes the person reviewed. It does not make the repository trustworthy. A commit that passes review installs as reviewed. The review is the only check on git content.
+
+Refs move, so content can change later. MCAO does not update an installed skill in the background. An update resolves the ref again, produces a new stage, and shows a new review before any install. Nothing installs from a source that changed after review unless the person confirms that new stage.
+
+A local folder changes too. The install is a copy, so a later edit to the source changes nothing that is installed. Refreshing from the same path is a new review.
+
+Marketplace and plugin installs are out of v1 (design, Definition), because they auto-update and their state lives in folders the harness owns. The vercel `skills` CLI and skills.sh packs are out of v1 as well. They add a second lock format, or they have no pin.
+
+Staging runs git and nothing from the skill. Install and uninstall never run a file from the skill. Git filters that the user's own git configuration defines can still run during a checkout (S7).
+
+### 8.6 Where a skill reaches
+
+Installs go to `~/.agents/skills` by default. The Skills view can also target `~/.claude/skills`. The reach below follows the observation matrix in the design, run on 2026-12-03 at Auto and Full.
+
+| Install target | Claude Code | Codex | Copilot | OMP sessions |
+| --- | --- | --- | --- | --- |
+| `~/.agents/skills` | no, at Auto or Full | yes, at Auto and Full | yes, at Auto and Full | yes, at Auto and Full |
+| `~/.claude/skills` | yes, at Full only | no | no | no |
+
+OMP is not a task agent. Its sessions are the ones the daemon runs for the orchestrator and for chat. Those sessions list every installed skill, so a skill in `~/.agents/skills` reaches the orchestrator at both levels. The engine still validates the orchestrator's actions, and an action that needs the user's word waits for it (`docs/security.md` section 6). The skill text is still prompt text that the orchestrator reads.
+
+Restricted and Extended were not observed. The design reads them as not observed, never as loaded or not loaded.
+
+Each installed skill adds its name and description to every session that loads its root. OMP sends every description in every session, so the listing also costs context on each run (design, Observation).
+
+### 8.7 Workers at Full can write skill roots
+
+The vision says permission levels "harden what an agent does but are not a sandbox" (`STRATEGY.md`, Autonomy). A worker at Full runs as the user. It can add, change or delete any file under `~/.agents/skills` or `~/.claude/skills`, with no review, install or audit row. The next listing shows the change. Nothing marks it as unreviewed (S1).
+
+The design has no drift check. A check that compares each installed folder with its recorded digest would detect such a change, and it is the first follow-up for this section.
+
+The design does not establish that Auto keeps writes out of the skill roots for every harness. This section does not assume that it does.
+
+### 8.8 Staging limits
+
+- A staged copy lives in MCAO's data folder until the person installs or discards it. The stage carries an expiry time.
+- Symbolic links, special files, more than 500 files and more than 5 MiB in total are refused.
+- An install copies into a hidden temporary folder in the target root, then renames it into place. A replaced folder is moved aside first and deleted after the rename. A partly written skill never appears under its name.
+- Uninstall removes one skill folder from an install-target root. It runs no file from the skill.
+
+### 8.9 Residual risks
+
+| ID | Risk | Why it remains | Follow-up |
+| --- | --- | --- | --- |
+| S1 | A worker at Full, or another process that runs as the user, changes a skill root. The change is not reviewed, audited or marked. | Full is not a sandbox (R1, R2). No drift check in v1. | Compare each installed folder with its recorded digest on each listing. |
+| S2 | Skill text reaches every later session that loads its root, including the orchestrator at both levels. | A skill is prompt text by design. Review happens at install, and the engine still validates orchestrator actions. | Keep descriptions short. Review each skill as code. |
+| S3 | A commit that passes review installs as reviewed, whatever its author meant. | The person's review is the only check on git content. | None in v1. |
+| S4 | Files over 64 KiB or not valid UTF-8 show no text, so the reviewer sees only the name and size. | The design sends `text` as null for them. | Refuse an executable file without text, or show a hash and require an explicit acknowledgement. |
+| S5 | A skill whose only errors are `unexpected_fields` installs after confirmation. | Skills with only those errors load in every harness, which is why the design allows them. | Recheck the rule when skills-ref or the spec changes. |
+| S6 | The digest algorithm and what it covers are not specified. The audit table fixes its length at 64 hexadecimal characters. | The design says only "a content hash of the folder". | Specify the algorithm, test that it changes when any staged file changes, and record it in the design. |
+| S7 | Git filters that the user's git configuration defines can run during a checkout. | The user's git configuration is trusted, as the daemon's environment is (R5). | Find out whether the clone can run without filters. |
+| S8 | The canary check (`skills-acceptance.mjs canary`) installs a skill into the real roots while it runs. A SIGKILL cannot run its cleanup, so the canary skill can stay until someone uninstalls it. | Every other exit path uninstalls the copy and checks the roots. Without the daemon, the canary removes a copy only when it still holds the run's token. | Run the canary only where a stray canary folder is easy to spot. |
+| S9 | The approver secret stops misuse through IPC. It does not stop a process that runs as the user and reads daemon memory or the store. | The same limit as R1. | Out of scope for v1 (`docs/security.md` section 5). |
+| S10 | A git install's audit row does not name the subfolder, so the URL and commit do not say which folder was installed. | The audit table has no subfolder column (migration 0126). | Record the subfolder in the audit row. |
+
+### 8.10 Open items
+
+1. Record the subfolder of a git install in its audit row (S10).
+2. Specify the digest (S6).
+3. Decide how files without text are reviewed (S4).
+4. Decide whether the drift check is part of v1 (S1).
+5. Observe the two overrides the design leaves untested, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and whether Claude's `--restricted` leaves the plugin folder readable (design, open questions 2 and 4).

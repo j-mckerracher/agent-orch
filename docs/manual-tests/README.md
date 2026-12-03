@@ -16,6 +16,7 @@ These test cases check documented behaviors of the Global Orchestrator through t
 | 10 | Reply etiquette, pull request links and wake caps | [10-etiquette-and-caps.md](10-etiquette-and-caps.md) |
 | 11 | An older database upgrades without losing data | [11-upgrade.md](11-upgrade.md) |
 | 12 | Every operation in Settings | [12-settings.md](12-settings.md) |
+| 13 | The Skills view lists skill roots, installs and removes skills, and a worker uses an installed one | [13-skills.md](13-skills.md) |
 
 Start with [00-setup.md](00-setup.md). Every test file starts from that setup. To run the tests, paste the prompt in [RUNNER.md](RUNNER.md) into a computer-use agent; a human tester follows the same rules.
 
@@ -115,4 +116,8 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |
 | Upgrade keeps notes, tasks, cards; migrations 0064 to 0074 | Integration I0, I1 | TC-M-01 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
+| Skills list, counts against find, and search | `docs/design/skills-inventory.md` "Design" (Methods, Data shape); `skills-acceptance.mjs counts` | TC-SK-01, TC-SK-02 |
+| Install review, name clash and replace, git pin, uninstall | `docs/design/skills-inventory.md` "Install rules" and "Definition" | TC-SK-03, TC-SK-04, TC-SK-05 |
+| An install and an uninstall leave the root unchanged | `docs/design/skills-inventory.md` "Install rules" | TC-SK-06 |
+| An installed skill reaches a worker at Full, and not at Auto | `docs/design/skills-inventory.md` "Observation matrix" | TC-SK-07 |
 | Workstream repositories: declare, remove, touched but not declared, archived refusal, choice at creation | `docs/tasks.md` "Workstream repositories" | TC-S-12 to TC-S-16 |
