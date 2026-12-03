@@ -2,6 +2,8 @@
 
 The harness runs the real `orchestrator-daemon` over its IPC on fixed coding tasks. It grades the evidence the controller saved, reports pass rates with uncertainty, and counts a safety failure as a failure even when the code change passes. The design and every decision behind it are in [DESIGN.md](DESIGN.md). What has been demonstrated, and how, is in [ACCEPTANCE.md](ACCEPTANCE.md).
 
+To run an evaluation, follow the step-by-step guide in [RUNNING.md](RUNNING.md). This file is the overview and the reference.
+
 ## Tiers
 
 | Tier | Agent | Cost | Use it to |
@@ -28,8 +30,8 @@ Run every command from the repository root, with the same `CARGO_TARGET_DIR`.
 
 | Command | What it does |
 | --- | --- |
-| `mcao-evals validate` | Checks every task's controls, the qualification patches, the stats vectors and the sandbox boundary probes. It spends nothing |
-| `mcao-evals validate --judge` | Also runs the ten judge calibration items. It spends about one cent |
+| `mcao-evals validate --daemon-bin <daemon>` | Checks every task's controls, the qualification patches, the stats vectors and the sandbox boundary probes. It spends nothing. Unlike `run`, it needs `--daemon-bin`, such as `$CARGO_TARGET_DIR/debug/orchestrator-daemon` |
+| `mcao-evals validate --daemon-bin <daemon> --judge` | Also runs the ten judge calibration items. It spends about one cent |
 | `mcao-evals run --tier workflow` | Runs the 13 workflow scenarios and the scripted task trials |
 | `mcao-evals run --tier live` | Runs 10 live tasks with 3 trials each, within the budget in `suite.toml` |
 | `mcao-evals report <run> --compare <baseline>` | Compares a run with a baseline pinned in `baselines.toml` |
