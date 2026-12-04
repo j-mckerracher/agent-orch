@@ -657,6 +657,13 @@ export interface WorkstreamWire {
   revision: number;
   /** Declared repositories as project ids, sorted. Linked tasks may touch others; the detail's `project_ids` lists those. */
   repositories: string[];
+  /** The parent workstream of a sub-workstream. Absent for a top-level workstream and from daemons before sub-workstreams. */
+  parent_id?: string | null;
+}
+
+/** A `workstreams.list` row: the record and how many of its sub-workstreams are not archived (absent from older daemons). */
+export interface WorkstreamListItemWire extends WorkstreamWire {
+  active_children?: number;
 }
 
 export interface AcceptanceGateWire {
@@ -684,11 +691,24 @@ export interface WorkstreamTaskLinkWire {
   task_state: TaskState;
 }
 
+/** How often one workstream refused a sub-workstream, by cap (DPES-1108). `last_hit_at_ms` is null until the first hit. */
+export interface CapHitsWire {
+  depth: number;
+  breadth: number;
+  last_hit_at_ms: number | null;
+}
+
 export interface WorkstreamDetailWire {
   workstream: WorkstreamWire;
   objectives: ObjectiveWire[];
   tasks: WorkstreamTaskLinkWire[];
   project_ids: string[];
+  /** Sub-workstreams that are not archived. Absent from daemons before sub-workstreams. */
+  active_children?: number;
+  /** Absent from daemons before sub-workstreams. */
+  cap_hits?: CapHitsWire;
+  /** Sub-workstreams only: open requests and the newest reports to the parent, as a workstream conversation carries them. */
+  coordinator?: ConversationCoordinatorWire;
 }
 
 export interface WorkstreamUpdateRequest {
@@ -2390,7 +2410,7 @@ export interface ConversationWirePage {
   wake_records_more?: boolean;
   /** Workstream target only: tasks the global conversation routed here, newest first. Absent or empty otherwise (DPES-1105). */
   routed_in?: ConversationRoutedInWire[];
-  /** Project target only: the coordinator's scope, open work and parent channel. Absent from older daemons (DPES-1108). */
+  /** Project and workstream targets: the coordinator's scope, open work and parent channel. Absent from older daemons (DPES-1108). */
   coordinator?: ConversationCoordinatorWire;
   /** Set only when retention removed some of this scope's older messages (DPES-1220). Absent from older daemons. */
   retention_notice?: RetentionNoticeWire | null;

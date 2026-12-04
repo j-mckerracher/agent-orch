@@ -13,6 +13,12 @@ export interface TargetOption {
   scope: string;
   /** True for fixture-only options (Global in fixture mode): they carry the D10 PLACEHOLDER badge. */
   placeholder: boolean;
+  /** 1 for a sub-workstream listed under its parent; absent (top level) otherwise. */
+  depth?: number;
+  /** The key of the parent option a nested option is listed under. */
+  parentKey?: string;
+  /** The parent workstream's title, for any sub-workstream, even when its parent is not offered as a target. Null when it is not known. */
+  parentTitle?: string | null;
 }
 
 /** Stable key for a target; also the draft key. The `project:` and `workstream:` prefixes keep them apart from `global`. */

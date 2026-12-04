@@ -29,6 +29,7 @@ import { HOLD_REASON_ID, HoldControl } from "./HoldControl";
 import { MAX_HOLD_DAYS, heldUntilText, holdRange } from "./holdDates";
 import { KIND_LABEL, STATE_LABEL, TYPE_LABEL, approvalKind, questionTarget, type QueueItem } from "./queue";
 import { ProposalFields } from "../workspace/ProposalFields";
+import { workstreamPath } from "../workstreams/tree";
 import type { HoldsModel } from "./useHolds";
 import { MAX_ANSWER_CHARS, type QuestionsModel } from "./useQuestions";
 import type { PullsModel } from "./usePulls";
@@ -37,6 +38,8 @@ import type { PullsModel } from "./usePulls";
 export interface RowEnv {
   fixture: boolean;
   names: WorkstreamNames;
+  /** The parent's id by the id of each sub-workstream, so a row can name where in the tree it came from. */
+  parents: ReadonlyMap<string, string>;
   /** Each project's full folder by its code, for a proposal row's Details. */
   projectFolders: ProjectFolders;
   /** Proposed actions: whether the daemon takes a decision now, and who may take it. */
@@ -110,14 +113,15 @@ function FieldList({ proposal, names, folders }: { proposal: ActionProposal; nam
   return <ProposalFields fields={fields} className="rq-fields" />;
 }
 
-const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"]): string => {
+/** Where a proposal came from, and for a route its work. A sub-workstream reads `parent › child`; a title not loaded reads as a gap. */
+export const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["proposal"], env: Pick<RowEnv, "names" | "parents">): string => {
   const scope = item.scope;
   const origin =
     scope.kind === "global"
       ? "Global orchestrator"
       : scope.kind === "project"
         ? `${basename(scope.projectId)} coordinator`
-        : `Workstream ${scope.workstreamId}`;
+        : workstreamPath(scope.workstreamId, env);
   if (item.proposal.kind !== "coordinator.route") return origin;
   const work = typeof item.proposal.params.work === "string" ? item.proposal.params.work.trim().replace(/\s+/g, " ") : "";
   if (work === "") return origin;
@@ -143,7 +147,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
     deciding,
     names: env.names,
   });
-  const { heading, subject, phrase } = proposalHeadline(proposal, env.names);
+  const { heading, subject, phrase } = proposalHeadline(proposal, env.names, item.proposal.scope.kind === "workstream");
   const notice = decisions.notices.get(proposal.id) ?? null;
   const error = decisions.errors.get(proposal.id) ?? null;
   const approvedBy = approvedByText(proposal);
@@ -170,7 +174,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
     <Button
       variant="quiet"
       aria-label={`Ask about this: ${phrase}`}
-      onClick={() => env.discuss(item.proposal.scope, discussDraft(proposal, env.names), proposal.id)}
+      onClick={() => env.discuss(item.proposal.scope, discussDraft(proposal, env.names, item.proposal.scope.kind === "workstream"), proposal.id)}
     >
       Ask about this
     </Button>
@@ -182,7 +186,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
       item={item}
       env={env}
       title={subject === "" ? heading : `${heading}: ${subject}`}
-      sub={whereOf(item.proposal)}
+      sub={whereOf(item.proposal, env)}
       actions={
         pending ? (
           <>
@@ -289,6 +293,12 @@ function askAboutQuestion(item: Extract<QueueItem, { type: "question" }>, env: R
   return target === null || !env.canOpen(target) ? null : () => env.discuss(target, draft, question.id);
 }
 
+/** The workstream a question was raised in, as `parent › child` for a sub-workstream; null for Global, a repository chat or no scope. */
+export function questionOrigin(scope: string | null, env: Pick<RowEnv, "names" | "parents">): string | null {
+  const target = questionTarget(scope);
+  return target?.kind === "workstream" ? workstreamPath(target.workstreamId, env) : null;
+}
+
 function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question" }>; env: RowEnv }) {
   const { question } = item;
   const { questions } = env;
@@ -309,6 +319,7 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
   const label = question.taskTitle || question.taskId || "Conversation decision";
   const sub = [
     projectName(item.projectId),
+    questionOrigin(question.scope, env),
     question.taskId !== null ? `Task: ${label}` : "Conversation decision",
   ]
     .filter(Boolean)

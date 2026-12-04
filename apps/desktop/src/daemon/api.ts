@@ -67,6 +67,7 @@ import type {
   WorkstreamReviseObjectiveRequest,
   WorkstreamSetGateRequest,
   WorkstreamStateWire,
+  WorkstreamListItemWire,
   WorkstreamTaskLinkWire,
   WorkstreamTaskPolicyPatch,
   WorkstreamUpdateRequest,
@@ -630,7 +631,7 @@ export class DaemonApi {
     });
   }
 
-  workstreamsList(state?: WorkstreamStateWire): Promise<WorkstreamWire[]> {
+  workstreamsList(state?: WorkstreamStateWire): Promise<WorkstreamListItemWire[]> {
     return this.session.request("workstreams.list", state === undefined ? {} : { state });
   }
 

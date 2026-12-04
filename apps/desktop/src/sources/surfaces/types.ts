@@ -121,6 +121,20 @@ export interface Workstream {
   unreadReason?: string;
   /** A workstream holds any number of objectives; a live workstream with none is `ok` with `[]`. */
   objectives: Measured<WorkstreamObjective[]>;
+  /** The parent workstream of a sub-workstream; null for a top-level workstream. Immutable once set. */
+  parentId: string | null;
+  /** Sub-workstreams that are not archived, as `workstreams.list` counts them. Null when the daemon does not say. */
+  activeChildren: number | null;
+  /** Times this workstream's own sub-workstream creates were refused by a cap. Unknown when the detail was not read or the daemon predates caps. */
+  capHits: Measured<CapHits>;
+  /** Sub-workstreams only: open requests and the newest reports to the parent. Null for a top-level workstream, which has none. */
+  coordination: Measured<CoordinatorState> | null;
+}
+/** How often a workstream refused a sub-workstream, by cap. `lastHitAtMs` is null until the first hit. */
+export interface CapHits {
+  depth: number;
+  breadth: number;
+  lastHitAtMs: number | null;
 }
 /** The daemon's acknowledgement of one workstream mutation. */
 export interface WorkstreamMutation {

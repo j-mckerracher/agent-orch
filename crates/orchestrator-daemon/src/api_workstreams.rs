@@ -291,14 +291,21 @@ impl DaemonApi {
             .store
             .workstream_cap_hit_counts(&request.workstream_id)
             .map_err(map_workstream_error)?;
-        Ok(json!({
+        let mut detail = json!({
             "workstream": to_json(&workstream)?,
             "objectives": to_json(&objectives)?,
             "tasks": to_json(&tasks)?,
             "project_ids": project_ids,
             "active_children": active_children,
             "cap_hits": to_json(&cap_hits)?,
-        }))
+        });
+        // A sub-workstream's open requests and newest reports are what its parent's view lists, in the
+        // shape `conversations.get` gives a workstream conversation. A top-level workstream has no
+        // parent to report to, so it carries none.
+        if workstream.parent_id.is_some() {
+            detail["coordinator"] = self.workstream_coordinator_wire(&request.workstream_id)?;
+        }
+        Ok(detail)
     }
 
     pub(super) fn workstreams_update(&self, params: Value) -> Result<Value, RpcError> {

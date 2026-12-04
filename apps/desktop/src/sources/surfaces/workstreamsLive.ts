@@ -14,8 +14,15 @@ import type { ConnectionManager } from "../../daemon/connection";
 import { isFixtureLikeId } from "./fixtureIds";
 import { DaemonError, asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { ObjectiveWire, TaskRecord, WorkstreamDetailWire, WorkstreamPlanEditWire, WorkstreamWire } from "../../daemon/types";
-import { countStates, measured, observation } from "./result";
+import type {
+  ObjectiveWire,
+  TaskRecord,
+  WorkstreamDetailWire,
+  WorkstreamListItemWire,
+  WorkstreamPlanEditWire,
+} from "../../daemon/types";
+import { mapCoordinator } from "./conversationLive";
+import { countStates, measured, observation, unsupportedValue } from "./result";
 import type {
   Provenance,
   SurfaceResult,
@@ -46,8 +53,9 @@ function objectiveOf(wire: ObjectiveWire): WorkstreamObjective {
   };
 }
 
-function workstreamOf(summary: WorkstreamWire, detail: WorkstreamDetailWire, tasks: Map<string, TaskRecord>, nowMs: number): Workstream {
+function workstreamOf(summary: WorkstreamListItemWire, detail: WorkstreamDetailWire, tasks: Map<string, TaskRecord>, nowMs: number): Workstream {
   const observed = observation(nowMs);
+  const parentId = detail.workstream.parent_id ?? summary.parent_id ?? null;
   const joined = detail.tasks.map((link) => {
     const record = tasks.get(link.task_id);
     return {
@@ -72,6 +80,20 @@ function workstreamOf(summary: WorkstreamWire, detail: WorkstreamDetailWire, tas
     tasks: joined,
     counts: measured(countStates(joined.map((task) => task.state)), observed),
     objectives: measured(detail.objectives.map(objectiveOf), observed),
+    parentId,
+    activeChildren: summary.active_children ?? detail.active_children ?? null,
+    capHits: detail.cap_hits
+      ? measured(
+          { depth: detail.cap_hits.depth, breadth: detail.cap_hits.breadth, lastHitAtMs: detail.cap_hits.last_hit_at_ms },
+          observed,
+        )
+      : unsupportedValue("This daemon does not report sub-workstream cap hits."),
+    coordination:
+      parentId === null
+        ? null
+        : detail.coordinator
+          ? measured(mapCoordinator(detail.coordinator), observed)
+          : unsupportedValue("This daemon did not report this sub-workstream's requests and reports."),
   };
 }
 
@@ -79,7 +101,7 @@ function workstreamOf(summary: WorkstreamWire, detail: WorkstreamDetailWire, tas
 const PER_RECORD_FAILURES: ReadonlySet<string> = new Set(["not-found", "internal", "result-too-large"]);
 
 /** A listed workstream whose detail read failed: its tasks and objectives are unknown, not empty. */
-function unreadWorkstream(summary: WorkstreamWire, error: DaemonError): Workstream {
+function unreadWorkstream(summary: WorkstreamListItemWire, error: DaemonError): Workstream {
   const reason = `Details could not be read (${error.kind}: ${error.message}).`;
   return {
     id: summary.id,
@@ -92,6 +114,10 @@ function unreadWorkstream(summary: WorkstreamWire, error: DaemonError): Workstre
     tasks: [],
     counts: { status: "unknown", reason },
     objectives: { status: "unknown", reason },
+    parentId: summary.parent_id ?? null,
+    activeChildren: summary.active_children ?? null,
+    capHits: { status: "unknown", reason },
+    coordination: summary.parent_id ? { status: "unknown", reason } : null,
     unreadReason: reason,
   };
 }

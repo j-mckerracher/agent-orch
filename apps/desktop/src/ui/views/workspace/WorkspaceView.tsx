@@ -33,6 +33,7 @@ import { PullRequestLinks } from "./PullRequestLinks";
 import { ActionStatus } from "../../action";
 import { ErrorNotice, Notice } from "../../widgets";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
+import { nameDirectoryOf, nestUnderParents } from "../workstreams/tree";
 import { ActionCard } from "./ActionCard";
 import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
@@ -133,12 +134,11 @@ export function WorkspaceView() {
     () => buildOptions(workstreams, live, live ? projectList.data : null, removedIds),
     [workstreams, live, projectList.data, removedIds],
   );
-  // Workstream titles by daemon id, so an approval card can name the workstream its action changes (DPES-1105).
-  const workstreamNames = useMemo(() => {
-    const names = new Map<string, string>();
-    if (workstreams.status === "ok") for (const ws of workstreams.data) names.set(ws.workstreamId ?? ws.id, ws.title);
-    return names;
-  }, [workstreams]);
+  // Workstream and objective titles by daemon id, so an approval card can name what its action changes (DPES-1105).
+  const workstreamNames = useMemo(
+    () => (workstreams.status === "ok" ? nameDirectoryOf(workstreams.data).names : new Map<string, string>()),
+    [workstreams],
+  );
   // A proposal names a task by id only; its page needs the task's project, which the tasks list holds (DPES-1105).
   const taskRoute = useCallback(
     (taskId: string): Route | null => {
@@ -246,6 +246,33 @@ export function WorkspaceView() {
   );
 }
 
+/**
+ * The active workstreams as targets, each sub-workstream directly under its parent. A workstream is a sub-workstream when
+ * it has a parent. One whose parent is not offered (suspended, or archived) is listed on its own, still named as a
+ * sub-workstream and still carrying its parent's title.
+ */
+function daemonWorkstreamOptions(list: readonly Workstream[]): TargetOption[] {
+  const titles = new Map(list.map((ws) => [ws.workstreamId ?? ws.id, ws.title]));
+  // A live workstream's `id` is the daemon's workstream id; fixture ids never become targets.
+  const offered = list.flatMap((ws) => {
+    const id = ws.workstreamId ?? ws.id;
+    // Only active workstreams are interactive orchestrator targets; suspended and archived ones stay hidden.
+    return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state !== "active" ? [] : [{ ws, id }];
+  });
+  return nestUnderParents(offered, (entry) => entry.id, (entry) => entry.ws.parentId).map(({ item: { ws, id }, nested }) => {
+    const option: TargetOption = {
+      key: targetKey({ kind: "workstream", workstreamId: id }),
+      target: { kind: "workstream", workstreamId: id },
+      label: ws.parentId === null ? `${ws.title} orchestrator` : `${ws.title} (sub-workstream)`,
+      scope: id,
+      placeholder: false,
+    };
+    if (ws.parentId === null) return option;
+    const withParent = { ...option, parentTitle: titles.get(ws.parentId) ?? null };
+    return nested ? { ...withParent, depth: 1, parentKey: targetKey({ kind: "workstream", workstreamId: ws.parentId }) } : withParent;
+  });
+}
+
 /** The chats the Workspace offers. Review reads it too, so Ask about this only opens a chat the Workspace would show. */
 export function buildOptions(
   workstreams: SurfaceState<Workstream[]>,
@@ -255,24 +282,7 @@ export function buildOptions(
 ): TargetOption[] {
   const global = globalOption(live);
   // A live workstream's `id` is the daemon's workstream id; fixture ids never become targets.
-  const daemonWorkstreams: TargetOption[] =
-    live && workstreams.status === "ok"
-      ? workstreams.data.flatMap((ws) => {
-          const id = ws.workstreamId ?? ws.id;
-          // Only active workstreams are interactive orchestrator targets; suspended and archived ones stay hidden.
-          return isFixtureId(id) || id === GLOBAL_TASKS_WORKSTREAM_ID || ws.state !== "active"
-            ? []
-            : [
-                {
-                  key: targetKey({ kind: "workstream", workstreamId: id }),
-                  target: { kind: "workstream" as const, workstreamId: id },
-                  label: `${ws.title} orchestrator`,
-                  scope: id,
-                  placeholder: false,
-                },
-              ];
-        })
-      : [];
+  const daemonWorkstreams: TargetOption[] = live && workstreams.status === "ok" ? daemonWorkstreamOptions(workstreams.data) : [];
   if (live) {
     // A removed coordinator is not a target again: a repository coordinator cannot be added back (DPES-1108).
     const projects = (liveProjects ?? []).filter((project) => !removedIds.has(project.id)).map<TargetOption>((project) => ({
@@ -1182,6 +1192,7 @@ function Conversation({
         key={option.key}
         snapshot={transcript.status === "ok" ? transcript.data : null}
         workstream={target.kind === "workstream"}
+        parent={option.parentTitle === undefined ? null : { title: option.parentTitle }}
       />
 
 

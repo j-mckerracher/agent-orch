@@ -221,6 +221,10 @@
   cursor: pointer;
 }
 
+.ws-root .ws-target-option--nested {
+  margin-left: 20px;
+}
+
 .ws-target-option:hover,
 .ws-target-option:has(input:checked) {
   background: var(--soft);

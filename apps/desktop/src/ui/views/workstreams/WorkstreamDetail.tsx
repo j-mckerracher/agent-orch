@@ -29,6 +29,7 @@ import { KnowledgeSection } from "./KnowledgeSection";
 import { workstreamOwner } from "../../../sources/surfaces/knowledge";
 import { useServices } from "../../services";
 import { STATE_TONE } from "./tone";
+import { CapHitNote, CapHitsDetail, ParentLink, ParentReporting, SubWorkstreamsPanel } from "./SubWorkstreams";
 import { WsTabs } from "./WsTabs";
 
 export const FIXTURE_REASON = "Disabled: this preview is not wired to anything. It would change nothing.";
@@ -281,6 +282,7 @@ function TechnicalDetails({
     <Disclosure summary="Technical details" count="plan revision, data observation times, scheduler notes" data-testid="ws-technical">
       <ul className="ws-tech">
         <li data-testid="ws-plan-revision">{fixture ? "Plan revision: PLACEHOLDER" : "Plan revision not available"}</li>
+        <CapHitsDetail group={group} />
         <li data-testid="ws-source">
           {fixture
             ? "Workstreams, objectives, revisions and gates are placeholder data. Nothing here is a daemon record."
@@ -333,6 +335,9 @@ export function WorkstreamDetail({
   taskList,
   stale,
   onBack,
+  parent,
+  subWorkstreams,
+  onOpenWorkstream,
 }: {
   group: WsGroup;
   /** The first open workstream: Prioritize has nothing left to do for it. */
@@ -346,6 +351,11 @@ export function WorkstreamDetail({
   taskList: Loadable<TaskRecord[]>;
   stale: boolean;
   onBack: () => void;
+  /** The parent of a sub-workstream; null for a top-level workstream and when the parent is not in the list. */
+  parent: WsGroup | null;
+  /** The non-archived sub-workstreams of this workstream, in list order. */
+  subWorkstreams: readonly WsGroup[];
+  onOpenWorkstream: (id: string) => void;
 }) {
   const reasonId = useId();
   const { router } = useServices();
@@ -449,8 +459,10 @@ export function WorkstreamDetail({
         <button type="button" className="ws-back" onClick={onBack}>
           <span aria-hidden="true">←</span> Workstreams
         </button>
+        <ParentLink group={group} parent={parent} onOpen={onOpenWorkstream} />
         <div className="ws-title-row">
           <h1>{group.title}</h1>
+          {group.parentId !== null && <Pill tone="neutral">Sub-workstream</Pill>}
           <Pill tone={status.tone} data-testid="ws-status">
             {status.label}
           </Pill>
@@ -499,6 +511,9 @@ export function WorkstreamDetail({
                   <Stat label="Succeeded" value={stateCount("Succeeded")} />
                   <Stat label="Running" value={stateCount("Running")} />
                 </dl>
+                <ParentReporting group={group} parent={parent} />
+                <SubWorkstreamsPanel group={group} subWorkstreams={subWorkstreams} onOpen={onOpenWorkstream} />
+                <CapHitNote group={group} />
                 <ObjectivesPanel group={group} locked={locked} fixture={fixture} detailed={false} marker={null} reasonId={`${reasonId}-add`} />
                 <RepositoriesPanel
                   group={group}

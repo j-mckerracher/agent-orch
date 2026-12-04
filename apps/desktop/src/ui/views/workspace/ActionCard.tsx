@@ -101,7 +101,7 @@ export function ActionCard({
     }
   };
   const view = viewOf(proposal, parent, { canDecide, connected, approver, deciding, names });
-  const phrase = actionPhrase(proposal, names);
+  const phrase = actionPhrase(proposal, names, scope !== null);
   const link = view.state === "executed" ? openWorkstreamId(proposal, parent, scope) : null;
   const taskId = view.state === "executed" ? openTaskId(proposal) : null;
   const taskLink = taskId !== null ? taskRoute(taskId) : null;
@@ -146,7 +146,7 @@ export function ActionCard({
       aria-describedby={pillId}
     >
       <header className="ws-action-head">
-        <h3 id={headingId}>{cardTitle(proposal.kind, proposal.params)}</h3>
+        <h3 id={headingId}>{cardTitle(proposal.kind, proposal.params, scope !== null)}</h3>
         <Pill id={pillId} tone={view.pill.tone}>
           {view.pill.text}
         </Pill>

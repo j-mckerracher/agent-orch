@@ -63,6 +63,10 @@ function d9CountSurfaces(): SurfaceSources {
       ...D9_OBSERVATION,
     },
     objectives: { status: "ok", value: [], ...D9_OBSERVATION },
+    parentId: null,
+    activeChildren: 0,
+    capHits: { status: "ok", value: { depth: 0, breadth: 0, lastHitAtMs: null }, ...D9_OBSERVATION },
+    coordination: null,
   };
   return {
     ...base,

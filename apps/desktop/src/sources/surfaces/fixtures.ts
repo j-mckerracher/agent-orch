@@ -18,7 +18,7 @@ import usageFixture from "../../fixtures/ui/usage.json";
 import localToolsFixture from "../../fixtures/ui/local-tools.json";
 import workstreamFixture from "../../fixtures/ui/workstreams.json";
 import type { LocalToolsProviderWire, LocalToolsSnapshotWire } from "../../daemon/usageWire";
-import { countStates, measured, notOk, observation, okResult } from "./result";
+import { countStates, measured, notOk, observation, okResult, unsupportedValue } from "./result";
 import { wallClockMs, zoneDayStart } from "./localDay";
 import { mapLocalTools, parseLocalTools } from "./localToolsLive";
 import { createSearchSource } from "./search";
@@ -196,12 +196,15 @@ function receipt(id: SurfaceId, envelope: { fixture: string }, ctx: Ctx, counter
   };
 }
 
+/** What the placeholder workstream data does not carry: placeholder workstreams are all top level. */
+type FixtureOnly = "counts" | "parentId" | "activeChildren" | "capHits" | "coordination";
+
 function workstreamSource(ctx: Ctx): WorkstreamSource {
-  const envelope = workstreamFixture as unknown as Envelope<{ workstreams: Array<Omit<Workstream, "counts">> }>;
+  const envelope = workstreamFixture as unknown as Envelope<{ workstreams: Array<Omit<Workstream, FixtureOnly>> }>;
   return {
     provenance: provenance("D9", envelope),
     workstreams: () =>
-      resolve<{ workstreams: Array<Omit<Workstream, "counts">> }, Workstream[]>(
+      resolve<{ workstreams: Array<Omit<Workstream, FixtureOnly>> }, Workstream[]>(
         "D9",
         envelope,
         ctx,
@@ -210,6 +213,10 @@ function workstreamSource(ctx: Ctx): WorkstreamSource {
           return stamp(data.workstreams, nowMs).map((item) => ({
             ...item,
             counts: measured(countStates((item.tasks as WorkstreamTask[]).map((task) => task.state)), observed),
+            parentId: null,
+            activeChildren: 0,
+            capHits: unsupportedValue("Placeholder data records no cap hits."),
+            coordination: null,
           }));
         },
         () => [],

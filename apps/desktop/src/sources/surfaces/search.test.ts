@@ -56,6 +56,10 @@ const workstream = (id: string, title: string, tasks: Array<[string, string]>): 
   tasks: tasks.map(([taskId, objective]) => ({ id: taskId, projectId: id, objectiveId: null, objective, state: "Queued", agent: "codex", dependencies: [] })),
   counts: measured(countStates(tasks.map(() => "Queued")), observation(NOW)),
   objectives: { status: "ok", value: [], observedAt: new Date(NOW).toISOString(), ageMs: 0 },
+  parentId: null,
+  activeChildren: 0,
+  capHits: { status: "unsupported", reason: "Not under test." },
+  coordination: null,
 });
 const emptyQueue: DecisionQueue = { items: [], proposals: [], actions: { postpone: { available: false, reason: "r" }, dismiss: { available: false, reason: "r" }, escalate: { available: false, reason: "r" } } };
 

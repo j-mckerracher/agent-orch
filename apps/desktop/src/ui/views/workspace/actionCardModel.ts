@@ -359,8 +359,12 @@ function copyOf(kind: string): KindCopy | null {
   return Object.prototype.hasOwnProperty.call(KINDS, kind) ? KINDS[kind] : null;
 }
 
-/** The heading of a proposal: a `memory.set` names the document it saves to. Null for a kind this app does not know. */
-function headingOf(kind: string, params: Readonly<Record<string, unknown>>): string | null {
+/**
+ * The heading of a proposal: a `memory.set` names the document it saves to, a create with a parent makes a
+ * sub-workstream, and a route from a workstream's own conversation goes to a sub-workstream. Null for a kind this app
+ * does not know.
+ */
+function headingOf(kind: string, params: Readonly<Record<string, unknown>>, fromWorkstream: boolean): string | null {
   const copy = copyOf(kind);
   if (copy === null) return null;
   if (kind === "memory.set") return lookup(MEMORY_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
@@ -369,6 +373,8 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>): str
   }
   if (kind === "knowledge.set") return lookup(KNOWLEDGE_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
   if (isRepositoryRoute(kind, params)) return "Route work to a repository coordinator";
+  if (kind === "workstream.create" && text(params.parent_workstream_id) !== "") return "Create sub-workstream";
+  if (kind === "coordinator.route" && fromWorkstream) return "Route work to a sub-workstream";
   return copy.heading;
 }
 
@@ -470,8 +476,10 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set" || KNOWLEDGE_KINDS.includes(p.kind)) return shorten(text(p.params.key));
   if (p.kind === "coordinator.route") {
-    return shorten(p.target?.workstreamTitle || text(p.params.workstream_id) || text(p.params.project) || "new workstream");
+    const id = text(p.params.workstream_id);
+    return shorten(p.target?.workstreamTitle || names.get(id) || id || text(p.params.project) || "new workstream");
   }
+  if (p.kind === "workstream.transfer_work") return names.get(text(p.params.target_workstream_id)) ?? "the new sub-workstream";
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
   // The number and the commit name the merge in a button, so the title (remote text) stays out of it.
   if (p.kind === "delivery.merge") return `${text(p.params.pr_number)} at commit ${shortSha(text(p.params.head_sha))}`;
@@ -480,7 +488,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
 
 /** "Create workstream: Post-MVP work", the label a dependent card gives its parent. */
 function parentLabel(parent: ActionProposal): string {
-  return `${headingOf(parent.kind, parent.params) ?? parent.kind}: ${subjectOf(parent, NO_NAMES)}`;
+  return `${headingOf(parent.kind, parent.params, false) ?? parent.kind}: ${subjectOf(parent, NO_NAMES)}`;
 }
 
 function field(label: string, value: string | string[]): Field {
@@ -519,6 +527,26 @@ function linesOf(value: string): string[] {
   return value.split(/\r\n|\r|\n/).filter((line) => line.trim() !== "");
 }
 
+/** The text entries of a list a proposal carries, such as the objectives it moves. */
+function idList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+}
+
+/**
+ * The tasks a transfer moves. The card names some, and the daemon also moves each not-yet-started task under a listed
+ * objective, which the card cannot count, so with objectives the named count is a floor and says so.
+ */
+function unstartedTasksText(named: number, withObjectives: boolean): string {
+  return withObjectives ? `${named} named, and any not yet started under the objectives above (count not available)` : String(named);
+}
+
+/** Where moved work goes: the sub-workstream's title, or the create in this reply that makes it. Never its id. */
+function destinationOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): string {
+  const id = text(p.params.target_workstream_id);
+  if (id !== "") return names.get(id) ?? "(name not available)";
+  return parent !== null ? `The sub-workstream from “${parentLabel(parent)}”` : "A sub-workstream made earlier in this reply";
+}
+
 /** The workstream a new objective or task goes into: named by id, or by the proposal that creates it. */
 function workstreamOf(id: string, names: WorkstreamNames, parent: ActionProposal | null): string {
   if (id !== "") return names.get(id) ?? id;
@@ -554,23 +582,28 @@ export function newerRecord(listed: ActionProposal, confirmed: ActionProposal | 
 
 /**
  * "Proposed: Create workstream". The heading never changes with the state, so the card's name stays stable. `params`
- * are the proposal's: a `memory.set` heading names its document.
+ * are the proposal's: a `memory.set` heading names its document. `fromWorkstream` is true when a workstream's
+ * conversation holds the card, where a route can only go to one of its sub-workstreams.
  */
-export function cardTitle(kind: string, params: Readonly<Record<string, unknown>>): string {
-  return `Proposed: ${headingOf(kind, params) ?? "Unknown action"}`;
+export function cardTitle(kind: string, params: Readonly<Record<string, unknown>>, fromWorkstream = false): string {
+  return `Proposed: ${headingOf(kind, params, fromWorkstream) ?? "Unknown action"}`;
 }
 
 /** The lower-case action phrase used in button names and announcements, for example "create workstream Post-MVP work". */
-export function actionPhrase(p: ActionProposal, names: WorkstreamNames): string {
-  const heading = headingOf(p.kind, p.params);
+export function actionPhrase(p: ActionProposal, names: WorkstreamNames, fromWorkstream = false): string {
+  const heading = headingOf(p.kind, p.params, fromWorkstream);
   if (heading === null) return `action ${p.kind}`;
   return `${heading.toLowerCase()} ${subjectOf(p, names)}`.trim();
 }
 
 /** The heading and subject that name a proposal's card. The row title and the Ask about this draft both read them, so they agree. */
-export function proposalHeadline(p: ActionProposal, names: WorkstreamNames): { heading: string; subject: string; phrase: string } {
-  const heading = cardTitle(p.kind, p.params).replace(/^Proposed: /, "");
-  const phrase = actionPhrase(p, names);
+export function proposalHeadline(
+  p: ActionProposal,
+  names: WorkstreamNames,
+  fromWorkstream = false,
+): { heading: string; subject: string; phrase: string } {
+  const heading = cardTitle(p.kind, p.params, fromWorkstream).replace(/^Proposed: /, "");
+  const phrase = actionPhrase(p, names, fromWorkstream);
   return { heading, subject: phrase.slice(heading.length).trim(), phrase };
 }
 
@@ -578,8 +611,8 @@ export function proposalHeadline(p: ActionProposal, names: WorkstreamNames): { h
  * The opening of an Ask about this draft for a proposal. It quotes the card so the agent knows which one is meant. The
  * state word tells the agent whether the card is still waiting for a decision.
  */
-export function discussDraft(p: ActionProposal, names: WorkstreamNames): string {
-  const { heading, subject } = proposalHeadline(p, names);
+export function discussDraft(p: ActionProposal, names: WorkstreamNames, fromWorkstream = false): string {
+  const { heading, subject } = proposalHeadline(p, names, fromWorkstream);
   const label = subject === "" ? heading : `${heading}: ${subject}`;
   const state = stateOf(p);
   const card = state === "unknown" ? "card" : `${state} card`;
@@ -631,9 +664,9 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
       const parentId = text(x.parent_workstream_id);
       return [
         field("Title", text(x.title)),
+        // A workstream's own split: the card says whose sub-workstream it makes, among the first facts it shows.
+        ...(parentId !== "" ? [field("Parent workstream", names.get(parentId) ?? "(name not available)")] : []),
         field("Summary", text(x.summary)),
-        // A workstream's own split: the card says whose sub-workstream it makes.
-        ...(parentId !== "" ? [field("Sub-workstream of", names.get(parentId) ?? parentId)] : []),
         ...(repositories !== "" ? [field("Repositories", repositories)] : []),
       ];
     }
@@ -857,6 +890,18 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
         ),
       ];
     }
+    case "workstream.transfer_work": {
+      const objectiveIds = idList(x.objective_ids);
+      const taskCount = idList(x.task_ids).length;
+      return [
+        field("Destination", destinationOf(p, names, parent)),
+        field(
+          `Objectives (${objectiveIds.length})`,
+          objectiveIds.map((id) => names.get(id) ?? "(title not available)"),
+        ),
+        field("Unstarted tasks", unstartedTasksText(taskCount, objectiveIds.length > 0)),
+      ];
+    }
     default:
       return Object.keys(x)
         .sort()
@@ -965,6 +1010,8 @@ export function openWorkstreamId(p: ActionProposal, parent: ActionProposal | nul
       return text(p.params.workstream_id) || parent?.resultRef || null;
     case "workstream.link_task":
       return text(p.params.workstream_id) || null;
+    case "workstream.transfer_work":
+      return text(p.params.target_workstream_id) || parent?.resultRef || null;
     case "knowledge.set":
     case "knowledge.remove":
       return text(p.params.workstream_id) || parent?.resultRef || null;
@@ -1052,7 +1099,11 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
     case "delivery.merge":
       return `Merged pull request ${text(p.params.pr_number)} at commit ${shortSha(text(p.params.head_sha))}.`;
     case "workstream.create":
-      return `Created workstream “${text(p.params.title)}”.`;
+      return text(p.params.parent_workstream_id) !== ""
+        ? `Created sub-workstream “${text(p.params.title)}”.`
+        : `Created workstream “${text(p.params.title)}”.`;
+    case "workstream.transfer_work":
+      return `Moved work to the sub-workstream “${subjectOf(p, names)}”.`;
     case "objective.add":
       return `Added objective “${text(p.params.title)}”.`;
     case "workstream.update":

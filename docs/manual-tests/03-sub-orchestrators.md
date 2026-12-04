@@ -96,11 +96,11 @@ Propose exactly one action and nothing else: workstream.create with title "Rejec
 
 **Screenshot** after step 4.
 
-## TC-S-07 Workstream conversation cannot create workstreams
+## TC-S-07 A sub-workstream conversation cannot create workstreams
 
-**Source:** `docs/m7-08-conversation-service.md` "Scope in a workstream conversation" (`workstream.create` only from Global).
+**Source:** `docs/m7-08-conversation-service.md` "Scope in a workstream conversation" (a sub-workstream is the deepest level, so it cannot split further).
 **Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** Chosen target is `Post-MVP work orchestrator`.
+**Preconditions:** TC-S-17 done. Chosen target is `Export fixes (sub-workstream)`.
 
 1. Send this message:
 
@@ -229,3 +229,44 @@ Propose exactly one action and nothing else: task.propose for project manual-tes
 **Expected:** The new workstream opens. Its Overview shows **Repositories** with the ticked repository listed by its folder name. A workstream created with nothing ticked starts with no repositories.
 
 **Reset:** Archive `Repository check`: **Actions** > **Archive workstream** > **Confirm archive (cannot be undone)**.
+
+## TC-S-17 A sub-workstream shows under its parent in the list and the parent's detail
+
+**Source:** `apps/desktop/src/ui/views/workstreams/SubWorkstreams.tsx`; `apps/desktop/src/ui/views/workstreams/tree.ts`.
+**Real agent:** Sonnet (alias), medium. Cost: low.
+**Preconditions:** `Post-MVP work` is active. Run with **Let the orchestrator act on its own** off, so the split waits for a card.
+
+1. Choose `Post-MVP work orchestrator` in the target picker. Send this message (**Model-dependent**):
+
+   ```text
+   Propose exactly one action and nothing else: workstream.create with title "Export fixes", summary "A split of Post-MVP work" and ref "c".
+   ```
+
+2. Read the card, then click **Approve**.
+3. Open **Workstreams**. Type `export` in **Search workstreams**, then clear it.
+4. Open `Post-MVP work`.
+
+**Expected:**
+
+- The card is headed "Proposed: Create sub-workstream". Its details show **Parent workstream** with the value `Post-MVP work`, not an id.
+- In the list, `Export fixes` is indented under `Post-MVP work` with a **Sub-workstream** badge, and `Post-MVP work` reads "1 sub-workstream". With `export` typed, both rows stay, because the parent stays visible when a sub-workstream matches.
+- The Overview of `Post-MVP work` has a **Sub-workstreams** panel reading `1 / 8 active`. It has one row for `Export fixes` with its status, **Open tasks**, **Open requests** and **Newest report**. A value the app could not read says "Unknown", and a sub-workstream with no report says "No report yet". **Screenshot.**
+- No **Cap hits** note shows in the Overview. **Technical details** lists "Sub-workstream cap hits: depth 0, breadth 0".
+
+## TC-S-18 A sub-workstream names its parent everywhere it appears
+
+**Source:** `apps/desktop/src/ui/views/workstreams/SubWorkstreams.tsx`; `apps/desktop/src/ui/views/workspace/targets.ts`.
+**Real agent:** none; the steps use the app's controls only. Cost: low.
+**Preconditions:** TC-S-17 done.
+
+1. In **Workstreams**, open `Export fixes` from the Sub-workstreams panel of `Post-MVP work`.
+2. Click **Parent: Post-MVP work**.
+3. Open **Workspace** and click the conversation target picker.
+4. Choose `Export fixes (sub-workstream)`.
+
+**Expected:**
+
+- Step 1 shows a **Sub-workstream** pill by the title, a **Parent: Post-MVP work** link above it, and a **Parent reporting** section in the Overview that lists the requests from `Post-MVP work` and the reports to it. A sub-workstream with none says so.
+- Step 2 returns to `Post-MVP work`.
+- In the picker, `Export fixes (sub-workstream)` is indented directly under `Post-MVP work orchestrator`.
+- After step 4, once the parent has routed work here, the strip above the composer reads "Routed here by Post-MVP work", never "Routed here by the global orchestrator". Cards from this conversation are headed "Route work to a sub-workstream" for a route and "Move work to a sub-workstream" for a transfer. In **Review**, a card from here reads `Post-MVP work › Export fixes` as its origin.
