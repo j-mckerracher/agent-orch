@@ -252,39 +252,50 @@ pub fn delivered_commits(
     Ok(range)
 }
 
-/// Refuses a range that reaches a shallow boundary or a graft. The history beneath such a commit is not visible to the
-/// walk, so a commit there could carry trailers or a parent that MCAO never checks.
+/// Refuses a walk that a graft or a shallow boundary could have altered. A graft can change the parents of any commit on
+/// either side of a walk, so any graft refuses it. A boundary hides the history beneath the commit it names, so a range
+/// that reaches one refuses too.
 fn refuse_truncated(slot: &Path, range: &[String]) -> Result<(), TrailerError> {
-    let points = truncation_points(slot)?;
-    if range.iter().any(|commit| points.contains(commit)) {
+    let state = truncation(slot)?;
+    if state.grafted || range.iter().any(|commit| state.boundaries.contains(commit)) {
         return Err(TrailerError::TruncatedHistory);
     }
     Ok(())
 }
 
-/// The commits that the repository's shallow file and grafts name, each as the commit whose parents they change.
-fn truncation_points(slot: &Path) -> Result<HashSet<String>, TrailerError> {
-    let mut points = HashSet::new();
-    for name in ["shallow", "info/grafts"] {
-        let location = text(slot, &["rev-parse", "--git-path", name])?;
-        let content = match std::fs::read_to_string(slot.join(location)) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(TrailerError::Git {
-                    step: "rev-parse".to_owned(),
-                    detail: error.to_string(),
-                })
-            }
-        };
-        points.extend(
-            content
-                .lines()
-                .filter_map(|line| line.split_whitespace().next())
-                .map(str::to_owned),
-        );
+/// What the repository's grafts and shallow file change: whether any graft is present, and the commits the shallow file
+/// marks as boundaries.
+struct Truncation {
+    grafted: bool,
+    boundaries: HashSet<String>,
+}
+
+fn truncation(slot: &Path) -> Result<Truncation, TrailerError> {
+    let grafted = read_lines(slot, "info/grafts")?
+        .iter()
+        .any(|line| !line.trim().is_empty() && !line.starts_with('#'));
+    let boundaries = read_lines(slot, "shallow")?
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+    Ok(Truncation {
+        grafted,
+        boundaries,
+    })
+}
+
+/// The lines of a file in the repository's Git directory, or none when the file is absent.
+fn read_lines(slot: &Path, name: &str) -> Result<Vec<String>, TrailerError> {
+    let location = text(slot, &["rev-parse", "--git-path", name])?;
+    match std::fs::read_to_string(slot.join(location)) {
+        Ok(content) => Ok(content.lines().map(str::to_owned).collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(TrailerError::Git {
+            step: "rev-parse".to_owned(),
+            detail: error.to_string(),
+        }),
     }
-    Ok(points)
 }
 
 /// The branch HEAD names, as `refs/heads/<name>`, or `None` when HEAD is detached.
@@ -363,6 +374,7 @@ fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError
 fn optional(slot: &Path, args: &[&str]) -> Result<Option<String>, TrailerError> {
     let step = args.first().copied().unwrap_or("git").to_owned();
     let output = crate::slot_git_command(slot)
+        .args(["-c", "core.commitGraph=false"])
         .args(args)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null())
@@ -569,8 +581,8 @@ fn text_with_input(slot: &Path, args: &[&str], input: &[u8]) -> Result<String, T
         .to_owned())
 }
 
-/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs, and with replacement objects
-/// ignored, so the history read is the history that is published. Returns stdout on success.
+/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs. Replacement objects are ignored,
+/// and the commit-graph cache is off, so the history read is the history that is published. Returns stdout on success.
 fn run(slot: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, TrailerError> {
     let step = args.first().copied().unwrap_or("git").to_owned();
     let failed = |detail: String| TrailerError::Git {
@@ -579,6 +591,7 @@ fn run(slot: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Trai
     };
     let mut command = crate::slot_git_command(slot);
     command
+        .args(["-c", "core.commitGraph=false"])
         .args(args)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(if input.is_some() {

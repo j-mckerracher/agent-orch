@@ -853,3 +853,25 @@ fn a_commit_over_the_size_limit_is_refused_and_nothing_moves() {
     ));
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
 }
+
+#[test]
+fn a_repository_with_a_graft_is_refused_and_nothing_moves() {
+    // A graft can change the parents of a commit on either side of the walk, so the stamp refuses the whole repository.
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    let head = git(path, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(path.join(".git").join("info")).unwrap();
+    std::fs::write(
+        path.join(".git").join("info").join("grafts"),
+        format!("{base}\n"),
+    )
+    .unwrap();
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::TruncatedHistory)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}

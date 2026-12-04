@@ -109,6 +109,7 @@ pub fn fetch_branch(
             "fetch",
             "--no-tags",
             "--no-recurse-submodules",
+            "--no-write-fetch-head",
             "--quiet",
             remote_url,
             tip.as_str(),
