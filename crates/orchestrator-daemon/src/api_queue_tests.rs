@@ -642,3 +642,32 @@ fn local_scheduling_reads_only_the_cloud_tasks_a_local_task_depends_on() {
     assert_eq!(entry(&result, "blocked")["waiting_reason"], "dependency");
     assert_eq!(result["cloud"]["queued"], 21);
 }
+
+#[test]
+fn queue_snapshot_succeeds_with_concurrent_running_in_place_tasks() {
+    let (_directory, api) = new_api();
+    api.store
+        .register_project(&Project {
+            id: "/home/code".into(),
+            root_path: "/home/code".into(),
+            settings: json!({ "in_place": true }),
+        })
+        .unwrap();
+    for task_id in ["home-1", "home-2"] {
+        run(&api, task_id, "/home/code");
+        api.store
+            .add_workspace(&orchestrator_core::Workspace::in_place(
+                format!("{task_id}-workspace-1"),
+                task_id.into(),
+                "/home/code".into(),
+            ))
+            .unwrap();
+    }
+    queue(&api, "home-3", "/home/code", &[]);
+
+    let result = snapshot(&api);
+
+    assert_eq!(ids(&result["running"]), ["home-1", "home-2"]);
+    assert_eq!(ids(&result["queued"]), ["home-3"]);
+    assert_eq!(entry(&result, "home-3")["position"], 1);
+}
