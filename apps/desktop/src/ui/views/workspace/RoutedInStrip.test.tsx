@@ -57,7 +57,7 @@ describe("RoutedInStrip", () => {
     };
     render(<RoutedInStrip snapshot={{ coordinator }} workstream parent={{ title: "Platform" }} />);
     const region = screen.getByRole("region", { name: "Routed here by Platform" });
-    expect(region.textContent).toContain("Fix the nightly export., open,");
+    expect(region.textContent).toContain("Fix the nightly export. (open,");
     expect(region.textContent).not.toContain("Already answered work.");
     expect(region.textContent).not.toContain("r-0123456789abcdef");
     // There is no task row to dismiss, and the request leaves when it is answered.

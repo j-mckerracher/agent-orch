@@ -41,9 +41,9 @@ export const ROUTED_IN_REQUESTS_HELP = "Open requests the parent routed here. A 
 export const openRequestRows = (snapshot: { coordinator?: CoordinatorState } | null | undefined): RoutedRequest[] =>
   (snapshot?.coordinator?.routedRequests ?? []).filter((request) => !request.answered).slice(0, ROUTED_IN_MAX_ROWS);
 
-/** `Fix the build, open, 10:04 PM EST`. The request's id stays out of it. */
+/** `Fix the build (open, 10:04 PM EST)`. The request's id stays out of it. */
 export const requestLabelFor = (request: RoutedRequest): string =>
-  `${plainRemote(request.work, REQUEST_CHARS)}, open, ${formatAt(request.createdAt)}`;
+  `${plainRemote(request.work, REQUEST_CHARS)} (open, ${formatAt(request.createdAt)})`;
 
 export function readDismissed(storage: Pick<Storage, "getItem"> | null = safeStorage()): Set<string> {
   try {
