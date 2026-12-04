@@ -8,7 +8,7 @@ use orchestrator_core::workstream::{
     AcceptanceGate, GateState, Objective, Workstream, WorkstreamRuleError, WorkstreamState,
     MAX_REPOSITORIES,
 };
-use orchestrator_store::{SqliteStore, Store, WorkstreamStoreError};
+use orchestrator_store::{RepositoryBackfillReport, SqliteStore, Store, WorkstreamStoreError};
 use serde_json::json;
 
 fn assignment_for(contract: &TaskContract) -> TaskAssignment {
@@ -891,4 +891,135 @@ fn touched_projects_are_each_workstreams_distinct_live_linked_projects_sorted() 
         .workstream_touched_projects(Some("w-missing"))
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn backfill_declares_each_linked_repository_once_with_a_revision_and_snapshot_per_declaration() {
+    let (_directory, store) = new_store();
+    store
+        .create_workstream(&Workstream::new("w1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("w1", "t2", None).unwrap();
+    store.link_task("w1", "t1", None).unwrap();
+
+    let report = store.backfill_workstream_repositories("migration").unwrap();
+
+    assert_eq!(
+        report,
+        RepositoryBackfillReport {
+            workstreams: 1,
+            repositories: 2,
+        }
+    );
+    assert_eq!(declared(&store, "w1"), ["p1", "p2"]);
+    let history = store.workstream_revisions("workstream", "w1").unwrap();
+    let actors: Vec<(i64, &str)> = history
+        .iter()
+        .map(|row| (row.revision, row.actor.as_str()))
+        .collect();
+    assert_eq!(actors, [(1, "user"), (2, "migration"), (3, "migration")]);
+    assert_eq!(history[1].snapshot["repositories"], json!(["p1"]));
+    assert_eq!(history[2].snapshot["repositories"], json!(["p1", "p2"]));
+}
+
+#[test]
+fn a_second_backfill_changes_nothing() {
+    let (_directory, store) = new_store();
+    store
+        .create_workstream(&Workstream::new("w1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("w1", "t1", None).unwrap();
+    store.link_task("w1", "t2", None).unwrap();
+    store.backfill_workstream_repositories("migration").unwrap();
+
+    let again = store.backfill_workstream_repositories("migration").unwrap();
+
+    assert_eq!(again, RepositoryBackfillReport::default());
+    assert_eq!(store.get_workstream("w1").unwrap().revision, 3);
+    assert_eq!(
+        store
+            .workstream_revisions("workstream", "w1")
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn a_repository_removed_after_the_backfill_is_not_declared_again() {
+    let (_directory, store) = new_store();
+    store
+        .create_workstream(&Workstream::new("w1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("w1", "t1", None).unwrap();
+    store.link_task("w1", "t2", None).unwrap();
+    store.backfill_workstream_repositories("migration").unwrap();
+    store
+        .remove_workstream_repository("w1", 3, "p2", "user")
+        .unwrap();
+
+    let again = store.backfill_workstream_repositories("migration").unwrap();
+
+    assert_eq!(again, RepositoryBackfillReport::default());
+    assert_eq!(declared(&store, "w1"), ["p1"]);
+}
+
+#[test]
+fn archived_workstreams_and_links_to_removed_projects_are_left_alone() {
+    let (_directory, store) = new_store();
+    store
+        .create_workstream(&Workstream::new("w2", "Old", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("w2", "t2", None).unwrap();
+    store
+        .update_workstream("w2", 1, None, None, Some(WorkstreamState::Archived), "user")
+        .unwrap();
+    register(&store, "p3");
+    let removed = contract("t3", "p3");
+    store.create(&removed, &assignment_for(&removed)).unwrap();
+    store
+        .create_workstream(&Workstream::new("w3", "Removed", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("w3", "t3", None).unwrap();
+    store.archive_project("p3").unwrap();
+
+    let report = store.backfill_workstream_repositories("migration").unwrap();
+
+    assert_eq!(report, RepositoryBackfillReport::default());
+    assert!(declared(&store, "w2").is_empty());
+    assert_eq!(store.get_workstream("w2").unwrap().revision, 2);
+    assert!(declared(&store, "w3").is_empty());
+    assert_eq!(store.get_workstream("w3").unwrap().revision, 1);
+}
+
+#[test]
+fn the_backfill_stops_declaring_at_the_cap_and_still_completes() {
+    let (_directory, store) = new_store();
+    store
+        .create_workstream(&Workstream::new("w1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    for index in 0..=MAX_REPOSITORIES {
+        let project = format!("q{index:02}");
+        register(&store, &project);
+        let task = format!("task-{index:02}");
+        let task_contract = contract(&task, &project);
+        store
+            .create(&task_contract, &assignment_for(&task_contract))
+            .unwrap();
+        store.link_task("w1", &task, None).unwrap();
+    }
+
+    let report = store.backfill_workstream_repositories("migration").unwrap();
+
+    assert_eq!(
+        report,
+        RepositoryBackfillReport {
+            workstreams: 1,
+            repositories: MAX_REPOSITORIES,
+        }
+    );
+    let declared_now = declared(&store, "w1");
+    assert_eq!(declared_now.len(), MAX_REPOSITORIES);
+    assert_eq!(declared_now[0], "q00");
+    assert_eq!(declared_now.last().map(String::as_str), Some("q49"));
 }

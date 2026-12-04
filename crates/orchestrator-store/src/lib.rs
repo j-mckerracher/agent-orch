@@ -174,7 +174,8 @@ pub use sqlite_worker_status::{
     MAX_QUEUED_MESSAGES,
 };
 pub use sqlite_workstreams::{
-    WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
+    RepositoryBackfillReport, WorkstreamRevision, WorkstreamStoreError, WorkstreamTask,
+    WorkstreamTasks,
 };
 pub mod audit_batch;
 mod audit_canonical;
