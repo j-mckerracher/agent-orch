@@ -504,3 +504,60 @@ fn every_rejection_maps_to_one_waiting_reason() {
         assert_eq!(expected.as_str(), name);
     }
 }
+
+#[test]
+fn allows_concurrent_running_tasks_in_shared_in_place_workspace() {
+    let mut tasks = [
+        fixture("a", "/home/code", TaskState::Running, &[]),
+        fixture("b", "/home/code", TaskState::Running, &[]),
+        fixture("c", "project-other", TaskState::Queued, &[]),
+    ];
+    tasks[0].workspace = Some(Workspace::in_place(
+        "a-workspace-1".to_owned(),
+        "a".to_owned(),
+        "/home/code".to_owned(),
+    ));
+    tasks[1].workspace = Some(Workspace::in_place(
+        "b-workspace-1".to_owned(),
+        "b".to_owned(),
+        "/home/code".to_owned(),
+    ));
+
+    let plan = run(
+        &tasks,
+        SchedulerLimits::new(Some(4), Some(2)).unwrap(),
+        None,
+        Some(&allow_all),
+    )
+    .unwrap();
+
+    assert_eq!(plan.started, ["c"]);
+}
+
+#[test]
+fn allows_queued_in_place_task_while_another_runs_in_same_directory() {
+    let mut tasks = [
+        fixture("a", "/home/code", TaskState::Running, &[]),
+        fixture("b", "/home/code", TaskState::Queued, &[]),
+    ];
+    tasks[0].workspace = Some(Workspace::in_place(
+        "a-workspace-1".to_owned(),
+        "a".to_owned(),
+        "/home/code".to_owned(),
+    ));
+    tasks[1].workspace = Some(Workspace::in_place(
+        "b-workspace-1".to_owned(),
+        "b".to_owned(),
+        "/home/code".to_owned(),
+    ));
+
+    let plan = run(
+        &tasks,
+        SchedulerLimits::new(Some(4), Some(2)).unwrap(),
+        None,
+        Some(&allow_all),
+    )
+    .unwrap();
+
+    assert_eq!(plan.started, ["b"]);
+}

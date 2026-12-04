@@ -351,7 +351,7 @@ fn worktree_conflict<'a>(
     project_id: &str,
     owners: &[WorktreeOwner<'a>],
 ) -> Option<(&'a str, WorktreeResource, &'a str)> {
-    let workspace = workspace?;
+    let workspace = workspace.filter(|workspace| !workspace.is_in_place())?;
     owners.iter().find_map(|owner| {
         if workspace.path == owner.path {
             Some((owner.task_id, WorktreeResource::Path, owner.path))
@@ -367,7 +367,7 @@ fn worktree_conflict<'a>(
 }
 
 fn worktree_owner<'a>(task: &TaskSnapshot<'a>) -> Option<WorktreeOwner<'a>> {
-    let workspace = task.workspace?;
+    let workspace = task.workspace.filter(|workspace| !workspace.is_in_place())?;
     Some(WorktreeOwner {
         task_id: &task.contract.id,
         project_id: &task.contract.project_id,
@@ -748,6 +748,10 @@ fn validate_snapshot<'a>(
         let Some(workspace) = task.workspace else {
             continue;
         };
+        // In-place tasks share a project directory rather than claiming an exclusive Git worktree.
+        if workspace.is_in_place() {
+            continue;
+        }
         if let Some(&owner) = paths.get(workspace.path.as_str()) {
             return Err(duplicate_claim(
                 tasks,

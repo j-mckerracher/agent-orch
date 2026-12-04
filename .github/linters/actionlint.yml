@@ -8,6 +8,10 @@ paths:
   .github/workflows/dependabot-ai-impact.yml:
     ignore:
       - 'unknown permission scope "copilot-requests"'
+  .github/workflows/daemon-reliability.lock.yml:
+    ignore:
+      - 'unknown permission scope "copilot-requests"'
+      - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/docs-sync.lock.yml:
     ignore:
       - 'unknown permission scope "copilot-requests"'
