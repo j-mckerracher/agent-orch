@@ -125,6 +125,7 @@ import type {
   KnowledgeDocumentInputWire,
   KnowledgeGetWire,
   KnowledgeListWire,
+  KnowledgeOwner,
   KnowledgeRemoveWire,
   KnowledgeRestoreWire,
   KnowledgeSetWire,
@@ -157,6 +158,11 @@ function realId(id: string): string {
     throw new DaemonError("invalid-params", "placeholder ids cannot be sent to the daemon");
   }
   return id;
+}
+
+/** A `knowledge.*` owner as its wire field: `workstream_id` for a workstream, `project_id` for a repository. */
+function knowledgeOwnerFields(owner: KnowledgeOwner): { workstream_id: string } | { project_id: string } {
+  return owner.kind === "workstream" ? { workstream_id: realId(owner.id) } : { project_id: realId(owner.id) };
 }
 
 /** A memory scope is `global`, `workstream:` plus an id, or `project:` plus an id; the id must not be a placeholder. */
@@ -1265,23 +1271,23 @@ export class DaemonApi {
     return this.session.request("memory.restore", { archive_id: archiveId, idempotency_key: idempotencyKey });
   }
 
-  /** DPES-1108. One workstream's index, limits and a page of its archive, with no bodies. A read; needs `standing_approvals`. */
-  async knowledgeList(workstreamId: string, archiveBeforeId?: number): Promise<KnowledgeListWire> {
+  /** DPES-1108. One owner's index, limits and a page of its archive, with no bodies. A read; needs `standing_approvals`. */
+  async knowledgeList(owner: KnowledgeOwner, archiveBeforeId?: number): Promise<KnowledgeListWire> {
     return this.session.request("knowledge.list", {
-      workstream_id: realId(workstreamId),
+      ...knowledgeOwnerFields(owner),
       ...(archiveBeforeId === undefined ? {} : { archive_before_id: archiveBeforeId }),
     });
   }
 
   /** DPES-1108. One document with its body. A read; needs `standing_approvals`. */
-  async knowledgeGet(workstreamId: string, key: string): Promise<KnowledgeGetWire> {
-    return this.session.request("knowledge.get", { workstream_id: realId(workstreamId), key });
+  async knowledgeGet(owner: KnowledgeOwner, key: string): Promise<KnowledgeGetWire> {
+    return this.session.request("knowledge.get", { ...knowledgeOwnerFields(owner), key });
   }
 
   /** DPES-1108. Adds, changes or confirms one document by key. User-only. A refusal comes back as an outcome. */
-  async knowledgeSet(workstreamId: string, document: KnowledgeDocumentInputWire, idempotencyKey: string): Promise<KnowledgeSetWire> {
+  async knowledgeSet(owner: KnowledgeOwner, document: KnowledgeDocumentInputWire, idempotencyKey: string): Promise<KnowledgeSetWire> {
     return this.session.request("knowledge.set", {
-      workstream_id: realId(workstreamId),
+      ...knowledgeOwnerFields(owner),
       key: document.key,
       kind: document.kind,
       title: document.title,
@@ -1292,18 +1298,22 @@ export class DaemonApi {
   }
 
   /** DPES-1108. Confirms one document as still true, which starts its stale clock again. User-only. */
-  async knowledgeConfirm(workstreamId: string, key: string, idempotencyKey: string): Promise<KnowledgeConfirmWire> {
-    return this.session.request("knowledge.confirm", { workstream_id: realId(workstreamId), key, idempotency_key: idempotencyKey });
+  async knowledgeConfirm(owner: KnowledgeOwner, key: string, idempotencyKey: string): Promise<KnowledgeConfirmWire> {
+    return this.session.request("knowledge.confirm", { ...knowledgeOwnerFields(owner), key, idempotency_key: idempotencyKey });
   }
 
   /** DPES-1108. Moves one document to the archive. User-only. */
-  async knowledgeRemove(workstreamId: string, key: string, idempotencyKey: string): Promise<KnowledgeRemoveWire> {
-    return this.session.request("knowledge.remove", { workstream_id: realId(workstreamId), key, idempotency_key: idempotencyKey });
+  async knowledgeRemove(owner: KnowledgeOwner, key: string, idempotencyKey: string): Promise<KnowledgeRemoveWire> {
+    return this.session.request("knowledge.remove", { ...knowledgeOwnerFields(owner), key, idempotency_key: idempotencyKey });
   }
 
-  /** DPES-1108. Puts one archived document back, as confirmed now. User-only. */
-  async knowledgeRestore(archiveId: number, idempotencyKey: string): Promise<KnowledgeRestoreWire> {
-    return this.session.request("knowledge.restore", { archive_id: archiveId, idempotency_key: idempotencyKey });
+  /** DPES-1108. Puts one archived document back, as confirmed now. A repository's archive is named by its `project_id`; a workstream's needs none. User-only. */
+  async knowledgeRestore(archiveId: number, idempotencyKey: string, owner?: KnowledgeOwner): Promise<KnowledgeRestoreWire> {
+    return this.session.request("knowledge.restore", {
+      archive_id: archiveId,
+      ...(owner?.kind === "repository" ? { project_id: realId(owner.id) } : {}),
+      idempotency_key: idempotencyKey,
+    });
   }
 
   /** M7-09. Per-model efforts; a cold catalog answers state `unknown` ("retry shortly"). */

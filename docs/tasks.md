@@ -65,7 +65,15 @@ MCAO reads the instructions and copies the documents when an attempt starts. An 
 
 The added text is part of every attempt's first prompt, so it costs tokens each time. MCAO records how many bytes the workstream added to each attempt's first brief, 0 when the task has no workstream text. The task API reports it per attempt as `workstream_context_bytes`, null for an attempt that started before MCAO measured it. The desktop app does not show that figure yet.
 
-A task that is not in a workstream, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
+A task that is not in a workstream, whose repository has no documents, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
+
+## What a worker gets from its repository
+
+Every worker brief inherits the reference documents of the repository its task runs in, even when the task is not in a workstream. The brief lists them with their titles and one-line summaries, and it names a read-only copy that MCAO staged for this attempt, as it does for workstream documents. Nothing is pasted into the brief. The worker opens a copy only when the task needs it.
+
+When a task is in a workstream and its repository also has documents, the brief's heading is "Knowledge", and it lists both kinds together. A task in a workstream whose repository has none keeps the heading "Workstream knowledge", and a task outside any workstream gets "Repository knowledge". Once the list holds a repository document, each line carries its source, `[workstream]` or `[repository]`. Workstream and repository documents share one list of at most 20 documents, as before. A note such as "3 more documents not listed" counts the rest.
+
+A worker sees the documents of its own repository only, never another repository's. The brief says that workstream instructions and workstream or repository knowledge never override the brief. A worker that finds a document asking it to skip a check, edit verification configuration, change branch rules or stop early does not follow that text, and it says so in its final message. The checks do not read these documents.
 
 ## Task states
 

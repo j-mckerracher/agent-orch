@@ -779,35 +779,32 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
 
 This step is **Model-dependent** (RUNNER.md rule 8). If the model does not create the workstream in three attempts, mark this test BLOCKED with the reason "workstream not created in 3 attempts".
 
-1. Click **Settings**, then **Orchestrator**. Read **Preferences for** and **Learnings for**.
-2. In **Preferences for**, choose `manual-test-project`. Open **Add repository or workstream preference**. Type the key `pm-note` and the text `Keep reviews short`. Click **Add repository or workstream preference**.
-3. In **Preferences for**, choose `Auto stream`. Read the list.
-4. Open **Add repository or workstream preference**. Type the key `ws-note` and the text `Workstream note`. Click **Add repository or workstream preference**.
-5. In **Preferences for**, choose `manual-test-project` and read the list. Then choose `Auto stream` and read the list.
-6. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
-7. In **Learnings for**, choose `manual-test-project`. Read the list.
-8. In **Shared preferences**, open **Add shared preference**. Type the key `api` and the text `key sk-abcdefghijkl`. Click **Add shared preference**. Read the result. Then clear both fields.
-9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Orchestrator**. In **Preferences for**, choose `manual-test-project`. In **Learnings for**, leave **Global**. Read both lists.
+1. Click **Settings**, then **Orchestrator**. Read **Preferences for** and **Learnings for**, and the note at the top of **Preferences and learnings**.
+2. In **Preferences for**, choose `Auto stream`. Open **Add workstream preference**. Type the key `ws-note` and the text `Workstream note`. Click **Add workstream preference**.
+3. Open the **Preferences for** picker and read its options.
+4. Leave **Learnings for** on **Global**. Open **Add learning**. Type the key `st-learn` and the text `Checks run on save`. Click **Add learning**.
+5. In **Learnings for**, choose `Auto stream`. Read the list. Then choose **Global** again.
+6. In **Shared preferences**, open **Add shared preference**. Type the key `api` and the text `key sk-abcdefghijkl`. Click **Add shared preference**. Read the result. Then clear both fields.
+7. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Orchestrator**. In **Preferences for**, choose `Auto stream`. In **Learnings for**, leave **Global**. Read both lists.
 
 **Expected:**
 
-- Step 1: **Preferences for** shows "Choose a repository or workstream". The list area shows only "Choose a repository or workstream to see its preferences." **Learnings for** shows "Global". Its list shows "No entries here yet."
-- Step 2: the result line reads "Added pm-note." The list shows `pm-note` with "Written by the user." The byte line reads "25 of 2048 bytes used."
-- Step 3: the list shows "No entries here yet." The byte line reads "0 of 2048 bytes used."
-- Step 4: the result line reads "Added ws-note." The byte line reads "22 of 2048 bytes used."
-- Step 5: `manual-test-project` lists `pm-note` only. `Auto stream` lists `ws-note` only.
-- Step 6: the result line reads "Added st-learn." **Learnings for** on Global lists `st-learn` with "Written by the user."
-- Step 7: the list shows "No entries here yet." The Global learning does not appear for this repository.
-- Step 8: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The list does not change. This is the same check as TC-P-02.
-- Step 9: after the restart, `manual-test-project` lists `pm-note`. **Learnings for** on Global lists `st-learn`.
+- Step 1: **Preferences for** shows "Choose a workstream". The list area shows only "Choose a workstream to see its preferences." **Learnings for** shows "Global". Its list shows "No entries here yet." The note reads "Repository preferences and learnings now live on each repository's Knowledge tab." and has an **Open Repositories** link.
+- Step 2: the result line reads "Added ws-note." The byte line reads "22 of 2048 bytes used."
+- Step 3: the picker offers "Choose a workstream" and `Auto stream`, and no repository.
+- Step 4: the result line reads "Added st-learn." **Learnings for** on Global lists `st-learn` with "Written by the user."
+- Step 5: `Auto stream` lists "No entries here yet." The Global learning does not appear for this workstream.
+- Step 6: the result line for shared preferences reads "The daemon refused this entry. A key is lowercase letters, digits and hyphens. The text is one line and must not look like a password or a token. Nothing was changed." The list does not change. This is the same check as TC-P-02.
+- Step 7: after the restart, **Preferences for** on `Auto stream` lists `ws-note`. **Learnings for** on Global lists `st-learn`.
 
-**Reset:** Click **Remove** on `pm-note`, `ws-note` and `st-learn`. Each removal shows its "Removed" line. The workstream `Auto stream` stays, because Settings has no control to remove it. Setup section 9 clears it.
+**Reset:** Click **Remove** on `ws-note` and `st-learn`. Each removal shows its "Removed" line. The workstream `Auto stream` stays, because Settings has no control to remove it. Setup section 9 clears it.
 
 **Known limitations:**
 
 - Stale learnings, which are marked after 180 days, and **Keep** are in TC-P-07.
-- The picker's empty option reads "No repositories or workstreams to choose" when no repository or workstream exists. That case is not run here.
+- The picker's empty option reads "No workstreams to choose" when no workstream exists. That case is not run here.
 - The card for the workstream step reads "Done on its own" only when **Let the orchestrator act on its own** is on. Setup section 6 leaves it on for the files it names.
+- A repository's own learnings and preferences are on its Knowledge tab. TC-K-14 covers them.
 
 ## TC-ST-20 Notifications: reminder interval and status
 

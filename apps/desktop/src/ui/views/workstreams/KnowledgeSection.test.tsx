@@ -1,13 +1,15 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { installFakeKnowledge, type FakeKnowledgeArchived, type FakeKnowledgeDocument, type KnowledgeSeed } from "../../../test/fakeKnowledge";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
+import { repositoryOwner, workstreamOwner } from "../../../sources/surfaces/knowledge";
+import type { KnowledgeOwner } from "../../../sources/surfaces/types";
 import { KnowledgeSection } from "./KnowledgeSection";
-import { ARCHIVED_REASON, INSTRUCTIONS_EMPTY } from "./knowledgeModel";
+import { ARCHIVED_REASON, ARCHIVED_REPOSITORY_REASON, INSTRUCTIONS_EMPTY } from "./knowledgeModel";
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 10, 19);
@@ -38,10 +40,14 @@ interface Options {
   locked?: string | null;
   approver?: boolean;
   configure?: (fake: FakeDaemon) => void;
+  /** The knowledge shown; a workstream by default. */
+  owner?: KnowledgeOwner;
+  declared?: string[];
+  onOpen?: (projectId: string) => void;
 }
 
 /** Mounts the section against the stateful fake, with the connection open, and waits for the index to load. */
-async function section({ seed = {}, locked = null, approver = true, configure }: Options = {}) {
+async function section({ seed = {}, locked = null, approver = true, configure, owner = workstreamOwner("ws-1"), declared, onOpen }: Options = {}) {
   const fake = new FakeDaemon();
   fake.approver = approver;
   const state = installFakeKnowledge(fake, seed, () => NOW);
@@ -55,7 +61,7 @@ async function section({ seed = {}, locked = null, approver = true, configure }:
   await until(() => services.connection.getSnapshot().status === "connected", "connected");
   render(
     <ServicesProvider services={services}>
-      <KnowledgeSection workstreamId="ws-1" locked={locked} />
+      <KnowledgeSection owner={owner} locked={locked} declaredRepositories={declared} onOpenRepositoryKnowledge={onOpen} />
     </ServicesProvider>,
   );
   await screen.findByRole("list", { name: "Knowledge documents" });
@@ -382,5 +388,108 @@ describe("knowledge section", () => {
     await section({ seed: docs(doc("api-notes", "API notes")), approver: false });
     expect(screen.getByText(APPROVER_REQUIRED_NOTICE)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove document api-notes" })).toBeDisabled();
+  });
+});
+
+const REPO = "/work/api";
+const REPO_WEB = "/work/web";
+
+describe("repository knowledge (DPES-1108)", () => {
+  it("shows a repository's reference documents with no Instructions slot and repository words", async () => {
+    const { fake } = await section({ owner: repositoryOwner(REPO), seed: { repositories: { [REPO]: [doc("api-notes", "API notes")] } } });
+    expect(list().querySelector('[data-slot="instructions"]')).toBeNull();
+    expect(within(list()).getByText("API notes")).toBeInTheDocument();
+    expect(screen.getByText(/^Reference material for this repository\./)).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.list")[0]!.params).toEqual({ project_id: REPO });
+  });
+
+  it("adds a reference document to a repository with no kind choice, and sends its project_id", async () => {
+    const { fake, user } = await section({ owner: repositoryOwner(REPO) });
+    await openAdd(user);
+    expect(screen.queryByLabelText("Kind")).not.toBeInTheDocument();
+    await fillNew(user, { key: "build-steps", title: "Build steps", summary: "How to build", body: "Run make." });
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    expect(await screen.findByText("Added build-steps.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.set")[0]!.params).toEqual({
+      project_id: REPO,
+      key: "build-steps",
+      kind: "reference",
+      title: "Build steps",
+      summary: "How to build",
+      body: "Run make.",
+      idempotency_key: expect.any(String),
+    });
+  });
+
+  it("shows a repository's refusal in plain words and keeps what was typed", async () => {
+    const { user } = await section({
+      owner: repositoryOwner(REPO),
+      configure: (daemon) => daemon.stub("knowledge.set", { project_id: REPO, key: "api", outcome: "refused", refusal: "instructions_not_allowed", bytes: 0, budget: 262144 }),
+    });
+    await openAdd(user);
+    await fillNew(user);
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveAttribute("data-refusal", "instructions_not_allowed");
+    expect(alert).toHaveTextContent("Repositories hold reference documents only. Put instructions in the repository's AGENTS.md or CLAUDE.md.");
+    expect(screen.getByLabelText("New document key")).toHaveValue("api");
+  });
+
+  it("edits, confirms, removes and restores a repository document under its project_id", async () => {
+    const archive: FakeKnowledgeArchived[] = [
+      { ...doc("old-build", "Old build"), id: 9, project_id: REPO, reason: "removed", archived_at_ms: NOW - DAY, archived_by: "user", restored: false },
+    ];
+    const { fake, user } = await section({ owner: repositoryOwner(REPO), seed: { repositories: { [REPO]: [doc("api-notes", "API notes")] }, archive } });
+    await user.click(within(rowOf("api-notes")).getByRole("button", { name: "Confirm document api-notes" }));
+    expect(await screen.findByText("Confirmed api-notes.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.confirm")[0]!.params).toEqual({ project_id: REPO, key: "api-notes", idempotency_key: expect.any(String) });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove document api-notes" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Remove document api-notes" }));
+    expect(await screen.findByText("Removed api-notes. It is under Removed documents.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.remove")[0]!.params).toEqual({ project_id: REPO, key: "api-notes", idempotency_key: expect.any(String) });
+
+    await user.click(await screen.findByText("Removed documents (2)"));
+    await user.click(screen.getByRole("button", { name: "Restore document old-build" }));
+    expect(await screen.findByText("Restored old-build.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 9, project_id: REPO, idempotency_key: expect.any(String) });
+  });
+
+  it("turns every write off, with the repository's reason, while the repository is archived", async () => {
+    await section({ owner: repositoryOwner(REPO), seed: { repositories: { [REPO]: [doc("api-notes", "API notes")] }, archivedRepositories: [REPO] } });
+    expect(screen.getByText(ARCHIVED_REPOSITORY_REASON)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit document api-notes" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "View document api-notes" })).toBeEnabled();
+  });
+
+  it("lists each declared repository's documents read only, grouped by repository, with a link to its Knowledge tab", async () => {
+    const onOpen = vi.fn();
+    const { user } = await section({
+      seed: { repositories: { [REPO]: [doc("api-notes", "API notes")], [REPO_WEB]: [] } },
+      declared: [REPO, REPO_WEB],
+      onOpen,
+    });
+    const inherited = screen.getByRole("region", { name: "Inherited from declared repositories" });
+    expect(await within(inherited).findByText("API notes")).toBeInTheDocument();
+    expect(await within(inherited).findByText(/No reference documents yet/)).toBeInTheDocument();
+    expect(within(inherited).queryAllByRole("button").map((button) => button.textContent)).toEqual(["Open Knowledge", "View", "Open Knowledge"]);
+    await user.click(within(inherited).getByRole("button", { name: "Open api knowledge" }));
+    expect(onOpen).toHaveBeenCalledWith(REPO);
+  });
+
+  it("opens an inherited document's body on View, read from its repository", async () => {
+    const { fake, user } = await section({
+      seed: { repositories: { [REPO]: [doc("api-notes", "API notes", { body: "Pages are cursor based." })] } },
+      declared: [REPO],
+    });
+    const inherited = screen.getByRole("region", { name: "Inherited from declared repositories" });
+    await user.click(await within(inherited).findByRole("button", { name: "View document api-notes of api" }));
+    expect(await within(inherited).findByText("Pages are cursor based.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.get").map((call) => call.params)).toContainEqual({ project_id: REPO, key: "api-notes" });
+  });
+
+  it("shows no inherited section for a workstream that declares no repository", async () => {
+    await section({ seed: docs(doc("api-notes", "API notes")) });
+    expect(screen.queryByRole("region", { name: "Inherited from declared repositories" })).not.toBeInTheDocument();
   });
 });

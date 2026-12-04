@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { CORE_KNOWLEDGE_LIMITS } from "../../../sources/surfaces/knowledge";
+import { CORE_KNOWLEDGE_LIMITS, workstreamOwner } from "../../../sources/surfaces/knowledge";
 import type { KnowledgeKind, KnowledgeSnapshot } from "../../../sources/surfaces/types";
-import { draftRefusal, isRefusalCode, overBudget, projectedBytes, REFUSAL_CODES, refusalText } from "./knowledgeModel";
+import { draftRefusal, isRefusalCode, notConnectedReason, overBudget, projectedBytes, REFUSAL_CODES, refusalText } from "./knowledgeModel";
 
 const GENERIC = "The app refused this document. Nothing was saved.";
 
 const snapshotOf = (bytes: number, documents: Array<{ key: string; bytes: number; kind?: KnowledgeKind }>): KnowledgeSnapshot => ({
-  workstreamId: "ws-1",
-  workstreamArchived: false,
+  owner: workstreamOwner("ws-1"),
+  ownerArchived: false,
   documents: documents.map((doc) => ({
     key: doc.key,
     kind: doc.kind ?? "reference",
@@ -62,6 +62,26 @@ describe("knowledge refusals", () => {
     expect(refusalText("over_budget", null, CORE_KNOWLEDGE_LIMITS, 262162, 262144)).toBe(
       "Over the budget: 262162 of 262144 bytes. Shorten or remove a document. Nothing was saved.",
     );
+  });
+
+  it("words the repository refusals in repository terms", () => {
+    expect(refusalText("instructions_not_allowed", null, CORE_KNOWLEDGE_LIMITS, null, null)).toBe(
+      "Repositories hold reference documents only. Put instructions in the repository's AGENTS.md or CLAUDE.md.",
+    );
+    expect(refusalText("repository_archived", null, CORE_KNOWLEDGE_LIMITS, null, null)).toBe(
+      "This repository is archived. Register it again before changing its knowledge.",
+    );
+    expect(refusalText("over_budget", null, CORE_KNOWLEDGE_LIMITS, null, null, "repository")).toBe(
+      "This repository is over its byte budget. Shorten or remove a document. Nothing was saved.",
+    );
+    expect(refusalText("too_many_documents", null, CORE_KNOWLEDGE_LIMITS, null, null, "repository")).toBe(
+      "This repository already holds the most documents it allows. Remove one first. Nothing was saved.",
+    );
+  });
+
+  it("says the reason writes are off in the owner's own noun", () => {
+    expect(notConnectedReason("workstream")).toBe("Reconnect to the daemon to change this workstream's knowledge.");
+    expect(notConnectedReason("repository")).toBe("Reconnect to the daemon to change this repository's knowledge.");
   });
 });
 
