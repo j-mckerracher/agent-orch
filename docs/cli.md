@@ -56,14 +56,18 @@ agent-orch pr-outcomes                       # Markdown table, every repository
 agent-orch pr-outcomes --project <id> --json # one repository, as JSON
 ```
 
-The command reads the stored pull requests and writes nothing. It counts `merged` and `closed_unmerged` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed.
+The command reads the stored pull requests and writes nothing. It counts `merged`, `closed_unmerged` and `reverted` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed.
 
-These definitions are provisional defaults for DPES-748. A metrics owner may revise them.
+These are the first-release definitions for DPES-748. A metrics owner may revise them.
 
 - **Cohort.** Every pull request MCAO stores for a recorded task: one MCAO opened, or one it adopted from a worker. Human-authored pull requests have no task and are not counted.
-- **Period.** The UTC day of `merged_at` for a merged pull request and of `closed_at` for a closed one.
+- **Merged.** A pull request GitHub reports as merged into its base branch, including one that a later change reverted.
+- **Closed unmerged.** A pull request closed without a merge.
+- **Reverted.** A merged pull request that a later change on its base branch reverted. A change names the pull request when its title, or the first line of its body, begins with a revert word and carries the number, as in `Revert "... (#N)"` or `Reverts owner/repo#N`. A change names the merge commit when a commit message says `This reverts commit <sha>` with that commit's full id. The daemon reads the reverts of each base branch over the last 14 days, every six hours, so a revert is found soon after it lands. A revert of a revert is not followed, so the pull request it reverted stays counted as reverted.
+- **Period.** The UTC day of `merged_at` for a merged pull request and of `closed_at` for a closed one. A reverted pull request is counted in the period of its merge, not of its revert, so `reverted` never exceeds `merged` in a period.
 - **Unknown time.** A merged or closed pull request with no usable time shows on the `unknown_time` row and in no period. Pull requests that settled before the times were stored (migration 0101) are in this row.
-- **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, so earlier periods can change between reads.
+- **Merge commit.** The merge commit is stored from the first poll that sees the merge (migration 0133). A pull request whose merge was read before that has no stored merge commit, so only a revert that names its number counts it.
+- **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, and a revert found later raises `reverted` for an earlier period.
 
 ## Cancel a task
 

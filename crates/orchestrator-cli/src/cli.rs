@@ -60,7 +60,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Count merged and closed-unmerged pull requests by UTC day and week.
+    /// Count merged, closed-unmerged and reverted pull requests by UTC day and week.
     PrOutcomes {
         /// Count only this project's pull requests.
         #[arg(long)]

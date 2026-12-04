@@ -8,7 +8,7 @@ use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
-use orchestrator_core::landing::{CheckState, PrState};
+use orchestrator_core::landing::{ChangeRef, CheckState, PrState, RevertFact};
 use orchestrator_core::records::Project;
 use orchestrator_store::{PullRequestSeen, SqliteStore, Store, StoredCheck};
 use serde_json::json;
@@ -131,13 +131,13 @@ fn the_table_counts_every_project_by_day_and_week() {
     assert_eq!(
         table,
         "\
-| span | period | merged | closed_unmerged |
-| --- | --- | --- | --- |
-| day | 2026-11-28 | 1 | 1 |
-| day | 2026-11-30 | 1 | 0 |
-| week | 2026-11-23 | 1 | 1 |
-| week | 2026-11-30 | 1 | 0 |
-| unknown_time | - | 0 | 0 |
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| day | 2026-11-28 | 1 | 1 | 0 |
+| day | 2026-11-30 | 1 | 0 | 0 |
+| week | 2026-11-23 | 1 | 1 | 0 |
+| week | 2026-11-30 | 1 | 0 | 0 |
+| unknown_time | - | 0 | 0 | 0 |
 "
     );
 }
@@ -156,9 +156,41 @@ fn the_project_flag_limits_the_json_counts_to_that_project() {
     assert_eq!(
         parsed,
         json!({
-            "days": [{"period": "2026-11-28", "merged": 1, "closed_unmerged": 1}],
-            "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 1}],
-            "unknown_time": {"merged": 0, "closed_unmerged": 0}
+            "days": [{"period": "2026-11-28", "merged": 1, "closed_unmerged": 1, "reverted": 0}],
+            "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 1, "reverted": 0}],
+            "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0}
         })
+    );
+}
+
+#[test]
+fn the_table_counts_a_merged_pull_request_that_a_revert_names_in_its_merge_period() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    seed_store(directory.path());
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).expect("open store");
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            &[RevertFact {
+                reverting: ChangeRef::PullRequest(50),
+                reverted: ChangeRef::PullRequest(1),
+            }],
+        )
+        .expect("record revert");
+    drop(store);
+
+    let table = stdout(&run(directory.path(), &[]));
+
+    assert_eq!(
+        table,
+        "\
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| day | 2026-11-28 | 1 | 1 | 1 |
+| day | 2026-11-30 | 1 | 0 | 0 |
+| week | 2026-11-23 | 1 | 1 | 1 |
+| week | 2026-11-30 | 1 | 0 | 0 |
+| unknown_time | - | 0 | 0 | 0 |
+"
     );
 }

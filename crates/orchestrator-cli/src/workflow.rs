@@ -1135,8 +1135,8 @@ pub fn show_timeline(data_dir: &Path, task_id: &str, json: bool) -> Result<(), S
     Ok(())
 }
 
-/// Prints merged and closed-unmerged pull request counts by UTC day and week (DPES-748). The
-/// definitions are in the `orchestrator_store` module docs for `pr_outcomes`. Writes nothing.
+/// Prints merged, closed-unmerged and reverted pull request counts by UTC day and week (DPES-748).
+/// The definitions are in the `orchestrator_store` module docs for `pr_outcomes`. Writes nothing.
 pub fn show_pr_outcomes(data_dir: &Path, project: Option<&str>, json: bool) -> Result<(), String> {
     let store = open_store(data_dir)?;
     let outcomes = store
@@ -1173,20 +1173,26 @@ fn timeline_detail_cell(detail: &serde_json::Map<String, serde_json::Value>) -> 
 /// The counts as a Markdown table: every day, every week, then the settled pull requests with
 /// no usable outcome time.
 fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> String {
-    let mut table =
-        String::from("| span | period | merged | closed_unmerged |\n| --- | --- | --- | --- |\n");
+    let mut table = String::from(
+        "| span | period | merged | closed_unmerged | reverted |\n| --- | --- | --- | --- | --- |\n",
+    );
     let spans = [("day", &outcomes.days), ("week", &outcomes.weeks)];
     for (span, periods) in spans {
         for entry in periods {
             table.push_str(&format!(
-                "| {span} | {} | {} | {} |\n",
-                entry.period, entry.counts.merged, entry.counts.closed_unmerged
+                "| {span} | {} | {} | {} | {} |\n",
+                entry.period,
+                entry.counts.merged,
+                entry.counts.closed_unmerged,
+                entry.counts.reverted
             ));
         }
     }
     table.push_str(&format!(
-        "| unknown_time | - | {} | {} |\n",
-        outcomes.unknown_time.merged, outcomes.unknown_time.closed_unmerged
+        "| unknown_time | - | {} | {} | {} |\n",
+        outcomes.unknown_time.merged,
+        outcomes.unknown_time.closed_unmerged,
+        outcomes.unknown_time.reverted
     ));
     table
 }
@@ -2351,27 +2357,29 @@ mod tests {
 
     #[test]
     fn the_pr_outcomes_table_lists_days_then_weeks_then_unknown_time() {
-        let counts = |merged, closed_unmerged| orchestrator_store::OutcomeCounts {
+        let counts = |merged, closed_unmerged, reverted| orchestrator_store::OutcomeCounts {
             merged,
             closed_unmerged,
+            reverted,
         };
-        let period = |period: &str, merged, closed_unmerged| orchestrator_store::PeriodOutcomes {
-            period: period.to_owned(),
-            counts: counts(merged, closed_unmerged),
-        };
+        let period =
+            |period: &str, merged, closed_unmerged, reverted| orchestrator_store::PeriodOutcomes {
+                period: period.to_owned(),
+                counts: counts(merged, closed_unmerged, reverted),
+            };
         let outcomes = orchestrator_store::PullRequestOutcomes {
-            days: vec![period("2026-11-28", 2, 1)],
-            weeks: vec![period("2026-11-23", 2, 1)],
-            unknown_time: counts(1, 0),
+            days: vec![period("2026-11-28", 2, 1, 1)],
+            weeks: vec![period("2026-11-23", 2, 1, 1)],
+            unknown_time: counts(1, 0, 0),
         };
         assert_eq!(
             pr_outcomes_table(&outcomes),
             "\
-| span | period | merged | closed_unmerged |
-| --- | --- | --- | --- |
-| day | 2026-11-28 | 2 | 1 |
-| week | 2026-11-23 | 2 | 1 |
-| unknown_time | - | 1 | 0 |
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| day | 2026-11-28 | 2 | 1 | 1 |
+| week | 2026-11-23 | 2 | 1 | 1 |
+| unknown_time | - | 1 | 0 | 0 |
 "
         );
     }
