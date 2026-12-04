@@ -615,6 +615,7 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
             | WorkstreamRuleError::DepthCapReached { .. }
             | WorkstreamRuleError::ChildCapReached { .. }
             | WorkstreamRuleError::ParentUnavailable(_)
+            | WorkstreamRuleError::RepositoryNotInParent(_)
             | WorkstreamRuleError::RepositoryInUseByChild { .. }
             | WorkstreamRuleError::WorkstreamArchived => RpcError::Conflict,
             WorkstreamRuleError::UnknownGate(_) => RpcError::NotFound,

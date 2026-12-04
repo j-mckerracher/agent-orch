@@ -11,7 +11,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
-use orchestrator_core::task::{TaskEvent, TaskState};
+use orchestrator_core::task::{Attempt, AttemptState, TaskEvent, TaskState};
 use orchestrator_core::workstream::{
     AcceptanceGate, CapKind, GateState, Objective, Workstream, WorkstreamRuleError,
     WorkstreamState, MAX_CHILD_WORKSTREAMS,
@@ -702,6 +702,15 @@ fn transfer_moves_an_objective_with_its_gates_and_its_tasks_and_a_loose_unstarte
             (revisions.len(), last.revision, last.actor.as_str()),
             (2, 2, "orchestrator")
         );
+        assert_eq!(
+            last.snapshot["transfer"],
+            json!({
+                "from": "w1",
+                "to": "c1",
+                "objective_ids": ["o1"],
+                "task_ids": ["t1", "t2"]
+            })
+        );
     }
     let snapshots = f.store.workstream_revisions("objective", "o1").unwrap();
     assert_eq!(snapshots.len(), 2);
@@ -789,6 +798,50 @@ fn transfer_refuses_started_tasks_and_objectives_that_hold_them() {
         }
     );
     assert_eq!(refusal.code(), "objective_has_started_work");
+}
+
+#[test]
+fn transfer_refuses_a_retried_task_that_has_already_run() {
+    let f = transfer_fixture();
+    queued_task(&f.store, "t1", "p1");
+    queued_task(&f.store, "t2", "p1");
+    f.store.link_task("w1", "t1", Some("o1")).unwrap();
+    f.store.link_task("w1", "t2", None).unwrap();
+    for id in ["t1", "t2"] {
+        f.store
+            .add_attempt(
+                id,
+                &Attempt {
+                    id: format!("a-{id}"),
+                    task_id: id.into(),
+                    attempt_number: 1,
+                    state: AttemptState::Failed,
+                    failure_reason: Some("The run failed.".into()),
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        f.store
+            .workstream_task_link("t2")
+            .unwrap()
+            .unwrap()
+            .task_state,
+        TaskState::Queued
+    );
+    assert_eq!(
+        refused_transfer(&f.store, "w1", "c1", &[], &["t2"]),
+        TransferRefusal::TaskNotUnstarted("t2".into())
+    );
+    assert_eq!(
+        refused_transfer(&f.store, "w1", "c1", &["o1"], &[]),
+        TransferRefusal::ObjectiveHasStartedWork {
+            objective_id: "o1".into(),
+            task_id: "t1".into()
+        }
+    );
 }
 
 /// An approved global `coordinator.route`, and the request it made for workstream `w1`.

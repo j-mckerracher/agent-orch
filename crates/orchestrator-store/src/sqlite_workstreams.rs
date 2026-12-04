@@ -301,7 +301,7 @@ impl SqliteStore {
             .bind(state.map(WorkstreamState::tag))
             .fetch_all(&mut *transaction)
             .await?;
-            let mut declared = declared_repositories(&mut transaction).await?;
+            let mut declared = declared_repositories(&mut transaction, None).await?;
             rows.iter()
                 .map(|row| {
                     let mut workstream = decode_workstream(row)?;
@@ -326,7 +326,7 @@ impl SqliteStore {
             .bind(&parent_id)
             .fetch_all(&mut *transaction)
             .await?;
-            let mut declared = declared_repositories(&mut transaction).await?;
+            let mut declared = declared_repositories(&mut transaction, Some(&parent_id)).await?;
             rows.iter()
                 .map(|row| {
                     let mut workstream = decode_workstream(row)?;
@@ -1152,14 +1152,18 @@ pub(crate) async fn load_workstream(
     Ok(workstream)
 }
 
-/// Every declared repository, grouped by workstream and sorted.
+/// The declared repositories, grouped by workstream and sorted: every workstream's, or only the
+/// sub-workstreams of `parent_id`.
 async fn declared_repositories(
     connection: &mut SqliteConnection,
+    parent_id: Option<&str>,
 ) -> WResult<HashMap<String, Vec<String>>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT workstream_id, project_id FROM workstream_repositories \
+         WHERE ?1 IS NULL OR workstream_id IN (SELECT id FROM workstreams WHERE parent_id = ?1) \
          ORDER BY workstream_id, project_id",
     )
+    .bind(parent_id)
     .fetch_all(connection)
     .await?;
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();

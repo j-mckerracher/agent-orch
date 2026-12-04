@@ -1,11 +1,12 @@
 //! Moving work from a workstream to one of its sub-workstreams (sub-workstreams, step I1).
 //!
-//! What may move is what has done no work yet:
+//! What may move is what has done no work yet. A task has done work when it is past `Queued` or
+//! has any attempt, so a failed task that was retried and is `Queued` again stays put:
 //!
 //! * an objective, with its gates intact, together with every task linked to it, when each of
-//!   those tasks is `Created` or `Queued` and bound to no routed request;
-//! * a task linked to the source, `Created` or `Queued`, bound to no routed request, and
-//!   running in a repository the destination declares.
+//!   those tasks is `Created` or `Queued`, has no attempt and is bound to no routed request;
+//! * a task linked to the source, `Created` or `Queued`, with no attempt, bound to no routed
+//!   request, and running in a repository the destination declares.
 //!
 //! A task that carries a routed request cannot move: `tasks.routed_request_id` is written once
 //! (migration 0103), so the request would stay with the source while the task served the
@@ -141,11 +142,13 @@ struct LinkedTask {
     project_id: String,
     state: TaskState,
     bound_to_request: bool,
+    /// An attempt exists. A failed task that was retried is `Queued` again but has run.
+    has_attempts: bool,
 }
 
 impl LinkedTask {
     fn unstarted(&self) -> bool {
-        matches!(self.state, TaskState::Created | TaskState::Queued)
+        matches!(self.state, TaskState::Created | TaskState::Queued) && !self.has_attempts
     }
 }
 
@@ -250,8 +253,9 @@ impl SqliteStore {
     /// [`WorkstreamStoreError::Transfer`] and writes nothing.
     ///
     /// Gates move with their objective and stay as they were. Each moved objective gets a new
-    /// revision snapshot, and both workstreams get one too, so the audit trail shows the move
-    /// from either side.
+    /// revision snapshot. Both workstreams get one too, and it carries a `transfer` entry with
+    /// the source, the destination, and the moved objective and task ids, so the history shows
+    /// what moved even when only tasks did.
     pub fn transfer_work(
         &self,
         from_id: &str,
@@ -288,7 +292,8 @@ impl SqliteStore {
             let mut tasks = Vec::new();
             for row in sqlx::query(
                 "SELECT l.task_id, l.objective_id, t.project_id, t.state, \
-                 t.routed_request_id IS NOT NULL AS bound \
+                 t.routed_request_id IS NOT NULL AS bound, \
+                 EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id) AS ran \
                  FROM workstream_tasks l JOIN tasks t ON t.id = l.task_id \
                  WHERE l.workstream_id = ? ORDER BY l.task_id",
             )
@@ -302,6 +307,7 @@ impl SqliteStore {
                     project_id: row.try_get("project_id")?,
                     state: serde_json::from_str(&row.try_get::<String, _>("state")?)?,
                     bound_to_request: row.try_get("bound")?,
+                    has_attempts: row.try_get("ran")?,
                 });
             }
             let plan = plan(
@@ -357,6 +363,12 @@ impl SqliteStore {
                 .execute(&mut *transaction)
                 .await?;
             }
+            let transfer = serde_json::json!({
+                "from": from_id,
+                "to": to_id,
+                "objective_ids": plan.objectives.iter().map(|o| &o.id).collect::<Vec<_>>(),
+                "task_ids": plan.tasks.keys().collect::<Vec<_>>(),
+            });
             for workstream in [&from, &to] {
                 let next = workstream.apply_update(None, None, None)?;
                 sqlx::query(
@@ -373,7 +385,11 @@ impl SqliteStore {
                     "workstream",
                     &next.id,
                     next.revision,
-                    &serde_json::to_string(&next)?,
+                    &{
+                        let mut snapshot = serde_json::to_value(&next)?;
+                        snapshot["transfer"] = transfer.clone();
+                        snapshot.to_string()
+                    },
                     &actor,
                 )
                 .await?;
