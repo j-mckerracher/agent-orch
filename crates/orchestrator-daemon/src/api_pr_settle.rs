@@ -18,12 +18,12 @@
 //!
 //! 1. The pull request on the receipt's branch is found by branch. `find_by_branch` answers in any
 //!    state, so a closed pull request on the branch is found too.
-//! 2. A pull request found is viewed. At the candidate head, on the receipt's branch, into the approved
-//!    base, at its own page, and open and not a draft, its facts are recorded (`pr_opened`). Any other
-//!    state fails the receipt with its own reason: `pr_closed`, `pr_merged` or `pr_draft`. At another
-//!    head it fails with `pr_head_mismatch`; any other difference fails it with `readback_mismatch`.
-//!    Facts the store cannot hold, such as a pull request number above its cap, fail it with
-//!    `pr_facts_refused`.
+//! 2. A pull request found is viewed. At another head it fails with `pr_head_mismatch`; a different branch, base
+//!    or page fails it with `readback_mismatch`. At the candidate head, on the receipt's branch, into the approved
+//!    base, at its own page, its facts are recorded (`pr_opened`) only when it is open and not a draft. Closed,
+//!    merged and draft pull requests fail it with `pr_closed`, `pr_merged` and `pr_draft`. Facts the store cannot
+//!    hold, such as a pull request number above its cap, fail it with `pr_facts_refused`. A refusal of the pull
+//!    request the host shows waits while a required audit sink cannot take it, as `pr_opened` does.
 //! 3. No pull request found: the project's origin must still be the repository the approval named, or
 //!    the receipt fails with `repository_moved`. The remote branch is read. At another commit the receipt
 //!    fails with `branch_exists`, the refusal the executor gives the same state. Absent, or at the
@@ -456,7 +456,15 @@ impl DaemonApi {
         };
         match opened_facts(&view, remote, &receipt.binding, target) {
             Ok(facts) => self.record_opened(receipt, &facts, clock),
-            Err(reason) => self.fail_receipt(receipt, reason),
+            // A refusal is an outcome the host showed. It is recorded while a required audit sink can take it, so a
+            // held sink cools the receipt down instead.
+            Err(reason) => match self.require_audit_sink_commit() {
+                Ok(()) => self.fail_receipt(receipt, reason),
+                Err(_) => {
+                    self.cool_down(receipt, clock.now() + COOLDOWN_MS);
+                    Visit::Done
+                }
+            },
         }
     }
 
@@ -642,6 +650,13 @@ pub(super) fn opened_facts(
     if view.head_sha != binding.candidate_sha {
         return Err("pr_head_mismatch");
     }
+    let page = format!("https://github.com/{remote}/pull/{}", view.number);
+    if view.head_branch != binding.branch
+        || view.base_branch != target
+        || !view.url.eq_ignore_ascii_case(&page)
+    {
+        return Err("readback_mismatch");
+    }
     match view.state {
         PrState::Open => {}
         PrState::Merged => return Err("pr_merged"),
@@ -649,13 +664,6 @@ pub(super) fn opened_facts(
     }
     if view.draft {
         return Err("pr_draft");
-    }
-    let page = format!("https://github.com/{remote}/pull/{}", view.number);
-    if view.head_branch != binding.branch
-        || view.base_branch != target
-        || !view.url.eq_ignore_ascii_case(&page)
-    {
-        return Err("readback_mismatch");
     }
     Ok(HandoffPullRequest {
         number: u32::try_from(view.number).map_err(|_| "readback_mismatch")?,

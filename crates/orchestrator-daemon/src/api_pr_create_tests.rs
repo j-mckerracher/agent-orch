@@ -852,6 +852,30 @@ fn a_draft_pull_request_on_the_branch_fails_the_receipt_as_draft() {
 }
 
 #[test]
+fn a_draft_pull_request_for_the_candidate_commit_fails_the_receipt_as_draft_and_creates_nothing() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view);
+    let created = pr.created().len();
+
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("pr_draft"));
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_draft"));
+    assert_eq!(pr.created().len(), created);
+}
+
+#[test]
 fn a_replayed_settle_and_executor_pass_creates_no_second_pull_request() {
     let pr = ready();
     let approval = lost_reply_after_the_pull_request_opened(&pr);

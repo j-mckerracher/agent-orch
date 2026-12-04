@@ -344,6 +344,7 @@ impl GitHub for FakeGitHub {
         base: &str,
     ) -> Result<Option<u64>, GitHubError> {
         let state = self.lock();
+        // A ready pull request is preferred to a draft for the same commit, as the real lookup prefers it.
         Ok(state
             .pulls
             .iter()
@@ -354,8 +355,9 @@ impl GitHub for FakeGitHub {
                     && view.state == PrState::Open
                     && !state.cross_repository.contains(&(r.clone(), *number))
             })
-            .map(|((_, number), _)| *number)
-            .max())
+            .map(|((_, number), view)| (!view.draft, *number))
+            .max()
+            .map(|(_, number)| number))
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {

@@ -445,7 +445,7 @@ pub fn head_commit_args(
         "--limit".into(),
         "20".into(),
         "--json".into(),
-        "number,headRefOid,baseRefName,isCrossRepository".into(),
+        "number,headRefOid,baseRefName,isCrossRepository,isDraft".into(),
     ])
 }
 
@@ -805,11 +805,9 @@ pub fn parse_viewer(stdout: &[u8]) -> Result<String, GitHubError> {
     Ok(login.to_owned())
 }
 
-/// Picks the open pull request with the highest number, else the highest number of any state.
-/// A pull request from a fork is skipped, never picked.
-/// The open pull request whose head commit is exactly `sha` and whose base branch is `base`,
-/// picking the highest number when several match. A fork's pull request has its head in another
-/// repository, so it never matches.
+/// The open pull request whose head commit is exactly `sha` and whose base branch is `base`: a ready one before
+/// a draft, and the highest number within each. A fork's pull request has its head in another repository, so
+/// it never matches.
 pub fn parse_by_head_commit(
     stdout: &[u8],
     sha: &str,
@@ -817,7 +815,7 @@ pub fn parse_by_head_commit(
 ) -> Result<Option<u64>, GitHubError> {
     let value = parse_json(stdout)?;
     let items = value.as_array().ok_or(GitHubError::Failed("bad_json"))?;
-    let mut best: Option<u64> = None;
+    let mut best: Option<(bool, u64)> = None;
     for item in items {
         if item.get("isCrossRepository").and_then(Value::as_bool) != Some(false) {
             continue;
@@ -828,13 +826,17 @@ pub fn parse_by_head_commit(
         if text_field(item, "baseRefName")? != base {
             continue;
         }
+        let draft = item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .ok_or(GitHubError::Failed("bad_draft"))?;
         let number = item
             .get("number")
             .and_then(Value::as_u64)
             .ok_or(GitHubError::Failed("bad_json"))?;
-        best = best.max(Some(number));
+        best = best.max(Some((!draft, number)));
     }
-    Ok(best)
+    Ok(best.map(|(_, number)| number))
 }
 
 pub fn parse_found(stdout: &[u8], repo: &RepoRef) -> Result<Option<u64>, GitHubError> {
@@ -1981,7 +1983,7 @@ mod tests {
         assert!(args.windows(2).any(|pair| {
             pair == [
                 "--json",
-                "number,headRefOid,baseRefName,isCrossRepository",
+                "number,headRefOid,baseRefName,isCrossRepository,isDraft",
             ]
         }));
         for bad in [
@@ -2006,11 +2008,11 @@ mod tests {
     fn a_head_commit_match_is_exact_same_repository_and_the_highest_number() {
         let json = format!(
             r#"[
-                {{"number": 3, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}},
-                {{"number": 9, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": true}},
-                {{"number": 8, "headRefOid": "{HEAD}", "baseRefName": "release", "isCrossRepository": false}},
-                {{"number": 7, "headRefOid": "{HEAD}0", "baseRefName": "main", "isCrossRepository": false}},
-                {{"number": 5, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}}
+                {{"number": 3, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 9, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": true, "isDraft": false}},
+                {{"number": 8, "headRefOid": "{HEAD}", "baseRefName": "release", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 7, "headRefOid": "{HEAD}0", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 5, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}}
             ]"#
         );
         assert_eq!(
@@ -2022,6 +2024,27 @@ mod tests {
             Ok(Some(8))
         );
         assert_eq!(parse_by_head_commit(b"[]", HEAD, "main"), Ok(None));
+    }
+
+    #[test]
+    fn a_ready_head_commit_match_beats_a_newer_draft() {
+        let draft_then_ready = format!(
+            r#"[
+                {{"number": 6, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": true}},
+                {{"number": 4, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}}
+            ]"#
+        );
+        assert_eq!(
+            parse_by_head_commit(draft_then_ready.as_bytes(), HEAD, "main"),
+            Ok(Some(4))
+        );
+        let only_draft = format!(
+            r#"[{{"number": 6, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": true}}]"#
+        );
+        assert_eq!(
+            parse_by_head_commit(only_draft.as_bytes(), HEAD, "main"),
+            Ok(Some(6))
+        );
     }
 
     #[test]

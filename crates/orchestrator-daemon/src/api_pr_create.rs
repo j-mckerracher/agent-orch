@@ -722,7 +722,14 @@ impl DaemonApi {
                     .github
                     .view(&remote, number)
                     .map_err(|_| "lookup_failed")?;
-                let facts = opened_facts(&view, &remote, binding, &target).map_err(&fail)?;
+                let facts = match opened_facts(&view, &remote, binding, &target) {
+                    Ok(facts) => facts,
+                    // A refusal of the pull request the host shows waits while a required audit sink cannot take it.
+                    Err(reason) => {
+                        self.require_audit_sink_commit()?;
+                        return Err(fail(reason));
+                    }
+                };
                 self.require_audit_sink_commit()?;
                 let granted = Some((approval_id, &approval));
                 if !self
@@ -849,6 +856,12 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
+                // A draft is refused at once as `pr_draft`, so the receipt does not read the host on every pass. A
+                // ready pull request for the commit is preferred by the lookup.
+                if view.draft {
+                    self.require_audit_sink_commit()?;
+                    return Err(fail("pr_draft"));
+                }
                 if !head_branch_ok(&view.head_branch)
                     || !readback_matches(&view, remote, &view.head_branch, candidate)
                 {
@@ -946,10 +959,13 @@ impl DaemonApi {
             )
             .map_err(|_| "internal")?;
         if !issued {
-            // Refused in the transaction: a discard committed since the check above ends the receipt, and
-            // any other change to the grant waits for a new one.
+            // Refused in the transaction: a discard or an archive committed since the check above ends the receipt,
+            // and any other change to the grant waits for a new one.
             if self.store.task_discarded(task_id).map_err(|_| "internal")? {
                 return Err(fail("withdrawn"));
+            }
+            if self.store.task_archived(task_id).map_err(|_| "internal")? {
+                return Err(fail("slot_returned"));
             }
             return Err("approval_moved");
         }
