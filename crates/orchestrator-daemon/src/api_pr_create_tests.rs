@@ -953,6 +953,62 @@ fn a_closed_pull_request_on_the_branch_for_another_commit_is_refused_as_exists()
 }
 
 #[test]
+fn a_commit_search_result_that_moved_before_its_view_is_retried_not_refused() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // The commit search finds the pull request, and then it moves to another commit before it is read.
+    let github = pr.github.clone();
+    pr.github
+        .on_next_find_by_head_commit(move || github.set_head(&repo(), 1, OTHER_COMMIT));
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("lookup_moved")
+    );
+
+    // A result that moved is not a refusal of the candidate: the receipt stays adopted and nothing is created.
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_closed_pull_request_at_a_renamed_repository_page_is_retried_not_classified() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // The host answers from a renamed repository, and the pull request is closed. Its page is not this repository's,
+    // so it says nothing about this candidate.
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.url = "https://github.com/acme/renamed/pull/1".to_owned();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-12-03T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("lookup_moved")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
 fn a_replayed_settle_and_executor_pass_creates_no_second_pull_request() {
     let pr = ready();
     let approval = lost_reply_after_the_pull_request_opened(&pr);

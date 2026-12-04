@@ -83,10 +83,13 @@ const DRAFT_RETRY_AFTER: Duration = Duration::from_secs(600);
 /// The wait for a draft pull request for the candidate commit. The receipt stays `adopted`, and the draft is recorded
 /// for the landing observer, so a later read adopts it once it is ready, or creates a new pull request once it is closed.
 const DRAFT_WAIT: Refusal = "draft_pending";
+/// A lookup whose answer no longer matches this candidate, because the pull request moved or answers from another page.
+/// It is retried, not refused: the answer is not a fact about the candidate.
+const LOOKUP_MOVED: Refusal = "lookup_moved";
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 7] = [
+const RETRYABLE: [&str; 8] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
@@ -94,6 +97,7 @@ const RETRYABLE: [&str; 7] = [
     "host_unavailable",
     "audit_sink_unavailable",
     DRAFT_WAIT,
+    LOOKUP_MOVED,
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -858,22 +862,25 @@ impl DaemonApi {
 
         // A pull request for this candidate is adopted, whatever its head branch, so a second one is never opened
         // (DPES-1108). The commit search can lag behind a new pull request, so a fresh receipt also looks at the
-        // branch. A pull request is this candidate's when its head is the candidate commit and its base the candidate's
-        // target; it is handled by its state. Any other pull request on the branch is refused as `pr_exists`, whatever
-        // its state. A cloud worker cannot push, so this covers only a pull request opened for the candidate outside MCAO.
+        // candidate branch. A pull request is this candidate's when its page is the approved repository's, its head is
+        // the candidate commit and its base the candidate's target; only then is its state or draft flag read. A result
+        // that no longer matches is retried when the commit search returned it, since it may have moved. On the branch
+        // it is another pull request, and this candidate may not open a second one (`pr_exists`).
         let by_commit = self
             .github
             .find_by_head_commit(remote, &candidate.commit, &candidate.target)
             .map_err(|_| "lookup_failed")?;
         // A returned receipt was looked up before the settings were read (see `reconcile_returned`), so only a fresh
         // receipt looks at the branch. A pull request that appears after that look is left to the next pass.
-        let found = match by_commit {
-            Some(number) => Some(number),
-            None if receipt.version <= 2 => self
-                .github
-                .find_by_branch(remote, &candidate.branch)
-                .map_err(|_| "lookup_failed")?,
-            None => None,
+        let (found, from_commit) = match by_commit {
+            Some(number) => (Some(number), true),
+            None if receipt.version <= 2 => (
+                self.github
+                    .find_by_branch(remote, &candidate.branch)
+                    .map_err(|_| "lookup_failed")?,
+                false,
+            ),
+            None => (None, false),
         };
         let existing_for_commit = match found {
             None => None,
@@ -882,13 +889,23 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
+                // Identity comes first: a closed or merged pull request is an outcome only when it is this candidate's,
+                // on the approved repository's page. A renamed repository answers from another page, which says nothing
+                // about this candidate, so that result is retried.
+                if !view
+                    .url
+                    .eq_ignore_ascii_case(&format!("https://github.com/{remote}/pull/{number}"))
+                {
+                    return Err(LOOKUP_MOVED);
+                }
                 if view.head_sha != candidate.commit || view.base_branch != candidate.target {
-                    // Another pull request on the branch: this candidate may not open a second one.
+                    if from_commit {
+                        return Err(LOOKUP_MOVED);
+                    }
+                    // Another pull request on the candidate branch: this candidate may not open a second one.
                     self.require_audit_sink_commit()?;
                     return Err(fail("pr_exists"));
                 }
-                // A closed or merged pull request is an outcome, whether or not its draft flag is still set: it ends the
-                // receipt. GitHub keeps isDraft on a draft that was closed.
                 match view.state {
                     PrState::Open => {}
                     PrState::Merged => {
@@ -901,8 +918,8 @@ impl DaemonApi {
                     }
                 }
                 // An open draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read.
-                // Nothing is bound to the task while it waits, because a landing binding is permanent; the pull request is
-                // bound once it is adopted.
+                // Nothing is bound to the task while it waits, because a landing binding is permanent; the pull request
+                // is bound once it is adopted.
                 if view.draft {
                     return Err(DRAFT_WAIT);
                 }
