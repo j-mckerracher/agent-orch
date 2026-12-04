@@ -1,53 +1,71 @@
-//! Per-period counts of pull request outcomes (DPES-748, slice 2).
+//! Per-period counts of pull request outcomes (DPES-748).
 //!
-//! Reviewers ask whether agent-authored work survives review and merge. This module answers the
-//! first part from data the daemon already stores: `pull_requests.merged_at` and `closed_at`
-//! (migration 0101). It writes nothing and keeps no snapshot.
+//! Reviewers ask whether agent-authored work survives review and merge. This module answers from
+//! data the daemon already stores: `pull_requests.merged_at` and `closed_at` (migration 0101), the
+//! outcomes kept after a task retries (migration 0123), and the merge commits and reverts that the
+//! revert scan records (migration 0133). It writes nothing that the counts read back.
 //!
 //! # Definitions
 //!
-//! These are provisional defaults chosen by the coordinator. A metrics owner may revise them.
-//! DPES-748 still lists the approved definitions as an open question, and the counts must not
-//! be read as an approved acceptance rate.
+//! These are the first-release definitions for DPES-748. A metrics owner may revise them.
 //!
-//! - **Metrics.** `merged` counts pull requests GitHub reports as merged. `closed_unmerged`
-//!   counts pull requests closed without a merge. Open pull requests are excluded, so no
-//!   rate is computed here.
+//! - **Metrics.** `merged` counts pull requests GitHub reports as merged, reverted ones included.
+//!   `closed_unmerged` counts pull requests closed without a merge. `reverted` counts the merged
+//!   pull requests that a later change on the base branch reverted, so it never exceeds `merged`
+//!   in a period. Open pull requests are excluded, so no rate is computed here.
+//! - **Reverted.** A merged pull request is reverted when a revert the forge reports names it. A
+//!   revert names a pull request when its title, or the first line of its body, begins with a
+//!   revert word (`Revert`, `Reverts`, `Reverted`) and carries the pull request's `#number`. A
+//!   revert names a commit when a commit message says `This reverts commit <sha>` with the merge
+//!   commit's id. The revert scan reads each base branch of a project over the last 14 days, every
+//!   six hours, so a revert is found soon after it lands. A merge commit is stored from the first
+//!   poll that sees the merge. A pull request whose merge was read before that is counted only by
+//!   a revert that names its number. A revert of a revert is not followed, so the reverted pull
+//!   request keeps its mark.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
-//!   `pull_request_outcome_history` (migration 0123). A retried task replaces its closed row, and
-//!   the history keeps that outcome by pull request, so the count does not drop. A row exists
-//!   only for a task MCAO recorded, either because MCAO opened the pull request for that task or
-//!   because it adopted the pull request a worker opened for it. Human-authored pull requests
-//!   have no task and no row, so they are excluded by construction.
+//!   `pull_request_outcome_history`. A retried task replaces its closed row, and the history keeps
+//!   that outcome by pull request, so the count does not drop. A row exists only for a task MCAO
+//!   recorded, either because MCAO opened the pull request for that task or because it adopted the
+//!   pull request a worker opened for it. Human-authored pull requests have no task and no row, so
+//!   they are excluded by construction.
 //! - **Period.** The UTC calendar day of the outcome time: `merged_at` for a merged pull request
 //!   and `closed_at` for a closed one. A week is the UTC Monday-to-Sunday span that contains that
-//!   day, named by its Monday as `YYYY-MM-DD`. Days and weeks come from the same rows, so each
-//!   sums to the same totals.
+//!   day, named by its Monday as `YYYY-MM-DD`. Days and weeks come from the same rows, so each sums
+//!   to the same totals. A reverted pull request is counted in the period of its merge, not of its
+//!   revert, so `reverted` and `merged` describe the same pull requests.
 //! - **Unknown time.** A merged or closed row with no usable outcome time is counted under
 //!   `unknown_time` and in no period. Rows that settled before migration 0101 are in this group,
 //!   because nothing backfilled them. They are never counted as zero or placed on a guessed day.
-//! - **Late data.** Counts are computed on every read from the stored times. A pull request whose
-//!   state changes late lands in the period of its own event time, and earlier periods may
-//!   change between reads. Settled rows are final, so a row never moves between periods.
+//! - **Late data.** Counts are computed on every read from the stored rows and reverts. A pull
+//!   request whose state changes late lands in the period of its own event time, and a revert
+//!   found later raises `reverted` for an earlier period. Settled rows are final, so a row never
+//!   moves between periods.
 
 use jiff::civil::Date;
 use jiff::{Span, Timestamp};
-use orchestrator_core::landing::PrState;
+use orchestrator_core::landing::{PrState, RevertFact};
 use serde::Serialize;
 
 use crate::{SqliteStore, StoreError};
 
-/// Merged and closed-unmerged pull requests of one period.
+/// Merged, closed-unmerged and reverted pull requests of one period. `reverted` counts the merged
+/// pull requests that a later change reverted, so it is part of `merged`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct OutcomeCounts {
     pub merged: u64,
     pub closed_unmerged: u64,
+    pub reverted: u64,
 }
 
 impl OutcomeCounts {
-    fn add(&mut self, state: PrState) {
+    fn add(&mut self, state: PrState, reverted: bool) {
         match state {
-            PrState::Merged => self.merged += 1,
+            PrState::Merged => {
+                self.merged += 1;
+                if reverted {
+                    self.reverted += 1;
+                }
+            }
             PrState::Closed => self.closed_unmerged += 1,
             PrState::Open => {}
         }
@@ -78,6 +96,8 @@ pub struct OutcomeRow {
     pub state: PrState,
     pub merged_at: Option<String>,
     pub closed_at: Option<String>,
+    /// A revert the forge reported names this pull request.
+    pub reverted: bool,
 }
 
 impl OutcomeRow {
@@ -115,10 +135,13 @@ pub fn count_outcomes(rows: &[OutcomeRow]) -> PullRequestOutcomes {
             .and_then(|day| Some((day, week_start(day)?)))
         {
             Some((day, monday)) => {
-                days.entry(day).or_default().add(row.state);
-                weeks.entry(monday).or_default().add(row.state);
+                days.entry(day).or_default().add(row.state, row.reverted);
+                weeks
+                    .entry(monday)
+                    .or_default()
+                    .add(row.state, row.reverted);
             }
-            None => unknown_time.add(row.state),
+            None => unknown_time.add(row.state, row.reverted),
         }
     }
     let periods = |map: std::collections::BTreeMap<Date, OutcomeCounts>| {
@@ -144,21 +167,30 @@ impl SqliteStore {
     ) -> Result<PullRequestOutcomes, StoreError> {
         let project_id = project_id.map(str::to_owned);
         let rows = self.call(move |pool| async move {
-            let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-                "SELECT state, merged_at, closed_at FROM pull_requests p \
-                 WHERE state != 'open' AND (?1 IS NULL OR project_id = ?1) \
-                   AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
-                                   WHERE h.project_id = p.project_id AND h.number = p.number) \
-                 UNION ALL \
-                 SELECT state, merged_at, closed_at FROM pull_request_outcome_history \
-                 WHERE ?1 IS NULL OR project_id = ?1",
+            let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>, i64)>(
+                "WITH outcomes AS ( \
+                   SELECT p.project_id, p.number, p.state, p.merged_at, p.closed_at \
+                   FROM pull_requests p \
+                   WHERE p.state != 'open' AND (?1 IS NULL OR p.project_id = ?1) \
+                     AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
+                                     WHERE h.project_id = p.project_id AND h.number = p.number) \
+                   UNION ALL \
+                   SELECT project_id, number, state, merged_at, closed_at \
+                   FROM pull_request_outcome_history \
+                   WHERE ?1 IS NULL OR project_id = ?1) \
+                 SELECT o.state, o.merged_at, o.closed_at, EXISTS ( \
+                   SELECT 1 FROM pull_request_reverts r \
+                   WHERE r.project_id = o.project_id AND (r.reverted = 'pull:' || o.number \
+                     OR r.reverted = (SELECT 'commit:' || m.merge_sha FROM pull_request_merge_shas m \
+                                      WHERE m.project_id = o.project_id AND m.number = o.number))) \
+                 FROM outcomes o",
             )
             .bind(&project_id)
             .fetch_all(&pool)
             .await?;
             stored
                 .into_iter()
-                .map(|(state, merged_at, closed_at)| {
+                .map(|(state, merged_at, closed_at, reverted)| {
                     let state = PrState::parse(&state).ok_or_else(|| {
                         crate::sqlite_conversations::corrupt(
                             "a stored pull request state is unknown".to_owned(),
@@ -168,11 +200,85 @@ impl SqliteStore {
                         state,
                         merged_at,
                         closed_at,
+                        reverted: reverted != 0,
                     })
                 })
                 .collect::<Result<Vec<_>, StoreError>>()
         })?;
         Ok(count_outcomes(&rows))
+    }
+
+    /// Records the merge commit of a merged pull request, as the poller reads it. The first commit
+    /// stored for a number is kept.
+    pub fn record_pull_request_merge_sha(
+        &self,
+        project_id: &str,
+        number: u64,
+        merge_sha: &str,
+    ) -> Result<(), StoreError> {
+        let project_id = project_id.to_owned();
+        let number = i64::try_from(number).unwrap_or(i64::MAX);
+        let merge_sha = merge_sha.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "INSERT INTO pull_request_merge_shas (project_id, number, merge_sha) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            )
+            .bind(project_id)
+            .bind(number)
+            .bind(merge_sha)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Stores the reverts that a read of one repository found. A revert that is already stored is
+    /// kept as it is.
+    pub fn observe_pull_request_reverts(
+        &self,
+        project_id: &str,
+        facts: &[RevertFact],
+    ) -> Result<(), StoreError> {
+        if facts.is_empty() {
+            return Ok(());
+        }
+        let project_id = project_id.to_owned();
+        let keys: Vec<(String, String)> = facts
+            .iter()
+            .map(|fact| (fact.reverting.key(), fact.reverted.key()))
+            .collect();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for (reverting, reverted) in keys {
+                sqlx::query(
+                    "INSERT INTO pull_request_reverts (project_id, reverting, reverted) \
+                     VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                )
+                .bind(&project_id)
+                .bind(reverting)
+                .bind(reverted)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// The (project, base branch) pairs that stored pull requests merge into, in projects that are
+    /// not archived. A revert scan reads each pair.
+    pub fn pull_request_scan_targets(&self) -> Result<Vec<(String, String)>, StoreError> {
+        self.call(|pool| async move {
+            let targets = sqlx::query_as::<_, (String, String)>(
+                "SELECT DISTINCT project_id, base_branch FROM pull_requests \
+                 WHERE project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
+                 ORDER BY project_id, base_branch",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(targets)
+        })
     }
 }
 
@@ -185,6 +291,7 @@ mod tests {
             state: PrState::Merged,
             merged_at: at.map(str::to_owned),
             closed_at: None,
+            reverted: false,
         }
     }
 
@@ -193,15 +300,17 @@ mod tests {
             state: PrState::Closed,
             merged_at: None,
             closed_at: at.map(str::to_owned),
+            reverted: false,
         }
     }
 
-    fn period(period: &str, merged: u64, closed_unmerged: u64) -> PeriodOutcomes {
+    fn period(period: &str, merged: u64, closed_unmerged: u64, reverted: u64) -> PeriodOutcomes {
         PeriodOutcomes {
             period: period.to_owned(),
             counts: OutcomeCounts {
                 merged,
                 closed_unmerged,
+                reverted,
             },
         }
     }
@@ -215,7 +324,7 @@ mod tests {
         ]);
         assert_eq!(
             counted.days,
-            [period("2026-11-26", 1, 0), period("2026-11-27", 1, 1)]
+            [period("2026-11-26", 1, 0, 0), period("2026-11-27", 1, 1, 0)]
         );
     }
 
@@ -229,7 +338,7 @@ mod tests {
         ]);
         assert_eq!(
             counted.weeks,
-            [period("2026-11-16", 1, 0), period("2026-11-23", 1, 1)]
+            [period("2026-11-16", 1, 0, 0), period("2026-11-23", 1, 1, 0)]
         );
     }
 
@@ -256,6 +365,7 @@ mod tests {
             state: PrState::Open,
             merged_at: Some("2026-11-27T10:00:00Z".to_owned()),
             closed_at: None,
+            reverted: false,
         }]);
         assert_eq!(counted, PullRequestOutcomes::default());
     }
@@ -272,10 +382,11 @@ mod tests {
             counted.unknown_time,
             OutcomeCounts {
                 merged: 1,
-                closed_unmerged: 2
+                closed_unmerged: 2,
+                reverted: 0,
             }
         );
-        assert_eq!(counted.days, [period("2026-11-27", 1, 0)]);
+        assert_eq!(counted.days, [period("2026-11-27", 1, 0, 0)]);
     }
 
     #[test]
@@ -284,6 +395,7 @@ mod tests {
             state: PrState::Merged,
             merged_at: None,
             closed_at: Some("2026-11-27T10:00:00Z".to_owned()),
+            reverted: false,
         }]);
         assert_eq!(counted.days, []);
         assert_eq!(counted.unknown_time.merged, 1);
@@ -301,14 +413,54 @@ mod tests {
     }
 
     #[test]
+    fn a_reverted_merged_row_counts_as_merged_and_as_reverted_in_its_merge_period() {
+        let reverted = OutcomeRow {
+            reverted: true,
+            ..merged(Some("2026-11-27T10:00:00Z"))
+        };
+        let counted = count_outcomes(&[reverted, merged(Some("2026-11-27T11:00:00Z"))]);
+        assert_eq!(counted.days, [period("2026-11-27", 2, 0, 1)]);
+        assert_eq!(counted.weeks, [period("2026-11-23", 2, 0, 1)]);
+    }
+
+    #[test]
+    fn a_closed_row_is_never_counted_as_reverted() {
+        let counted = count_outcomes(&[OutcomeRow {
+            reverted: true,
+            ..closed(Some("2026-11-27T10:00:00Z"))
+        }]);
+        assert_eq!(counted.days, [period("2026-11-27", 0, 1, 0)]);
+    }
+
+    #[test]
+    fn a_reverted_merged_row_without_a_time_is_reverted_in_unknown_time() {
+        let counted = count_outcomes(&[OutcomeRow {
+            reverted: true,
+            ..merged(None)
+        }]);
+        assert_eq!(
+            counted.unknown_time,
+            OutcomeCounts {
+                merged: 1,
+                closed_unmerged: 0,
+                reverted: 1,
+            }
+        );
+        assert!(counted.days.is_empty());
+    }
+
+    #[test]
     fn the_wire_form_flattens_the_counts_into_each_period() {
-        let counted = count_outcomes(&[merged(Some("2026-11-27T10:00:00Z"))]);
+        let counted = count_outcomes(&[OutcomeRow {
+            reverted: true,
+            ..merged(Some("2026-11-27T10:00:00Z"))
+        }]);
         assert_eq!(
             serde_json::to_value(&counted).unwrap(),
             serde_json::json!({
-                "days": [{"period": "2026-11-27", "merged": 1, "closed_unmerged": 0}],
-                "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 0}],
-                "unknown_time": {"merged": 0, "closed_unmerged": 0}
+                "days": [{"period": "2026-11-27", "merged": 1, "closed_unmerged": 0, "reverted": 1}],
+                "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 0, "reverted": 1}],
+                "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0}
             })
         );
     }

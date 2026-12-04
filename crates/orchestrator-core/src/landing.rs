@@ -41,6 +41,32 @@ impl PrState {
     }
 }
 
+/// A change that a revert names, or that names the change it reverts, by the forge's identifiers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeRef {
+    /// A pull request, by its number in the repository.
+    PullRequest(u64),
+    /// A commit, by its full 40-character lower-case hex id.
+    Commit(String),
+}
+
+impl ChangeRef {
+    /// The text key the store keeps for the change: `pull:<number>` or `commit:<sha>`.
+    pub fn key(&self) -> String {
+        match self {
+            Self::PullRequest(number) => format!("pull:{number}"),
+            Self::Commit(sha) => format!("commit:{sha}"),
+        }
+    }
+}
+
+/// One revert the forge reports on a base branch: `reverting` reverts `reverted`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevertFact {
+    pub reverting: ChangeRef,
+    pub reverted: ChangeRef,
+}
+
 /// Result of one required check. Anything the reader cannot place is `Unknown`, which never
 /// counts as passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

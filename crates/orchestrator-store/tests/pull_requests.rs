@@ -12,7 +12,8 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::landing::{
-    merge_verdict, CheckState, MergeMethod, MergeRefusal, PrState, FRESH_MAX_AGE_MS,
+    merge_verdict, ChangeRef, CheckState, MergeMethod, MergeRefusal, PrState, RevertFact,
+    FRESH_MAX_AGE_MS,
 };
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::records::Project;
@@ -1174,6 +1175,7 @@ fn period(period: &str, merged: u64, closed_unmerged: u64) -> PeriodOutcomes {
         counts: OutcomeCounts {
             merged,
             closed_unmerged,
+            reverted: 0,
         },
     }
 }
@@ -1271,7 +1273,8 @@ fn pr_outcomes_keep_a_settled_row_with_no_time_as_unknown() {
         outcomes.unknown_time,
         OutcomeCounts {
             merged: 1,
-            closed_unmerged: 1
+            closed_unmerged: 1,
+            reverted: 0
         }
     );
 }
@@ -1306,4 +1309,125 @@ fn pr_outcomes_put_a_late_settlement_in_its_own_period_and_not_the_poll_day() {
         [period("2026-11-20", 0, 1), period("2026-11-28", 1, 0)]
     );
     assert_eq!(store.pull_request_outcomes(None).unwrap(), after);
+}
+
+fn reverted_period(
+    period: &str,
+    merged: u64,
+    closed_unmerged: u64,
+    reverted: u64,
+) -> PeriodOutcomes {
+    PeriodOutcomes {
+        period: period.to_owned(),
+        counts: OutcomeCounts {
+            merged,
+            closed_unmerged,
+            reverted,
+        },
+    }
+}
+
+fn pull_request_revert(reverting: u64, reverted: u64) -> RevertFact {
+    RevertFact {
+        reverting: ChangeRef::PullRequest(reverting),
+        reverted: ChangeRef::PullRequest(reverted),
+    }
+}
+
+#[test]
+fn pr_outcomes_count_a_merged_pull_request_that_a_revert_names_in_its_merge_period() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-29T23:59:59Z"),
+    );
+    settle(
+        &store,
+        "t2",
+        "p1",
+        2,
+        PrState::Merged,
+        Some("2026-11-30T00:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts("p1", &[pull_request_revert(9, 1)])
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(
+        outcomes.days,
+        [
+            reverted_period("2026-11-29", 1, 0, 1),
+            reverted_period("2026-11-30", 1, 0, 0),
+        ]
+    );
+    assert_eq!(
+        outcomes.weeks,
+        [
+            reverted_period("2026-11-23", 1, 0, 1),
+            reverted_period("2026-11-30", 1, 0, 0),
+        ]
+    );
+}
+
+#[test]
+fn pr_outcomes_count_a_merged_pull_request_whose_merge_commit_a_revert_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    let merge_sha = "1".repeat(40);
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .record_pull_request_merge_sha("p1", 1, &merge_sha)
+        .unwrap();
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            &[
+                RevertFact {
+                    reverting: ChangeRef::Commit("2".repeat(40)),
+                    reverted: ChangeRef::Commit(merge_sha.clone()),
+                },
+                RevertFact {
+                    reverting: ChangeRef::Commit("2".repeat(40)),
+                    reverted: ChangeRef::Commit("3".repeat(40)),
+                },
+            ],
+        )
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(Some("p1")).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 1)]);
+}
+
+#[test]
+fn pr_outcomes_keep_a_revert_of_a_pull_request_that_a_retry_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history (project_id, number, state, merged_at, closed_at) \
+         VALUES ('p1', 9, 'merged', '2026-11-28T10:00:00Z', NULL)",
+    )
+    .unwrap();
+    store
+        .observe_pull_request_reverts("p1", &[pull_request_revert(90, 9)])
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 1)]);
 }
