@@ -165,8 +165,8 @@ fn pin_deterministic_timestamps(db_path: &Path) {
     });
 }
 
-/// Appends a `task.note` row whose payload carries text outside the timeline allowlist.
-fn append_note(db_path: &Path, payload: &serde_json::Value) {
+/// Appends one raw journal row of `kind`, bypassing the store's write-path sanitizer.
+fn append_event(db_path: &Path, kind: &str, payload: &serde_json::Value) {
     let payload_text = serde_json::to_string(payload).expect("serialize raw payload");
     runtime().block_on(async {
         let options = SqliteConnectOptions::new()
@@ -177,7 +177,7 @@ fn append_note(db_path: &Path, payload: &serde_json::Value) {
             .expect("open raw sqlite connection");
         sqlx::query("INSERT INTO durable_events (task_id, kind, payload) VALUES (?, ?, ?)")
             .bind(TASK)
-            .bind("task.note")
+            .bind(kind)
             .bind(payload_text)
             .execute(&mut connection)
             .await
@@ -235,9 +235,19 @@ fn timeline_output_excludes_prompt_and_command_text() {
     const MARKER: &str = "UNIQUE_NO_EXPORT_MARKER_8f4c2e1b";
     let data = tempfile::tempdir().expect("create data directory");
     let db_path = seed_store(data.path(), MARKER);
-    append_note(
+    append_event(
         &db_path,
+        "task.note",
         &json!({"prompt": MARKER, "reason": MARKER, "arbitrary_extra_key": MARKER}),
+    );
+    append_event(
+        &db_path,
+        "tool.call_started",
+        &json!({
+            "tool_id": "toolu_prose",
+            "tool_name": format!("read the secrets file {MARKER}"),
+            "command_summary": MARKER,
+        }),
     );
 
     for stdout in [
