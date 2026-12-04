@@ -1191,6 +1191,30 @@ fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> Stri
     table
 }
 
+/// Prints the task a trailer value names (DPES-741). A `Correlation-Id` trailer resolves through the attempt
+/// that carries it; any other value must be a task id, which a commit's `Task` trailer names. A value that
+/// names no task is an error.
+pub fn lookup_task(data_dir: &Path, value: &str) -> Result<(), String> {
+    let store = open_store(data_dir)?;
+    let (task_id, trailer) = match store
+        .task_for_correlation_id(value)
+        .map_err(|error| format!("cannot look up {value}: {error}"))?
+    {
+        Some(task_id) => (task_id, "Correlation-Id"),
+        None => {
+            validate_task_id(value)?;
+            (value.to_owned(), "Task")
+        }
+    };
+    let task = store
+        .get(&task_id)
+        .map_err(|error| format!("no task is named by {value}: {error}"))?;
+    println!("task: {}", task.contract.id);
+    println!("status: {:?}", task.state);
+    println!("matched: {trailer} trailer");
+    Ok(())
+}
+
 pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
     validate_task_id(task_id)?;
     let store = open_store(data_dir)?;
