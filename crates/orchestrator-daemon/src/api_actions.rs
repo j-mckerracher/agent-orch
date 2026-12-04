@@ -207,6 +207,7 @@ enum Execution {
     Report(ReportParams),
     AddRepository(RepositoryParams),
     RemoveRepository(RepositoryParams),
+    Transfer(TransferParams),
 }
 
 /// A `task.propose`: the `tasks.submit` request it stands for, and the workstream
@@ -431,6 +432,17 @@ struct RouteParams {
     origin_proposal_id: String,
 }
 
+/// A `workstream.transfer_work` (sub-workstreams, step I2). The source is the proposal's own
+/// workstream conversation, never a field of the action.
+#[derive(Serialize)]
+struct TransferParams {
+    from_workstream_id: String,
+    to_workstream_id: String,
+    objective_ids: Vec<String>,
+    task_ids: Vec<String>,
+    idempotency_key: String,
+}
+
 /// A `coordinator.report`. The target is the proposal's own conversation, never a field.
 #[derive(Serialize)]
 struct ReportParams {
@@ -478,6 +490,7 @@ impl Execution {
             Self::Report(_) => "coordinator.report",
             Self::AddRepository(_) => "workstreams.add_repository",
             Self::RemoveRepository(_) => "workstreams.remove_repository",
+            Self::Transfer(_) => "workstreams.transfer_work",
         }
     }
 
@@ -520,6 +533,7 @@ impl Execution {
             Self::AddRepository(request) | Self::RemoveRepository(request) => {
                 serde_json::to_value(request)
             }
+            Self::Transfer(request) => serde_json::to_value(request),
         };
         value.map_err(|_| RpcError::Internal)
     }
@@ -542,6 +556,18 @@ impl Execution {
             Self::RemoveRepository(request) => api
                 .remove_repository_inner(request, actor)
                 .map(|workstream| workstream.id)
+                .map_err(ActionError::from),
+            // The store refuses with a code of its own and writes nothing, so it passes through.
+            Self::Transfer(request) => api
+                .store
+                .transfer_work(
+                    &request.from_workstream_id,
+                    &request.to_workstream_id,
+                    &request.objective_ids,
+                    &request.task_ids,
+                    actor,
+                )
+                .map(|_| request.to_workstream_id.clone())
                 .map_err(ActionError::from),
             Self::AddObjective(request) => api
                 .add_objective_inner(request, actor)
@@ -858,6 +884,7 @@ impl Execution {
                 .map_err(ActionError::from)
             }
             Self::Propose(exec) => return exec.effect_exists(api),
+            Self::Transfer(request) => return transfer_effect(api, request),
             Self::Cancel(request) => return cancel_effect(api, &request.task_id),
             Self::Retry(request) => return retry_effect(api, &request.task_id),
             Self::Link(request) => return link_effect(api, request),
@@ -1406,7 +1433,10 @@ pub(super) fn request_id(key: &str) -> String {
 fn coordinator_error(error: StoreError) -> ActionError {
     match CoordinatorError::of(&error) {
         Some(CoordinatorError::NotActive) => RpcError::NotFound.into(),
-        Some(_) => RpcError::Conflict.into(),
+        Some(refusal) => match refusal.code() {
+            Some(code) => ActionError::Code(code),
+            None => RpcError::Conflict.into(),
+        },
         None => error.into(),
     }
 }
@@ -1492,6 +1522,28 @@ fn retry_effect(api: &DaemonApi, task_id: &str) -> Result<Option<String>, Action
 }
 
 /// A link's effect is in place when the task already serves the requested target.
+/// The destination, when every objective and task the transfer names is already in it, so a
+/// stopped process that moved the work is not made to move it twice.
+fn transfer_effect(
+    api: &DaemonApi,
+    request: &TransferParams,
+) -> Result<Option<String>, ActionError> {
+    for objective_id in &request.objective_ids {
+        match api.store.get_objective(objective_id) {
+            Ok(objective) if objective.workstream_id == request.to_workstream_id => {}
+            Ok(_) | Err(WorkstreamStoreError::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for task_id in &request.task_ids {
+        let link = api.store.workstream_task_link(task_id)?;
+        if link.is_none_or(|link| link.workstream_id != request.to_workstream_id) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(request.to_workstream_id.clone()))
+}
+
 fn link_effect(api: &DaemonApi, request: &LinkTaskParams) -> Result<Option<String>, ActionError> {
     let link = api.store.workstream_task_link(&request.task_id)?;
     Ok(link
@@ -2089,11 +2141,17 @@ impl DaemonApi {
             return self.within_project(project, execution);
         }
         let Some(workstream) = proposal.scope_workstream() else {
-            // The global conversation routes; only a coordinator reports.
-            return Ok(!matches!(execution, Execution::Report(_)));
+            // The global conversation routes; only a coordinator reports, and only a workstream
+            // moves work.
+            return Ok(!matches!(
+                execution,
+                Execution::Report(_) | Execution::Transfer(_)
+            ));
         };
         Ok(match execution {
-            Execution::Create(_) => false,
+            // A workstream creates only its own sub-workstream.
+            Execution::Create(request) => request.parent_id.as_deref() == Some(workstream),
+            Execution::Transfer(request) => request.from_workstream_id == workstream,
             Execution::Update(request) => request.workstream_id == workstream,
             Execution::AddRepository(request) | Execution::RemoveRepository(request) => {
                 request.workstream_id == workstream
@@ -2160,7 +2218,14 @@ impl DaemonApi {
                 request.workstream_id.as_deref(),
                 request.project_id.as_deref(),
             )?,
-            Execution::RemoveProject(_) | Execution::Route(_) => false,
+            Execution::RemoveProject(_) => false,
+            // A workstream routes only to one of its own sub-workstreams.
+            Execution::Route(request) => match &request.target {
+                CoordinatorTarget::Workstream(target) => {
+                    self.store.get_workstream(target)?.parent_id.as_deref() == Some(workstream)
+                }
+                CoordinatorTarget::Project(_) => false,
+            },
         })
     }
 
@@ -2213,6 +2278,7 @@ impl DaemonApi {
             | Execution::PrioritizeWorkstream(_)
             | Execution::SetKnowledge(_)
             | Execution::RemoveKnowledge(_)
+            | Execution::Transfer(_)
             | Execution::Route(_) => false,
         })
     }
@@ -2348,6 +2414,7 @@ impl DaemonApi {
                 title: create.title,
                 summary: create.summary,
                 repositories: self.resolve_projects(&create.repositories)?,
+                parent_id: create.parent_workstream_id,
                 idempotency_key: key,
             }),
             Action::WorkstreamUpdate(update) => {
@@ -2597,6 +2664,17 @@ impl DaemonApi {
                     workstream_id,
                     project_id,
                     key: remove.key,
+                    idempotency_key: key,
+                })
+            }
+            Action::WorkstreamTransferWork(transfer) => {
+                // The source is the conversation that wrote the action, never a field of it.
+                let from_workstream_id = proposal.scope_workstream().ok_or(INVALID)?.to_owned();
+                Execution::Transfer(TransferParams {
+                    from_workstream_id,
+                    to_workstream_id: workstream_of(transfer.target_workstream_id, parent)?,
+                    objective_ids: transfer.objective_ids,
+                    task_ids: transfer.task_ids,
                     idempotency_key: key,
                 })
             }
@@ -3214,6 +3292,14 @@ fn revised_by(
 /// The stable code a failed execution records. Store failures are `internal`:
 /// the proposal fails rather than staying approved forever (DPES-1105).
 fn error_code(error: &WorkstreamStoreError) -> &'static str {
+    // A hierarchy rule and a transfer refusal each have a stable code of their own.
+    match error {
+        WorkstreamStoreError::Rule(rule) if rule.code().is_some() => {
+            return rule.code().unwrap_or(INVALID)
+        }
+        WorkstreamStoreError::Transfer(refusal) => return refusal.code(),
+        _ => {}
+    }
     match error {
         WorkstreamStoreError::Stale { .. } => "stale_revision",
         WorkstreamStoreError::NotFound { .. }
@@ -3221,7 +3307,6 @@ fn error_code(error: &WorkstreamStoreError) -> &'static str {
         WorkstreamStoreError::AlreadyExists { .. }
         | WorkstreamStoreError::TaskAlreadyLinked { .. }
         | WorkstreamStoreError::TaskIsGateEvidence { .. }
-        | WorkstreamStoreError::Transfer(_)
         | WorkstreamStoreError::Rule(
             WorkstreamRuleError::IllegalWorkstreamTransition { .. }
             | WorkstreamRuleError::IllegalGateTransition { .. }
@@ -3296,6 +3381,15 @@ fn action_decision_summary(action: &Action) -> String {
         Action::WorkstreamPrioritize(a) => a.workstream_id.clone(),
         Action::WorkstreamAddRepository(a) => format!("{} {}", a.workstream_id, a.project),
         Action::WorkstreamRemoveRepository(a) => format!("{} {}", a.workstream_id, a.project),
+        Action::WorkstreamTransferWork(a) => format!(
+            "{} ({} objectives, {} tasks)",
+            a.target_workstream_id
+                .as_deref()
+                .or(a.target_workstream_ref.as_deref())
+                .unwrap_or_default(),
+            a.objective_ids.len(),
+            a.task_ids.len()
+        ),
         Action::DecisionHold(a) => format!("{} until {}", a.task_id, a.until),
         Action::DecisionAsk(a) => match a.task_id.as_deref() {
             Some(task_id) => format!("{task_id} {}", a.question),

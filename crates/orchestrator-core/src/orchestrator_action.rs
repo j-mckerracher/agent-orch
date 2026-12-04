@@ -145,7 +145,11 @@ pub fn autonomy_check_with(
     if action.authority() == ActionAuthority::UserWord {
         return Err(AutonomyRefusal::UserWord);
     }
-    if !from_user && !action.kind().acts_on_existing_work() && !serves_routed_request(action) {
+    if !from_user
+        && !action.kind().acts_on_existing_work()
+        && !serves_routed_request(action)
+        && !splits_a_workstream(action)
+    {
         return Err(AutonomyRefusal::NoUserOrigin);
     }
     if let Action::TaskPropose(propose) = action {
@@ -230,6 +234,14 @@ fn serves_routed_request(action: &Action) -> bool {
     matches!(action, Action::TaskPropose(propose) if propose.request.is_some())
 }
 
+/// Whether `action` creates a sub-workstream of the conversation's own workstream. A top-level
+/// coordinator splits work off on its own wake turns, inside the daemon's bounds (depth, breadth,
+/// repository subset), so the split needs no user words to cite. The parser lets only a top-level
+/// workstream's conversation write one, and the daemon fills the parent in.
+fn splits_a_workstream(action: &Action) -> bool {
+    matches!(action, Action::WorkstreamCreate(create) if create.parent_workstream_id.is_some())
+}
+
 /// Most text the filter holds: the block plus its fences and slack.
 const HELD_LIMIT: usize = MAX_ACTION_BLOCK_BYTES + 256;
 
@@ -265,11 +277,12 @@ pub enum ActionKind {
     CoordinatorReport,
     WorkstreamAddRepository,
     WorkstreamRemoveRepository,
+    WorkstreamTransferWork,
 }
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -299,6 +312,7 @@ impl ActionKind {
         Self::CoordinatorReport,
         Self::WorkstreamAddRepository,
         Self::WorkstreamRemoveRepository,
+        Self::WorkstreamTransferWork,
     ];
 
     /// Wire name, such as `workstream.create`.
@@ -333,6 +347,7 @@ impl ActionKind {
             Self::CoordinatorReport => "coordinator.report",
             Self::WorkstreamAddRepository => "workstream.add_repository",
             Self::WorkstreamRemoveRepository => "workstream.remove_repository",
+            Self::WorkstreamTransferWork => "workstream.transfer_work",
         }
     }
 
@@ -346,7 +361,8 @@ impl ActionKind {
     /// routing follow-up work to an active coordinator. Only these may run on their own from a
     /// turn with no user words to cite (a wake, or a turn that read an agent's report). A
     /// coordinator's `task.propose` that serves an open routed request is the one exception: the
-    /// request is its origin ([`autonomy_check`]).
+    /// request is its origin ([`autonomy_check`]). A `workstream.transfer_work` only moves work that
+    /// already exists.
     pub const fn acts_on_existing_work(self) -> bool {
         matches!(
             self,
@@ -358,6 +374,7 @@ impl ActionKind {
                 | Self::DecisionEscalate
                 | Self::CoordinatorRoute
                 | Self::CoordinatorReport
+                | Self::WorkstreamTransferWork
         )
     }
 
@@ -373,13 +390,19 @@ impl ActionKind {
     /// `memory.set` is autonomous only for a learning; [`Action::authority`] makes a preference
     /// the user's word. `coordinator.report` only informs Global. `coordinator.route` hands work
     /// to a workstream's coordinator, like `task.propose` creates a task: the parser lets only the
-    /// global conversation route, and the daemon runs it on its own only to a workstream that is
-    /// not archived. Work that fits no workstream is routed by `workstream_ref` to a
-    /// `workstream.create` earlier in the same block.
+    /// global conversation and a top-level workstream route, and the daemon runs it on its own
+    /// only to a top-level workstream that is not archived (from Global) or to a direct
+    /// sub-workstream (from its parent). Work that fits no workstream is routed by `workstream_ref`
+    /// to a `workstream.create` earlier in the same block.
     ///
     /// `knowledge.set` is autonomous for a reference document; [`Action::authority`] makes an
     /// instructions document the user's word, because every worker reads it. `knowledge.remove`
     /// is the user's word, as `memory.remove` is.
+    ///
+    /// `workstream.transfer_work` is autonomous and not grantable: it only moves objectives and
+    /// unstarted tasks from the conversation's own workstream to its direct sub-workstream, which the
+    /// store checks again, so it widens nothing and a grant would add nothing. A top-level workstream
+    /// alone may write it, and the daemon refuses any destination that is not its own child.
     ///
     /// `workstream.add_repository` is the user's word, like `project.register`: declaring a
     /// repository widens a workstream's autonomous authority, so an agent must not expand its own
@@ -407,7 +430,8 @@ impl ActionKind {
             | Self::MemorySet
             | Self::KnowledgeSet
             | Self::CoordinatorRoute
-            | Self::CoordinatorReport => ActionAuthority::Autonomous,
+            | Self::CoordinatorReport
+            | Self::WorkstreamTransferWork => ActionAuthority::Autonomous,
             Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
@@ -490,6 +514,8 @@ pub enum Action {
     WorkstreamAddRepository(AddWorkstreamRepository),
     #[serde(rename = "workstream.remove_repository")]
     WorkstreamRemoveRepository(RemoveWorkstreamRepository),
+    #[serde(rename = "workstream.transfer_work")]
+    WorkstreamTransferWork(TransferWork),
 }
 
 /// `workstream.create`. `ref` names the workstream for later actions in the block.
@@ -505,6 +531,28 @@ pub struct CreateWorkstream {
     /// canonical form when empty, so a stored digest stays valid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// The workstream this one is a sub-workstream of. Only a top-level workstream's conversation
+    /// creates one, and the daemon fills it in with that workstream, so it names no other. Left
+    /// out of the canonical form when absent, so a stored digest stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_workstream_id: Option<String>,
+}
+
+/// `workstream.transfer_work`. Moves unstarted work from the conversation's own workstream to one
+/// of its direct sub-workstreams. The source is never a field: it is the conversation's workstream.
+/// Exactly one of `target_workstream_id` or `target_workstream_ref` is set, and the ref names a
+/// `workstream.create` earlier in the block.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workstream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workstream_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objective_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_ids: Vec<String>,
 }
 
 /// `workstream.update`. Only the fields present change.
@@ -1036,6 +1084,8 @@ impl ActionBlock {
             rejections: self.rejections,
         };
         let mut kept_position: Vec<Option<usize>> = Vec::with_capacity(self.actions.len());
+        // Why each refused action was refused, by position, so what hangs off it can say so.
+        let mut refused_with: Vec<Option<BlockError>> = Vec::with_capacity(self.actions.len());
         let entries = self
             .actions
             .into_iter()
@@ -1047,10 +1097,17 @@ impl ActionBlock {
         for (((((action, parent), denial), detail), why), index) in entries {
             let parent_refused = parent.is_some_and(|parent| kept_position[parent].is_none());
             let error = if parent_refused {
-                Some(BlockError::BadReference)
+                // What hangs off a create that went too deep went too deep with it: it is the
+                // same attempt to split, not a bad reference.
+                let parent_error = parent.and_then(|parent| refused_with[parent]);
+                Some(match parent_error {
+                    Some(BlockError::DepthCapReached) => BlockError::DepthCapReached,
+                    _ => BlockError::BadReference,
+                })
             } else {
                 check(index, &action)
             };
+            refused_with.push(error);
             match error {
                 Some(error) => {
                     kept_position.push(None);
@@ -1102,6 +1159,20 @@ impl ActionBlock {
     /// the project a refusal names. A card then stores the reason, not only its key.
     pub fn with_denial_details(mut self, detail: impl Fn(&Action) -> Option<String>) -> Self {
         self.denial_details = self.actions.iter().map(detail).collect();
+        self
+    }
+
+    /// The block with the parent of each `workstream.create` that names none set to `parent`. The
+    /// daemon calls it for a top-level workstream's conversation before the block is stored, so
+    /// the card shows, and its digest binds, the workstream the new one hangs under.
+    pub fn with_create_parent(mut self, parent: &str) -> Self {
+        for action in &mut self.actions {
+            if let Action::WorkstreamCreate(create) = action {
+                create
+                    .parent_workstream_id
+                    .get_or_insert_with(|| parent.to_owned());
+            }
+        }
         self
     }
 
@@ -1168,12 +1239,17 @@ impl ActionBlock {
 }
 
 /// Where a block was written. A workstream conversation may change only its own workstream. A
-/// project coordinator (DPES-1108 phase 7) acts only inside its project, named by its
-/// `p-xxxxxxxx` code.
+/// top-level workstream may also split work off into its own sub-workstreams: create one, move
+/// unstarted work into it and route to it. A sub-workstream may not (`depth_cap_reached`), so
+/// the tree stops at three levels. A project coordinator (DPES-1108 phase 7) acts only inside its
+/// project, named by its `p-xxxxxxxx` code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockScope<'a> {
     Global,
+    /// A top-level workstream, by id.
     Workstream(&'a str),
+    /// A sub-workstream, by id.
+    SubWorkstream(&'a str),
     Project(&'a str),
 }
 
@@ -1192,6 +1268,9 @@ pub enum BlockError {
     BadReference,
     InvalidField(&'static str),
     OutOfScope,
+    /// A sub-workstream tried to create, route to or move work into another workstream. It asks
+    /// its parent to split sideways into a sibling instead.
+    DepthCapReached,
 }
 
 impl BlockError {
@@ -1209,6 +1288,7 @@ impl BlockError {
             Self::BadReference => "bad_reference",
             Self::InvalidField(_) => "invalid_field",
             Self::OutOfScope => "out_of_scope",
+            Self::DepthCapReached => "depth_cap_reached",
         }
     }
 }
@@ -1385,6 +1465,12 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
                 Action::CoordinatorRoute(route) => named_workstream(
                     route.workstream_id.as_deref(),
                     route.workstream_ref.as_deref(),
+                    index,
+                    &resolve,
+                ),
+                Action::WorkstreamTransferWork(transfer) => named_workstream(
+                    transfer.target_workstream_id.as_deref(),
+                    transfer.target_workstream_ref.as_deref(),
                     index,
                     &resolve,
                 ),
@@ -1722,7 +1808,36 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             remove.expected_revision,
             &remove.project,
         ),
+        Action::WorkstreamTransferWork(transfer) => check_transfer(transfer),
     }
+}
+
+/// Most objectives, and most tasks, one `workstream.transfer_work` names. Keeps the stored
+/// parameters inside the proposal's size limit.
+const MAX_TRANSFER_IDS: usize = 20;
+
+/// Applies the `workstream.transfer_work` field rules. The id and ref pairing is checked earlier,
+/// in `resolve_refs`.
+fn check_transfer(transfer: &TransferWork) -> Result<(), BlockError> {
+    if let Some(target) = &transfer.target_workstream_id {
+        check(validate_id("workstream_id", target), "target_workstream_id")?;
+    }
+    for (field, ids) in [
+        ("objective_ids", &transfer.objective_ids),
+        ("task_ids", &transfer.task_ids),
+    ] {
+        let mut seen = std::collections::BTreeSet::new();
+        if ids.len() > MAX_TRANSFER_IDS || !ids.iter().all(|id| seen.insert(id.as_str())) {
+            return Err(BlockError::InvalidField(field));
+        }
+        for id in ids {
+            check(validate_id(field, id), field)?;
+        }
+    }
+    if transfer.objective_ids.is_empty() && transfer.task_ids.is_empty() {
+        return Err(BlockError::InvalidField("objective_ids"));
+    }
+    Ok(())
 }
 
 /// Applies the `task.propose` field rules. The workstream and ref pairing is
@@ -1943,6 +2058,12 @@ fn check_scope(action: &Action, scope: BlockScope<'_>) -> Result<(), BlockError>
     let inside = match scope {
         BlockScope::Global => global_scope(action),
         BlockScope::Workstream(workstream) => workstream_scope(action, workstream),
+        BlockScope::SubWorkstream(workstream) => {
+            if splits_work(action) {
+                return Err(BlockError::DepthCapReached);
+            }
+            workstream_scope(action, workstream)
+        }
         BlockScope::Project(project) => project_scope(action, project),
     };
     if inside {
@@ -1956,15 +2077,36 @@ fn check_scope(action: &Action, scope: BlockScope<'_>) -> Result<(), BlockError>
 /// request.
 fn global_scope(action: &Action) -> bool {
     match action {
-        Action::CoordinatorReport(_) => false,
+        Action::CoordinatorReport(_) | Action::WorkstreamTransferWork(_) => false,
+        // Global makes top-level workstreams only. A sub-workstream is its parent's to make.
+        Action::WorkstreamCreate(create) => create.parent_workstream_id.is_none(),
         Action::TaskPropose(propose) => propose.request.is_none(),
         _ => true,
     }
 }
 
+/// Whether `action` splits work off into another workstream: it creates one, routes to one or
+/// moves work into one. Only a top-level workstream may.
+fn splits_work(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::WorkstreamCreate(_)
+            | Action::CoordinatorRoute(_)
+            | Action::WorkstreamTransferWork(_)
+    )
+}
+
 fn workstream_scope(action: &Action, workstream: &str) -> bool {
     match action {
-        Action::WorkstreamCreate(_) => false,
+        // A workstream creates only its own sub-workstreams. The daemon fills the parent in, so a
+        // block that names another workstream as the parent is refused.
+        Action::WorkstreamCreate(create) => create
+            .parent_workstream_id
+            .as_deref()
+            .is_none_or(|parent| parent == workstream),
+        // The daemon checks that the target is a direct sub-workstream, or the create earlier in
+        // the block that a ref names.
+        Action::CoordinatorRoute(_) | Action::WorkstreamTransferWork(_) => true,
         Action::WorkstreamUpdate(update) => update.workstream_id == workstream,
         Action::ObjectiveAdd(add) => {
             add.workstream_ref.is_none() && add.workstream_id.as_deref() == Some(workstream)
@@ -1990,10 +2132,8 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         // Which document a conversation may write is a denial, not a parse error, so the
         // agent is told to report a shared preference up (`crate::memory::resolve`).
         Action::MemorySet(_) => true,
-        // A workstream conversation never removes a project or routes work.
-        Action::ProjectRemove(_) | Action::ProjectRegister(_) | Action::CoordinatorRoute(_) => {
-            false
-        }
+        // A workstream conversation never removes or registers a project.
+        Action::ProjectRemove(_) | Action::ProjectRegister(_) => false,
         // A task's archive, discard or memory removal is checked against the store, as a cancel is.
         Action::TaskArchive(_) | Action::TaskDiscard(_) | Action::MemoryRemove(_) => true,
         Action::WorkstreamUnlinkTask(unlink) => unlink.workstream_id == workstream,
@@ -2054,6 +2194,7 @@ fn project_scope(action: &Action, project: &str) -> bool {
         | Action::WorkstreamUnlinkTask(_)
         | Action::WorkstreamPrioritize(_)
         | Action::CoordinatorRoute(_)
+        | Action::WorkstreamTransferWork(_)
         | Action::KnowledgeSet(_)
         | Action::KnowledgeRemove(_) => false,
     }
@@ -2100,6 +2241,7 @@ impl Action {
             Self::CoordinatorReport(_) => ActionKind::CoordinatorReport,
             Self::WorkstreamAddRepository(_) => ActionKind::WorkstreamAddRepository,
             Self::WorkstreamRemoveRepository(_) => ActionKind::WorkstreamRemoveRepository,
+            Self::WorkstreamTransferWork(_) => ActionKind::WorkstreamTransferWork,
         }
     }
 
@@ -2137,8 +2279,10 @@ impl Action {
     pub fn canonical(&self, parent: Option<&str>) -> Canonical {
         let mut value = serde_json::to_value(self).expect("action fields serialize to JSON");
         if let (Some(parent), Some(object)) = (parent, value.as_object_mut()) {
-            if let Some(reference) = object.get_mut("workstream_ref") {
-                *reference = Value::String(parent.to_owned());
+            for key in ["workstream_ref", "target_workstream_ref"] {
+                if let Some(reference) = object.get_mut(key) {
+                    *reference = Value::String(parent.to_owned());
+                }
             }
         }
         // Keys are sorted because serde_json keeps object keys in a BTreeMap
@@ -2284,6 +2428,26 @@ impl Action {
                     "workstream.remove_repository:{}/{}",
                     remove.workstream_id, remove.project
                 )
+            }
+            Self::WorkstreamTransferWork(transfer) => {
+                // A hash keeps the subject inside the store's limit however many ids move. It
+                // covers the destination (the id, or the proposal the ref resolves to) and what
+                // moves, so two different moves are two cards. NUL ends each part.
+                let target = transfer
+                    .target_workstream_id
+                    .as_deref()
+                    .or(parent)
+                    .unwrap_or_default();
+                let mut hasher = Sha256::new();
+                hasher.update(target.as_bytes());
+                for ids in [&transfer.objective_ids, &transfer.task_ids] {
+                    hasher.update([0]);
+                    for id in ids {
+                        hasher.update(id.as_bytes());
+                        hasher.update([0]);
+                    }
+                }
+                format!("workstream.transfer_work:{}", hex(&hasher.finalize()))
             }
             Self::DecisionHold(hold) => format!("decision.hold:{}", hold.task_id),
             // A keyed question is one decision whatever its wording; an unkeyed one is its text.
@@ -2641,6 +2805,8 @@ mod tests {
                 // Only the global conversation may route; the daemon adds the workstream bound.
                 | "coordinator.route"
                 | "coordinator.report"
+                // Moves unstarted work to the workstream's own child; the daemon bounds it.
+                | "workstream.transfer_work"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.revise" | "delivery.merge" | "project.remove"
@@ -3223,10 +3389,9 @@ mod tests {
     }
 
     #[test]
-    fn a_workstream_scope_refuses_create_and_foreign_targets() {
+    fn a_workstream_scope_refuses_foreign_targets() {
         let scope = BlockScope::Workstream("ws-1");
         let refused = [
-            CREATE.to_owned(),
             r#"{"kind":"workstream.update","workstream_id":"ws-2","expected_revision":1,"title":"T"}"#
                 .to_owned(),
             r#"{"kind":"objective.add","workstream_id":"ws-2","title":"Plan"}"#.to_owned(),
@@ -3247,6 +3412,99 @@ mod tests {
             assert!(parse_block(&block(action), scope).is_ok(), "{action}");
         }
         assert!(parse_block(&block(CREATE), BlockScope::Global).is_ok());
+    }
+
+    const SPLIT_CREATE: &str = r#"{"kind":"workstream.create","ref":"a","title":"Export fixes","repositories":["p-3fa9c1d2"],"parent_workstream_id":"ws-1"}"#;
+    const SPLIT_TRANSFER: &str = r#"{"kind":"workstream.transfer_work","target_workstream_ref":"a","objective_ids":["obj-1"],"task_ids":["task-1"]}"#;
+    const SPLIT_ROUTE: &str =
+        r#"{"kind":"coordinator.route","workstream_ref":"a","work":"Fix the nightly export."}"#;
+
+    #[test]
+    fn a_top_level_workstream_creates_moves_work_into_and_routes_to_its_child_in_one_block() {
+        let scope = BlockScope::Workstream("ws-1");
+        let text = block(&format!("{SPLIT_CREATE},{SPLIT_TRANSFER},{SPLIT_ROUTE}"));
+        let parsed = parse_block(&text, scope).unwrap();
+        assert!(parsed.rejections().is_empty());
+        assert_eq!(parsed.actions().len(), 3);
+        // Both later actions hang off the create, so each runs only once it ran.
+        assert_eq!(parsed.parent(1), Some(0));
+        assert_eq!(parsed.parent(2), Some(0));
+        // A create that names no parent is filled in with the conversation's workstream, and one
+        // that names another workstream is refused.
+        let bare = r#"{"kind":"workstream.create","title":"Export fixes"}"#;
+        let filled = parse_block(&block(bare), scope)
+            .unwrap()
+            .with_create_parent("ws-1");
+        let Action::WorkstreamCreate(create) = &filled.actions()[0] else {
+            panic!("not a create");
+        };
+        assert_eq!(create.parent_workstream_id.as_deref(), Some("ws-1"));
+        let foreign = SPLIT_CREATE.replace("ws-1", "ws-2");
+        assert_eq!(
+            sole_refusal(&block(&foreign), scope),
+            Err(BlockError::OutOfScope)
+        );
+    }
+
+    #[test]
+    fn a_sub_workstream_cannot_create_route_or_move_work_and_each_refusal_is_the_depth_cap() {
+        let scope = BlockScope::SubWorkstream("ws-2");
+        let text = block(&format!("{SPLIT_CREATE},{SPLIT_TRANSFER},{SPLIT_ROUTE}"));
+        let parsed = parse_block(&text, scope).unwrap();
+        assert!(parsed.actions().is_empty());
+        let errors: Vec<_> = parsed.rejections().iter().map(|r| r.error).collect();
+        assert_eq!(errors, [BlockError::DepthCapReached; 3]);
+        assert_eq!(
+            parsed.rejections()[0].line(),
+            "action 0 workstream.create: depth_cap_reached"
+        );
+        // Its own work is still its own.
+        let own = r#"{"kind":"workstream.update","workstream_id":"ws-2","expected_revision":1,"title":"T"}"#;
+        assert!(parse_block(&block(own), scope).is_ok());
+    }
+
+    #[test]
+    fn global_never_creates_a_sub_workstream_or_moves_work() {
+        for action in [SPLIT_CREATE, SPLIT_TRANSFER] {
+            assert_eq!(
+                sole_refusal(&block(action), BlockScope::Global),
+                Err(BlockError::OutOfScope),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_transfer_names_one_target_and_something_to_move() {
+        let scope = BlockScope::Workstream("ws-1");
+        let by_id = r#"{"kind":"workstream.transfer_work","target_workstream_id":"ws-2","task_ids":["task-1"]}"#;
+        assert!(parse_block(&block(by_id), scope).is_ok());
+        for refused in [
+            r#"{"kind":"workstream.transfer_work","task_ids":["task-1"]}"#,
+            r#"{"kind":"workstream.transfer_work","target_workstream_id":"ws-2"}"#,
+            r#"{"kind":"workstream.transfer_work","target_workstream_id":"ws-2","target_workstream_ref":"a","task_ids":["task-1"]}"#,
+            r#"{"kind":"workstream.transfer_work","target_workstream_id":"ws-2","task_ids":["task-1","task-1"]}"#,
+        ] {
+            assert!(sole_refusal(&block(refused), scope).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_wake_turn_may_split_a_workstream_but_not_make_a_top_level_one() {
+        let split = parse_block(&block(SPLIT_CREATE), BlockScope::Workstream("ws-1"))
+            .unwrap()
+            .actions()[0]
+            .clone();
+        assert_eq!(autonomy_check(&split, false, 0), Ok(()));
+        assert_eq!(
+            autonomy_check(&split, false, MAX_AUTONOMOUS_PER_TURN),
+            Err(AutonomyRefusal::TurnCap)
+        );
+        let top_level = parse(&block(CREATE)).unwrap().actions()[0].clone();
+        assert_eq!(
+            autonomy_check(&top_level, false, 0),
+            Err(AutonomyRefusal::NoUserOrigin)
+        );
     }
 
     #[test]
@@ -3298,7 +3556,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_twenty_nine_kinds() {
+    fn the_action_kind_list_names_all_thirty_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -3332,6 +3590,7 @@ mod tests {
                 "coordinator.report",
                 "workstream.add_repository",
                 "workstream.remove_repository",
+                "workstream.transfer_work",
             ]
         );
         assert_eq!(
@@ -5357,8 +5616,10 @@ mod tests {
     #[test]
     fn scope_is_checked_per_action_in_a_workstream() {
         let objective_add = r#"{"kind":"objective.add","workstream_id":"ws-1","title":"Plan","gates":["Scope approved"]}"#;
+        let foreign_create =
+            r#"{"kind":"workstream.create","title":"Post-MVP work","parent_workstream_id":"ws-2"}"#;
         let parsed = parse_block(
-            &block(&format!("{CREATE},{objective_add}")),
+            &block(&format!("{foreign_create},{objective_add}")),
             BlockScope::Workstream("ws-1"),
         )
         .unwrap();
@@ -5815,9 +6076,10 @@ mod coordinator_tests {
     #[test]
     fn only_the_global_conversation_routes_and_only_a_coordinator_reports() {
         assert!(parse_block(&block(ROUTE), BlockScope::Global).is_ok());
+        assert!(parse_block(&block(ROUTE), BlockScope::Workstream("ws-1")).is_ok());
         assert_eq!(
-            sole_refusal(&block(ROUTE), BlockScope::Workstream("ws-1")),
-            Err(BlockError::OutOfScope)
+            sole_refusal(&block(ROUTE), BlockScope::SubWorkstream("ws-1")),
+            Err(BlockError::DepthCapReached)
         );
         assert_eq!(
             sole_refusal(&block(ANSWER), BlockScope::Global),

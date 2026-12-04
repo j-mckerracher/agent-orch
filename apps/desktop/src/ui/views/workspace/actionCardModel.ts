@@ -54,6 +54,7 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "workstream.add_repository": { heading: "Add repository to workstream", done: "Added" },
   "workstream.remove_repository": { heading: "Remove repository from workstream", done: "Removed" },
+  "workstream.transfer_work": { heading: "Move work to a sub-workstream", done: "Moved" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to a workstream", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },

@@ -1153,6 +1153,7 @@ export type ActionKindWire =
   | "workstream.prioritize"
   | "workstream.add_repository"
   | "workstream.remove_repository"
+  | "workstream.transfer_work"
   | "coordinator.route"
   | "coordinator.report"
   | "knowledge.set"

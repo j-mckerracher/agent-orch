@@ -523,7 +523,9 @@ impl DaemonApi {
             | Action::KnowledgeSet(_)
             | Action::KnowledgeRemove(_)
             | Action::WorkstreamUnlinkTask(_)
-            | Action::WorkstreamPrioritize(_) => return Ok(None),
+            | Action::WorkstreamPrioritize(_)
+            // A move names two workstreams, and a grant is pinned to one, so none covers it.
+            | Action::WorkstreamTransferWork(_) => return Ok(None),
         }
         Ok(Some(found))
     }
