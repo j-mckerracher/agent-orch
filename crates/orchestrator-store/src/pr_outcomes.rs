@@ -3,7 +3,7 @@
 //! Reviewers ask whether agent-authored work survives review and merge. This module answers from
 //! data the daemon already stores: `pull_requests.merged_at` and `closed_at` (migration 0101), the
 //! outcomes kept after a task retries (migration 0123), and the merge commits, reverts and revert
-//! scan records of migration 0135. It writes nothing that the counts read back.
+//! scan records of migration 0138. It writes nothing that the counts read back.
 //!
 //! # Definitions
 //!
@@ -18,7 +18,7 @@
 //!   unqualified or qualified with that repository. A reference qualified with another repository
 //!   names nothing here. A revert also names a pull request when a commit message says that it
 //!   reverts the pull request's merge commit, by its full id. A merged pull request moved to the
-//!   outcome history before migration 0135 has no recorded base branch, so no revert matches it.
+//!   outcome history before migration 0138 has no recorded base branch, so no revert matches it.
 //! - **Coverage.** Each base branch of a project has a revert scan record. `complete` means that the
 //!   last finished scan read every list to its end. `incomplete` means that a bound stopped it, so
 //!   a revert may be missing. `not_scanned` means that no scan has finished, so the `reverted`
