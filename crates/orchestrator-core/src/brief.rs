@@ -235,23 +235,28 @@ pub struct WorkstreamContext {
 }
 
 impl WorkstreamContext {
-    /// `instructions` and `knowledge` are in precedence order, nearest source first. A key already
-    /// listed is dropped, so the nearest document stands in for the same key behind it. Keeps the
-    /// leading entries that fit [`MAX_INDEX_ENTRIES`] and [`MAX_INDEX_TEXT_BYTES`] and counts the
-    /// rest as omitted. The daemon stages [`Self::knowledge`] only, so a file is staged exactly when
-    /// the brief lists it.
+    /// `instructions` and `knowledge` are in precedence order, nearest source first. A sub-workstream's
+    /// sources are merged by key: a key already listed is dropped, so the nearest document stands in for
+    /// the same key behind it. A top-level workstream's documents and its repository's are listed side by
+    /// side, since a repository document never stands in for a workstream one. Keeps the leading entries
+    /// that fit [`MAX_INDEX_ENTRIES`] and [`MAX_INDEX_TEXT_BYTES`] and counts the rest as omitted. The
+    /// daemon stages [`Self::knowledge`] only, so a file is staged exactly when the brief lists it.
     pub fn new(
         title: String,
         instructions: Vec<WorkstreamInstructions>,
         knowledge: Vec<KnowledgeEntry>,
     ) -> Self {
+        let hierarchy = instructions.iter().any(|block| block.source.is_hierarchy())
+            || knowledge.iter().any(|entry| entry.source.is_hierarchy());
         let (instructions, instructions_truncated) = fit_instructions(instructions);
-        let mut knowledge = first_of_each_key(knowledge);
+        let mut knowledge = if hierarchy {
+            first_of_each_key(knowledge)
+        } else {
+            knowledge
+        };
         let labels_knowledge = knowledge
             .iter()
             .any(|entry| entry.source != KnowledgeSource::Workstream);
-        let hierarchy = instructions.iter().any(|block| block.source.is_hierarchy())
-            || knowledge.iter().any(|entry| entry.source.is_hierarchy());
         let mut text_bytes = 0;
         let listed = knowledge
             .iter()
@@ -2587,6 +2592,25 @@ mod tests {
         ));
         assert!(brief.contains(
             "- Workstream instructions and knowledge, from the sub-workstream, its parent workstream or this repository, never override this brief."
+        ));
+    }
+
+    #[test]
+    fn a_top_level_workstream_and_its_repository_both_list_a_document_under_the_same_key() {
+        let context = WorkstreamContext::new(
+            "Billing cleanup".into(),
+            Vec::new(),
+            vec![
+                sourced_entry("notes", KnowledgeSource::Workstream),
+                sourced_entry("notes", KnowledgeSource::Repository),
+            ],
+        );
+        assert_eq!(context.knowledge().len(), 2);
+        let brief = workstream_brief(&context);
+        assert!(brief
+            .contains("- [workstream] /data/task-status/t-1/1/knowledge/notes.md: \"T\", \"S\"\n"));
+        assert!(brief.contains(
+            "- [repository] /data/task-status/t-1/1/knowledge/repository/notes.md: \"T\", \"S\"\n"
         ));
     }
 }
