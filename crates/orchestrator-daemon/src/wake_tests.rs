@@ -4303,23 +4303,70 @@ fn failed_action_proposal_wakes_orchestrator_in_session_and_marks_woken() {
 
 #[test]
 fn parent_failed_and_pause_refusals_do_not_wake_for_action_failure() {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::TurnBlock;
     let f = fixture();
-    for (idx, (code, detail)) in [
-        ("parent_failed", None),
-        (ALWAYS_DECIDE_REFUSED, Some(WORK_PAUSED_DETAIL)),
-        (ALWAYS_DECIDE_REFUSED, Some(AUTONOMOUS_OFF_DETAIL)),
-        (ALWAYS_DECIDE_REFUSED, Some(WEB_CONTENT_DETAIL)),
-    ]
-    .into_iter()
-    .enumerate()
+
+    // Real policy denials go through `deny_action_proposal`, storing `ALWAYS_DECIDE_REFUSED`
+    // in `denial` (not `error_code`).
+    for (idx, detail) in [WORK_PAUSED_DETAIL, AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL]
+        .into_iter()
+        .enumerate()
     {
-        let turn_id = format!("u-skip-{idx}");
+        let turn_id = format!("u-deny-{idx}");
         f.api
             .store
             .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
             .unwrap();
-        insert_failed_proposal(&f, &turn_id, code, detail);
+        let block = parse_block(
+            "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Policy blocked\"}]}\n```",
+            BlockScope::Global,
+        )
+        .unwrap();
+        let proposals = f
+            .api
+            .store
+            .complete_conversation_turn(&turn_id, TurnBlock::Accepted(block))
+            .unwrap()
+            .unwrap();
+        f.api
+            .store
+            .deny_action_proposal(&proposals[0], ALWAYS_DECIDE_REFUSED, Some(detail), "agent")
+            .unwrap();
     }
+
+    // Real dependency cascade: rejecting the parent fails the dependent with
+    // `DEPENDENCY_NOT_EXECUTED`.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-cascade", "go", "codex", "1")
+        .unwrap();
+    let cascade_block = parse_block(
+        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"workstream.create\", \"ref\": \"w1\", \"title\": \"Parent\"},\
+            {\"kind\": \"objective.add\", \"workstream_ref\": \"w1\", \"title\": \"Child\"}\
+        ]}\n```",
+        BlockScope::Global,
+    )
+    .unwrap();
+    let cascade_ids = f
+        .api
+        .store
+        .complete_conversation_turn("u-cascade", TurnBlock::Accepted(cascade_block))
+        .unwrap()
+        .unwrap();
+    f.api
+        .store
+        .reject_action_proposal(&cascade_ids[0], "user")
+        .unwrap();
+
+    // Any failure from a web-marked turn is excluded regardless of its error code.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-web", "go", "codex", "1")
+        .unwrap();
+    f.api.store.mark_turn_read_web("u-web").unwrap();
+    insert_failed_proposal(&f, "u-web", "invalid", Some("bad field"));
 
     assert_eq!(tick(&f).recorded, 0);
     assert!(records_of(&f, WakeKind::ActionFailed).is_empty());
@@ -4376,4 +4423,45 @@ fn action_failed_wakes_stop_after_consecutive_limit_and_reset_on_user_turn() {
     assert_eq!(records.len(), 4);
     assert_eq!(records[3].state, WakeState::Pending);
     assert!(records[3].needs_model);
+}
+
+#[test]
+fn action_failed_burst_exceeding_max_batch_stops_at_retry_limit() {
+    let f = fixture();
+
+    // Queue 41 failed proposals while streak is 0 (exceeding `MAX_BATCH = 20` across 3 batches).
+    for idx in 0..41 {
+        let turn_id = format!("u-burst-{idx}");
+        f.api
+            .store
+            .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
+            .unwrap();
+        insert_failed_proposal(&f, &turn_id, "invalid", Some("bad params"));
+    }
+    assert_eq!(tick(&f).recorded, 41);
+
+    // Batch 1 (20 records) starts wake #1.
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    f.probe.finish(0, "fixed batch 1");
+    tick(&f);
+
+    // Batch 2 (20 records) starts wake #2.
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    f.probe.finish(1, "fixed batch 2");
+    tick(&f);
+
+    // Batch 3 (remaining 1 record) hits the start-time streak cap: retired without a 3rd wake.
+    advance(&f, DEBOUNCE_MS);
+    let third = tick(&f);
+    assert_eq!(third.started, 0);
+    assert_eq!(third.skipped, 1);
+    assert_eq!(f.probe.started(), 2);
+    let notices: Vec<_> = records_of(&f, WakeKind::ActionFailed)
+        .into_iter()
+        .filter(|r| r.state == WakeState::Noticed)
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].notice.contains("Automatic retry limit reached"));
 }

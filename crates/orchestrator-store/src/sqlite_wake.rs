@@ -300,6 +300,7 @@ pub struct FailedProposalWake {
     pub error_code: String,
     pub denial: Option<String>,
     pub error_detail: Option<String>,
+    pub origin_read_web: bool,
 }
 
 macro_rules! wake_columns {
@@ -936,12 +937,15 @@ impl SqliteStore {
                 String,
                 Option<String>,
                 Option<String>,
+                i64,
             );
             let rows: Vec<FailedProposalRow> = sqlx::query_as(
-                "SELECT id, scope, turn_id, kind, error_code, denial, error_detail \
-                 FROM action_proposals \
-                 WHERE state = 'failed' AND failure_woken = 0 \
-                 ORDER BY rowid ASC LIMIT ?",
+                "SELECT p.id, p.scope, p.turn_id, p.kind, p.error_code, p.denial, \
+                        p.error_detail, COALESCE(t.read_web, 0) \
+                 FROM action_proposals p \
+                 LEFT JOIN conversation_turns t ON t.id = p.turn_id \
+                 WHERE p.state = 'failed' AND p.failure_woken = 0 \
+                 ORDER BY p.created_at ASC, p.rowid ASC LIMIT ?",
             )
             .bind(limit)
             .fetch_all(&pool)
@@ -949,16 +953,24 @@ impl SqliteStore {
             Ok(rows
                 .into_iter()
                 .map(
-                    |(id, scope, turn_id, kind, error_code, denial, error_detail)| {
-                        FailedProposalWake {
-                            id,
-                            scope,
-                            turn_id,
-                            kind,
-                            error_code,
-                            denial,
-                            error_detail,
-                        }
+                    |(
+                        id,
+                        scope,
+                        turn_id,
+                        kind,
+                        error_code,
+                        denial,
+                        error_detail,
+                        origin_read_web,
+                    )| FailedProposalWake {
+                        id,
+                        scope,
+                        turn_id,
+                        kind,
+                        error_code,
+                        denial,
+                        error_detail,
+                        origin_read_web: origin_read_web != 0,
                     },
                 )
                 .collect())
@@ -2104,7 +2116,7 @@ mod tests {
                         .unwrap();
                 }
             }
-            if let Some(kind) = wake_kind {
+            let claimed_id = if let Some(kind) = wake_kind {
                 let inserted = store
                     .record_wake_events(
                         &[new_record(GLOBAL, kind, &format!("dedupe:{turn_id}"))],
@@ -2122,10 +2134,18 @@ mod tests {
                         1_000,
                     )
                     .unwrap();
-            }
+                Some(inserted[0].id.clone())
+            } else {
+                None
+            };
             store
                 .finish_conversation_turn(turn_id, &TurnOutcome::Completed)
                 .unwrap();
+            if let Some(id) = claimed_id {
+                store
+                    .settle_wake_records(&[id], Settle::Handled(WakeOutcome::Replied))
+                    .unwrap();
+            }
         };
 
         complete_turn("t-user-1", TurnTrigger::User, None);

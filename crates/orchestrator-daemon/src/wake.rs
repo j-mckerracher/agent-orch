@@ -55,8 +55,8 @@ use super::actions::ALWAYS_DECIDE_REFUSED;
 use super::authority::{AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL, WORK_PAUSED_DETAIL};
 use super::wake_events::{
     action_failed_notice, classify, coordinator_report_notice, open_item_line, open_work_notice,
-    proposal_notice, report_relay_failed_notice, routed_request_notice, safe_id, stall_candidate,
-    wait_digest_of, wait_note_digest, Candidate,
+    proposal_id_text, proposal_notice, report_relay_failed_notice, routed_request_notice,
+    stall_candidate, wait_digest_of, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -1332,7 +1332,7 @@ impl WakeService {
                 count
             };
             let exhausted = consecutive >= MAX_ACTION_FAILURE_WAKES;
-            let id = safe_id(&proposal.id);
+            let id = proposal_id_text(&proposal.id);
             records.push(NewWakeRecord {
                 scope: proposal.scope,
                 kind: WakeKind::ActionFailed,
@@ -1527,10 +1527,10 @@ impl WakeService {
                 })
                 .collect();
             self.offer_due(&scope, &deferred, now);
-            let Some(first) = records.first() else {
+            if records.is_empty() {
                 continue;
-            };
-            let ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+            }
+            let mut ids: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
             // From here to the claim, an error puts the records back in a window.
             let settings = self.or_offer(self.settings(), &scope, &ids, now)?;
             if !settings.mode.runs_wake_turns() {
@@ -1538,6 +1538,65 @@ impl WakeService {
                     self.or_offer(self.skip(&ids, SkipReason::ModeOff), &scope, &ids, now)?;
                 continue;
             }
+            // Recheck the consecutive action-failure cap at start time so a burst larger than
+            // `MAX_BATCH` cannot launch extra retries once earlier batches exhaust the streak.
+            let records = if records
+                .iter()
+                .any(|record| record.kind == WakeKind::ActionFailed)
+            {
+                let consecutive = self.or_offer(
+                    self.store
+                        .consecutive_action_failed_wakes(&scope, MAX_ACTION_FAILURE_WAKES)
+                        .map_err(|_| "cannot read action failure wake count".to_owned()),
+                    &scope,
+                    &ids,
+                    now,
+                )?;
+                if consecutive >= MAX_ACTION_FAILURE_WAKES {
+                    let (exhausted, kept): (Vec<_>, Vec<_>) = records
+                        .into_iter()
+                        .partition(|record| record.kind == WakeKind::ActionFailed);
+                    let exhausted_ids: Vec<String> =
+                        exhausted.iter().map(|record| record.id.clone()).collect();
+                    if let Some(first_exhausted) = exhausted.first() {
+                        let notice = NewWakeRecord {
+                            scope: scope.clone(),
+                            kind: WakeKind::ActionFailed,
+                            subject: first_exhausted.subject.clone(),
+                            dedupe_key: format!("action_failed_exhausted:{}", first_exhausted.id),
+                            notice: format!(
+                                "{} Automatic retry limit reached; open the conversation to review.",
+                                first_exhausted.notice
+                            ),
+                            needs_model: false,
+                            stalled_task_id: None,
+                            task_id: None,
+                        };
+                        self.or_offer(
+                            self.record(&settings, &[notice], now),
+                            &scope,
+                            &ids,
+                            now,
+                        )?;
+                    }
+                    report.skipped += self.or_offer(
+                        self.skip(&exhausted_ids, SkipReason::AgentFailing),
+                        &scope,
+                        &ids,
+                        now,
+                    )?;
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    ids = kept.iter().map(|record| record.id.clone()).collect();
+                    kept
+                } else {
+                    records
+                }
+            } else {
+                records
+            };
+            let first = records[0];
             let usage = self.or_offer(
                 self.store
                     .wake_usage(&scope, now)
@@ -1894,14 +1953,18 @@ fn batches(running: &[WakeRecord]) -> Vec<Batch> {
     out
 }
 
-/// Whether a failed action proposal should wake its orchestrator. Cascade failures (`parent_failed`)
-/// ride on their parent's wake, and `always_decide_refused` cards blocked by user-level pause,
-/// autonomy-off, or web-content guards cannot be fixed by an unattended retry.
+/// Whether a failed action proposal should wake its orchestrator. Proposals from web-marked
+/// turns are excluded so unattended retries never restore authority over untrusted context;
+/// dependency cascades ride on their parent's failure, and `always_decide_refused` denials
+/// caused by user-level pause, autonomy-off, or web-content guards cannot be fixed by retry.
 fn should_wake_for_failed_action(proposal: &orchestrator_store::FailedProposalWake) -> bool {
-    if proposal.error_code == "parent_failed" {
+    if proposal.origin_read_web {
         return false;
     }
-    if proposal.error_code == ALWAYS_DECIDE_REFUSED
+    if proposal.error_code == orchestrator_store::DEPENDENCY_NOT_EXECUTED {
+        return false;
+    }
+    if proposal.denial.as_deref() == Some(ALWAYS_DECIDE_REFUSED)
         && matches!(
             proposal.error_detail.as_deref(),
             Some(WORK_PAUSED_DETAIL | AUTONOMOUS_OFF_DETAIL | WEB_CONTENT_DETAIL)

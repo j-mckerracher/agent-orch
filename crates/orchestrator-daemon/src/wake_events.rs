@@ -40,8 +40,13 @@ pub(crate) struct Candidate {
 }
 
 /// Keeps a daemon-made id short and plain.
-pub(crate) fn safe_id(id: &str) -> String {
+fn safe_id(id: &str) -> String {
     plain_id(id, ID_BYTES)
+}
+
+/// A proposal id as a wake record's subject: plain, and whole up to the schema's subject cap.
+pub(crate) fn proposal_id_text(id: &str) -> String {
+    plain_id(id, WAKE_SUBJECT_CHARS)
 }
 
 /// A task id as a notice names it: plain, and whole unless it is longer than any daemon id.
