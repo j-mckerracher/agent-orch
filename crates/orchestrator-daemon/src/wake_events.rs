@@ -551,7 +551,7 @@ fn kind_label(kind: OpenItemKind) -> &'static str {
 }
 
 /// An open item's age as a turn reads it: minutes under a day, then hours, then days.
-fn age_text(ms: u64) -> String {
+pub(crate) fn age_text(ms: u64) -> String {
     let minutes = ms / 60_000;
     match minutes {
         0 => "under a minute".to_owned(),

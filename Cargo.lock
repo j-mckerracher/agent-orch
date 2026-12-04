@@ -1324,6 +1324,7 @@ name = "orchestrator-daemon"
 version = "0.1.104"
 dependencies = [
  "base64 0.22.1",
+ "jiff",
  "libc",
  "orchestrator-agents",
  "orchestrator-cloud",
