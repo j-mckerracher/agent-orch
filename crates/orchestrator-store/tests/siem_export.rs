@@ -1304,6 +1304,109 @@ fn the_acknowledged_checkpoint_survives_a_restart_and_acknowledged_events_are_no
     assert_eq!(destination, source, "acknowledged events are not lost");
 }
 
+const FIVE_MINUTE_BUDGET: Duration = Duration::from_secs(5 * 60);
+const LATENCY_HORIZON: Duration = Duration::from_secs(30 * 60);
+
+/// Delivery latencies of one simulated run, in append order. A percentile covers the delivered
+/// events only, so read it next to `undelivered`.
+struct LatencyRun {
+    latencies: Vec<Duration>,
+    undelivered: usize,
+}
+
+impl LatencyRun {
+    /// Nearest-rank percentile of the delivered events.
+    fn percentile(&self, percent: usize) -> Duration {
+        let mut sorted = self.latencies.clone();
+        sorted.sort();
+        sorted[(sorted.len() * percent).div_ceil(100) - 1]
+    }
+
+    fn max(&self) -> Duration {
+        *self.latencies.iter().max().expect("a delivered event")
+    }
+
+    fn within_budget(&self, budget: Duration) -> usize {
+        self.latencies
+            .iter()
+            .filter(|latency| **latency <= budget)
+            .count()
+    }
+}
+
+/// Appends `events` audit events, `interval_ms` apart, and runs the exporter on the daemon's
+/// cadence: a cycle that sent a batch repeats at once, an idle cycle waits `IDLE_POLL`, and a
+/// refused send waits the receiver's delay. The receiver answers `replies` in order, then
+/// accepts. The clock stands still during a cycle, so send time is not modelled.
+fn run_on_simulated_clock(
+    site: &Site,
+    events: usize,
+    interval_ms: u64,
+    replies: Vec<Reply>,
+) -> LatencyRun {
+    let _receiver = FakeReceiver::listen(site.port, replies);
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let exporter = site.exporter(Arc::clone(&store));
+    let appended_at: Vec<Duration> = (0..events as u64)
+        .map(|index| Duration::from_millis(index * interval_ms))
+        .collect();
+    let mut clock = FakeClock::start();
+    let mut appended = 0;
+    let mut latencies = Vec::with_capacity(events);
+    while latencies.len() < events && !clock.has_passed(LATENCY_HORIZON) {
+        if appended < events && appended_at[appended] <= clock.elapsed {
+            add_session(&store, &format!("session-{appended}"));
+            appended += 1;
+            continue;
+        }
+        let cycle_at = clock.elapsed;
+        match exporter.run_once().expect("export cycle") {
+            Step::Acked(sent) => {
+                let first = latencies.len();
+                latencies.extend(
+                    appended_at[first..first + sent]
+                        .iter()
+                        .map(|at| cycle_at - *at),
+                );
+            }
+            Step::Idle => clock.advance(siem_export::IDLE_POLL),
+            Step::RetryAfter(delay) => clock.advance(delay),
+        }
+    }
+    LatencyRun {
+        undelivered: events - latencies.len(),
+        latencies,
+    }
+}
+
+#[test]
+fn delivery_latency_on_a_healthy_receiver_is_the_idle_poll_wait() {
+    let run = run_on_simulated_clock(&Site::new(), 600, 300, Vec::new());
+    assert_eq!(run.undelivered, 0);
+    assert_eq!(run.percentile(50), Duration::from_millis(2_400));
+    assert_eq!(run.percentile(95), Duration::from_millis(4_700));
+    assert_eq!(run.max(), Duration::from_millis(4_900));
+}
+
+#[test]
+fn a_120_second_back_off_holds_every_event_that_arrives_during_it() {
+    let run = run_on_simulated_clock(&Site::new(), 600, 200, vec![Reply::Overloaded]);
+    assert_eq!(run.undelivered, 0);
+    assert_eq!(run.percentile(95), Duration::from_millis(114_000));
+    assert_eq!(run.max(), Duration::from_millis(120_000));
+    assert_eq!(run.within_budget(FIVE_MINUTE_BUDGET), 600);
+}
+
+#[test]
+fn three_back_offs_push_half_of_a_steady_stream_past_the_five_minute_budget() {
+    let run = run_on_simulated_clock(&Site::new(), 600, 200, vec![Reply::Overloaded; 3]);
+    assert_eq!(run.undelivered, 0);
+    assert_eq!(run.percentile(95), Duration::from_millis(354_000));
+    assert_eq!(run.max(), Duration::from_millis(360_000));
+    assert_eq!(run.within_budget(FIVE_MINUTE_BUDGET), 300);
+}
+
 /// Journals one session event and remembers the writer-minted event ID the journal gave it, which
 /// is the source ID the receiver's copy must carry.
 fn record_session(

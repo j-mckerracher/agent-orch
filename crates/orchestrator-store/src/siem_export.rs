@@ -49,7 +49,9 @@ const MAX_RECEIPT_BYTES: u64 = 1 << 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_RETRY_SECONDS: u64 = 30;
 const MAX_RETRY_SECONDS: u64 = 120;
-const IDLE_POLL: Duration = Duration::from_secs(5);
+/// How long an idle cycle waits before it looks for new journal rows. Delivery latency on the
+/// accept path is set by this wait.
+pub const IDLE_POLL: Duration = Duration::from_secs(5);
 /// Minimum interval between full local audit chain scans so backlog catch-up and idle polls
 /// do not re-hash the entire retained journal on every 500-row batch or 5-second tick.
 const CHAIN_VERIFY_INTERVAL: Duration = Duration::from_secs(60);
