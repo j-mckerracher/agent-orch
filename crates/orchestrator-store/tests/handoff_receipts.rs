@@ -20,7 +20,7 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
-    SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
+    ProjectDefaultsRow, SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
 };
 use serde_json::json;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -988,11 +988,25 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }
 
-#[test]
-fn an_issue_refuses_an_archived_task_and_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("store.sqlite");
-    let store = store_with_project(&path);
+/// A cloud candidate adopted under an open receipt, in a project in direct-PR mode, with its task archived the way an
+/// archive leaves it.
+fn archived_adopted_receipt(path: &Path) -> SqliteStore {
+    let store = store_with_project(path);
+    store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: PROJECT.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            cloud_execution: true,
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
     start_cloud_task(&store, "cloud-1", RUN);
     store
         .record_cloud_candidate("cloud-1", RUN, CANDIDATE)
@@ -1009,16 +1023,36 @@ fn an_issue_refuses_an_archived_task_and_writes_nothing() {
         .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
         .unwrap();
     raw_exec(
-        &path,
+        path,
         "UPDATE tasks SET archived_at = CURRENT_TIMESTAMP WHERE id = 'cloud-1'",
     )
     .unwrap();
     assert!(store.task_archived("cloud-1").unwrap());
+    store
+}
+
+#[test]
+fn an_issue_that_publishes_refuses_an_archived_task_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = archived_adopted_receipt(&dir.path().join("store.sqlite"));
+    // A create names its delivery, so it may publish: the archived task is refused.
     assert!(!store
-        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .issue_handoff_pr("cloud-1", RUN, 1, None, Some(("main", None)))
         .unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
+}
+
+#[test]
+fn an_archived_task_still_records_a_pull_request_that_already_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = archived_adopted_receipt(&dir.path().join("store.sqlite"));
+    // A readback names no delivery and publishes nothing, so the pull request the host shows is recorded.
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
 }
 
 #[test]

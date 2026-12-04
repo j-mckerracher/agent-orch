@@ -325,12 +325,13 @@ impl SqliteStore {
     /// Moves a receipt from `adopted` to `pr_pending`, a compare-and-set: `true` for the ONE call
     /// that moved it. Only that caller may push and create the pull request, and it commits this
     /// move before the remote call. Any other call gets `false`, because the receipt is in another
-    /// state. The same transaction refuses a discarded or archived task and, when `grant` names an approval, an
+    /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
     /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     /// `delivery` is the destination a pull request is created for, with the configured base as the caller
     /// read it. The receipt moves only while the project is unarchived, has a delivery mode, and still has
-    /// that configured base. `None` records a pull request that already exists, which no later check can undo.
+    /// that configured base. A `delivery` publishes, so an archived task is refused too. `None` records a pull
+    /// request that already exists, which no later check can undo, so an archived task's record is still written.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
@@ -354,8 +355,8 @@ impl SqliteStore {
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
-            // An archived task's slot is returned, so no receipt is issued for it. A create that still holds its
-            // adopted receipt then fails as `slot_returned`.
+            // A publication is not issued for an archived task, whose slot is returned. A readback names no delivery,
+            // so it records a pull request that exists for an archived task too.
             let archived = sqlx::query_scalar::<_, i64>(
                 "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
             )
@@ -407,7 +408,7 @@ impl SqliteStore {
                     }
                 }
             };
-            if discarded || archived || !granted || !delivery_ok {
+            if discarded || (delivery.is_some() && archived) || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }
