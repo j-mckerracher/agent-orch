@@ -73,6 +73,17 @@ These are the first-release definitions for DPES-748. A metrics owner may revise
 - **Known limits.** A merged pull request moved to the outcome history before this release has no recorded base branch, so no revert matches it. A pull request whose merge was read before this release has no stored merge commit, so only a revert that names its number counts it. A revert that landed before the first scan, and is older than the lookback, is not found.
 - **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, and a revert found later raises `reverted` for an earlier period.
 
+## Daily activity rollups
+
+```sh
+agent-orch daily-rollups         # Markdown table, one row per UTC day with activity
+agent-orch daily-rollups --json  # the same rows as a JSON array
+```
+
+The command reads this home's journal and writes nothing to it. Each row covers one UTC day that has journal events: `event_count`, `task_count`, the count of each event kind in `kinds`, and `pr_event_count` for pull request events. A day with activity but no pull request still has a row. A day with no events has none.
+
+Each row names its home (`home_id`, one per data directory) and its human (`human`, the GitHub login that `gh` is signed in to, lowercased). The pair of `human` and `day` (UTC `YYYY-MM-DD`) is the key for joining gh-aw activity. This command does not read gh-aw data. It needs `gh` signed in and fails rather than write a row without a login. Rollups hold counts and event kind names only: no prompts, command text, or payloads.
+
 ## Cancel a task
 
 ```sh

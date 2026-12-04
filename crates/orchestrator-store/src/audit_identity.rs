@@ -3,7 +3,10 @@
 //! The HMAC key lives in the home-private directory, so one local account maps to one
 //! `hmac-sha256:` user id per home and no two homes share a pseudonym. The account name is
 //! hashed here and never leaves this module.
+//!
+//! The rollup home id (DPES-745) is derived from a second per-home key in this directory.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -16,15 +19,19 @@ use crate::audit_envelope::{IdentitySource, ResolvedIdentity};
 
 const KEY_FILE: &str = "local-identity.key";
 const KEY_BYTES: usize = 32;
+/// The rollup home id's key: a second per-home secret beside `KEY_FILE`.
+const ROLLUP_HOME_KEY_FILE: &str = "rollup-home.key";
+/// The message the rollup home id's HMAC is taken over.
+const ROLLUP_HOME_LABEL: &[u8] = b"daily-rollup home id v1";
 
 /// Why a local identity could not be resolved. Carries no key or account bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
-    #[error("cannot read, create, or write the local identity key")]
+    #[error("cannot read, create, or write a home key file")]
     Key(#[source] io::Error),
-    #[error("cannot generate the local identity key: {0}")]
+    #[error("cannot generate a home key: {0}")]
     Random(getrandom::Error),
-    #[error("the local identity key is not 32 bytes")]
+    #[error("a home key file is not 32 bytes")]
     MalformedKey,
 }
 
@@ -38,6 +45,33 @@ pub fn resolve_local_identity(
         user_id: pseudonym(&key, account),
         source: IdentitySource::LocalAccount,
     })
+}
+
+/// The home's identifier on its daily rollups (DPES-745): an RFC 4122 version 4 UUID made from the
+/// first 16 bytes of an HMAC under this home's rollup key. It is stable for one data directory,
+/// differs between homes, and reveals neither the account nor the machine.
+pub fn resolve_rollup_home_id(private_dir: &Path) -> Result<String, IdentityError> {
+    let key = load_or_create_key(&private_dir.join(ROLLUP_HOME_KEY_FILE))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("HMAC accepts keys of any length");
+    mac.update(ROLLUP_HOME_LABEL);
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&mac.finalize().into_bytes()[..16]);
+    Ok(uuid_v4_text(bytes))
+}
+
+/// Formats 16 bytes as an RFC 4122 version 4 UUID: version and variant bits set, lowercase hex.
+fn uuid_v4_text(mut bytes: [u8; 16]) -> String {
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 fn load_or_create_key(path: &Path) -> Result<[u8; KEY_BYTES], IdentityError> {
@@ -92,7 +126,11 @@ fn staged_key_path(path: &Path) -> Result<std::path::PathBuf, IdentityError> {
     let mut suffix = [0_u8; 8];
     getrandom::fill(&mut suffix).map_err(IdentityError::Random)?;
     let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(path.with_file_name(format!("{KEY_FILE}.{suffix}.tmp")))
+    let name = path
+        .file_name()
+        .unwrap_or(OsStr::new(KEY_FILE))
+        .to_string_lossy();
+    Ok(path.with_file_name(format!("{name}.{suffix}.tmp")))
 }
 
 fn pseudonym(key: &[u8], account: &str) -> String {
@@ -207,5 +245,29 @@ mod tests {
         fs::write(home.path().join(KEY_FILE), b"short").expect("write key");
         let error = resolve_local_identity(home.path(), "local-user").expect_err("refuse key");
         assert!(matches!(error, IdentityError::MalformedKey));
+    }
+
+    #[test]
+    fn the_rollup_home_id_is_a_stable_version_four_uuid_unique_to_its_directory() {
+        let home = TempDir::new().expect("create home");
+        let id = resolve_rollup_home_id(home.path()).expect("resolve home id");
+        assert_eq!(
+            resolve_rollup_home_id(home.path()).expect("resolve again"),
+            id
+        );
+        assert_eq!(id.len(), 36, "{id}");
+        for dash in [8, 13, 18, 23] {
+            assert_eq!(id.as_bytes()[dash], b'-', "{id}");
+        }
+        assert_eq!(id.as_bytes()[14], b'4', "version nibble in {id}");
+        assert!(
+            matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+            "variant in {id}"
+        );
+        let other = TempDir::new().expect("create other home");
+        assert_ne!(
+            resolve_rollup_home_id(other.path()).expect("resolve other"),
+            id
+        );
     }
 }

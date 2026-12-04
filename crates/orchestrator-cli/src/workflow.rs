@@ -45,6 +45,7 @@ use orchestrator_engine::reconcile::delivery_blocks;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::reconcile::{reconcile_before_scheduling, reconcile_cancellation_owners};
 use orchestrator_engine::verify::{verify_attempt, Verified};
+use orchestrator_git::github::{GhCli, GitHub};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
 };
@@ -55,8 +56,10 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, observe_owner_process,
     observe_process,
 };
+use orchestrator_store::audit_identity::resolve_rollup_home_id;
 use orchestrator_store::{
-    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError,
+    task_timeline, CancellationOwner, CancellationStatus, HomeDailyRollup, SqliteStore, Store,
+    StoreError,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1150,6 +1153,59 @@ pub fn show_pr_outcomes(data_dir: &Path, project: Option<&str>, json: bool) -> R
         print!("{}", pr_outcomes_table(&outcomes));
     }
     Ok(())
+}
+
+/// Prints this home's daily activity rollups (DPES-745). The human is the GitHub login `gh` is
+/// signed in to, so each row joins gh-aw activity on (login, UTC day). Writes nothing to the
+/// journal.
+pub fn show_daily_rollups(data_dir: &Path, json: bool) -> Result<(), String> {
+    let store = open_store(data_dir)?;
+    let human = GhCli::from_env()
+        .viewer_login()
+        .map_err(|error| format!("cannot read the signed-in GitHub login: {error}"))?;
+    let home_id = resolve_rollup_home_id(data_dir).map_err(|error| {
+        format!(
+            "cannot read the rollup home id in {}: {error}",
+            data_dir.display()
+        )
+    })?;
+    let rollups = store
+        .journal_daily_rollups(&home_id, &human)
+        .map_err(|error| format!("cannot compute daily rollups: {error}"))?;
+    if json {
+        let text = serde_json::to_string_pretty(&rollups)
+            .map_err(|error| format!("cannot encode daily rollups: {error}"))?;
+        println!("{text}");
+    } else {
+        print!("{}", daily_rollups_table(&rollups));
+    }
+    Ok(())
+}
+
+/// The rollups as a Markdown table, one row per day, oldest first.
+fn daily_rollups_table(rollups: &[HomeDailyRollup]) -> String {
+    let mut table = String::from(
+        "| day | home_id | human | events | tasks | pr_events | kinds |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for entry in rollups {
+        let rollup = &entry.rollup;
+        let kinds: Vec<String> = rollup
+            .kinds
+            .iter()
+            .map(|(kind, count)| format!("{kind}={count}"))
+            .collect();
+        table.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            rollup.day,
+            entry.home_id,
+            entry.human,
+            rollup.event_count,
+            rollup.task_count,
+            rollup.pr_event_count,
+            kinds.join(", ")
+        ));
+    }
+    table
 }
 
 /// One Markdown table cell: `key=value` pairs, with `|` and line breaks kept out of the table.
