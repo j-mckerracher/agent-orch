@@ -4436,7 +4436,12 @@ fn finish(
                 Ok(changed) => changed,
                 Err(failure) => {
                     record_summary(store, job, final_message, None);
-                    fail_records(store, job, SessionState::Exited, Some(failure.reason));
+                    store
+                        .record_attempt_failure(&job.task_id, &job.attempt_id, failure.reason)
+                        .map_err(|error| format!("cannot fail attempt: {error}"))?;
+                    store
+                        .transition(&job.task_id, TaskEvent::ExecutionFailed)
+                        .map_err(|error| format!("cannot fail task: {error}"))?;
                     let (worktree, uncommitted) = preserved_work(job);
                     job.diag.error(
                         LOG,
@@ -5016,6 +5021,7 @@ const CANDIDATE_REASON: &str = "MCAO could not commit or stamp the candidate on 
 const BRANCH_REASON: &str = "The worktree's HEAD is not on the task's branch, so MCAO did not commit or stamp the candidate. Check out the task's branch in the worktree, then retry the task.";
 const FOREIGN_TRAILERS_REASON: &str = "A commit on the task's branch names trailers MCAO did not write, so MCAO refused to stamp the candidate. Remove those trailers from that commit, then retry the task.";
 const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the candidate's commits. Check the home account's export identity, then retry the task.";
+const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does not read the trailers MCAO writes, so MCAO refused to stamp the candidate. Check the trailer.separators setting, then retry the task.";
 
 impl From<String> for CandidateFailure {
     fn from(detail: String) -> Self {
@@ -5032,6 +5038,7 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
         TrailerError::WrongBranch => BRANCH_REASON,
         TrailerError::ForeignTrailers => FOREIGN_TRAILERS_REASON,
         TrailerError::InvalidValue { .. } => TRAILER_VALUE_REASON,
+        TrailerError::Unreadable => TRAILER_CONFIG_REASON,
         TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
     };
     CandidateFailure { reason, detail }
@@ -5039,7 +5046,7 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
 
 /// Makes the candidate a stable commit on the task's branch, never touching the primary checkout. The agent may have
 /// committed on the branch already: those commits are the candidate, and any files it left uncommitted are committed on
-/// top. The branch is checked first, so a worktree on another branch keeps its files where the agent left them. Returns
+/// top. Branch validation runs before any write, so a worktree on another branch keeps its files where the agent left them. Returns
 /// how many files the candidate changes from `base`, or `None` when it changes none. Every commit it leaves on the branch
 /// is stamped with the candidate's trailers first (DPES-741).
 fn commit_candidate(
@@ -5055,16 +5062,22 @@ fn commit_candidate(
             .to_owned()
             .into());
     }
+    let status = git_checked(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    let head = git_checked(worktree, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    // A clean worktree at its base has no candidate: nothing to commit or stamp, and a read-only investigation may leave
+    // HEAD detached there. Branch validation guards every write, so it runs before the first one.
+    if status.stdout.is_empty() && String::from_utf8_lossy(&head.stdout).trim() == base {
+        return Ok(None);
+    }
     require_branch(worktree, branch).map_err(|error| {
         refused(
             &error,
             format!("cannot commit on the task's branch: {error}"),
         )
     })?;
-    let status = git_checked(
-        worktree,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?;
     if !status.stdout.is_empty() {
         git_checked(worktree, &["add", "--all", "--"])?;
         if !git(worktree, &["diff", "--cached", "--quiet"])?

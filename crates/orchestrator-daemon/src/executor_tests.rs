@@ -7033,3 +7033,59 @@ fn a_candidate_on_another_branch_is_refused_before_anything_is_committed() {
     assert_eq!(stdout_of_git(&project, &["rev-parse", "other"]), base);
     assert!(stdout_of_git(&slot, &["status", "--porcelain"]).contains("?? dirty.txt"));
 }
+
+#[test]
+fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
+    // A clean worktree detached at its base has no candidate: the investigation's finding is its product, not a commit.
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    run_git(&project, &["init", "-q", "-b", "main"]);
+    fs::write(project.join("base.txt"), "base\n").unwrap();
+    run_git(&project, &["add", "base.txt"]);
+    run_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let base = stdout_of_git(&project, &["rev-parse", "HEAD"]);
+    let slot = root.path().join("slot");
+    run_git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            slot.to_str().unwrap(),
+            &base,
+        ],
+    );
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
+    let trailers = CandidateTrailers {
+        task_id: "task-x",
+        requester: "requester-login",
+        correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001",
+    };
+
+    let changed = commit_candidate(
+        &store,
+        &slot,
+        &base,
+        &project.join(".git"),
+        "task-branch",
+        &trailers,
+    )
+    .unwrap();
+
+    assert_eq!(changed, None);
+    assert_eq!(stdout_of_git(&slot, &["rev-parse", "HEAD"]), base);
+}

@@ -305,10 +305,23 @@ fn a_candidate_whose_commits_name_no_task_is_refused_before_any_push() {
 #[test]
 fn the_local_pull_request_body_names_its_requester_and_correlation_id() {
     let body = local_body(TASK, "Add the export.", REQUESTER, CORRELATION);
-    assert!(body.starts_with("Add the export."));
+    assert!(body.starts_with(&format!("Opened by MCAO for task {TASK}.")));
+    assert!(body.ends_with("\n\nAdd the export."));
     assert!(body.contains(&format!("Requester: `{REQUESTER}`")));
     assert!(body.contains(&format!("Correlation-Id: `{CORRELATION}`")));
     assert!(body.contains("no per-task approval record"));
+}
+
+#[test]
+fn an_objective_keeps_its_markdown_and_an_unclosed_comment_cannot_hide_the_footer() {
+    let objective =
+        "Return `Vec<String>` from `a && b`, then close the comment <!-- that is left open";
+    let body = local_body(TASK, objective, REQUESTER, CORRELATION);
+    assert!(body.ends_with(&format!("\n\n{objective}")));
+    let footer = body
+        .find(&format!("Correlation-Id: `{CORRELATION}`"))
+        .unwrap();
+    assert!(footer < body.find("<!--").unwrap());
 }
 
 #[test]
