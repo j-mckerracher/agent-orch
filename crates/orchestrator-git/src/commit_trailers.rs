@@ -9,7 +9,7 @@
 //! Stamping touches only the commits the candidate alone holds: reachable from the task's branch, from neither `base`
 //! nor any other ref, and not recorded already. A commit that carries one of the three trailer keys without a record was
 //! not written by MCAO, so the candidate is refused. Which lines form a trailer block is decided by Git's own parser
-//! (`git interpret-trailers --parse`), so every trailer Git reads before a stamp is still read after it. The checked-out
+//! (`git interpret-trailers --parse --no-divider`), so every trailer Git reads before a stamp is still read after it. The checked-out
 //! branch must be the task's own, and the branch moves only from the head the stamp prepared, by compare-and-swap on that
 //! branch's ref, so nothing else is rewritten. Every Git read and write here ignores replacement objects, so the history
 //! inspected is the history that will be pushed.
@@ -65,6 +65,8 @@ pub enum TrailerError {
     Git { step: String, detail: String },
     #[error("a commit object is not in the form git writes")]
     MalformedCommit,
+    #[error("this repository's Git configuration does not read the trailers MCAO writes, so the candidate is refused")]
+    Unreadable,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -176,6 +178,9 @@ pub fn prepare_stamp(
             &["hash-object", "-t", "commit", "-w", "--stdin"],
             &object.render(&parents, &message),
         )?;
+        if fresh && !trailers_read_back(slot, &written, &lines)? {
+            return Err(TrailerError::Unreadable);
+        }
         rewritten.insert(commit.clone(), written.clone());
         rewrites.push(Rewrite {
             previous: commit,
@@ -423,10 +428,14 @@ impl CommitObject {
     }
 }
 
-/// The trailer lines Git's own parser reads from a message, unfolded to one `Key: value` line each. Git decides which
-/// lines form the block, so this is the view any reader of the commit gets from `%(trailers)`.
+/// The trailer lines Git's own parser reads from a message, unfolded to one `Key: value` line each. `--no-divider` keeps a
+/// `---` line from ending the message, as `%(trailers)` does, so the view matches what any reader of the commit gets.
 fn git_trailers(slot: &Path, message: &[u8]) -> Result<Vec<String>, TrailerError> {
-    let parsed = run(slot, &["interpret-trailers", "--parse"], Some(message))?;
+    let parsed = run(
+        slot,
+        &["interpret-trailers", "--parse", "--no-divider"],
+        Some(message),
+    )?;
     Ok(String::from_utf8_lossy(&parsed)
         .lines()
         .map(str::to_owned)
@@ -441,6 +450,30 @@ fn has_our_keys(slot: &Path, message: &[u8]) -> Result<bool, TrailerError> {
             OUR_KEYS.contains(&key.as_str())
         })
     }))
+}
+
+/// Whether Git's commit trailer reader, under this repository's configuration, reads each line MCAO wrote as the trailer it
+/// names, with the value written. A repository whose `trailer.separators` does not read `Key: value` would otherwise record
+/// trailers that no reader sees.
+fn trailers_read_back(slot: &Path, commit: &str, lines: &[String]) -> Result<bool, TrailerError> {
+    for line in lines {
+        let Some((key, value)) = line.split_once(": ") else {
+            return Ok(false);
+        };
+        let read = text(
+            slot,
+            &[
+                "log",
+                "-1",
+                &format!("--format=%(trailers:key={key},valueonly)"),
+                commit,
+            ],
+        )?;
+        if read != value {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The message with the trailer lines added. Git's parser decides where they go: when the message already ends in a

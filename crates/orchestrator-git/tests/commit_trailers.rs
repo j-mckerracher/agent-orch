@@ -747,3 +747,44 @@ fn a_checkout_moved_after_preparation_is_refused_and_the_branch_stays_where_it_w
     assert!(matches!(error, TrailerError::WrongBranch));
     assert_eq!(git(path, &["rev-parse", "refs/heads/main"]), head);
 }
+
+#[test]
+fn a_trailer_below_a_patch_divider_is_refused_as_foreign() {
+    // Git's commit trailer reader reads a `Task:` block below a `---` line, so the stamp must refuse it as well.
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(
+        path,
+        "one.txt",
+        "agent one\n\nSigned-off-by: Agent <agent@example.com>\n---\n\nTask: other-task",
+    );
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
+    ));
+}
+
+#[test]
+fn a_sign_off_above_a_patch_divider_is_still_read_after_stamping() {
+    assert_the_trailers_git_reads_survive_stamping(
+        "agent one\n\nSigned-off-by: Agent <agent@example.com>\n---",
+    );
+}
+
+#[test]
+fn a_repository_whose_git_does_not_read_the_trailers_is_refused_and_nothing_moves() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["config", "trailer.separators", "="]);
+    write_and_commit(path, "one.txt", "agent one");
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::Unreadable)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}
