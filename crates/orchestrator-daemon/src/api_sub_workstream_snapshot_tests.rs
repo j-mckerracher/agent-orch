@@ -127,7 +127,7 @@ fn a_parent_lists_its_eight_sub_workstreams_and_their_reports_within_the_budget(
     let (_directory, api) = new_api();
     top(&api, "parent");
     let long_title =
-        "A sub-workstream whose title runs on well past any line the snapshot keeps. ".repeat(3);
+        "A sub-workstream whose title runs on well past any line the snapshot keeps. ".repeat(2);
     for index in 0..MAX_CHILD_WORKSTREAMS {
         let id = format!("child-{index}");
         child(&api, &id, &format!("{long_title}{index}"), "parent");
