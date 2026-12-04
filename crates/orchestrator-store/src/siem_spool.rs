@@ -1449,9 +1449,11 @@ mod tests {
         store
             .siem_project_pending(&context(), KEY_ID)
             .expect("project the approval rows");
-        let decisions: Vec<Value> = store
+        let records = store
             .siem_unacked(1000, usize::MAX)
-            .expect("read the spool")
+            .expect("read the spool");
+        assert_chain(&records);
+        let decisions: Vec<Value> = records
             .iter()
             .map(stored_json)
             .filter(|event| {

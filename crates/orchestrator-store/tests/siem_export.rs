@@ -14,7 +14,11 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jsonschema::{Draft, Registry, Validator};
+use orchestrator_core::approval::{
+    Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+};
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
@@ -100,6 +104,64 @@ fn delivered_batch_validates_against_the_signed_batch_v2_schema_and_verifies_und
         1,
     );
     assert!(verify_signed_batch(tampered.as_bytes(), &verifying_key).is_err());
+}
+
+#[test]
+fn mixed_profile_batch_is_acknowledged_and_verifies_under_the_configured_key() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    add_session(&store, "session-1");
+    request_and_approve_delivery(&store);
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(store);
+    let step = exporter.run_once().expect("send mixed-profile batch");
+    let body = receiver.batches().remove(0);
+    let batch_events = events(&body);
+    assert!(
+        matches!(step, Step::Acked(acked) if acked == batch_events.len()),
+        "{step:?} does not acknowledge the {} events in the batch",
+        batch_events.len()
+    );
+    let schemas: Vec<&str> = batch_events
+        .iter()
+        .map(|event| event["schema"].as_str().expect("event schema"))
+        .collect();
+    assert!(schemas.contains(&"mcao.siem.event/v1"), "{schemas:?}");
+    assert!(schemas.contains(&"mcao.siem.event/v2"), "{schemas:?}");
+    batch_validator()
+        .validate(&batch_value(&body))
+        .expect("mixed-profile batch matches the vendored signed-batch v2 schema");
+    let verifying_key: VerifyingKey = SigningKey::from_bytes(&SEED).verifying_key();
+    verify_signed_batch(&body, &verifying_key)
+        .expect("mixed-profile batch verifies under the configured key");
+    let seqs: Vec<u64> = (0..batch_events.len() as u64).collect();
+    assert_eq!(event_seqs(&body), seqs);
+    assert_eq!(exporter.run_once().expect("drained spool"), Step::Idle);
+}
+
+/// Requests and approves one delivery on TASK, so the spool carries task-scoped approval events.
+fn request_and_approve_delivery(store: &SqliteStore) {
+    const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let action = ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
+        ParameterDigest::from_sha256([7; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid delivery action");
+    let allowlist = ApproverAllowlist::new("user-1", ["reviewer-1"]).expect("approver allowlist");
+    store
+        .request_approval(
+            "approval-1",
+            &action,
+            &Actor::Agent("agent-1".into()),
+            &allowlist,
+        )
+        .expect("request approval");
+    store
+        .approve_approval("approval-1", &Actor::User("user-1".into()), &allowlist)
+        .expect("approve");
 }
 
 #[test]

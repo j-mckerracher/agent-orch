@@ -1208,6 +1208,73 @@ fn signed_batch_of_released_rows_verifies_and_carries_no_credentials() {
 }
 
 #[test]
+fn mixed_profile_batch_carries_each_event_on_its_released_schema_and_verifies() {
+    let (_directory, store) = new_store();
+    let rows = record_task_stream(&store);
+    let session = &rows[5];
+    let approval = &rows[7];
+    assert_eq!(session.kind, "session.created");
+    assert_eq!(approval.kind, "approval.requested");
+    let session_writer = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let approval_writer = writer_fields(
+        CANCELLATION_EVENT_ID,
+        "2026-01-03T04:05:07.000Z",
+        1,
+        Some(PREV_HASH_0123),
+    );
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let header = BatchHeader {
+        batch_id: "01J00000000000000000000002",
+        created_at_utc: "2026-01-03T04:06:00Z",
+        signing_principal_id: "service:synthetic-recorder-v2",
+        signing_key_id: "synthetic-ed25519-v1",
+    };
+    let batch = build_signed_batch(
+        &task_contract(TASK),
+        &trusted_context(),
+        &header,
+        &[(session, &session_writer), (approval, &approval_writer)],
+        &key,
+    )
+    .expect("build mixed-profile signed batch");
+    verify_signed_batch(&batch, &key.verifying_key()).expect("mixed-profile batch verifies");
+    let frame: Value = serde_json::from_slice(&batch).expect("parse signed batch");
+    let events = frame["events"].as_array().expect("events array");
+    assert_eq!(events[0]["schema"], "mcao.siem.event/v1");
+    assert_eq!(events[1]["schema"], "mcao.siem.event/v2");
+    assert!(
+        released_validator("schemas/v1/event.schema.json").is_valid(&events[0]),
+        "session event violates the released v1 schema: {}",
+        events[0]
+    );
+    assert!(
+        released_validator("schemas/v2/event.schema.json").is_valid(&events[1]),
+        "task event violates the released v2 schema: {}",
+        events[1]
+    );
+}
+
+/// Validator for one schema of the vendored motif-audit-event-contracts v2.0.0 tree.
+fn released_validator(schema: &str) -> jsonschema::Validator {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
+        .join(schema);
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("read released schema"))
+            .expect("released schema parses");
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .expect("released schema compiles")
+}
+
+#[test]
 fn empty_source_task_id_projects_to_null_that_the_released_schema_accepts() {
     let (_directory, store) = new_store();
     let rows = record_task_stream(&store);
