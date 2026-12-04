@@ -67,7 +67,7 @@ mod wire {
     /// `gh pr view --json` fields.
     pub const VIEW_FIELDS: &str =
         "number,state,headRefName,baseRefName,headRefOid,mergeable,title,mergeCommit,\
-         isCrossRepository,headRepositoryOwner,url,mergedAt,closedAt";
+         isCrossRepository,headRepositoryOwner,url,isDraft,mergedAt,closedAt";
     /// `gh pr checks --required --json` fields. `bucket` is pass, fail, pending, skipping or cancel.
     pub const CHECK_FIELDS: &str = "name,bucket";
     /// `gh pr checks --json` fields for every check, required or not. `link` and `workflow` tell
@@ -238,6 +238,8 @@ pub struct PullRequestView {
     /// The pull request's own page: `https://github.com/{owner}/{name}/pull/{number}`.
     pub url: String,
     pub state: PrState,
+    /// Whether the pull request is a draft. A draft is not an open, ready pull request.
+    pub draft: bool,
     pub head_branch: String,
     pub base_branch: String,
     /// 40 lower-case hex characters.
@@ -454,7 +456,7 @@ pub fn head_commit_args(
         "--limit".into(),
         "20".into(),
         "--json".into(),
-        "number,headRefOid,baseRefName,isCrossRepository".into(),
+        "number,headRefOid,baseRefName,isCrossRepository,isDraft".into(),
     ])
 }
 
@@ -702,6 +704,10 @@ pub fn parse_view(
     }
     let merged_at = outcome_time(&value, "mergedAt")?.filter(|_| state == PrState::Merged);
     let closed_at = outcome_time(&value, "closedAt")?.filter(|_| state == PrState::Closed);
+    let draft = value
+        .get("isDraft")
+        .and_then(Value::as_bool)
+        .ok_or(GitHubError::Failed("bad_draft"))?;
     Ok(PullRequestView {
         number,
         url: url.to_owned(),
@@ -715,6 +721,7 @@ pub fn parse_view(
         merge_sha,
         merged_at,
         closed_at,
+        draft,
         // `is_from_repo` refused a fork above.
         same_repository: true,
     })
@@ -809,11 +816,9 @@ pub fn parse_viewer(stdout: &[u8]) -> Result<String, GitHubError> {
     Ok(login.to_owned())
 }
 
-/// Picks the open pull request with the highest number, else the highest number of any state.
-/// A pull request from a fork is skipped, never picked.
-/// The open pull request whose head commit is exactly `sha` and whose base branch is `base`,
-/// picking the highest number when several match. A fork's pull request has its head in another
-/// repository, so it never matches.
+/// The open pull request whose head commit is exactly `sha` and whose base branch is `base`: a ready one before
+/// a draft, and the highest number within each. A fork's pull request has its head in another repository, so
+/// it never matches.
 pub fn parse_by_head_commit(
     stdout: &[u8],
     sha: &str,
@@ -821,7 +826,7 @@ pub fn parse_by_head_commit(
 ) -> Result<Option<u64>, GitHubError> {
     let value = parse_json(stdout)?;
     let items = value.as_array().ok_or(GitHubError::Failed("bad_json"))?;
-    let mut best: Option<u64> = None;
+    let mut best: Option<(bool, u64)> = None;
     for item in items {
         if item.get("isCrossRepository").and_then(Value::as_bool) != Some(false) {
             continue;
@@ -832,13 +837,17 @@ pub fn parse_by_head_commit(
         if text_field(item, "baseRefName")? != base {
             continue;
         }
+        let draft = item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .ok_or(GitHubError::Failed("bad_draft"))?;
         let number = item
             .get("number")
             .and_then(Value::as_u64)
             .ok_or(GitHubError::Failed("bad_json"))?;
-        best = best.max(Some(number));
+        best = best.max(Some((!draft, number)));
     }
-    Ok(best)
+    Ok(best.map(|(_, number)| number))
 }
 
 pub fn parse_found(stdout: &[u8], repo: &RepoRef) -> Result<Option<u64>, GitHubError> {
@@ -1138,10 +1147,23 @@ mod tests {
     fn view_json(state: &str, mergeable: &str, merge_commit: &str) -> String {
         format!(
             r#"{{"number":7,"state":"{state}","headRefName":"moa/fix","baseRefName":"main",
-            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it","url":"https://github.com/octo/demo/pull/7",
+            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it","url":"https://github.com/octo/demo/pull/7","isDraft":false,
             "mergeCommit":{merge_commit},
             "isCrossRepository":false,"headRepositoryOwner":{{"login":"octo"}}}}"#
         )
+    }
+
+    #[test]
+    fn github_view_reads_whether_the_pull_request_is_a_draft() {
+        let ready = view_json("OPEN", "MERGEABLE", "null");
+        assert!(!parse_view(ready.as_bytes(), 7, &repo()).unwrap().draft);
+        let draft = ready.replace(r#""isDraft":false"#, r#""isDraft":true"#);
+        assert!(parse_view(draft.as_bytes(), 7, &repo()).unwrap().draft);
+        let missing = ready.replace(r#""isDraft":false,"#, "");
+        assert_eq!(
+            parse_view(missing.as_bytes(), 7, &repo()),
+            Err(GitHubError::Failed("bad_draft"))
+        );
     }
 
     #[test]
@@ -1286,6 +1308,7 @@ mod tests {
             ["pr", "view", "7", "--repo", "github.com/octo/demo"]
         );
         assert!(view.last().unwrap().contains("headRefOid"));
+        assert!(view.last().unwrap().contains("isDraft"));
         assert!(view.last().unwrap().contains("isCrossRepository"));
         assert!(view.last().unwrap().contains("headRepositoryOwner"));
         assert!(view.last().unwrap().ends_with(",mergedAt,closedAt"));
@@ -1980,7 +2003,7 @@ mod tests {
         assert!(args.windows(2).any(|pair| {
             pair == [
                 "--json",
-                "number,headRefOid,baseRefName,isCrossRepository",
+                "number,headRefOid,baseRefName,isCrossRepository,isDraft",
             ]
         }));
         for bad in [
@@ -2005,11 +2028,11 @@ mod tests {
     fn a_head_commit_match_is_exact_same_repository_and_the_highest_number() {
         let json = format!(
             r#"[
-                {{"number": 3, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}},
-                {{"number": 9, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": true}},
-                {{"number": 8, "headRefOid": "{HEAD}", "baseRefName": "release", "isCrossRepository": false}},
-                {{"number": 7, "headRefOid": "{HEAD}0", "baseRefName": "main", "isCrossRepository": false}},
-                {{"number": 5, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false}}
+                {{"number": 3, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 9, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": true, "isDraft": false}},
+                {{"number": 8, "headRefOid": "{HEAD}", "baseRefName": "release", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 7, "headRefOid": "{HEAD}0", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}},
+                {{"number": 5, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}}
             ]"#
         );
         assert_eq!(
@@ -2021,6 +2044,27 @@ mod tests {
             Ok(Some(8))
         );
         assert_eq!(parse_by_head_commit(b"[]", HEAD, "main"), Ok(None));
+    }
+
+    #[test]
+    fn a_ready_head_commit_match_beats_a_newer_draft() {
+        let draft_then_ready = format!(
+            r#"[
+                {{"number": 6, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": true}},
+                {{"number": 4, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": false}}
+            ]"#
+        );
+        assert_eq!(
+            parse_by_head_commit(draft_then_ready.as_bytes(), HEAD, "main"),
+            Ok(Some(4))
+        );
+        let only_draft = format!(
+            r#"[{{"number": 6, "headRefOid": "{HEAD}", "baseRefName": "main", "isCrossRepository": false, "isDraft": true}}]"#
+        );
+        assert_eq!(
+            parse_by_head_commit(only_draft.as_bytes(), HEAD, "main"),
+            Ok(Some(6))
+        );
     }
 
     #[test]

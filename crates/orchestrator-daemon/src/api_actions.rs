@@ -1824,7 +1824,10 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal, self.unattended_policy()?),
+                None => match self.grant_scope_stop_code(id, proposal)? {
+                    Some(code) => Some(code),
+                    None => card_only_code(proposal, self.unattended_policy()?),
+                },
             },
             None => None,
         };
@@ -2001,6 +2004,28 @@ impl DaemonApi {
             // A grant row that does not exist fails closed, as a revoked one.
             Ok(None) => Ok(Some(GRANT_REVOKED)),
             Err(error) => Err(internal("grants", &error)),
+        }
+    }
+
+    /// Stops a deferred grant approval whose workstream no longer declares a repository the action
+    /// touches. A store read error returns `Err` so the next reconcile pass checks again.
+    fn grant_scope_stop_code(
+        &self,
+        grant_id: &str,
+        proposal: &ActionProposal,
+    ) -> Result<Option<&'static str>, RpcError> {
+        let grant = match self.store.standing_grant(grant_id) {
+            Ok(Some(grant)) => grant,
+            Ok(None) => return Ok(Some(GRANT_REVOKED)),
+            Err(error) => return Err(internal("grants", &error)),
+        };
+        match self.grant_covers_current_scope(&grant, proposal) {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(
+                orchestrator_core::orchestrator_action::AutonomyRefusal::UndeclaredRepository
+                    .code(),
+            )),
+            Err(()) => Err(RpcError::Internal),
         }
     }
 
@@ -2867,6 +2892,25 @@ impl DaemonApi {
     /// `target` holds what a card needs to name the project or task, read now.
     fn proposal_wire(&self, proposal: &ActionProposal) -> Value {
         let approved_by = self.proposal_approved_by(proposal);
+        let undeclared = match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(action) if proposal.state == ProposalState::Pending => self
+                .undeclared_repository_bound(proposal, &action)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let card_reason_code = undeclared
+            .as_ref()
+            .map(|_| AutonomyRefusal::UndeclaredRepository.code());
+        let undeclared_repository = undeclared.map(|found| {
+            json!({
+                "workstream_id": found.workstream_id,
+                "workstream_title": found.workstream_title,
+                "workstream_revision": found.workstream_revision,
+                "project_code": found.project_code,
+                "project_name": found.project_name,
+            })
+        });
         json!({
             "id": proposal.id,
             "turn_id": proposal.turn_id,
@@ -2891,6 +2935,9 @@ impl DaemonApi {
             "autonomous": approved_by.as_deref().is_some_and(is_autonomous_actor),
             "overrides": self.proposal_overrides(proposal),
             "target": self.proposal_target(proposal),
+            // Why the card waits for the user: its workstream does not declare the repository.
+            "card_reason_code": card_reason_code,
+            "undeclared_repository": undeclared_repository,
             // Whether the turn that made the proposal was handed a scout report.
             "after_report": self.store.turn_read_report(&proposal.turn_id).unwrap_or(false),
             // Whether the turn started a web fetch or search, so it cannot act on its own (part 3b).

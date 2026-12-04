@@ -32,7 +32,7 @@ import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../t
 import { PullRequestLinks } from "./PullRequestLinks";
 import { ActionStatus } from "../../action";
 import { ErrorNotice, Notice } from "../../widgets";
-import { useWorkstreamsVersion } from "../workstreams/model";
+import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { ActionCard } from "./ActionCard";
 import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
@@ -392,7 +392,7 @@ function Conversation({
   onRemoveCoordinator,
   proposalId,
 }: ConversationProps) {
-  const { surfaces, drafts, history } = useServices();
+  const { surfaces, drafts, history, data } = useServices();
   // Attachments are staged for this conversation. The composer stays mounted across targets, so a switch drops them:
   // they must not reach another conversation. A daemon refusal of them shows under the composer until the next change.
   const pendingAttachments = usePendingAttachments();
@@ -533,6 +533,17 @@ function Conversation({
     announce: (text) => setFeedback({ key: option.key, notice: text, error: null }),
     reload: () => setNonce((value) => value + 1),
   });
+  // A declared repository changes what the card waits on: the workstream names, the transcript and the pending count read again.
+  const declareRepository = async (workstreamId: string, revision: number, projectId: string, repoName: string) => {
+    try {
+      await surfaces.workstreams.addRepository({ id: workstreamId, revision }, projectId);
+      setFeedback({ key: option.key, notice: `Declared repository ${repoName}.`, error: null });
+    } finally {
+      reloadWorkstreams();
+      setNonce((value) => value + 1);
+      void data.refreshProposals();
+    }
+  };
   const questions = useQuestions(actionsShown);
   const [answeredQuestions, setAnsweredQuestions] = useState<ReadonlyMap<string, { question: QuestionItem; answer: string }>>(() => new Map());
   const openQuestionById = useMemo(
@@ -914,6 +925,7 @@ function Conversation({
         notice={decisions.notices.get(p.id) ?? null}
         error={decisions.errors.get(p.id) ?? null}
         onDecide={(decision) => void decisions.decide(p, decision, parent, workstreamNames)}
+        onDeclareRepository={live ? declareRepository : undefined}
       />
     );
   };

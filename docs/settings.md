@@ -63,6 +63,8 @@ A standing approval lets the orchestrator run chosen kinds of action without ask
 
 A new approval lasts 8 hours and 20 uses unless you change it. It can last from 1 minute to 7 days, allow at most 200 uses, and cover at most 16 kinds of action.
 
+A workstream standing approval covers only the repositories the workstream declares. It does not cover a repository that only its linked tasks touched, so work there waits for your approval until you declare the repository. Removing a repository from a workstream stops that coverage immediately. See [Workstream repositories](tasks.md#workstream-repositories).
+
 ### Actions that always need approval
 
 Revising or discarding a task, removing a repository, setting a workstream's instructions, and removing a workstream document always need your approval. No standing approval can cover them. The orchestrator cancels a task on its own while acting on its own is on; when it is off, a cancel waits for your approval and no standing approval covers it.

@@ -29,11 +29,14 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
+use orchestrator_git::commit_trailers::{
+    checked_out_branch, delivered_commits, is_ancestor, TrailerError,
+};
 use orchestrator_git::github::{
     GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
 };
 use orchestrator_git::Repository;
-use orchestrator_store::{Store, StoreError, TaskRecord};
+use orchestrator_store::{StampedCommit, Store, StoreError, TaskRecord};
 
 use super::landing::{lock, Watched, BACKOFF_CAP_MS};
 use super::landing_api::is_own_upstream;
@@ -50,16 +53,30 @@ pub(super) const PERMANENT_RETRY_MS: u64 = 10 * 60 * 1000;
 /// The first wait after a refusal that may clear. Each further refusal doubles it.
 const TRANSIENT_BASE_MS: u64 = 30_000;
 /// The refusals a later pass may clear. Every other refusal is permanent.
-const TRANSIENT: [&str; 6] = [
+const TRANSIENT: [&str; 7] = [
     "host_unavailable",
     "unknown",
     "remote_unreachable",
     "internal",
     "rate_limited",
     "audit_sink_unavailable",
+    "target_rewritten",
 ];
+
+/// The refusal for a failed read of the target. A target the remote does not advertise stays missing until someone
+/// restores it, so it is permanent; any other failure may clear.
+fn target_read_refusal(error: &orchestrator_git::Error) -> Refusal {
+    match error {
+        orchestrator_git::Error::RemoteBranchMissing { .. } => "target_missing",
+        _ => "remote_unreachable",
+    }
+}
+
 /// The most characters of the objective a pull request body carries.
 pub(super) const MAX_BODY_CHARS: usize = 4_000;
+
+/// The approval the pull request body names: the standing setting, which has no per-task record.
+const STANDING_APPROVAL: &str = "Approval: `auto_create_pull_requests` is the standing setting; no per-task approval record exists.";
 
 /// When a local task may be tried again, and the refusal it last met (`None` once it is parked as not eligible).
 pub(super) struct LocalAttempt {
@@ -246,6 +263,12 @@ impl DaemonApi {
             Err(_) => return Err("worktree_unreadable"),
         }
         let head = branch_push::head_commit(slot).map_err(|_| "worktree_unreadable")?;
+        // The candidate is the task's branch only: a worktree that has checked out another branch is refused.
+        let branch_ref = format!("refs/heads/{}", workspace.branch);
+        let on_branch = checked_out_branch(slot).map_err(|_| "worktree_unreadable")?;
+        if on_branch.as_deref() != Some(branch_ref.as_str()) {
+            return Err("unexpected_branch");
+        }
         if head == workspace.base_commit {
             return Err("no_changes");
         }
@@ -273,6 +296,14 @@ impl DaemonApi {
         if let Some(number) = existing {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
+        // The target's tip is fetched through the endpoint the push goes to, not the mutable remote name, so the
+        // history checked is the one the pull request is opened against. Every commit this pull request adds must
+        // be one MCAO recorded for this task. The check reads the head this attempt verified and will push, not the
+        // worktree's tip, so a commit that moved in after verification cannot pass. The body takes its requester and
+        // audit id from the newest of those commits.
+        let upstream = branch_push::fetch_branch(&repository, &endpoint, &target)
+            .map_err(|error| target_read_refusal(&error))?;
+        let identity = self.task_identity(task_id, slot, &head, &upstream)?;
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
@@ -293,13 +324,32 @@ impl DaemonApi {
         }
 
         let title = local_title(&task);
-        let body = local_body(task_id, &task.contract.objective);
+        let body = local_body(
+            task_id,
+            &task.contract.objective,
+            &identity.requester,
+            &identity.correlation_id,
+        );
         let request = NewPullRequest {
             base: &target,
             head: &workspace.branch,
             title: &title,
             body: &body,
         };
+        // The target and the task branch are read again after the push, right before the pull request opens. A target
+        // that no longer holds the commit read first was rewritten, and a branch that no longer names the checked head
+        // would put commits this check never saw into the pull request.
+        let current = branch_push::fetch_branch(&repository, &endpoint, &target)
+            .map_err(|error| target_read_refusal(&error))?;
+        if !is_ancestor(slot, &upstream, &current).map_err(|_| "worktree_unreadable")? {
+            return Err("target_rewritten");
+        }
+        // Only the advertised commit is compared; a fetch would download a moved branch's history on this thread.
+        let pushed = branch_push::remote_head(&repository, &endpoint, &workspace.branch)
+            .map_err(|_| "remote_unreachable")?;
+        if pushed.as_deref() != Some(head.as_str()) {
+            return Err("branch_moved");
+        }
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
         match self.github.create_pull_request(&remote, &request) {
@@ -376,6 +426,31 @@ impl DaemonApi {
         self.store_one(watched, remote, number, &view, now_ms)
             .map(|_| ())
             .map_err(|_| "record_failed")
+    }
+
+    /// The requester and audit id of the pull request for `head`: the record MCAO kept for its newest commit. Every
+    /// commit the pull request adds must have such a record for `task_id`, so a commit the agent wrote with trailers
+    /// of its own never names a requester (DPES-741).
+    fn task_identity(
+        &self,
+        task_id: &str,
+        slot: &Path,
+        head: &str,
+        upstream: &str,
+    ) -> Result<StampedCommit, Refusal> {
+        let commits = delivered_commits(slot, head, upstream).map_err(|error| match error {
+            TrailerError::TruncatedHistory => "truncated_history",
+            _ => "worktree_unreadable",
+        })?;
+        let newest = commits.last().ok_or("no_task_commits")?;
+        let recorded = self
+            .store
+            .stamped_commits(task_id)
+            .map_err(|_| "internal")?;
+        if commits.iter().any(|commit| !recorded.contains_key(commit)) {
+            return Err("unstamped_candidate");
+        }
+        Ok(recorded[newest].clone())
     }
 
     /// The refusal unless a passed run that the delivery rule admits checked `head`. Delivery cites such a run as
@@ -505,11 +580,22 @@ fn local_title(task: &TaskRecord) -> String {
         .to_owned()
 }
 
-/// The pull request body: the objective as plain text unless it looks sensitive, then a line naming the task.
+/// The pull request body: the objective as plain text unless it looks sensitive, then the footer: the task,
+/// the requester, the standing approval and the audit correlation id.
 /// The report is left out: it is untrusted agent output. The complete objective and its plain text are both
 /// screened before the length bound applies, so a credential cut at the bound cannot pass.
-pub(super) fn local_body(task_id: &str, objective: &str) -> String {
-    let footer = format!("Opened by MCAO for task {task_id}.");
+pub(super) fn local_body(
+    task_id: &str,
+    objective: &str,
+    requester: &str,
+    correlation_id: &str,
+) -> String {
+    let footer = format!(
+        "Opened by MCAO for task {task_id}.\n\n\
+         Requester: `{requester}`\n\n\
+         {STANDING_APPROVAL}\n\n\
+         Correlation-Id: `{correlation_id}`"
+    );
     let plain: String = objective
         .chars()
         .filter(|character| *character == '\n' || !character.is_control())
@@ -518,5 +604,7 @@ pub(super) fn local_body(task_id: &str, objective: &str) -> String {
         return footer;
     }
     let kept: String = plain.chars().take(MAX_BODY_CHARS).collect();
-    format!("{}\n\n{footer}", kept.trim_end())
+    // The trusted footer comes first, so an unclosed HTML comment in the objective cannot hide it. The objective keeps its
+    // Markdown exactly as written.
+    format!("{footer}\n\n{}", kept.trim_end())
 }

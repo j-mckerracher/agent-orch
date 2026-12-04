@@ -90,6 +90,8 @@ mod sqlite_review;
 mod sqlite_settings;
 mod sqlite_skill_audit;
 pub use sqlite_skill_audit::SkillAuditRow;
+mod sqlite_stamped;
+pub use sqlite_stamped::StampedCommit;
 mod sqlite_supervision;
 mod sqlite_thinking;
 mod sqlite_tool_calls;
@@ -174,7 +176,8 @@ pub use sqlite_worker_status::{
     MAX_QUEUED_MESSAGES,
 };
 pub use sqlite_workstreams::{
-    WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
+    RepositoryBackfillReport, WorkstreamRevision, WorkstreamStoreError, WorkstreamTask,
+    WorkstreamTasks,
 };
 pub mod audit_batch;
 mod audit_canonical;

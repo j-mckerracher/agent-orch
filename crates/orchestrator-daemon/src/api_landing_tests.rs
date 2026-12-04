@@ -248,6 +248,7 @@ pub(super) fn view(number: u64, branch: &str) -> PullRequestView {
         merge_sha: None,
         merged_at: None,
         closed_at: None,
+        draft: false,
         same_repository: true,
     }
 }
