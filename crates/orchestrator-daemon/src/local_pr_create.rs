@@ -29,6 +29,7 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
+use orchestrator_git::commit_trailers::{task_identity, TrailerError};
 use orchestrator_git::github::{
     GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
 };
@@ -276,31 +277,21 @@ impl DaemonApi {
         if let Some(number) = existing {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
-        // Every commit this pull request delivers must name the task, so a candidate made before the trailers
-        // existed is refused rather than pushed unstamped. The refusal is permanent: that candidate never gains them.
-        match orchestrator_git::commit_trailers::names_task_on_every_commit(
+        // Every commit this pull request adds must name the task, so a candidate with a commit that does not is
+        // refused before anything is pushed. The requester and audit id are the ones those commits carry, so the
+        // body names what the commits say even if the audit export changed after they were stamped.
+        let upstream = format!("refs/remotes/origin/{target}");
+        let identity = match task_identity(
             slot,
             &workspace.base_commit,
+            Some(upstream.as_str()),
             task_id,
         ) {
-            Ok(true) => {}
-            Ok(false) => return Err("unstamped_candidate"),
+            Ok(identity) => identity,
+            Err(TrailerError::Unstamped) => return Err("unstamped_candidate"),
+            Err(TrailerError::NoCommits) => return Err("no_task_commits"),
             Err(_) => return Err("worktree_unreadable"),
-        }
-        let newest = task
-            .attempts
-            .iter()
-            .max_by_key(|attempt| attempt.attempt_number)
-            .ok_or("no_workspace")?;
-        let correlation_id = self
-            .store
-            .ensure_attempt_correlation_id(task_id, &newest.id)
-            .map_err(|_| "internal")?;
-        let requester = crate::api::home_requester(
-            &self.config.data_dir,
-            self.config.export_user_id.as_deref(),
-        )
-        .map_err(|_| "internal")?;
+        };
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
@@ -324,8 +315,8 @@ impl DaemonApi {
         let body = local_body(
             task_id,
             &task.contract.objective,
-            &requester,
-            &correlation_id,
+            &identity.requester,
+            &identity.correlation_id,
         );
         let request = NewPullRequest {
             base: &target,

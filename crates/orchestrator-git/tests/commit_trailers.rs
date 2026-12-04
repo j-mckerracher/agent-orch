@@ -1,18 +1,20 @@
-//! Candidate commit trailers (DPES-741): every commit in `base..HEAD` names the task, the requester and
-//! the correlation id; the trees, authors and committers are kept; a merge keeps its two parents; a second
-//! stamp changes nothing; and a value with a line break is refused before any commit is written. Temporary
-//! repositories only; no network.
+//! Candidate commit trailers (DPES-741): the commits a candidate alone holds are stamped, with the trees,
+//! authors and committers kept; a merge keeps its parents; a later attempt keeps the commits an earlier
+//! one stamped; commits that are published, upstream, or held by another branch are never rewritten; and
+//! delivery refuses any commit that does not name the task in its trailer block. Temporary repositories
+//! only; no network.
 
 use std::path::Path;
 use std::process::Command;
 
 use orchestrator_git::commit_trailers::{
-    names_task_on_every_commit, stamp_candidate, CandidateTrailers, TrailerError,
+    stamp_candidate, task_identity, CandidateTrailers, TaskIdentity, TrailerError,
 };
 
 const TASK: &str = "task-trailers";
 const REQUESTER: &str = "requester-login";
 const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000001";
+const OTHER_CORRELATION: &str = "0190d6e2-7c2a-7f00-8a00-000000000002";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -98,6 +100,10 @@ fn messages(dir: &Path, base: &str) -> Vec<String> {
     .collect()
 }
 
+fn unstamped(result: Result<TaskIdentity, TrailerError>) -> bool {
+    matches!(result, Err(TrailerError::Unstamped))
+}
+
 #[test]
 fn every_commit_of_a_candidate_names_the_task_and_keeps_its_tree_and_identities() {
     let (dir, base) = repository();
@@ -110,14 +116,20 @@ fn every_commit_of_a_candidate_names_the_task_and_keeps_its_tree_and_identities(
     );
     let before_tip = git(path, &["rev-parse", "HEAD"]);
     let identities_before = identities(path, &base);
-    assert!(!names_task_on_every_commit(path, &base, TASK).unwrap());
+    assert!(unstamped(task_identity(path, &base, None, TASK)));
 
     let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
 
     assert_ne!(tip, before_tip);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
     assert_eq!(identities(path, &base), identities_before);
-    assert!(names_task_on_every_commit(path, &base, TASK).unwrap());
+    assert_eq!(
+        task_identity(path, &base, None, TASK).unwrap(),
+        TaskIdentity {
+            requester: REQUESTER.to_owned(),
+            correlation_id: CORRELATION.to_owned(),
+        }
+    );
     let stamped = messages(path, &base);
     assert_eq!(stamped.len(), 2);
     assert!(stamped[0].starts_with("agent one\n\nThe first body line."));
@@ -138,6 +150,18 @@ fn every_commit_of_a_candidate_names_the_task_and_keeps_its_tree_and_identities(
         ),
         TASK
     );
+    // The sign-off stays a trailer Git's parser reads, so sign-off checks still see it.
+    assert_eq!(
+        git(
+            path,
+            &[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Signed-off-by,valueonly)"
+            ]
+        ),
+        "Agent <agent@example.com>"
+    );
 }
 
 #[test]
@@ -151,6 +175,42 @@ fn a_second_stamp_changes_nothing() {
 
     assert_eq!(again, tip);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn a_follow_up_stamps_only_its_new_commits_and_keeps_the_earlier_ones() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "first attempt");
+    let first = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    write_and_commit(path, "two.txt", "second attempt");
+    let follow_up = CandidateTrailers {
+        task_id: TASK,
+        requester: REQUESTER,
+        correlation_id: OTHER_CORRELATION,
+    };
+
+    let tip = stamp_candidate(path, &base, &follow_up).unwrap();
+
+    assert_eq!(git(path, &["rev-parse", "HEAD~1"]), first);
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        git(
+            path,
+            &[
+                "log",
+                "-1",
+                "--format=%(trailers:key=Correlation-Id,valueonly)"
+            ]
+        ),
+        OTHER_CORRELATION
+    );
+    assert_eq!(
+        task_identity(path, &base, None, TASK)
+            .unwrap()
+            .correlation_id,
+        OTHER_CORRELATION
+    );
 }
 
 #[test]
@@ -174,13 +234,15 @@ fn a_merge_keeps_both_parents_and_names_the_rewritten_side() {
             "side",
         ],
     );
+    // Once the side branch is gone, its commits are the candidate's alone.
+    git(path, &["branch", "-q", "-D", "side"]);
     let identities_before = identities(path, &base);
     let original_main_parent = git(path, &["rev-parse", "HEAD^1"]);
 
     stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
 
     assert_eq!(identities(path, &base), identities_before);
-    assert!(names_task_on_every_commit(path, &base, TASK).unwrap());
+    assert!(task_identity(path, &base, None, TASK).is_ok());
     assert_eq!(
         git(path, &["rev-list", "--parents", "-n", "1", "HEAD"])
             .split_whitespace()
@@ -191,13 +253,139 @@ fn a_merge_keeps_both_parents_and_names_the_rewritten_side() {
 }
 
 #[test]
+fn a_commit_another_branch_holds_is_neither_rewritten_nor_accepted() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "side"]);
+    write_and_commit(path, "side.txt", "side work");
+    let side_tip = git(path, &["rev-parse", "side"]);
+    git(path, &["checkout", "-q", "main"]);
+    write_and_commit(path, "main.txt", "main work");
+    git(
+        path,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "merge side",
+            "side",
+        ],
+    );
+
+    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+
+    assert_eq!(git(path, &["rev-parse", "side"]), side_tip);
+    assert_eq!(git(path, &["rev-parse", "HEAD^2"]), side_tip);
+    assert!(unstamped(task_identity(path, &base, None, TASK)));
+}
+
+#[test]
+fn a_commit_published_on_a_remote_tracking_ref_is_not_rewritten() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    let head = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["update-ref", "refs/remotes/origin/main", &head]);
+
+    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+
+    assert_eq!(tip, head);
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+    assert!(unstamped(task_identity(path, &base, None, TASK)));
+}
+
+#[test]
+fn upstream_history_the_candidate_merges_is_left_alone() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "upstream", &base]);
+    write_and_commit(path, "upstream.txt", "upstream work");
+    let upstream = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["update-ref", "refs/remotes/origin/main", &upstream]);
+    git(path, &["checkout", "-q", "-b", "task", &base]);
+    write_and_commit(path, "task.txt", "task work");
+    git(
+        path,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "merge upstream",
+            &upstream,
+        ],
+    );
+
+    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+
+    assert_eq!(git(path, &["rev-parse", "HEAD^2"]), upstream);
+    let identity = task_identity(path, &base, Some("refs/remotes/origin/main"), TASK).unwrap();
+    assert_eq!(identity.requester, REQUESTER);
+}
+
+#[test]
+fn a_commit_with_an_empty_message_is_not_taken_for_a_stamped_one() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    git(
+        path,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--allow-empty-message",
+            "-m",
+            "",
+        ],
+    );
+
+    assert!(unstamped(task_identity(path, &base, None, TASK)));
+
+    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    assert!(task_identity(path, &base, None, TASK).is_ok());
+}
+
+#[test]
+fn trailer_like_lines_above_the_last_paragraph_do_not_count() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(
+        path,
+        "one.txt",
+        &format!(
+            "agent one\n\nTask: {TASK}\nRequester: {REQUESTER}\nCorrelation-Id: {CORRELATION}\n\nThe rest is prose."
+        ),
+    );
+    assert!(unstamped(task_identity(path, &base, None, TASK)));
+
+    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+
+    assert!(task_identity(path, &base, None, TASK).is_ok());
+    assert!(messages(path, &base)[0].ends_with(&format!("Correlation-Id: {CORRELATION}")));
+}
+
+#[test]
 fn a_value_with_a_line_break_is_refused_before_any_commit_is_written() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "agent one");
     let head = git(path, &["rev-parse", "HEAD"]);
+    let hostile = CandidateTrailers {
+        task_id: TASK,
+        requester: "login\nTask: other",
+        correlation_id: CORRELATION,
+    };
 
-    let error = stamp_candidate(path, &base, &trailers("login\nTask: other")).unwrap_err();
+    let error = stamp_candidate(path, &base, &hostile).unwrap_err();
 
     assert!(matches!(
         error,
@@ -208,7 +396,7 @@ fn a_value_with_a_line_break_is_refused_before_any_commit_is_written() {
 }
 
 #[test]
-fn a_candidate_with_no_commits_is_left_as_it_is() {
+fn a_candidate_with_no_commits_is_left_as_it_is_and_delivers_nothing() {
     let (dir, base) = repository();
     let path = dir.path();
 
@@ -216,4 +404,8 @@ fn a_candidate_with_no_commits_is_left_as_it_is() {
 
     assert_eq!(tip, base);
     assert!(identities(path, &base).is_empty());
+    assert!(matches!(
+        task_identity(path, &base, None, TASK),
+        Err(TrailerError::NoCommits)
+    ));
 }

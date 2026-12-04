@@ -50,7 +50,7 @@ agent-orch diff <task-id>        # changes since the base commit
 
 `timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
 
-Every commit a local task's candidate delivers carries three trailers, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task exits nonzero. Candidates created before this change carry no trailers, and a pull request for one is refused rather than opened.
+A local task's candidate gets three trailers on each commit it adds, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). MCAO never rewrites a commit that was already published, that came from upstream, or that another branch holds. A pull request is refused unless every commit it would add names the task, so a candidate made before this change, which has no trailers, is refused. `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task exits nonzero.
 
 ## Count pull request outcomes
 
