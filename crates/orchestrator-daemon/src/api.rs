@@ -2133,10 +2133,8 @@ impl DaemonApi {
             pending.extend(task.contract.dependencies.iter().cloned());
             let workspace = self
                 .store
-                .workspaces_for_task(&id)
-                .map_err(map_store_error)?
-                .into_iter()
-                .next();
+                .latest_workspace_for_task(&id)
+                .map_err(map_store_error)?;
             closure.push((task, workspace));
         }
         let snapshots: Vec<_> = closure

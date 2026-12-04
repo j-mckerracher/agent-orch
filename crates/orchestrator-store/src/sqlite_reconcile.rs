@@ -14,12 +14,12 @@ use sqlx::{sqlite::SqliteRow, Row};
 use crate::{SqliteStore, StoreError};
 
 impl SqliteStore {
-    /// Lists every persisted workspace in stable task and workspace order.
+    /// Lists every persisted workspace in stable task and insertion order (`rowid`).
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
         self.call(|pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, path, branch, base_commit FROM workspaces \
-                 ORDER BY task_id, id",
+                 ORDER BY task_id, rowid",
             )
             .fetch_all(&pool)
             .await?;

@@ -338,12 +338,12 @@ impl SqliteStore {
         })
     }
 
-    /// Lists a task's workspaces in identifier order.
+    /// Lists a task's workspaces in insertion order (`rowid`). Identifiers sort wrongly past nine.
     pub fn workspaces_for_task(&self, task_id: &str) -> Result<Vec<Workspace>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let rows = sqlx::query(
-                "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY id",
+                "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY rowid",
             )
             .bind(task_id)
             .fetch_all(&pool)
