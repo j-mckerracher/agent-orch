@@ -227,6 +227,13 @@ A `knowledge.set` of an instructions document and a `knowledge.remove` always wa
   carries actions. Capacity caps, the load gate, attempt limits (`max_retries`), the wake
   budget (20 an hour and 160 a day per scope since phase 8, half of each for work checks) and
   the wake token budget still apply: autonomy starts no turn and skips no queue.
+- Declared repositories (DPES-940). A workstream's `task.propose`, `task.retry` and
+  `workstream.link_task` run on their own only inside the repositories that workstream
+  declares; the same check applies to a global `task.propose` naming a workstream. Outside
+  those repositories the action stays a pending card with reason code `undeclared_repository`,
+  even under "always decide and log". See
+  [`design/orchestrator-actions.md`](design/orchestrator-actions.md), "Declared repositories"
+  and "Undeclared repository cards".
 - Always decide and log (DPES-1105). Under this question stance, a card the autonomy pass would
   otherwise leave pending — past the per-turn or per-request cap, outside the repository bounds, or
   `task.revise` — is refused back to its orchestrator instead, with denial
