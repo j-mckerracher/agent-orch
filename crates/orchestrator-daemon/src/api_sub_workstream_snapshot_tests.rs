@@ -108,8 +108,13 @@ fn snapshot(api: &DaemonApi, target: &ConversationTarget) -> String {
     )
 }
 
-/// The snapshot of a turn at `target`, built with the nudge state `nudges`.
-fn turn_snapshot(api: &DaemonApi, target: &ConversationTarget, nudges: &SplitNudges) -> String {
+/// The snapshot turn `turn` at `target` is given, built with the nudge state `nudges`.
+fn turn_snapshot(
+    api: &DaemonApi,
+    target: &ConversationTarget,
+    nudges: &SplitNudges,
+    turn: &str,
+) -> String {
     build_turn_snapshot(
         &api.store,
         &crate::api::project_root::FakeRoots::new(),
@@ -119,6 +124,7 @@ fn turn_snapshot(api: &DaemonApi, target: &ConversationTarget, nudges: &SplitNud
         &[],
         None,
         nudges,
+        turn,
     )
 }
 
@@ -250,15 +256,16 @@ fn a_turn_that_declines_the_split_holds_the_nudge_until_five_more_open_tasks() {
     let parent = ConversationTarget::Workstream("parent".into());
     let nudges = SplitNudges::default();
 
-    assert!(turn_snapshot(&api, &parent, &nudges).contains(NUDGE_MARK));
-    nudges.settle("parent", false, crate::executor::unix_now_ms());
-    assert!(!turn_snapshot(&api, &parent, &nudges).contains(NUDGE_MARK));
+    let now = crate::executor::unix_now_ms();
+    assert!(turn_snapshot(&api, &parent, &nudges, "turn-1").contains(NUDGE_MARK));
+    nudges.settle("parent", "turn-1", false, now);
+    assert!(!turn_snapshot(&api, &parent, &nudges, "turn-2").contains(NUDGE_MARK));
 
     open_tasks(&api, "parent", "more", 4);
-    assert!(!turn_snapshot(&api, &parent, &nudges).contains(NUDGE_MARK));
+    assert!(!turn_snapshot(&api, &parent, &nudges, "turn-3").contains(NUDGE_MARK));
 
     open_tasks(&api, "parent", "last", 1);
-    assert!(turn_snapshot(&api, &parent, &nudges).contains("Note: 16 open tasks exceed"));
+    assert!(turn_snapshot(&api, &parent, &nudges, "turn-4").contains("Note: 16 open tasks exceed"));
 }
 
 #[test]
@@ -268,7 +275,7 @@ fn a_turn_that_proposes_a_sub_workstream_does_not_hold_the_nudge() {
     open_tasks(&api, "parent", "split", 11);
     let parent = ConversationTarget::Workstream("parent".into());
     let nudges = SplitNudges::default();
-    assert!(turn_snapshot(&api, &parent, &nudges).contains(NUDGE_MARK));
+    assert!(turn_snapshot(&api, &parent, &nudges, "turn-1").contains(NUDGE_MARK));
 
     let action = format!(
         r#"{{"kind": "workstream.create", "title": "Split off", "repositories": ["{}"]}}"#,
@@ -277,11 +284,12 @@ fn a_turn_that_proposes_a_sub_workstream_does_not_hold_the_nudge() {
     let block = parse_block(&held(&action), BlockScope::Workstream("parent")).unwrap();
     nudges.settle(
         "parent",
+        "turn-1",
         proposes_split(&TurnBlock::Accepted(block)),
         crate::executor::unix_now_ms(),
     );
 
-    assert!(turn_snapshot(&api, &parent, &nudges).contains(NUDGE_MARK));
+    assert!(turn_snapshot(&api, &parent, &nudges, "turn-2").contains(NUDGE_MARK));
 }
 
 #[test]

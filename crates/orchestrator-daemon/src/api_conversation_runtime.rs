@@ -561,8 +561,12 @@ impl Shared {
                     }
                 }
                 if let ConversationTarget::Workstream(id) = target {
-                    self.split_nudges
-                        .settle(id, proposed_split, crate::executor::unix_now_ms());
+                    self.split_nudges.settle(
+                        id,
+                        turn_id,
+                        proposed_split,
+                        crate::executor::unix_now_ms(),
+                    );
                 }
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
@@ -1965,6 +1969,7 @@ impl ConversationService {
                     &self.runtime.last_known_catalogs(),
                     choice,
                     &self.shared.split_nudges,
+                    turn_id,
                 );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {

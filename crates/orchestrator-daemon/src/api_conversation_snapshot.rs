@@ -185,8 +185,8 @@ pub(crate) fn build_snapshot(
     build_snapshot_from(store, &FakeRoots::new(), target, actions, load, &[], None)
 }
 
-/// [`build_snapshot`] for a turn that is being run, with the catalogs, the choice it runs at and the
-/// split nudge's state.
+/// [`build_snapshot`] for turn `turn`, which is being run, with the catalogs, the choice it runs at and
+/// the split nudge's state.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_turn_snapshot(
     store: &SqliteStore,
@@ -197,6 +197,7 @@ pub(crate) fn build_turn_snapshot(
     catalogs: &[AgentCatalog],
     selected: Option<&Choice>,
     nudges: &SplitNudges,
+    turn: &str,
 ) -> String {
     let uncut = selected.is_some_and(|choice| choice.agent == OMP);
     let scope = match target {
@@ -213,7 +214,7 @@ pub(crate) fn build_turn_snapshot(
     if let ConversationTarget::Workstream(id) = target {
         blocks.extend(this_workstream(store, id, actions, uncut));
         blocks.push(this_workstream_tasks(store, id, actions));
-        blocks.extend(split_nudge_line(store, nudges, id).map(Block::text));
+        blocks.extend(split_nudge_line(store, nudges, id, turn).map(Block::text));
         blocks.extend(sub_workstream_blocks(store, id));
         blocks.push(routed_to_this_coordinator(
             store,
@@ -329,6 +330,7 @@ pub(crate) fn build_snapshot_from(
         catalogs,
         selected,
         &SplitNudges::default(),
+        "",
     )
 }
 
@@ -1021,11 +1023,12 @@ fn split_nudge_line(
     store: &SqliteStore,
     nudges: &SplitNudges,
     workstream_id: &str,
+    turn: &str,
 ) -> Option<String> {
     let candidate = split_candidate(store, workstream_id);
     let now = crate::executor::unix_now_ms();
     let shown = candidate.filter(|(open, _)| !nudges.is_quiet(workstream_id, *open, now));
-    nudges.record_snapshot(workstream_id, shown.map(|(open, _)| open));
+    nudges.record_snapshot(workstream_id, turn, shown.map(|(open, _)| open));
     shown.map(|(open, children)| {
         format!(
             "Note: {open} open tasks exceed the {WORKSTREAM_TASK_LINES}-task snapshot view. Consider splitting a self-contained chunk into a sub-workstream ({children} of {MAX_CHILD_WORKSTREAMS} active children used)."
