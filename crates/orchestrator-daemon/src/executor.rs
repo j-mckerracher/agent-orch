@@ -5019,6 +5019,7 @@ const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does no
 const TRUNCATED_HISTORY_REASON: &str = "This repository's history is shallow or grafted, so MCAO cannot see every commit the candidate adds, and refused it. Fetch the complete history of the repository, then retry the task.";
 const OVERSIZED_REASON: &str = "A commit on the task's branch is larger than MCAO reads, so MCAO refused the candidate. Shorten that commit's message, then retry the task.";
 const CONCURRENT_REF_REASON: &str = "A ref outside this task was created or moved while MCAO stamped the candidate, so MCAO refused the stamp and left the task's branch as it was. Run the task again.";
+const BRANCH_MOVED_REASON: &str = "The task's branch moved while MCAO stamped the candidate, so MCAO refused the stamp and left the branch as it was. Run the task again.";
 
 impl From<String> for CandidateFailure {
     fn from(detail: String) -> Self {
@@ -5039,6 +5040,7 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
         TrailerError::TruncatedHistory => TRUNCATED_HISTORY_REASON,
         TrailerError::Oversized => OVERSIZED_REASON,
         TrailerError::ConcurrentRef => CONCURRENT_REF_REASON,
+        TrailerError::BranchMoved => BRANCH_MOVED_REASON,
         TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
     };
     CandidateFailure { reason, detail }
