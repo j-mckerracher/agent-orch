@@ -1349,9 +1349,7 @@ pub(super) fn requester(
     // Only the home's own user carries the export identity. Anyone else keeps their own pseudonym.
     let (home_user, _) = crate::api::local_approval_policy().map_err(|_| "internal")?;
     if by == home_user {
-        if let Some(user_id) = export_user_id {
-            return Ok(user_id.to_owned());
-        }
+        return crate::api::home_requester(private_dir, export_user_id).map_err(|_| "internal");
     }
     let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
     Ok(identity.user_id)

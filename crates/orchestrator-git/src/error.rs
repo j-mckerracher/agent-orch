@@ -71,6 +71,10 @@ pub enum Error {
     #[error("git {step} was interrupted before its outcome was read")]
     GitInterrupted { step: &'static str },
 
+    /// The remote does not advertise the branch, so there is no tip to fetch.
+    #[error("the remote does not advertise branch {branch}, so there is no tip to fetch")]
+    RemoteBranchMissing { branch: String },
+
     #[error("treehouse could not be run ({detail}); the worktree pool needs the treehouse program bundled with the app")]
     TreehouseUnavailable { detail: String },
 
