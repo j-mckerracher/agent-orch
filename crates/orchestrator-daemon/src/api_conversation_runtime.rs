@@ -43,13 +43,14 @@ use orchestrator_store::{
 use super::actions::{task_denial, with_default_task_permission};
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
-use super::conversation_snapshot::build_snapshot_from;
+use super::conversation_snapshot::build_turn_snapshot;
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
 use super::skills::{invocation, skill_roots, with_skill};
+use super::split_nudge::{proposes_split, SplitNudges};
 use super::wake::WakeRoute;
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
@@ -457,6 +458,9 @@ struct Shared {
     /// When each running tool began and its name, keyed by turn id and tool id. A turn's entries
     /// go when it finishes.
     tool_clock: Mutex<HashMap<(String, String), (String, Instant)>>,
+    /// Each top-level workstream's split nudge state (DPES-1108, step I4). In memory only: a restart
+    /// shows the nudge again.
+    split_nudges: SplitNudges,
 }
 
 /// Most turns the autonomy queue holds. A turn past it is not queued and its cards stay pending.
@@ -536,6 +540,7 @@ impl Shared {
         block: TurnBlock,
         hits: Vec<orchestrator_store::WorkstreamCapHit>,
     ) {
+        let proposed_split = proposes_split(&block);
         let (stored, block_stored) = match self.store.complete_conversation_turn(turn_id, block) {
             Err(_) => (
                 self.store
@@ -554,6 +559,14 @@ impl Shared {
                             );
                         }
                     }
+                }
+                if let ConversationTarget::Workstream(id) = target {
+                    self.split_nudges.settle(
+                        id,
+                        turn_id,
+                        proposed_split,
+                        crate::executor::unix_now_ms(),
+                    );
                 }
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
@@ -1326,6 +1339,7 @@ impl ConversationService {
             on_drain: OnceLock::new(),
             board: Arc::default(),
             tool_clock: Mutex::default(),
+            split_nudges: SplitNudges::default(),
         });
         let service = Self {
             shared: shared.clone(),
@@ -1946,7 +1960,7 @@ impl ConversationService {
             mode,
             history: self.history(target, turn_id),
             context: Some({
-                let snapshot = build_snapshot_from(
+                let snapshot = build_turn_snapshot(
                     &self.shared.store,
                     self.shared.project_roots.as_ref(),
                     target,
@@ -1954,6 +1968,8 @@ impl ConversationService {
                     &self.shared.load.read(Instant::now()),
                     &self.runtime.last_known_catalogs(),
                     choice,
+                    &self.shared.split_nudges,
+                    turn_id,
                 );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {

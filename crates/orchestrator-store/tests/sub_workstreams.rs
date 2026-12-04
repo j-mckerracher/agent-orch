@@ -1096,3 +1096,65 @@ fn work_is_routed_to_a_sub_workstream_only_by_its_parent() {
     assert_eq!(routed.origin_proposal_id, "w1-2");
     assert_eq!(route("r-top", &to_top, "g-1").unwrap().target, to_top);
 }
+
+#[test]
+fn an_active_child_listing_leaves_out_an_archived_child_and_its_repositories() {
+    let f = fixture();
+    top(&f.store, "w1", &["p1", "p2"]);
+    child(&f.store, "c1", "w1", &["p1"]);
+    child(&f.store, "c2", "w1", &["p2"]);
+    state_of(&f.store, "c1", WorkstreamState::Archived);
+
+    let every: Vec<String> = f
+        .store
+        .list_child_workstreams("w1")
+        .unwrap()
+        .into_iter()
+        .map(|workstream| workstream.id)
+        .collect();
+    assert_eq!(every, ["c1", "c2"]);
+    let active = f.store.list_active_child_workstreams("w1").unwrap();
+    assert_eq!(
+        active.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+        ["c2"]
+    );
+    assert_eq!(active[0].repositories, ["p2"]);
+    assert!(f
+        .store
+        .list_active_child_workstreams("c2")
+        .unwrap()
+        .is_empty());
+    assert!(f.store.list_active_child_workstreams("w-missing").is_err());
+}
+
+#[test]
+fn a_workstreams_task_counts_match_its_overview_by_state() {
+    let f = fixture();
+    top(&f.store, "w1", &["p1"]);
+    queued_task(&f.store, "t1", "p1");
+    queued_task(&f.store, "t2", "p1");
+    task(&f.store, "t3", "p1");
+    for id in ["t1", "t2", "t3"] {
+        f.store.link_task("w1", id, None).unwrap();
+    }
+    f.store
+        .transition("t2", TaskEvent::CancelRequested)
+        .unwrap();
+
+    let counts = f.store.workstream_task_counts("w1").unwrap();
+    let overview = f.store.workstream_task_overview("w1", 10).unwrap();
+    assert_eq!(counts, overview.counts);
+    assert_eq!(
+        counts,
+        vec![
+            (TaskState::Created, 1),
+            (TaskState::Queued, 1),
+            (TaskState::Cancelled, 1),
+        ]
+    );
+    assert!(f
+        .store
+        .workstream_task_counts("w-missing")
+        .unwrap()
+        .is_empty());
+}

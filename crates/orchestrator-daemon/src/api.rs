@@ -3843,6 +3843,8 @@ mod settings;
 pub(crate) mod skills;
 #[path = "api_skills_manage.rs"]
 mod skills_manage;
+#[path = "split_nudge.rs"]
+mod split_nudge;
 #[path = "api_storage.rs"]
 mod storage_rpc;
 #[path = "api_treehouse_projects.rs"]
@@ -3975,6 +3977,9 @@ mod steer_tests;
 #[cfg(test)]
 #[path = "api_sub_workstream_tests.rs"]
 mod sub_workstream_tests;
+#[cfg(test)]
+#[path = "api_sub_workstream_snapshot_tests.rs"]
+mod sub_workstream_snapshot_tests;
 #[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;
