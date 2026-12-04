@@ -167,27 +167,66 @@ struct JournalPageRow {
     kind: String,
 }
 
-/// Folds every journal row into `builder`, reading `page_rows` at a time. `read_page(after, limit)`
-/// returns up to `limit` rows with a sequence above `after`, in sequence order. A short page ends
-/// the read.
-fn fold_pages(
-    builder: &mut DailyRollupBuilder,
+/// Where a paged journal read continues, and how many rows each page holds.
+struct PageCursor {
+    after: i64,
+    limit: i64,
     page_rows: usize,
-    mut read_page: impl FnMut(i64, usize) -> Result<Vec<JournalPageRow>, StoreError>,
-) -> Result<(), StoreError> {
-    assert!(page_rows > 0, "a rollup page holds at least one row");
-    let mut cursor = 0;
-    loop {
-        let page = read_page(cursor, page_rows)?;
-        let full = page.len() == page_rows;
+}
+
+impl PageCursor {
+    /// A cursor at the start of the journal. A page holds at least one row.
+    fn new(page_rows: usize) -> Result<Self, StoreError> {
+        if page_rows == 0 {
+            return Err(StoreError::InvalidEventLimit);
+        }
+        let limit = i64::try_from(page_rows).map_err(|_| StoreError::InvalidEventLimit)?;
+        Ok(Self {
+            after: 0,
+            limit,
+            page_rows,
+        })
+    }
+
+    /// Folds one page into `builder` and moves the cursor past it. Returns `false` once a short
+    /// page shows that the journal has no more rows.
+    fn accept(
+        &mut self,
+        builder: &mut DailyRollupBuilder,
+        page: Vec<JournalPageRow>,
+    ) -> Result<bool, RollupError> {
+        let full = page.len() == self.page_rows;
         for row in page {
-            cursor = row.sequence;
+            self.after = row.sequence;
             builder.push(&utc_instant(row.at), &row.task_id, &row.kind)?;
         }
-        if !full {
-            return Ok(());
-        }
+        Ok(full)
     }
+}
+
+/// Reads up to `limit` journal rows after `after_sequence` on `connection`, in sequence order.
+async fn journal_page(
+    connection: &mut sqlx::SqliteConnection,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<JournalPageRow>, StoreError> {
+    let rows = sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT sequence, COALESCE(observed_at, created_at), task_id, kind \
+         FROM durable_events WHERE sequence > ? ORDER BY sequence LIMIT ?",
+    )
+    .bind(after_sequence)
+    .bind(limit)
+    .fetch_all(connection)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(sequence, at, task_id, kind)| JournalPageRow {
+            sequence,
+            at,
+            task_id,
+            kind,
+        })
+        .collect())
 }
 
 impl SqliteStore {
@@ -197,18 +236,29 @@ impl SqliteStore {
     /// Each event's day is its `observed_at` append instant. A row written before migration 0091
     /// has none, so its whole-second `created_at` stands in. A malformed login or an unparsable
     /// timestamp fails the whole read rather than dropping rows.
+    ///
+    /// Every page reads inside one transaction, so a rotation that deletes journal rows cannot
+    /// remove rows the fold has yet to read, nor mix pre- and post-rotation counts.
     pub fn journal_daily_rollups(
         &self,
         home_id: &str,
         human: &str,
     ) -> Result<Vec<HomeDailyRollup>, StoreError> {
         let human = normalize_login(human).ok_or(RollupError::InvalidLogin)?;
-        let mut builder = DailyRollupBuilder::new(ROLLUP_TIME_ZONE)?;
-        fold_pages(&mut builder, ROLLUP_PAGE_ROWS, |after, limit| {
-            self.journal_page(after, limit)
+        let days = self.call(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let mut builder = DailyRollupBuilder::new(ROLLUP_TIME_ZONE)?;
+            let mut cursor = PageCursor::new(ROLLUP_PAGE_ROWS)?;
+            loop {
+                let page = journal_page(&mut transaction, cursor.after, cursor.limit).await?;
+                if !cursor.accept(&mut builder, page)? {
+                    break;
+                }
+            }
+            transaction.commit().await?;
+            Ok(builder.finish())
         })?;
-        Ok(builder
-            .finish()
+        Ok(days
             .into_iter()
             .map(|rollup| HomeDailyRollup {
                 home_id: home_id.to_owned(),
@@ -217,34 +267,6 @@ impl SqliteStore {
             })
             .collect())
     }
-
-    /// Up to `limit` journal rows with a sequence above `after_sequence`, in sequence order.
-    fn journal_page(
-        &self,
-        after_sequence: i64,
-        limit: usize,
-    ) -> Result<Vec<JournalPageRow>, StoreError> {
-        let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
-        self.call(move |pool| async move {
-            let rows = sqlx::query_as::<_, (i64, String, String, String)>(
-                "SELECT sequence, COALESCE(observed_at, created_at), task_id, kind \
-                 FROM durable_events WHERE sequence > ? ORDER BY sequence LIMIT ?",
-            )
-            .bind(after_sequence)
-            .bind(limit)
-            .fetch_all(&pool)
-            .await?;
-            Ok(rows
-                .into_iter()
-                .map(|(sequence, at, task_id, kind)| JournalPageRow {
-                    sequence,
-                    at,
-                    task_id,
-                    kind,
-                })
-                .collect())
-        })
-    }
 }
 
 #[cfg(test)]
@@ -252,8 +274,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        daily_rollups, fold_pages, normalize_login, DailyRollup, DailyRollupBuilder,
-        JournalPageRow, JournalRow, RollupError,
+        daily_rollups, normalize_login, DailyRollup, DailyRollupBuilder, JournalPageRow,
+        JournalRow, PageCursor, RollupError,
     };
 
     fn row(created_at: &str, task_id: &str, kind: &str) -> JournalRow {
@@ -440,6 +462,27 @@ mod tests {
         }
     }
 
+    /// Folds `rows` the way the store does: each page is the next run of rows after the cursor.
+    fn fold_journal(rows: &[JournalPageRow], page_rows: usize) -> Vec<DailyRollup> {
+        let mut builder = DailyRollupBuilder::new("UTC").expect("UTC is a zone");
+        let mut cursor = PageCursor::new(page_rows).expect("a positive page size");
+        loop {
+            let page: Vec<JournalPageRow> = rows
+                .iter()
+                .filter(|row| row.sequence > cursor.after)
+                .take(cursor.page_rows)
+                .cloned()
+                .collect();
+            if !cursor
+                .accept(&mut builder, page)
+                .expect("fold should succeed")
+            {
+                break;
+            }
+        }
+        builder.finish()
+    }
+
     #[test]
     fn paging_folds_every_row_once_whatever_the_page_size() {
         let journal: Vec<JournalPageRow> = (1..=7_i64)
@@ -454,32 +497,26 @@ mod tests {
                 page_row(sequence, &at, &task_id, kind)
             })
             .collect();
-        let fold = |page_rows: usize| {
-            let mut builder = DailyRollupBuilder::new("UTC").expect("UTC is a zone");
-            fold_pages(&mut builder, page_rows, |after, limit| {
-                Ok(journal
-                    .iter()
-                    .filter(|row| row.sequence > after)
-                    .take(limit)
-                    .cloned()
-                    .collect())
-            })
-            .expect("fold should succeed");
-            builder.finish()
-        };
 
-        let whole = fold(journal.len());
+        let whole = fold_journal(&journal, journal.len());
         assert_eq!(whole.iter().map(|day| day.event_count).sum::<u64>(), 7);
         for page_rows in 1..=8 {
-            assert_eq!(fold(page_rows), whole, "page of {page_rows} rows");
+            assert_eq!(
+                fold_journal(&journal, page_rows),
+                whole,
+                "page of {page_rows} rows"
+            );
         }
     }
 
     #[test]
     fn an_empty_journal_folds_to_no_rollups() {
-        let mut builder = DailyRollupBuilder::new("UTC").expect("UTC is a zone");
-        fold_pages(&mut builder, 3, |_, _| Ok(Vec::new())).expect("fold should succeed");
-        assert!(builder.finish().is_empty());
+        assert!(fold_journal(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn a_page_size_of_zero_is_refused_so_the_read_cannot_loop() {
+        assert!(PageCursor::new(0).is_err());
     }
 
     #[test]
