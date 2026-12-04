@@ -887,12 +887,8 @@ impl DaemonApi {
                     self.require_audit_sink_commit()?;
                     return Err(fail("pr_exists"));
                 }
-                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. Nothing
-                // is bound to the task while it waits, because a landing binding is permanent; the pull request is bound
-                // once it is adopted.
-                if view.draft {
-                    return Err(DRAFT_WAIT);
-                }
+                // A closed or merged pull request is an outcome, whether or not its draft flag is still set: it ends the
+                // receipt. GitHub keeps isDraft on a draft that was closed.
                 match view.state {
                     PrState::Open => {}
                     PrState::Merged => {
@@ -903,6 +899,12 @@ impl DaemonApi {
                         self.require_audit_sink_commit()?;
                         return Err(fail("pr_closed"));
                     }
+                }
+                // An open draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read.
+                // Nothing is bound to the task while it waits, because a landing binding is permanent; the pull request is
+                // bound once it is adopted.
+                if view.draft {
+                    return Err(DRAFT_WAIT);
                 }
                 if !head_branch_ok(&view.head_branch)
                     || !readback_matches(&view, remote, &view.head_branch, candidate)
