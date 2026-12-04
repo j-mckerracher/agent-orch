@@ -2,10 +2,18 @@
 //! `knowledge.restore` (DPES-1108), and the knowledge actions, driven in process. The user-only gate
 //! is the transport's and is proved on a real daemon in `tests/conversation_runtime.rs`.
 
-use orchestrator_core::knowledge::{DocumentKind, WORKSTREAM_BUDGET_BYTES};
+use orchestrator_core::knowledge::{
+    DocumentKind, REPOSITORY_BUDGET_BYTES, WORKSTREAM_BUDGET_BYTES,
+};
+use orchestrator_core::memory::{MemoryKind, MemoryScope};
 use orchestrator_core::permission::PermissionLevel;
-use orchestrator_store::{ConversationTarget, DocumentInput, DocumentWriter, ProposalState};
+use orchestrator_core::records::Project;
+use orchestrator_store::{
+    ConversationTarget, DocumentInput, DocumentWriter, MemoryWriter, ProposalState, SqliteStore,
+};
 
+use super::actions::project_code;
+use super::actions_task_tests::{register_project, ALPHA};
 use super::actions_tests::{
     call, create_workstream, new_api, proposal, propose, propose_in, resolve,
 };
@@ -784,4 +792,264 @@ fn a_save_whose_stop_left_its_claim_open_is_written_again_on_restart() {
         .unwrap()
         .unwrap();
     assert!(saved.confirmed_at_ms > 1, "{saved:?}");
+}
+
+/// A `knowledge.set` action for a repository, named by its project code.
+fn action_set_in_repository(code: &str, key: &str, body: &str) -> String {
+    json!({"kind": "knowledge.set", "project": code, "key": key,
+        "title": "Title", "summary": "Summary.", "body": body})
+    .to_string()
+}
+
+/// A `knowledge.remove` action for a repository, named by its project code.
+fn action_remove_in_repository(code: &str, key: &str) -> String {
+    json!({"kind": "knowledge.remove", "project": code, "key": key}).to_string()
+}
+
+/// The keys a repository holds, sorted, so an assertion does not depend on the index order.
+fn repository_keys(api: &DaemonApi) -> Vec<String> {
+    let mut names = keys(&call(api, "knowledge.list", json!({"project_id": ALPHA})).unwrap());
+    names.sort();
+    names
+}
+
+#[test]
+fn a_repository_holds_reference_documents_under_its_project_id() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let created = call(
+        &api,
+        "knowledge.set",
+        json!({"project_id": ALPHA, "key": "pr-size", "kind": "reference", "title": "Title",
+            "summary": "Summary.", "body": "Under 400 lines.", "idempotency_key": "r-1"}),
+    )
+    .unwrap();
+    assert_eq!(created["outcome"], "created", "{created}");
+    assert_eq!(created["project_id"], ALPHA);
+    assert!(created.get("workstream_id").is_none(), "{created}");
+    let index = call(&api, "knowledge.list", json!({"project_id": ALPHA})).unwrap();
+    assert_eq!(keys(&index), ["pr-size"]);
+    assert_eq!(index["repository_archived"], false);
+    assert_eq!(index["budget"], json!(REPOSITORY_BUDGET_BYTES));
+    let got = call(
+        &api,
+        "knowledge.get",
+        json!({"project_id": ALPHA, "key": "pr-size"}),
+    )
+    .unwrap();
+    assert_eq!(got["body"], "Under 400 lines.");
+    assert_eq!(got["project_id"], ALPHA);
+    let confirmed = call(
+        &api,
+        "knowledge.confirm",
+        json!({"project_id": ALPHA, "key": "pr-size", "idempotency_key": "r-2"}),
+    )
+    .unwrap();
+    assert_eq!(confirmed["outcome"], "confirmed", "{confirmed}");
+    let removed = call(
+        &api,
+        "knowledge.remove",
+        json!({"project_id": ALPHA, "key": "pr-size", "idempotency_key": "r-3"}),
+    )
+    .unwrap();
+    assert_eq!(removed["outcome"], "removed", "{removed}");
+    let archived = call(&api, "knowledge.list", json!({"project_id": ALPHA})).unwrap();
+    assert!(keys(&archived).is_empty(), "{archived}");
+    let archive_id = archived["archived"][0]["id"].as_i64().unwrap();
+    let workstream = create_workstream(&api, "Alpha", "w-1");
+    assert_eq!(
+        call(
+            &api,
+            "knowledge.restore",
+            json!({"archive_id": archive_id, "workstream_id": workstream, "idempotency_key": "r-4"}),
+        ),
+        Err(RpcError::NotFound),
+        "a version restores only into the owner it was archived from"
+    );
+    let restored = call(
+        &api,
+        "knowledge.restore",
+        json!({"archive_id": archive_id, "project_id": ALPHA, "idempotency_key": "r-5"}),
+    )
+    .unwrap();
+    assert_eq!(restored["outcome"], "restored", "{restored}");
+    assert_eq!(repository_keys(&api), ["pr-size"]);
+}
+
+#[test]
+fn a_repository_refuses_instructions_archived_writes_and_unknown_or_ambiguous_owners() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let instructions = call(
+        &api,
+        "knowledge.set",
+        json!({"project_id": ALPHA, "key": "standing", "kind": "instructions", "title": "Standing",
+            "summary": "Rules.", "body": "Run the tests.", "idempotency_key": "i-1"}),
+    )
+    .unwrap();
+    assert_eq!(instructions["outcome"], "refused", "{instructions}");
+    assert_eq!(
+        instructions["refusal"], "instructions_not_allowed",
+        "{instructions}"
+    );
+    assert!(repository_keys(&api).is_empty());
+    assert_eq!(
+        call(&api, "knowledge.list", json!({"project_id": "/nowhere"})),
+        Err(RpcError::NotFound)
+    );
+    assert_eq!(
+        call(
+            &api,
+            "knowledge.get",
+            json!({"project_id": "/nowhere", "key": "pr-size"})
+        ),
+        Err(RpcError::NotFound)
+    );
+    assert_eq!(
+        call(
+            &api,
+            "knowledge.list",
+            json!({"workstream_id": "w-1", "project_id": ALPHA})
+        ),
+        Err(RpcError::InvalidParams)
+    );
+    assert_eq!(
+        call(&api, "knowledge.list", json!({})),
+        Err(RpcError::InvalidParams)
+    );
+    api.store.archive_project(ALPHA).unwrap();
+    let listed = call(&api, "knowledge.list", json!({"project_id": ALPHA})).unwrap();
+    assert_eq!(listed["repository_archived"], true, "{listed}");
+    let refused = call(
+        &api,
+        "knowledge.set",
+        json!({"project_id": ALPHA, "key": "pr-size", "kind": "reference", "title": "Title",
+            "summary": "Summary.", "body": "Under 400 lines.", "idempotency_key": "a-1"}),
+    )
+    .unwrap();
+    assert_eq!(refused["refusal"], "repository_archived", "{refused}");
+    assert!(repository_keys(&api).is_empty());
+}
+
+#[test]
+fn a_workstream_sets_a_repository_document_only_where_it_declares_the_repository() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let declaring = create_workstream(&api, "Declaring", "w-1");
+    let other = create_workstream(&api, "Other", "w-2");
+    let revision = api.store.get_workstream(&declaring).unwrap().revision;
+    api.store
+        .add_workstream_repository(&declaring, revision, ALPHA, "test")
+        .unwrap();
+    let now = crate::executor::unix_now_ms();
+
+    let global = propose(
+        &api,
+        "g-1",
+        &action_set_in_repository(&code, "from-global", "Global body."),
+    );
+    assert_eq!(api.run_autonomous("g-1", &global, now), 1);
+    assert_eq!(proposal(&api, &global[0]).state, ProposalState::Executed);
+
+    let declared = propose_in(
+        &api,
+        &ConversationTarget::Workstream(declaring),
+        "d-1",
+        PermissionLevel::Restricted,
+        &action_set_in_repository(&code, "from-declaring", "Declared body."),
+    );
+    assert_eq!(api.run_autonomous("d-1", &declared, now), 1);
+    assert_eq!(proposal(&api, &declared[0]).state, ProposalState::Executed);
+
+    let undeclared = propose_in(
+        &api,
+        &ConversationTarget::Workstream(other),
+        "o-1",
+        PermissionLevel::Restricted,
+        &action_set_in_repository(&code, "from-other", "Undeclared body."),
+    );
+    api.run_autonomous("o-1", &undeclared, now);
+    let refused = proposal(&api, &undeclared[0]);
+    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("repository_not_declared")
+    );
+
+    api.store.restore_coordinator(ALPHA).unwrap();
+    let coordinator = propose_in(
+        &api,
+        &ConversationTarget::Project(ALPHA.to_owned()),
+        "c-1",
+        PermissionLevel::Restricted,
+        &action_set_in_repository(&code, "from-coordinator", "Coordinator body."),
+    );
+    resolve(&api, &coordinator[0], "approve", "c-1").unwrap();
+    assert_eq!(
+        proposal(&api, &coordinator[0]).error_code.as_deref(),
+        Some("invalid")
+    );
+
+    assert_eq!(repository_keys(&api), ["from-declaring", "from-global"]);
+}
+
+#[test]
+fn a_repository_document_is_removed_only_with_the_users_word() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let workstream = create_workstream(&api, "Declaring", "w-1");
+    let revision = api.store.get_workstream(&workstream).unwrap().revision;
+    api.store
+        .add_workstream_repository(&workstream, revision, ALPHA, "test")
+        .unwrap();
+    call(
+        &api,
+        "knowledge.set",
+        json!({"project_id": ALPHA, "key": "pr-size", "kind": "reference", "title": "Title",
+            "summary": "Summary.", "body": "Under 400 lines.", "idempotency_key": "r-1"}),
+    )
+    .unwrap();
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream),
+        "d-1",
+        PermissionLevel::Restricted,
+        &action_remove_in_repository(&code, "pr-size"),
+    );
+    assert_eq!(
+        api.run_autonomous("d-1", &ids, crate::executor::unix_now_ms()),
+        0
+    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+    resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert!(repository_keys(&api).is_empty());
+}
+
+#[test]
+fn startup_moves_a_project_learning_into_its_repository_documents() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .register_project(&Project {
+                id: ALPHA.to_owned(),
+                root_path: ALPHA.to_owned(),
+                settings: json!({}),
+            })
+            .unwrap();
+        store
+            .set_memory_entry(
+                MemoryKind::Learning,
+                &MemoryScope::Project(ALPHA.to_owned()),
+                "pr-size",
+                "Keep changes under 400 lines.",
+                MemoryWriter::Orchestrator,
+                1,
+            )
+            .unwrap();
+    }
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(repository_keys(&api), ["pr-size"]);
 }

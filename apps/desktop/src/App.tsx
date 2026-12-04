@@ -54,6 +54,8 @@ function Screen({ route, globalViews }: { route: Route; globalViews: Partial<Rec
       return <ProjectDetail key={route.projectId} projectId={route.projectId} tab="coordinator" />;
     case "defaults":
       return <ProjectDetail key={route.projectId} projectId={route.projectId} tab="defaults" />;
+    case "knowledge":
+      return <ProjectDetail key={route.projectId} projectId={route.projectId} tab="knowledge" />;
   }
 }
 

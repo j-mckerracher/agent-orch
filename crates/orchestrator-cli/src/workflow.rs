@@ -56,7 +56,7 @@ use orchestrator_runtime::reconcile::{
     observe_process,
 };
 use orchestrator_store::{
-    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store,
+    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1189,6 +1189,49 @@ fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> Stri
         outcomes.unknown_time.merged, outcomes.unknown_time.closed_unmerged
     ));
     table
+}
+
+/// Prints the task a value names (DPES-741). A `Correlation-Id` trailer names the task of the attempt that carries
+/// it, and a `Task` trailer names the task by its id. A value that names two different tasks is refused, and one
+/// that names none is an error.
+pub fn lookup_task(data_dir: &Path, value: &str) -> Result<(), String> {
+    let store = open_store(data_dir)?;
+    let by_correlation = store
+        .task_for_correlation_id(value)
+        .map_err(|error| format!("cannot look up {value}: {error}"))?;
+    let by_task_id = match validate_task_id(value) {
+        Ok(()) => match store.get(value) {
+            Ok(task) => Some(task.contract.id),
+            Err(StoreError::NotFound(_)) => None,
+            Err(error) => return Err(format!("cannot look up {value}: {error}")),
+        },
+        Err(_) => None,
+    };
+    let (task_id, trailer) = matched_task(value, by_correlation, by_task_id)?;
+    let task = store
+        .get(&task_id)
+        .map_err(|error| format!("no task is named by {value}: {error}"))?;
+    println!("task: {}", task.contract.id);
+    println!("status: {:?}", task.state);
+    println!("matched: {trailer} trailer");
+    Ok(())
+}
+
+/// The task a lookup value names, and the trailer that named it. A `Correlation-Id` match names its task even when a
+/// `Task` match names the same one; two different tasks are refused, and a value that names none is an error.
+fn matched_task(
+    value: &str,
+    by_correlation: Option<String>,
+    by_task_id: Option<String>,
+) -> Result<(String, &'static str), String> {
+    match (by_correlation, by_task_id) {
+        (Some(correlated), Some(named)) if correlated != named => Err(format!(
+            "{value} names two tasks, {correlated} by its Correlation-Id trailer and {named} by its Task trailer"
+        )),
+        (Some(correlated), _) => Ok((correlated, "Correlation-Id")),
+        (None, Some(named)) => Ok((named, "Task")),
+        (None, None) => Err(format!("no task is named by {value}")),
+    }
 }
 
 pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
@@ -3782,5 +3825,59 @@ mod tests {
             .unwrap()
             .iter()
             .any(|event| event.kind == "cancellation.owner_manually_released"));
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::matched_task;
+
+    const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000001";
+
+    fn named(id: &str) -> Option<String> {
+        Some(id.to_owned())
+    }
+
+    #[test]
+    fn a_correlation_id_names_the_task_of_its_attempt() {
+        assert_eq!(
+            matched_task(CORRELATION, named("task-1"), None),
+            Ok(("task-1".to_owned(), "Correlation-Id"))
+        );
+    }
+
+    #[test]
+    fn a_task_id_names_its_own_task() {
+        assert_eq!(
+            matched_task("task-1", None, named("task-1")),
+            Ok(("task-1".to_owned(), "Task"))
+        );
+    }
+
+    #[test]
+    fn a_value_that_names_the_same_task_twice_is_matched_by_its_correlation_id() {
+        assert_eq!(
+            matched_task("task-1", named("task-1"), named("task-1")),
+            Ok(("task-1".to_owned(), "Correlation-Id"))
+        );
+    }
+
+    #[test]
+    fn a_value_that_names_two_different_tasks_is_refused() {
+        assert_eq!(
+            matched_task("task-1", named("task-2"), named("task-1")),
+            Err(
+                "task-1 names two tasks, task-2 by its Correlation-Id trailer and task-1 by its Task trailer"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_value_that_names_no_task_is_refused() {
+        assert_eq!(
+            matched_task("task-9", None, None),
+            Err("no task is named by task-9".to_owned())
+        );
     }
 }

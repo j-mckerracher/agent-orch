@@ -14,10 +14,13 @@ use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::github::{GitHub, GitHubError, PullRequestView, RepoRef};
-use orchestrator_git::github_fake::{FakeGitHub, Method};
+use orchestrator_git::github_fake::{Call, FakeGitHub, Method};
 use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
 use serde_json::json;
+
+use crate::executor::stamp_candidate;
 
 use super::landing::BACKOFF_CAP_MS;
 use super::local_pr_create::{local_body, MAX_BODY_CHARS, PERMANENT_RETRY_MS};
@@ -28,6 +31,8 @@ const NOW: u64 = 1_800_000_000_000;
 const TASK: &str = "task-local-pr";
 const BRANCH: &str = "moa/local-export";
 const BASE: &str = "main";
+const REQUESTER: &str = "requester-login";
+const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000001";
 
 /// A project with a bare origin, and a succeeded local task whose worktree is one commit past `BASE`.
 struct Local {
@@ -44,6 +49,12 @@ struct Local {
 }
 
 fn local() -> Local {
+    local_at(true)
+}
+
+/// `local`, with its candidate stamped with the task's trailers the way the executor stamps it, or left
+/// as the test made it.
+fn local_at(stamped: bool) -> Local {
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
@@ -74,12 +85,17 @@ fn local() -> Local {
         ],
     );
     let head = commit(&workspace, "export.txt", "export");
-
     let github = Arc::new(FakeGitHub::new());
     let repo = RepoRef::parse("acme", "widgets").unwrap();
     github.set_repo(repo.clone());
-    github.set_branch_head(&repo, BRANCH, &head);
     let api = DaemonApi::with_github(data.path(), github.clone() as Arc<dyn GitHub>).unwrap();
+    // The stamp is recorded in the store the daemon reads, as the executor records it (DPES-741).
+    let head = if stamped {
+        stamp(&api, &workspace, &base_commit)
+    } else {
+        head
+    };
+    github.set_branch_head(&repo, BRANCH, &head);
     let project_id = project.to_str().unwrap().to_owned();
     api.store
         .register_project(&Project {
@@ -220,6 +236,17 @@ fn succeeded_local_task(
         .unwrap();
 }
 
+/// Stamps the candidate's commits with the task's trailers and records them in the daemon's store, as the executor
+/// does before delivery (DPES-741).
+fn stamp(api: &DaemonApi, workspace: &Path, base: &str) -> String {
+    let trailers = CandidateTrailers {
+        task_id: TASK,
+        requester: REQUESTER,
+        correlation_id: CORRELATION,
+    };
+    stamp_candidate(&api.store, workspace, base, BRANCH, &trailers).unwrap()
+}
+
 fn switch_on(api: &DaemonApi) {
     api.store
         .update_orchestrator_settings(&SettingsPatch {
@@ -261,6 +288,127 @@ fn nothing_is_pushed_or_opened_while_the_switch_is_off() {
     assert!(local.github.calls().is_empty());
     assert_eq!(origin_head(&local.origin), None);
     assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_candidate_whose_commits_name_no_task_is_refused_before_any_push() {
+    let local = local_at(false);
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("unstamped_candidate"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+/// Whether the host was asked to open a pull request.
+fn a_pull_request_was_asked_for(github: &FakeGitHub) -> bool {
+    github
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::CreatePullRequest { .. }))
+}
+
+#[test]
+fn a_worktree_on_another_branch_is_refused_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    git(&local.workspace, &["checkout", "-q", "-b", "elsewhere"]);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("unexpected_branch"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_worktree_back_at_its_base_is_refused_as_having_no_changes() {
+    let local = local();
+    switch_on(&local.api);
+    git(
+        &local.workspace,
+        &["reset", "-q", "--hard", &local.base_commit],
+    );
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("no_changes"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_candidate_the_target_already_holds_is_refused_as_adding_no_commit() {
+    let local = local();
+    switch_on(&local.api);
+    // The target fast-forwards to the candidate, so the pull request would add nothing the candidate holds.
+    let refspec = format!("{}:refs/heads/{BASE}", local.head);
+    git(&local.workspace, &["push", "-q", "origin", &refspec]);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("no_task_commits"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_shallow_history_is_refused_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    // The shared shallow file marks the base as a boundary, which hides the history beneath it.
+    fs::write(
+        local.project.join(".git").join("shallow"),
+        format!("{}\n", local.base_commit),
+    )
+    .unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("truncated_history"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn an_unreachable_remote_is_refused_before_any_push_and_no_pull_request_is_opened() {
+    let local = local();
+    switch_on(&local.api);
+    fs::remove_dir_all(&local.origin).unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("remote_unreachable"));
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn the_local_pull_request_body_names_its_requester_and_correlation_id() {
+    let body = local_body(TASK, "Add the export.", REQUESTER, CORRELATION);
+    assert!(body.starts_with(&format!("Opened by MCAO for task {TASK}.")));
+    assert!(body.ends_with("\n\nAdd the export."));
+    assert!(body.contains(&format!("Requester: `{REQUESTER}`")));
+    assert!(body.contains(&format!("Correlation-Id: `{CORRELATION}`")));
+    assert!(body.contains("no per-task approval record"));
+}
+
+#[test]
+fn an_objective_keeps_its_markdown_and_an_unclosed_comment_cannot_hide_the_footer() {
+    let objective =
+        "Return `Vec<String>` from `a && b`, then close the comment <!-- that is left open";
+    let body = local_body(TASK, objective, REQUESTER, CORRELATION);
+    assert!(body.ends_with(&format!("\n\n{objective}")));
+    let footer = body
+        .find(&format!("Correlation-Id: `{CORRELATION}`"))
+        .unwrap();
+    assert!(footer < body.find("<!--").unwrap());
 }
 
 #[test]
@@ -602,8 +750,8 @@ fn a_credential_cut_by_the_body_bound_is_not_published() {
         .take(MAX_BODY_CHARS - "https://user:".len() - cred.len())
         .collect();
     assert_eq!(
-        local_body(TASK, &format!("{filler}{url}")),
-        format!("Opened by MCAO for task {TASK}.")
+        local_body(TASK, &format!("{filler}{url}"), REQUESTER, CORRELATION),
+        local_body(TASK, "", REQUESTER, CORRELATION)
     );
 }
 
@@ -652,4 +800,20 @@ fn local_pr_create_holds_while_required_audit_sink_is_unavailable_and_recovers()
 
     local.api.local_pr_create_pending(NOW + 30_000);
     assert_eq!(local.github.created_pull_requests().len(), 1);
+}
+
+#[test]
+fn a_target_the_remote_does_not_advertise_is_refused_as_missing_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    // The origin loses its base branch, so there is no target to open the pull request against.
+    let branch = format!("refs/heads/{BASE}");
+    git(&local.origin, &["update-ref", "-d", &branch]);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("target_missing"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
 }
