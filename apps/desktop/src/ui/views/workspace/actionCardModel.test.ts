@@ -162,8 +162,8 @@ describe("approval card copy", () => {
     const split = proposal({ params: { title: "Export fixes", summary: "", parent_workstream_id: "ws-1" } });
     expect(fieldsOf(split, NAMES, null)).toEqual([
       { label: "Title", value: "Export fixes" },
-      { label: "Summary", value: "(none)" },
       { label: "Parent workstream", value: "Alpha stream" },
+      { label: "Summary", value: "(none)" },
     ]);
 
     const update = proposal({
@@ -1379,7 +1379,7 @@ describe("sub-workstream cards", () => {
     expect(fields).toEqual([
       { label: "Destination", value: "Export fixes" },
       { label: "Objectives (2)", value: ["Plan the export fixes", "Verify the nightly run"] },
-      { label: "Unstarted tasks", value: "3" },
+      { label: "Unstarted tasks", value: "3 named, and any not yet started under the objectives above (count not available)" },
     ]);
     expect(JSON.stringify(fields)).not.toMatch(/ws-child|obj-1|obj-2|t-1/);
     expect(openWorkstreamId({ ...transfer, state: "executed" }, null, "ws-1")).toBe("ws-child");
@@ -1396,7 +1396,19 @@ describe("sub-workstream cards", () => {
     const fields = fieldsOf(transfer, CHILD_NAMES, made);
     expect(fields[0]).toEqual({ label: "Destination", value: "The sub-workstream from “Create sub-workstream: Export fixes”" });
     expect(fields[1]).toEqual({ label: "Objectives (1)", value: ["(title not available)"] });
-    expect(fields[2]).toEqual({ label: "Unstarted tasks", value: "0" });
+    expect(fields[2]).toEqual({ label: "Unstarted tasks", value: "0 named, and any not yet started under the objectives above (count not available)" });
     expect(JSON.stringify(fields)).not.toContain("proposal-20");
+  });
+
+  it("a transfer of tasks alone shows their exact count, because nothing else moves with them", () => {
+    const transfer = proposal({
+      kind: "workstream.transfer_work",
+      params: { target_workstream_id: "ws-child", task_ids: ["t-1", "t-2"] },
+    });
+    expect(fieldsOf(transfer, CHILD_NAMES, null)).toEqual([
+      { label: "Destination", value: "Export fixes" },
+      { label: "Objectives (0)", value: "(none)" },
+      { label: "Unstarted tasks", value: "2" },
+    ]);
   });
 });

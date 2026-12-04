@@ -1,6 +1,10 @@
 /** Pure parts of the routed-in strip (DPES-1105 Phase 6a). Titles and state words only: no path, token or session output. */
-import type { RoutedIn } from "../../../sources/surfaces/types";
+import type { CoordinatorState, RoutedIn, RoutedRequest } from "../../../sources/surfaces/types";
+import { plainRemote } from "../review/pullsModel";
 import { formatAt } from "./time";
+
+/** A request's work is cut to this many characters, so one row stays a few lines. */
+const REQUEST_CHARS = 160;
 
 export const ROUTED_IN_HEADING = "Routed here by the global orchestrator";
 
@@ -27,6 +31,19 @@ export const rowsFrom = (
   (snapshot?.routedIn ?? [])
     .filter((row) => !TERMINAL_STATES[row.state] && !dismissed?.has(rowKey(row)))
     .slice(0, ROUTED_IN_MAX_ROWS);
+
+export const ROUTED_IN_REQUESTS_HELP = "Open requests the parent routed here. A request leaves when this workstream answers it.";
+
+/**
+ * The open requests a parent routed to a sub-workstream: the newest few, in the daemon's order. They come from the
+ * conversation's coordinator state, the same source as the parent's own Sub-workstreams panel. An absent state shows nothing.
+ */
+export const openRequestRows = (snapshot: { coordinator?: CoordinatorState } | null | undefined): RoutedRequest[] =>
+  (snapshot?.coordinator?.routedRequests ?? []).filter((request) => !request.answered).slice(0, ROUTED_IN_MAX_ROWS);
+
+/** `Fix the build, open, 10:04 PM EST`. The request's id stays out of it. */
+export const requestLabelFor = (request: RoutedRequest): string =>
+  `${plainRemote(request.work, REQUEST_CHARS)}, open, ${formatAt(request.createdAt)}`;
 
 export function readDismissed(storage: Pick<Storage, "getItem"> | null = safeStorage()): Set<string> {
   try {

@@ -9,7 +9,10 @@ import { connected } from "../../../test/render";
 import { openWorkstream } from "../../../test/workstreamsUi";
 import { createServices } from "../../createServices";
 import type { Route } from "../../router";
+import type { WsGroup } from "./model";
 import { workstreamsGlobalViews } from "./register";
+import { SubWorkstreamsPanel } from "./SubWorkstreams";
+import { countStates } from "../../../sources/surfaces/result";
 
 const A = "/work/alpha";
 const VIEW: Route = { name: "global", view: "workstreams" };
@@ -172,5 +175,36 @@ describe("cap hits", () => {
     await screen.findByTestId("ws-subs");
     expect(screen.queryByTestId("ws-cap-hit-note")).toBeNull();
     expect(screen.getByTestId("ws-cap-hits")).toHaveTextContent("depth 0, breadth 0");
+  });
+});
+
+describe("an unknown sub-workstream count", () => {
+  const OBSERVED = { observedAt: "2026-01-01T00:00:00.000Z", ageMs: 0 };
+  const parent: WsGroup = {
+    id: "ws-p",
+    title: "Platform",
+    summary: "",
+    state: "active",
+    revision: 1,
+    projectIds: [],
+    repositories: [],
+    tasks: [],
+    counts: { status: "ok", value: countStates([]), ...OBSERVED },
+    objectives: { status: "ok", value: [], ...OBSERVED },
+    unreadReason: null,
+    parentId: null,
+    activeChildren: null,
+    capHits: { status: "unsupported", reason: "Not under test." },
+    coordination: null,
+  };
+
+  it("keeps the panel and reads Unknown / 8 active, rather than inferring a number from the rows it has", () => {
+    render(<SubWorkstreamsPanel group={parent} subWorkstreams={[]} onOpen={() => undefined} />);
+    expect(screen.getByTestId("ws-subs-count")).toHaveTextContent("Unknown / 8 active");
+  });
+
+  it("is hidden only when the daemon says there are none", () => {
+    render(<SubWorkstreamsPanel group={{ ...parent, activeChildren: 0 }} subWorkstreams={[]} onOpen={() => undefined} />);
+    expect(screen.queryByTestId("ws-subs")).toBeNull();
   });
 });

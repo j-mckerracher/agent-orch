@@ -33,12 +33,12 @@ export function SubWorkstreamsPanel({
   subWorkstreams: readonly WsGroup[];
   onOpen: (id: string) => void;
 }) {
-  if (group.parentId !== null || (subWorkstreams.length === 0 && !group.activeChildren)) return null;
-  const active = group.activeChildren ?? subWorkstreams.length;
+  // An unknown count keeps the panel: nothing is known to be absent, so nothing is hidden.
+  if (group.parentId !== null || (subWorkstreams.length === 0 && group.activeChildren === 0)) return null;
   return (
     <Panel title="Sub-workstreams" headingLevel={2} className="ws-subs" data-testid="ws-subs">
       <p className="ws-subtle" data-testid="ws-subs-count">
-        {active} / {MAX_CHILD_WORKSTREAMS} active
+        {group.activeChildren ?? "Unknown"} / {MAX_CHILD_WORKSTREAMS} active
       </p>
       <div className="ws-table-scroll" role="region" aria-label={`Sub-workstreams of ${group.title}`} tabIndex={0}>
         <table className="ws-table">

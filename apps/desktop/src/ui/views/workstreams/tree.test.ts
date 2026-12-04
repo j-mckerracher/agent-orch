@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CoordinatorState, Workstream } from "../../../sources/surfaces/types";
 import { countStates } from "../../../sources/surfaces/result";
-import type { WsGroup } from "./model";
+import type { WsGroup, WsTask } from "./model";
+import type { TaskState } from "../../../daemon/types";
 import {
   childSummaryOf,
   nameDirectoryOf,
@@ -32,6 +33,23 @@ const group = (id: string, over: Partial<WsGroup> = {}): WsGroup => ({
   capHits: { status: "ok", value: { depth: 0, breadth: 0, lastHitAtMs: null }, ...OBSERVED },
   coordination: null,
   ...over,
+});
+
+const task = (id: string, state: TaskState): WsTask => ({
+  id,
+  projectId: "/work/alpha",
+  objectiveId: null,
+  objective: "",
+  state,
+  agent: "codex",
+  dependencies: [],
+  workers: [],
+  attempt: null,
+  requiredEvidence: "",
+  pendingDecision: false,
+  openable: true,
+  contract: null,
+  permission: null,
 });
 
 const stream = (id: string, over: Partial<Workstream> = {}): Workstream => ({
@@ -170,7 +188,7 @@ describe("childSummaryOf", () => {
   it("counts open tasks from the task counts and reads open requests and the newest report from the coordination", () => {
     const child = group("c", {
       parentId: "p",
-      counts: { status: "ok", value: { ...countStates([]), Created: 1, Running: 2, Succeeded: 5, Failed: 1 }, ...OBSERVED },
+      tasks: [task("t1", "Created"), task("t2", "Running"), task("t3", "Running"), task("t4", "Succeeded"), task("t5", "Failed")],
       coordination: coordination({ openRequests: 2, reports: [report("r2", "blocked", "Waiting on a review"), report("r1", "caveat", null)] }),
     });
     const summary = childSummaryOf(child);
@@ -186,6 +204,7 @@ describe("childSummaryOf", () => {
     const unread = childSummaryOf(
       group("c", {
         parentId: "p",
+        unreadReason: "Details could not be read.",
         counts: { status: "unknown", reason: "Details could not be read." },
         coordination: { status: "unknown", reason: "Details could not be read." },
       }),
@@ -199,8 +218,20 @@ describe("childSummaryOf", () => {
 });
 
 describe("openTasksOf", () => {
-  it("is null while the counts are unknown", () => {
-    expect(openTasksOf(group("c", { counts: { status: "unknown", reason: "r" } }))).toBeNull();
+  it("is null while the tasks could not be read, and a real zero when there are none", () => {
+    expect(openTasksOf(group("c", { unreadReason: "Details could not be read." }))).toBeNull();
+    expect(openTasksOf(group("c"))).toBe(0);
+  });
+
+  it("follows the live task rows, so a task that finishes lowers it while the counts snapshot is stale", () => {
+    const stale = group("c", {
+      counts: { status: "ok", value: { ...countStates([]), Running: 2 }, ...OBSERVED },
+      tasks: [task("t1", "Running"), task("t2", "Running")],
+    });
+    expect(openTasksOf(stale)).toBe(2);
+    // The same snapshot of counts, after one task finished.
+    expect(openTasksOf({ ...stale, tasks: [task("t1", "Succeeded"), task("t2", "Running")] })).toBe(1);
+    expect(openTasksOf({ ...stale, tasks: [task("t1", "Succeeded"), task("t2", "Failed")] })).toBe(0);
   });
 });
 

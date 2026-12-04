@@ -3,8 +3,7 @@
  * The tree has two levels because the daemon caps depth at 3 with Global as the root, so a row has no grandchildren.
  */
 import type { CoordinatorReport, Measured, Workstream, WorkstreamLifecycle } from "../../../sources/surfaces/types";
-import type { TaskState } from "../../../daemon/types";
-import { TASK_STATES, TERMINAL_STATES, basename } from "../../format";
+import { TERMINAL_STATES, basename } from "../../format";
 import type { WsGroup } from "./model";
 
 /** The most sub-workstreams one workstream keeps active: `MAX_CHILD_WORKSTREAMS` in the daemon's core crate. */
@@ -86,13 +85,9 @@ export function relativesOf(groups: readonly WsGroup[], group: WsGroup): { paren
   };
 }
 
-const OPEN_STATES: readonly TaskState[] = TASK_STATES.filter((state) => !TERMINAL_STATES.has(state));
-
-/** Tasks not yet finished, or null while the counts are unknown. */
-export function openTasksOf(group: Pick<WsGroup, "counts">): number | null {
-  if (group.counts.status !== "ok") return null;
-  const counts = group.counts.value;
-  return OPEN_STATES.reduce((sum, state) => sum + counts[state], 0);
+/** Tasks not yet finished, from the live task rows so a task that finishes lowers it at once; null while the tasks could not be read. */
+export function openTasksOf(group: Pick<WsGroup, "tasks" | "unreadReason">): number | null {
+  return group.unreadReason === null ? group.tasks.filter((task) => !TERMINAL_STATES.has(task.state)).length : null;
 }
 
 /** One row of a parent's Sub-workstreams panel. A value the daemon did not give is `null`, never zero. */

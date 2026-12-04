@@ -532,6 +532,14 @@ function idList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 }
 
+/**
+ * The tasks a transfer moves. The card names some, and the daemon also moves each not-yet-started task under a listed
+ * objective, which the card cannot count, so with objectives the named count is a floor and says so.
+ */
+function unstartedTasksText(named: number, withObjectives: boolean): string {
+  return withObjectives ? `${named} named, and any not yet started under the objectives above (count not available)` : String(named);
+}
+
 /** Where moved work goes: the sub-workstream's title, or the create in this reply that makes it. Never its id. */
 function destinationOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): string {
   const id = text(p.params.target_workstream_id);
@@ -656,9 +664,9 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
       const parentId = text(x.parent_workstream_id);
       return [
         field("Title", text(x.title)),
-        field("Summary", text(x.summary)),
-        // A workstream's own split: the card says whose sub-workstream it makes.
+        // A workstream's own split: the card says whose sub-workstream it makes, among the first facts it shows.
         ...(parentId !== "" ? [field("Parent workstream", names.get(parentId) ?? "(name not available)")] : []),
+        field("Summary", text(x.summary)),
         ...(repositories !== "" ? [field("Repositories", repositories)] : []),
       ];
     }
@@ -891,7 +899,7 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
           `Objectives (${objectiveIds.length})`,
           objectiveIds.map((id) => names.get(id) ?? "(title not available)"),
         ),
-        field("Unstarted tasks", String(taskCount)),
+        field("Unstarted tasks", unstartedTasksText(taskCount, objectiveIds.length > 0)),
       ];
     }
     default:

@@ -293,6 +293,12 @@ function askAboutQuestion(item: Extract<QueueItem, { type: "question" }>, env: R
   return target === null || !env.canOpen(target) ? null : () => env.discuss(target, draft, question.id);
 }
 
+/** The workstream a question was raised in, as `parent › child` for a sub-workstream; null for Global, a repository chat or no scope. */
+export function questionOrigin(scope: string | null, env: Pick<RowEnv, "names" | "parents">): string | null {
+  const target = questionTarget(scope);
+  return target?.kind === "workstream" ? workstreamPath(target.workstreamId, env) : null;
+}
+
 function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question" }>; env: RowEnv }) {
   const { question } = item;
   const { questions } = env;
@@ -313,6 +319,7 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
   const label = question.taskTitle || question.taskId || "Conversation decision";
   const sub = [
     projectName(item.projectId),
+    questionOrigin(question.scope, env),
     question.taskId !== null ? `Task: ${label}` : "Conversation decision",
   ]
     .filter(Boolean)

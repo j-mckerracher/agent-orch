@@ -44,6 +44,41 @@ describe("RoutedInStrip", () => {
     expect(routedInHeading(null)).toBe(ROUTED_IN_HEADING);
   });
 
+  it("a_sub_workstream_lists_the_open_requests_its_parent_routed_and_never_their_ids", () => {
+    const coordinator = {
+      scopeSentence: null,
+      openTasks: 0,
+      openRequests: 1,
+      routedRequests: [
+        { id: "r-0123456789abcdef", work: "Fix the nightly export.", answered: false, createdAt: "2026-12-04T10:00:00Z" },
+        { id: "r-fedcba9876543210", work: "Already answered work.", answered: true, createdAt: "2026-12-03T10:00:00Z" },
+      ],
+      reports: [],
+    };
+    render(<RoutedInStrip snapshot={{ coordinator }} workstream parent={{ title: "Platform" }} />);
+    const region = screen.getByRole("region", { name: "Routed here by Platform" });
+    expect(region.textContent).toContain("Fix the nightly export., open,");
+    expect(region.textContent).not.toContain("Already answered work.");
+    expect(region.textContent).not.toContain("r-0123456789abcdef");
+    // There is no task row to dismiss, and the request leaves when it is answered.
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("a_top_level_workstream_ignores_requests_and_a_sub_workstream_with_none_shows_nothing", () => {
+    const coordinator = {
+      scopeSentence: null,
+      openTasks: 0,
+      openRequests: 1,
+      routedRequests: [{ id: "r-0123456789abcdef", work: "Fix it.", answered: false, createdAt: "2026-12-04T10:00:00Z" }],
+      reports: [],
+    };
+    const { unmount } = render(<RoutedInStrip snapshot={{ coordinator }} workstream parent={null} />);
+    expect(screen.queryByRole("region")).toBeNull();
+    unmount();
+    render(<RoutedInStrip snapshot={{ coordinator: { ...coordinator, routedRequests: [] } }} workstream parent={{ title: "Platform" }} />);
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
   it("routed_in_strip_lists_rows_with_the_help_line", () => {
     render(<RoutedInStrip snapshot={{ routedIn: [row("t-12ab")] }} workstream />);
     const region = screen.getByRole("region", { name: ROUTED_IN_HEADING });
