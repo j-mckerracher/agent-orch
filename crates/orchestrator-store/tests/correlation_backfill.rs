@@ -11,10 +11,12 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 const ATTEMPTS_SQL: &str = "INSERT INTO attempts (id, task_id, attempt_number, state) VALUES \
     ('attempt-1', 'task-1', 1, 'succeeded'), ('attempt-2', 'task-1', 2, 'failed')";
+// A receipt is written pending at version 1 (the store's insert trigger requires it); the backfill copies the id
+// of any receipt that carries one, whatever its state.
 const RECEIPT_SQL: &str = "INSERT INTO handoff_receipts \
     (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \
     VALUES ('task-1', 'run-1', 1, '0123456789abcdef0123456789abcdef01234567', \
-    '0123456789abcdef0123456789abcdef01234567', 'moa/export', 'pr_opened', \
+    '0123456789abcdef0123456789abcdef01234567', 'moa/export', 'pending', \
     '0190d6e1-7c2a-7f00-8a00-000000000001')";
 
 fn runtime() -> tokio::runtime::Runtime {
