@@ -1128,4 +1128,33 @@ impl SqliteStore {
                 .collect()
         })
     }
+
+    /// Newest coordinator reports across the sub-workstreams of `workstream_id` that are not archived,
+    /// newest first, up to `limit`. Ordered by append order (`created_at`, then `rowid`), so a report
+    /// written later in the same second still comes first. Read in one query, so a limit never cuts a
+    /// sibling's newer report.
+    pub fn active_child_coordinator_reports(
+        &self,
+        workstream_id: &str,
+        limit: usize,
+    ) -> Result<Vec<CoordinatorReport>, StoreError> {
+        let workstream_id = workstream_id.to_owned();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let sql = format!(
+                "SELECT {REPORT_COLUMNS} FROM coordinator_reports \
+                 WHERE target_kind = 'workstream' AND target_id IN \
+                   (SELECT id FROM workstreams WHERE parent_id = ? AND state <> 'archived') \
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(workstream_id)
+                .bind(limit)
+                .fetch_all(&pool)
+                .await?
+                .iter()
+                .map(decode_report)
+                .collect()
+        })
+    }
 }
