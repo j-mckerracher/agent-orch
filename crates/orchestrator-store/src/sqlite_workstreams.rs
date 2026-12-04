@@ -24,6 +24,7 @@ use orchestrator_core::workstream::{
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
+use crate::sqlite_coordinators::OPEN_TASK_STATES;
 use crate::sqlite_ops::open_task_from_row;
 use crate::sqlite_workstream_transfer::TransferRefusal;
 use crate::{OpenTask, SqliteStore, StoreError};
@@ -155,8 +156,8 @@ pub struct WorkstreamTask {
     pub task_state: TaskState,
 }
 
-/// Tasks linked to one workstream: counts per state, then the newest tasks in any
-/// state, newest first.
+/// Tasks linked to one workstream: counts per state, then the tasks in any state, open ones first
+/// and each group newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkstreamTasks {
     pub counts: Vec<(TaskState, usize)>,
@@ -880,10 +881,11 @@ impl SqliteStore {
         })
     }
 
-    /// Counts a workstream's linked tasks by state and reads its `limit` newest tasks in
-    /// any state, newest first. Terminal tasks are included, so a finished task still
-    /// shows in its workstream. Archived tasks are left out. Reads task rows only; an unknown
-    /// workstream is empty.
+    /// Counts a workstream's linked tasks by state and reads its `limit` tasks in any state, open
+    /// ones first and then the rest, each group newest first. Open first so a short view never hides
+    /// open work behind finished tasks. Terminal tasks are included, so a finished task still shows in
+    /// its workstream. Archived tasks are left out. Reads task rows only; an unknown workstream is
+    /// empty.
     pub fn workstream_task_overview(
         &self,
         workstream_id: &str,
@@ -908,7 +910,7 @@ impl SqliteStore {
             }
             counts.sort_by_key(|(state, _)| *state);
             let mut newest = Vec::new();
-            for row in sqlx::query(
+            let sql = format!(
                 "SELECT t.id, t.project_id, t.state, \
                  COALESCE(json_extract(t.contract_json, '$.objective'), '') AS objective, \
                  l.workstream_id, latest.failure_reason, latest.changed_files, \
@@ -920,8 +922,10 @@ impl SqliteStore {
                  LEFT JOIN attempts latest ON latest.task_id = t.id \
                  AND latest.attempt_number = (SELECT MAX(a.attempt_number) FROM attempts a WHERE a.task_id = t.id) \
                  LEFT JOIN task_reports r ON r.task_id = t.id \
-                 WHERE l.workstream_id = ? AND t.archived_at IS NULL ORDER BY t.rowid DESC LIMIT ?",
-            )
+                 WHERE l.workstream_id = ? AND t.archived_at IS NULL \
+                 ORDER BY t.state IN {OPEN_TASK_STATES} DESC, t.rowid DESC LIMIT ?"
+            );
+            for row in sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&workstream_id)
             .bind(limit)
             .fetch_all(&pool)

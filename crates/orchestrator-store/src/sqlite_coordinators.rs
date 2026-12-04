@@ -24,7 +24,7 @@ use crate::{SqliteStore, StoreError};
 
 /// Task states that count as open work a coordinator owns, as stored (JSON text). A failed task
 /// runs nothing until a retry, so it is not open.
-const OPEN_TASK_STATES: &str =
+pub(crate) const OPEN_TASK_STATES: &str =
     "('\"Created\"', '\"Queued\"', '\"Running\"', '\"Waiting\"', '\"Verifying\"')";
 
 /// Why the store refused a coordinator write. Carried inside a `StoreError::Io` of kind
@@ -1105,7 +1105,8 @@ impl SqliteStore {
         })
     }
 
-    /// Newest coordinator reports across all workstream coordinators, newest first, up to `limit`.
+    /// Newest coordinator reports across the top-level workstream coordinators, newest first, up to
+    /// `limit`. A sub-workstream's reports are left out: its parent's snapshot lists them.
     pub fn workstream_coordinator_reports(
         &self,
         limit: usize,
@@ -1115,6 +1116,7 @@ impl SqliteStore {
             let sql = format!(
                 "SELECT {REPORT_COLUMNS} FROM coordinator_reports \
                  WHERE target_kind = 'workstream' \
+                 AND target_id NOT IN (SELECT id FROM workstreams WHERE parent_id IS NOT NULL) \
                  ORDER BY created_at DESC, rowid DESC LIMIT ?"
             );
             sqlx::query(sqlx::AssertSqlSafe(sql))
