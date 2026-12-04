@@ -27,11 +27,11 @@ const ROLLUP_HOME_LABEL: &[u8] = b"daily-rollup home id v1";
 /// Why a local identity could not be resolved. Carries no key or account bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
-    #[error("cannot read, create, or write the local identity key")]
+    #[error("cannot read, create, or write a home key file")]
     Key(#[source] io::Error),
-    #[error("cannot generate the local identity key: {0}")]
+    #[error("cannot generate a home key: {0}")]
     Random(getrandom::Error),
-    #[error("the local identity key is not 32 bytes")]
+    #[error("a home key file is not 32 bytes")]
     MalformedKey,
 }
 
