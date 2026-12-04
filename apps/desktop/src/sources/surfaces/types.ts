@@ -38,11 +38,11 @@
  *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
+import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, KnowledgeOwner, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
-export type { Provenance, SimulatedReceipt, SourceId };
+export type { KnowledgeOwner, Provenance, SimulatedReceipt, SourceId };
 
 export type SurfaceId = Extract<SourceId, "D9" | "D10" | "D11" | "D12" | "D13" | "D14" | "D15" | "D16" | "D17">;
 
@@ -305,6 +305,10 @@ export interface ActionProposal {
   autonomous?: boolean;
   /** Set only when the turn that made the card started a web fetch or search, so the card says why it waits. Absent reads as false. */
   afterWeb?: boolean;
+  /** The daemon's reason a pending card waits on, when one applies: `undeclared_repository` for a repository its workstream does not declare. Absent from older daemons; null when none applies. */
+  cardReasonCode?: string | null;
+  /** Set when a pending card touches a repository its workstream does not declare: the card offers to declare it. Absent when none does. */
+  undeclaredRepository?: UndeclaredRepository | null;
   /** Set only when the task departs from its project's default for this one task. Absent reads as none. */
   overrides?: ProposalOverride[];
   /** Display facts the daemon read live; null for kinds that need none. No paths. */
@@ -343,6 +347,15 @@ export interface ProposalTarget {
   requestAnswered?: boolean;
   /** Only on a `workstream.create` card that declares repositories: each one's folder name, in the order of the card's codes. */
   repositoryNames?: string[] | null;
+}
+
+/** A repository a pending proposal touches that its workstream does not declare. The card offers to declare it. */
+export interface UndeclaredRepository {
+  workstreamId: string;
+  workstreamTitle: string;
+  workstreamRevision: number;
+  projectCode: string;
+  projectName: string;
 }
 
 /** A pending proposal and the conversation that holds its card (DPES-1105). */
@@ -1781,7 +1794,7 @@ export interface MemorySource {
   restore(archiveId: number): Promise<MemoryReceipt<MemoryRestoreResult>>;
 }
 
-// Workstream knowledge (DPES-1108). Derived: knowledge.list / get / set / confirm / remove / restore (capability `standing_approvals`).
+// Workstream and repository knowledge (DPES-1108). Derived: knowledge.list / get / set / confirm / remove / restore (capability `standing_approvals`).
 export type KnowledgeKind = "reference" | "instructions";
 export type KnowledgeAuthor = "user" | "orchestrator";
 /** A refusal's stable code, as the core names it. The app words it; no text comes from the daemon. */
@@ -1801,7 +1814,9 @@ export type KnowledgeRefusalCode =
   | "instructions_exists"
   | "workstream_archived"
   | "key_in_use"
-  | "already_restored";
+  | "already_restored"
+  | "instructions_not_allowed"
+  | "repository_archived";
 export type KnowledgeField = "key" | "title" | "summary" | "body";
 
 /** One document in the index. No body. `stale` is the daemon's: listed as stale, never deleted. */
@@ -1841,10 +1856,10 @@ export interface KnowledgeLimits {
   staleAfterDays: number;
 }
 
-/** One workstream's knowledge: the index (instructions first), the archive and the limits. */
+/** One owner's knowledge: a workstream's index (instructions first) or a repository's (reference documents only), its archive and its limits. */
 export interface KnowledgeSnapshot {
-  workstreamId: string;
-  workstreamArchived: boolean;
+  owner: KnowledgeOwner;
+  ownerArchived: boolean;
   documents: KnowledgeEntry[];
   bytes: number;
   budget: number;
@@ -1858,7 +1873,7 @@ export interface KnowledgeSnapshot {
 
 /** One document with its body. */
 export interface KnowledgeDocument {
-  workstreamId: string;
+  owner: KnowledgeOwner;
   key: string;
   kind: KnowledgeKind;
   title: string;
@@ -1918,17 +1933,17 @@ export type KnowledgeReceipt<T> =
 export interface KnowledgeSource {
   readonly provenance: Provenance;
   /** Derived: `knowledge.list`. Fixture: sample documents, or none for the `empty` scenario. `archiveBeforeId` reads the removed rows below it. */
-  list(workstreamId: string, archiveBeforeId?: number): Promise<SurfaceResult<KnowledgeSnapshot>>;
+  list(owner: KnowledgeOwner, archiveBeforeId?: number): Promise<SurfaceResult<KnowledgeSnapshot>>;
   /** Derived: `knowledge.get`, one document with its body. */
-  get(workstreamId: string, key: string): Promise<SurfaceResult<KnowledgeDocument>>;
+  get(owner: KnowledgeOwner, key: string): Promise<SurfaceResult<KnowledgeDocument>>;
   /** Derived: `knowledge.set`, user-only. A refusal is an outcome; the call rejects only on failure. Fixture: saves nothing. */
-  set(workstreamId: string, input: KnowledgeInput): Promise<KnowledgeReceipt<KnowledgeSetResult>>;
+  set(owner: KnowledgeOwner, input: KnowledgeInput): Promise<KnowledgeReceipt<KnowledgeSetResult>>;
   /** Derived: `knowledge.confirm`, user-only. Fixture: saves nothing. */
-  confirm(workstreamId: string, key: string): Promise<KnowledgeReceipt<KnowledgeConfirmResult>>;
+  confirm(owner: KnowledgeOwner, key: string): Promise<KnowledgeReceipt<KnowledgeConfirmResult>>;
   /** Derived: `knowledge.remove`, user-only. The document moves to the archive. Fixture: saves nothing. */
-  remove(workstreamId: string, key: string): Promise<KnowledgeReceipt<KnowledgeRemoveResult>>;
-  /** Derived: `knowledge.restore`, user-only. Fixture: saves nothing. */
-  restore(archiveId: number): Promise<KnowledgeReceipt<KnowledgeRestoreResult>>;
+  remove(owner: KnowledgeOwner, key: string): Promise<KnowledgeReceipt<KnowledgeRemoveResult>>;
+  /** Derived: `knowledge.restore`, user-only. `owner` names the archive the row is in. Fixture: saves nothing. */
+  restore(owner: KnowledgeOwner, archiveId: number): Promise<KnowledgeReceipt<KnowledgeRestoreResult>>;
 }
 
 // Storage and record retention (DPES-1220). Derived: storage.usage, storage.usage.refresh, storage.preview and storage.cleanup (capability `settings`).

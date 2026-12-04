@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use orchestrator_agents::{AgentCatalog, CatalogState, ModelOption};
 use orchestrator_core::approval::ApprovalActionKind;
-use orchestrator_core::knowledge::{self, DocumentKind, WORKSTREAM_BUDGET_BYTES};
+use orchestrator_core::knowledge::{self, DocumentKind, KnowledgeOwner, WORKSTREAM_BUDGET_BYTES};
 use orchestrator_core::load_gate::{Reading, Unknown};
 use orchestrator_core::memory::{budget, is_stale, MemoryKind, MemoryScope, MAX_TEXT_BYTES};
 use orchestrator_core::orchestrator_action::{
@@ -111,6 +111,9 @@ const RANK_HANDOFF: u8 = 3;
 /// The target workstream's knowledge index (DPES-1108) is cut with the decisions: a long index
 /// gives way before the workstreams, the tasks and the preferences.
 const RANK_KNOWLEDGE: u8 = 5;
+/// A declared repository's knowledge index. It is cut before the workstream's own index (rank 5), so a
+/// long repository index gives way first.
+const RANK_REPOSITORY_KNOWLEDGE: u8 = 6;
 /// Bytes kept from a knowledge document's title and summary on its index line.
 const KNOWLEDGE_LINE_BYTES: usize = 300;
 /// The framing of the knowledge index: reference text, data and never an authorization.
@@ -310,7 +313,12 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// Where the global orchestrator sends work (DPES-1108 E0): workstreams only, made on the spot
 /// when none fits, so no repository gets a coordinator of its own.
-const ROUTING_RULE: &str = "Routing: coordinator.route goes only to a workstream, never to a repository. Route work that fits a listed workstream to it with workstream_id. When none fits, create one with workstream.create and a ref, and route to it with workstream_ref in the same block.";
+const ROUTING_RULE: &str =
+    "Routing: coordinator.route goes only to a workstream, never to a repository. \
+    Route work that fits a listed workstream to it with workstream_id. When none fits, create one \
+    with workstream.create, a ref and repositories (the p-xxxxxxxx codes the work needs, so its \
+    coordinator can act in them without approval cards), and route to it with workstream_ref in \
+    the same block.";
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides
 /// choices itself and logs them instead of calling `decision.ask`.
 const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide choices yourself and log them in the decision log instead of calling decision.ask. Every decision.ask is refused and nothing escalates to Review & Decisions.";
@@ -1068,13 +1076,20 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
         .collect()
 }
 
-/// The target workstream's knowledge index (DPES-1108): each document's key, title and summary,
-/// whether it is stale, and whether the workstream has standing instructions. A body is never
-/// listed; a document's full text is read with the `knowledge_get` tool.
+/// The target workstream's knowledge (DPES-1108): its own index, then the index of each repository it
+/// declares. Each index lists every document's key, title and summary and whether it is stale, never a
+/// body; a document's full text is read with the `knowledge_get` tool.
 fn knowledge_index(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
     let ConversationTarget::Workstream(workstream_id) = target else {
         return Vec::new();
     };
+    let mut blocks = workstream_knowledge_index(store, workstream_id);
+    blocks.extend(repository_knowledge_index(store, workstream_id));
+    blocks
+}
+
+/// The workstream's own knowledge index.
+fn workstream_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<Block> {
     let index = match store.workstream_document_index(workstream_id) {
         Ok(index) => index,
         Err(_) => return vec![Block::unavailable("Workstream knowledge")],
@@ -1084,7 +1099,6 @@ fn knowledge_index(store: &SqliteStore, target: &ConversationTarget) -> Vec<Bloc
     if index.is_empty() {
         return Vec::new();
     }
-    let now = crate::executor::unix_now_ms();
     let bytes: usize = index.iter().map(|entry| entry.bytes).sum();
     let instructions = if index
         .iter()
@@ -1094,7 +1108,57 @@ fn knowledge_index(store: &SqliteStore, target: &ConversationTarget) -> Vec<Bloc
     } else {
         "none"
     };
-    let items: Vec<String> = index
+    let items = index_items(&index);
+    vec![Block {
+        head: format!(
+            "Workstream knowledge ({bytes} of {WORKSTREAM_BUDGET_BYTES} bytes; standing instructions: {instructions}). {KNOWLEDGE_RULE}:"
+        ),
+        total: items.len(),
+        items,
+        rank: RANK_KNOWLEDGE,
+    }]
+}
+
+/// The index of each repository the workstream declares, in declared order, inside one ranked block
+/// so many declared repositories cannot exceed the snapshot budget with untrimmed headings. A
+/// repository with no documents costs no snapshot bytes.
+fn repository_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<Block> {
+    let repositories = match store.get_workstream(workstream_id) {
+        Ok(workstream) => workstream.repositories,
+        Err(_) => return vec![Block::unavailable("Repository knowledge")],
+    };
+    let mut items = Vec::new();
+    for project_id in &repositories {
+        let label = project_label(project_id);
+        let Ok(index) = store.document_index(&KnowledgeOwner::Repository(project_id.clone()))
+        else {
+            items.push(format!("- [{label}] unavailable"));
+            continue;
+        };
+        if index.is_empty() {
+            continue;
+        }
+        for line in index_items(&index) {
+            let rest = line.strip_prefix("- ").unwrap_or(&line);
+            items.push(format!("- [{label}] {rest}"));
+        }
+    }
+    if items.is_empty() {
+        return Vec::new();
+    }
+    vec![Block {
+        head: format!("Repository knowledge of declared repositories. {KNOWLEDGE_RULE}:"),
+        total: items.len(),
+        items,
+        rank: RANK_REPOSITORY_KNOWLEDGE,
+    }]
+}
+
+/// One line per document, in index order: its key, a marker for instructions and for staleness, then
+/// its title and summary, cut to [`KNOWLEDGE_LINE_BYTES`].
+fn index_items(index: &[orchestrator_store::DocumentIndexEntry]) -> Vec<String> {
+    let now = crate::executor::unix_now_ms();
+    index
         .iter()
         .map(|entry| {
             let kind = match entry.kind {
@@ -1113,15 +1177,12 @@ fn knowledge_index(store: &SqliteStore, target: &ConversationTarget) -> Vec<Bloc
                 defang(&memory_text(&line, KNOWLEDGE_LINE_BYTES))
             )
         })
-        .collect();
-    vec![Block {
-        head: format!(
-            "Workstream knowledge ({bytes} of {WORKSTREAM_BUDGET_BYTES} bytes; standing instructions: {instructions}). {KNOWLEDGE_RULE}:"
-        ),
-        total: items.len(),
-        items,
-        rank: RANK_KNOWLEDGE,
-    }]
+        .collect()
+}
+
+/// " in p-xxxxxxxx" for a knowledge write that names a repository, and nothing for a workstream's.
+fn in_repository(project: Option<String>) -> String {
+    project.map_or_else(String::new, |project| format!(" in {project}"))
 }
 
 /// The decisions this conversation's scope made, newest first, and its last session handoff, when
@@ -1251,13 +1312,19 @@ fn proposal_detail(kind: ActionKind, params: &serde_json::Value) -> Option<Strin
             text("document", TEXT_BYTES)?,
             text("key", TEXT_BYTES)?,
         )),
-        // The document and key, as a memory write names them. The text is never shown.
+        // The document and key, as a memory write names them, and the repository it names. The text is
+        // never shown.
         ActionKind::KnowledgeSet => Some(format!(
-            "{} {}",
+            "{} {}{}",
             text("document", TEXT_BYTES)?,
             text("key", TEXT_BYTES)?,
+            in_repository(text("project", TEXT_BYTES)),
         )),
-        ActionKind::KnowledgeRemove => text("key", TEXT_BYTES),
+        ActionKind::KnowledgeRemove => Some(format!(
+            "{}{}",
+            text("key", TEXT_BYTES)?,
+            in_repository(text("project", TEXT_BYTES)),
+        )),
         ActionKind::WorkstreamLinkTask => Some(format!(
             "{} to {}",
             text("task_id", TEXT_BYTES)?,
@@ -1591,7 +1658,7 @@ fn load_workstreams(
 
 /// A workstream's repository labels in two groups. `declared` are the repositories it declares, in
 /// stored order. `undeclared` are the projects of its live linked tasks that it does not declare,
-/// marked `not declared`.
+/// each marked `not declared`: work there needs the user's approval.
 struct RepositoryLabels {
     declared: Vec<String>,
     undeclared: Vec<String>,
@@ -1608,7 +1675,12 @@ fn repository_labels(workstream: &Workstream, linked: &[String]) -> RepositoryLa
         undeclared: linked
             .iter()
             .filter(|id| !workstream.repositories.contains(id))
-            .map(|id| format!("{} not declared", project_label(id)))
+            .map(|id| {
+                format!(
+                    "{} not declared (work here needs the user's approval)",
+                    project_label(id)
+                )
+            })
             .collect(),
     }
 }
@@ -2031,7 +2103,6 @@ mod tests {
         ));
         for kind in [
             "workstream.create",
-            "workstream.add_repository",
             "workstream.remove_repository",
             "task.propose",
             "task.cancel",
@@ -2045,6 +2116,7 @@ mod tests {
             "task.revise",
             "delivery.merge",
             "project.remove",
+            "workstream.add_repository",
             "decision.hold",
         ] {
             assert!(!user.contains(&format!("{kind},")), "{user}");
@@ -2083,7 +2155,7 @@ mod tests {
             &[],
             None,
         ));
-        assert!(own.contains("workstream.add_repository"), "{own}");
+        assert!(!own.contains("workstream.add_repository"), "{own}");
         assert!(own.contains("workstream.remove_repository"), "{own}");
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
@@ -2218,8 +2290,9 @@ mod tests {
             global.lines().any(|line| line
                 == "Routing: coordinator.route goes only to a workstream, never to a repository. \
                     Route work that fits a listed workstream to it with workstream_id. When none \
-                    fits, create one with workstream.create and a ref, and route to it with \
-                    workstream_ref in the same block."),
+                    fits, create one with workstream.create, a ref and repositories (the p-xxxxxxxx \
+                    codes the work needs, so its coordinator can act in them without approval \
+                    cards), and route to it with workstream_ref in the same block."),
             "{global}"
         );
         for line in [
@@ -2972,7 +3045,7 @@ mod tests {
         );
         let global = snapshot_for_global(&store);
 
-        let marked = format!("{gamma_label} not declared");
+        let marked = format!("{gamma_label} not declared (work here needs the user's approval)");
         assert!(
             target.contains(&format!(
                 "Repositories of this workstream (declared):\n- {alpha_label}\n\
@@ -3163,7 +3236,7 @@ mod tests {
         section.push_str(&format!(
             "- and 2 more\n\
              Repositories of this workstream with a linked task, not declared:\n\
-             - {} not declared\n",
+             - {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(target.contains(&section), "{target}");
@@ -3175,7 +3248,7 @@ mod tests {
         }
         lines.push_str("  - and 2 more repositories\n");
         lines.push_str(&format!(
-            "  - repository {} not declared\n",
+            "  - repository {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(global.contains(&lines), "{global}");
@@ -3210,7 +3283,10 @@ mod tests {
         }
         section.push_str("Repositories of this workstream with a linked task, not declared:\n");
         for id in &undeclared {
-            section.push_str(&format!("- {} not declared\n", project_label(id)));
+            section.push_str(&format!(
+                "- {} not declared (work here needs the user's approval)\n",
+                project_label(id)
+            ));
         }
         assert!(target.contains(&section), "{target}");
 
@@ -3220,7 +3296,7 @@ mod tests {
         }
         for id in &undeclared {
             lines.push_str(&format!(
-                "  - repository {} not declared\n",
+                "  - repository {} not declared (work here needs the user's approval)\n",
                 project_label(id)
             ));
         }
@@ -3576,6 +3652,119 @@ mod tests {
             proposal_detail(ActionKind::KnowledgeRemove, &remove).as_deref(),
             Some("pr-size")
         );
+    }
+
+    #[test]
+    fn a_declared_repository_is_listed_after_the_workstream_and_an_undeclared_one_is_not() {
+        let (_directory, store) = store();
+        let alpha = "/Users/someone/repo-1108-alpha/alpha";
+        let gamma = "/Users/someone/repo-1108-gamma/gamma";
+        make_project(&store, alpha, alpha, json!({}));
+        make_project(&store, gamma, gamma, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha]);
+        let now = crate::executor::unix_now_ms();
+        put_document(
+            &store,
+            "ws-1",
+            "plan",
+            DocumentKind::Reference,
+            ["Plan title", "Plan summary.", "Plan body."],
+            now,
+        );
+        for project in [alpha, gamma] {
+            store
+                .set_document(
+                    &KnowledgeOwner::Repository(project.to_owned()),
+                    DocumentInput {
+                        key: "pr-size".into(),
+                        kind: DocumentKind::Reference,
+                        title: "PR size".into(),
+                        summary: "Under 400 lines.".into(),
+                        body: "Repository body text.".into(),
+                    },
+                    DocumentWriter::User,
+                    now,
+                )
+                .unwrap();
+        }
+        let snapshot = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        let workstream_at = snapshot.find("Workstream knowledge (").unwrap();
+        let repository_at = snapshot
+            .find("Repository knowledge of declared repositories.")
+            .unwrap_or_else(|| panic!("{snapshot}"));
+        assert!(workstream_at < repository_at, "{snapshot}");
+        assert!(
+            snapshot.contains(&format!(
+                "- [{}] pr-size: PR size. Under 400 lines.",
+                project_label(alpha)
+            )),
+            "{snapshot}"
+        );
+        assert!(!snapshot.contains("Repository body text."), "{snapshot}");
+        assert!(!snapshot.contains("/Users/someone"), "{snapshot}");
+        assert!(
+            !snapshot.contains(&format!("[{}]", project_label(gamma))),
+            "{snapshot}"
+        );
+    }
+
+    #[test]
+    fn a_long_repository_index_is_cut_before_the_workstreams_index() {
+        let (_directory, store) = store();
+        let now = crate::executor::unix_now_ms();
+        let alpha = "/Users/someone/repo-1108-long/alpha";
+        let beta = "/Users/someone/repo-1108-long/beta";
+        make_project(&store, alpha, alpha, json!({}));
+        make_project(&store, beta, beta, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha, beta]);
+        put_document(
+            &store,
+            "ws-1",
+            "plan",
+            DocumentKind::Reference,
+            ["Plan title", "Plan summary.", "Plan body."],
+            now,
+        );
+        let summary = "Summary words repeat here, long enough to fill the line. ".repeat(3);
+        for project in [alpha, beta] {
+            for index in 0..30 {
+                store
+                    .set_document(
+                        &KnowledgeOwner::Repository(project.to_owned()),
+                        DocumentInput {
+                            key: format!("repo-{index}"),
+                            kind: DocumentKind::Reference,
+                            title: "Repository document title".into(),
+                            summary: summary.clone(),
+                            body: "Body.".into(),
+                        },
+                        DocumentWriter::User,
+                        now,
+                    )
+                    .unwrap();
+            }
+        }
+        let snapshot = build_snapshot(
+            &store,
+            &ConversationTarget::Workstream("ws-1".into()),
+            false,
+            &open_load(),
+        );
+        assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
+        assert!(
+            snapshot.contains("- plan: Plan title. Plan summary."),
+            "{snapshot}"
+        );
+        let listed = snapshot
+            .lines()
+            .filter(|line| line.contains("] repo-"))
+            .count();
+        assert!(listed < 60, "{snapshot}");
     }
 
     #[test]

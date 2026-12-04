@@ -407,6 +407,11 @@ impl DaemonApi {
             };
         }
         for grant in candidates {
+            // Re-check under the gate so a repository removal between selection and claim cannot
+            // spend a grant use outside the narrowed scope.
+            if !self.in_scope(grant, &touched)? {
+                continue;
+            }
             match self.store.approve_action_proposal_by_grant(
                 &proposal.id,
                 &proposal.digest,
@@ -533,8 +538,9 @@ impl DaemonApi {
 
     /// Whether every entity the action writes lies inside the grant. A project grant covers
     /// actions that write only its project (and no workstream). A workstream grant covers
-    /// actions that write only its workstream, on projects that are already member projects of
-    /// it: a workstream grant never starts work on a project the user did not put there.
+    /// actions that write only its workstream, on the repositories the workstream declares: a
+    /// task linked to it does not widen the grant, so it never starts work in a repository the
+    /// workstream does not declare.
     fn in_scope(&self, grant: &StandingGrant, touched: &Touched) -> Result<bool, ()> {
         match &grant.scope {
             GrantScope::Project(code) => Ok(touched.workstreams.is_empty()
@@ -551,19 +557,36 @@ impl DaemonApi {
                 if touched.projects.is_empty() {
                     return Ok(true);
                 }
-                let members: BTreeSet<String> = self
-                    .store
-                    .list_workstream_tasks(id)
-                    .map_err(|_| ())?
-                    .iter()
-                    .map(|task| project_code(&task.project_id))
-                    .collect();
+                let declared: BTreeSet<String> = match self.store.get_workstream(id) {
+                    Ok(workstream) => workstream
+                        .repositories
+                        .iter()
+                        .map(|project| project_code(project))
+                        .collect(),
+                    Err(WorkstreamStoreError::NotFound { .. }) => return Ok(false),
+                    Err(_) => return Err(()),
+                };
                 Ok(touched
                     .projects
                     .iter()
-                    .all(|project| members.contains(project)))
+                    .all(|project| declared.contains(project)))
             }
         }
+    }
+    /// Whether `grant` still covers `proposal`'s current scope under the gate, used before running
+    /// a deferred grant approval.
+    pub(super) fn grant_covers_current_scope(
+        &self,
+        grant: &StandingGrant,
+        proposal: &ActionProposal,
+    ) -> Result<bool, ()> {
+        let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+            return Ok(false);
+        };
+        let Some(touched) = self.touched(&action)? else {
+            return Ok(false);
+        };
+        self.in_scope(grant, &touched)
     }
 }
 

@@ -1,17 +1,28 @@
 /**
- * A workstream's knowledge on its Knowledge tab (DPES-1108), as plain functions: the check the form makes before it
- * sends, the sizes it shows, and the plain sentence for each refusal code. No React: the section renders these and the
- * tests read them directly. A check that stops a save before it is sent names the same code the core would refuse it
- * with. A secret or a hidden character is the daemon's alone to decide.
+ * A workstream's or a repository's knowledge on its Knowledge tab (DPES-1108), as plain functions: the check the form
+ * makes before it sends, the sizes it shows, and the plain sentence for each refusal code. No React: the section renders
+ * these and the tests read them directly. A check that stops a save before it is sent names the same code the core would
+ * refuse it with. A secret or a hidden character is the daemon's alone to decide.
  */
 import { presentError, type DaemonError } from "../../../daemon/errors";
-import type { KnowledgeAuthor, KnowledgeField, KnowledgeKind, KnowledgeLimits, KnowledgeRefusalCode, KnowledgeSnapshot } from "../../../sources/surfaces/types";
+import type {
+  KnowledgeAuthor,
+  KnowledgeField,
+  KnowledgeKind,
+  KnowledgeLimits,
+  KnowledgeOwner,
+  KnowledgeRefusalCode,
+  KnowledgeSnapshot,
+} from "../../../sources/surfaces/types";
 import { textBytes } from "../settings/preferencesModel";
 
 export const INSTRUCTIONS_EMPTY = "Standing instructions for this workstream. At most one.";
-export const NOT_CONNECTED_REASON = "Reconnect to the daemon to change this workstream's knowledge.";
 export const ARCHIVED_REASON = "This workstream is archived, so its knowledge is read-only.";
+export const ARCHIVED_REPOSITORY_REASON = "This repository is archived, so its knowledge is read-only.";
 const KEY_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** The reason writes are off when the app is not connected: the owner's own knowledge, in its own noun. */
+export const notConnectedReason = (kind: KnowledgeOwner["kind"]): string => `Reconnect to the daemon to change this ${kind}'s knowledge.`;
 
 export const REFUSAL_CODES: readonly KnowledgeRefusalCode[] = [
   "bad_key",
@@ -30,6 +41,8 @@ export const REFUSAL_CODES: readonly KnowledgeRefusalCode[] = [
   "workstream_archived",
   "key_in_use",
   "already_restored",
+  "instructions_not_allowed",
+  "repository_archived",
 ];
 
 export const isRefusalCode = (code: string | null): code is KnowledgeRefusalCode =>
@@ -86,7 +99,8 @@ const SUBJECT: Record<KnowledgeField, string> = { key: "The key", title: "The ti
 
 /**
  * The plain sentence for a refused write. The core names the code and, for a content refusal, the field; the sentence
- * never holds the text that was refused. An unknown code gets the generic sentence.
+ * never holds the text that was refused. `kind` names the owner in the sentences about its size and its count. An unknown
+ * code gets the generic sentence.
  */
 export function refusalText(
   code: string,
@@ -94,6 +108,7 @@ export function refusalText(
   limits: KnowledgeLimits,
   bytes: number | null,
   budget: number | null,
+  kind: KnowledgeOwner["kind"] = "workstream",
 ): string {
   const subject = field === null ? "The text" : SUBJECT[field];
   switch (code) {
@@ -119,14 +134,18 @@ export function refusalText(
       return `${subject} looks like a password, a token or another secret, so it was not saved. Remove the secret and try again. Nothing was saved.`;
     case "over_budget":
       return bytes === null || budget === null
-        ? "This workstream is over its byte budget. Shorten or remove a document. Nothing was saved."
+        ? `This ${kind} is over its byte budget. Shorten or remove a document. Nothing was saved.`
         : `Over the budget: ${bytes} of ${budget} bytes. Shorten or remove a document. Nothing was saved.`;
     case "too_many_documents":
-      return "This workstream already holds the most documents it allows. Remove one first. Nothing was saved.";
+      return `This ${kind} already holds the most documents it allows. Remove one first. Nothing was saved.`;
     case "instructions_exists":
       return "This workstream already has standing instructions, and it allows one. Edit them, or remove them first. Nothing was saved.";
     case "workstream_archived":
       return "This workstream is archived, so its knowledge cannot change. Nothing was changed.";
+    case "repository_archived":
+      return "This repository is archived. Register it again before changing its knowledge.";
+    case "instructions_not_allowed":
+      return "Repositories hold reference documents only. Put instructions in the repository's AGENTS.md or CLAUDE.md.";
     case "key_in_use":
       return "A live document already has this key, so nothing was changed. To save under this key, pick another key or remove the existing document first. To restore an archived document, remove the live document with this key first.";
     case "already_restored":
@@ -144,14 +163,14 @@ export function savedText(outcome: "created" | "updated" | "confirmed", key: str
 }
 
 /** The polite sentence after a write that failed before the core answered; a refusal never reaches here. */
-export function changeFailedText(error: DaemonError): string {
+export function changeFailedText(error: DaemonError, kind: KnowledgeOwner["kind"] = "workstream"): string {
   switch (error.kind) {
     case "forbidden":
-      return "Only the app that started the service can change this workstream's knowledge. Nothing was changed.";
+      return `Only the app that started the service can change this ${kind}'s knowledge. Nothing was changed.`;
     case "invalid-params":
       return "The daemon refused this document. Nothing was saved.";
     case "not-found":
-      return "This workstream or document is gone. Nothing was changed.";
+      return `This ${kind} or document is gone. Nothing was changed.`;
     case "timeout":
       return "The daemon did not answer. The change may or may not be saved. Check the list.";
     default: {

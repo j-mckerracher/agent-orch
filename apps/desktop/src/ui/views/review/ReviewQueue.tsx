@@ -18,7 +18,7 @@ import { useActionDecisions } from "../workspace/useActionDecisions";
 import { useRetained } from "../workspace/useRetained";
 import { targetKey } from "../workspace/targets";
 import { buildOptions } from "../workspace/WorkspaceView";
-import { useWorkstreamsVersion } from "../workstreams/model";
+import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
 import { PullRequestFeedback } from "./PullRequestFeedback";
@@ -73,8 +73,10 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const approvalIds = approvals.data?.map((item) => item.id).join(",") ?? "";
   const pendingIds = proposals.data?.map((item) => item.id).join(",") ?? "";
   const { queue, resolved, refresh } = useApprovalQueue(client, session, approvalIds);
+  // A workstream write changes what a pending card waits on, so this queue reads again when one lands.
+  const workstreamsVersion = useWorkstreamsVersion();
   const decisions = useRetained(
-    useSurface(() => surfaces.decisions.queue(), `review-decisions:${pendingIds}`, surfaces.decisions.provenance),
+    useSurface(() => surfaces.decisions.queue(), `review-decisions:${pendingIds}#${workstreamsVersion}`, surfaces.decisions.provenance),
     "review-decisions",
   );
 
@@ -84,7 +86,6 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   }, [data]);
 
   const live = surfaces.conversation.provenance.kind === "daemon";
-  const workstreamsVersion = useWorkstreamsVersion();
   const workstreams = useSurface(
     () => surfaces.workstreams.workstreams(),
     `review-chats#${workstreamsVersion}`,
@@ -148,6 +149,16 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     (row ?? root)?.focus();
   }, [holds.busy]);
 
+  // A declared repository changes what a card waits on: the workstreams and this queue read again.
+  const declareRepository = async (workstreamId: string, revision: number, projectId: string) => {
+    try {
+      await surfaces.workstreams.addRepository({ id: workstreamId, revision }, projectId);
+    } finally {
+      reloadWorkstreams();
+      void data.refreshProposals();
+    }
+  };
+
   const env: RowEnv = {
     fixture: client.provenance === "fixture",
     names: NO_NAMES,
@@ -156,6 +167,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     connected: !live || gate.connected,
     approver: !live || gate.connection.approver,
     decisions: decided,
+    declareRepository: live ? declareRepository : undefined,
     questions,
     holds,
     pulls,

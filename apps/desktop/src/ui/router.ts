@@ -41,6 +41,7 @@ export type Route =
   | { name: "task"; projectId: string; taskId: string; questionId?: string }
   | { name: "fixture-task"; projectId: string; id: string }
   | { name: "coordinator"; projectId: string }
+  | { name: "knowledge"; projectId: string }
   | { name: "defaults"; projectId: string };
 
 const enc = encodeURIComponent;
@@ -72,6 +73,8 @@ export function formatRoute(route: Route): string {
       return `#/project/${enc(route.projectId)}/coordinator`;
     case "defaults":
       return `#/project/${enc(route.projectId)}/defaults`;
+    case "knowledge":
+      return `#/project/${enc(route.projectId)}/knowledge`;
   }
 }
 
@@ -120,6 +123,8 @@ export function parseRoute(hash: string): Route {
       return { name: "coordinator", projectId };
     case "defaults":
       return { name: "defaults", projectId };
+    case "knowledge":
+      return { name: "knowledge", projectId };
     case "review":
       // The project-scoped review page moved into the Review view.
       return parts[3] ? { name: "global", view: "review", taskId: parts[3] } : { name: "global", view: "review", projectId };

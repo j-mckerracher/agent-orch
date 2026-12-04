@@ -168,7 +168,7 @@ describe("preferences section", () => {
     const learnings = await screen.findByRole("list", { name: "Learnings" });
     expect(within(learnings).getByText("Stale")).toBeInTheDocument();
     expect(screen.getByText(/confirmed for 180 days is marked stale/)).toBeInTheDocument();
-    expect(screen.getByText("Choose a repository or workstream to see its preferences.")).toBeInTheDocument();
+    expect(screen.getByText("Choose a workstream to see its preferences.")).toBeInTheDocument();
   });
 
   it("add_sends_the_key_and_text_with_an_idempotency_key_and_announces_it", async () => {
@@ -329,11 +329,10 @@ describe("preferences section", () => {
     expect(fake.callsTo("memory.set")).toHaveLength(0);
   });
 
-  it("the_project_and_workstream_picker_reads_that_document_with_the_raw_project_id", async () => {
+  it("the_workstream_picker_reads_that_document_and_repositories_are_not_offered", async () => {
     const PROJECT = "/Users/me/code/shop";
     const { fake, user } = await section({
       docs: {
-        [`preference|project:${PROJECT}`]: { entries: [entry("api-review", "Ask before changing the public API.")], archived: [] },
         "preference|workstream:ws-1": { entries: [entry("stream-rule", "Ship behind a flag.")], archived: [] },
       },
       configure: (daemon) => {
@@ -343,21 +342,19 @@ describe("preferences section", () => {
     });
     await addShared();
     const picker = screen.getByRole("combobox", { name: "Preferences for" });
-    await waitFor(() => expect(within(picker).getAllByRole("option", { name: "shop" })).toHaveLength(1));
-    await user.selectOptions(picker, `project:${PROJECT}`);
-    expect(await screen.findByText("Ask before changing the public API.")).toBeInTheDocument();
-    expect(fake.callsTo("memory.list").map((call) => call.params)).toContainEqual({ kind: "preference", scope: `project:${PROJECT}` });
     await waitFor(() => expect(within(picker).getAllByRole("option", { name: "First stream" })).toHaveLength(1));
+    expect(within(picker).queryByRole("option", { name: "shop" })).not.toBeInTheDocument();
     await user.selectOptions(picker, "workstream:ws-1");
     expect(await screen.findByText("Ship behind a flag.")).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "New repository or workstream preference key" }), "second");
-    await user.type(screen.getByRole("textbox", { name: "New repository or workstream preference text" }), "Second line.");
-    await user.click(screen.getByRole("button", { name: "Add repository or workstream preference" }));
+    await user.type(screen.getByRole("textbox", { name: "New workstream preference key" }), "second");
+    await user.type(screen.getByRole("textbox", { name: "New workstream preference text" }), "Second line.");
+    await user.click(screen.getByRole("button", { name: "Add workstream preference" }));
     await waitFor(() => expect(fake.callsTo("memory.set")).toHaveLength(1));
     expect(fake.callsTo("memory.set")[0]!.params).toMatchObject({ kind: "preference", scope: "workstream:ws-1", key: "second" });
-    // The learnings picker offers Global, the project and the workstream.
+    // Repository learnings live on the repository's Knowledge tab, so the learnings picker offers Global and the workstream only.
     const learningsPicker = screen.getByRole("combobox", { name: "Learnings for" });
-    expect(within(learningsPicker).getAllByRole("option").map((option) => option.textContent)).toEqual(["Global", "shop", "First stream"]);
+    expect(within(learningsPicker).getAllByRole("option").map((option) => option.textContent)).toEqual(["Global", "First stream"]);
+    expect(screen.getByRole("link", { name: "Open Repositories" })).toHaveAttribute("href", "#/projects");
   });
 
   it("lists_the_standing_brief_and_the_open_commitments_of_the_chosen_scope", async () => {

@@ -324,4 +324,18 @@ describe("mapProposal", () => {
   it("reads the folder names a new workstream's repositories are named by", () => {
     expect(mapProposal(proposal({ target: { repository_names: ["alpha", "beta"] } })).target).toEqual({ repositoryNames: ["alpha", "beta"] });
   });
+
+  it("maps the undeclared repository a card offers to declare, and leaves both out when the daemon sends neither", () => {
+    const mapped = mapProposal(
+      proposal({
+        card_reason_code: "undeclared_repository",
+        undeclared_repository: { workstream_id: "ws-1", workstream_title: "Alpha stream", workstream_revision: 2, project_code: "p-3fa9c1d2", project_name: "alpha" },
+      }),
+    );
+    expect(mapped.cardReasonCode).toBe("undeclared_repository");
+    expect(mapped.undeclaredRepository).toEqual({ workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamRevision: 2, projectCode: "p-3fa9c1d2", projectName: "alpha" });
+    const older = mapProposal(proposal({ card_reason_code: null, undeclared_repository: null }));
+    expect(older.cardReasonCode).toBeUndefined();
+    expect(older.undeclaredRepository).toBeUndefined();
+  });
 });

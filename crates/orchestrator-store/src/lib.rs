@@ -90,6 +90,8 @@ mod sqlite_review;
 mod sqlite_settings;
 mod sqlite_skill_audit;
 pub use sqlite_skill_audit::SkillAuditRow;
+mod sqlite_stamped;
+pub use sqlite_stamped::StampedCommit;
 mod sqlite_supervision;
 mod sqlite_thinking;
 mod sqlite_tool_calls;
@@ -129,8 +131,9 @@ pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, Coordinat
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_knowledge::{
     ArchivePage, ArchiveReason, ArchivedDocument, ConfirmOutcome, DocumentIndexEntry,
-    DocumentInput, DocumentWriteOutcome, DocumentWriter, RemoveOutcome, RestoreOutcome,
-    WorkstreamDocument, WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
+    DocumentInput, DocumentWriteOutcome, DocumentWriter, ProjectMemoryMigrationReport,
+    ProjectMemoryMigrationSkipped, RemoveOutcome, RestoreOutcome, WorkstreamDocument,
+    WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
 };
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
 pub use sqlite_mcp_servers::McpServerStoreError;
@@ -174,7 +177,8 @@ pub use sqlite_worker_status::{
     MAX_QUEUED_MESSAGES,
 };
 pub use sqlite_workstreams::{
-    WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
+    RepositoryBackfillReport, WorkstreamRevision, WorkstreamStoreError, WorkstreamTask,
+    WorkstreamTasks,
 };
 pub mod audit_batch;
 mod audit_canonical;

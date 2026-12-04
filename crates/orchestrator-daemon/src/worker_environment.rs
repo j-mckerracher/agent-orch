@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use orchestrator_agents::task_session;
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_core::brief::{
-    KnowledgeEntry, ShellAccess, StagedInput, WorkstreamContext, WorkstreamInstructions,
+    KnowledgeEntry, KnowledgeSource, ShellAccess, StagedInput, WorkstreamContext,
+    WorkstreamInstructions,
 };
 use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind};
-use orchestrator_core::knowledge::{check_key, is_stale, DocumentKind};
+use orchestrator_core::knowledge::{check_key, is_stale, DocumentKind, KnowledgeOwner};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::work_item::WorkItem;
@@ -32,9 +33,11 @@ use crate::api::landing_api::{is_own_upstream, landing_of};
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
 const INPUTS_DIR: &str = "inputs";
-/// The staged knowledge documents of the task's workstream, under the attempt's status directory.
-/// Outside the worktree, so a document can never be committed.
+/// The staged knowledge documents of the task's workstream and of its repository, under the attempt's
+/// status directory. Outside the worktree, so a document can never be committed.
 const KNOWLEDGE_DIR: &str = "knowledge";
+/// The repository's documents, under the knowledge directory, apart from the workstream's.
+const REPOSITORY_KNOWLEDGE_DIR: &str = "repository";
 
 /// Implementation work at restricted permission, where the agent has no shell.
 pub(crate) const RESTRICTED_NO_SHELL: &str = "cannot_start: this task is set to restricted \
@@ -320,87 +323,118 @@ fn stage_inputs(
 }
 
 /// The workstream text the first launch of a task hands its worker (DPES-1108): the person's
-/// instructions inline and the knowledge documents staged as files under `status_dir`. `None`
-/// for a task outside a workstream, and for a workstream with nothing to give.
+/// instructions inline, and the reference documents of the task's workstream and of its repository,
+/// staged as files under `status_dir`. A task outside any workstream gets its repository's documents
+/// alone. `None` when there is nothing to give.
 ///
 /// Captured here, once per attempt: an edit made later does not reach a running worker, and a
-/// restarted attempt reads the current text. Any read or staging failure refuses the launch,
-/// like a missing input file, because a worker started without the person's standing
-/// instructions would read as if the workstream had none.
+/// restarted attempt reads the current text. Any read or staging failure refuses the launch, like a
+/// missing input file, because a worker started without the person's standing instructions would read
+/// as if the workstream had none.
 pub(super) fn workstream_context(
     store: &SqliteStore,
     task_id: &str,
+    project_id: &str,
     status_dir: &Path,
     now_ms: u64,
 ) -> Result<Option<WorkstreamContext>, &'static str> {
-    let Some(link) = store
+    let link = store
         .workstream_task_link(task_id)
-        .map_err(|_| WORKSTREAM_UNREADABLE)?
-    else {
-        return Ok(None);
+        .map_err(|_| WORKSTREAM_UNREADABLE)?;
+    let mut staged = Vec::new();
+    let mut workstream = None;
+    if let Some(link) = link {
+        let record = store
+            .get_workstream(&link.workstream_id)
+            .map_err(|_| WORKSTREAM_UNREADABLE)?;
+        let held = store
+            .workstream_knowledge(&link.workstream_id)
+            .map_err(|_| WORKSTREAM_UNREADABLE)?;
+        let instructions = held.instructions.map(|document| WorkstreamInstructions {
+            stale: is_stale(document.confirmed_at_ms, now_ms),
+            text: document.body,
+        });
+        let owner = KnowledgeOwner::Workstream(link.workstream_id);
+        staged.extend(staged_documents(store, &owner, status_dir, now_ms)?);
+        workstream = Some((record.title, instructions));
+    }
+    let repository = KnowledgeOwner::Repository(project_id.to_owned());
+    staged.extend(staged_documents(store, &repository, status_dir, now_ms)?);
+    let (entries, bodies): (Vec<KnowledgeEntry>, Vec<String>) = staged.into_iter().unzip();
+    let context = match workstream {
+        Some((title, instructions)) => WorkstreamContext::new(title, instructions, entries),
+        None => WorkstreamContext::for_repository(entries),
     };
-    let workstream = store
-        .get_workstream(&link.workstream_id)
+    if context.is_empty() {
+        return Ok(None);
+    }
+    // `new` keeps a leading prefix of the entries, so the listed ones pair with their bodies in order,
+    // and only a listed document is staged.
+    let files: Vec<(&Path, &str)> = context
+        .knowledge()
+        .iter()
+        .zip(&bodies)
+        .map(|(entry, body)| (entry.path.as_path(), body.as_str()))
+        .collect();
+    stage_knowledge(&files)?;
+    Ok(Some(context))
+}
+
+/// The brief entries of one owner's reference documents, each with the body staged for it. The
+/// workstream's are staged under `knowledge`, a repository's under `knowledge/repository`. A document
+/// removed since the index was read is no longer the owner's.
+fn staged_documents(
+    store: &SqliteStore,
+    owner: &KnowledgeOwner,
+    status_dir: &Path,
+    now_ms: u64,
+) -> Result<Vec<(KnowledgeEntry, String)>, &'static str> {
+    let (source, dir) = match owner {
+        KnowledgeOwner::Workstream(_) => {
+            (KnowledgeSource::Workstream, status_dir.join(KNOWLEDGE_DIR))
+        }
+        KnowledgeOwner::Repository(_) => (
+            KnowledgeSource::Repository,
+            status_dir
+                .join(KNOWLEDGE_DIR)
+                .join(REPOSITORY_KNOWLEDGE_DIR),
+        ),
+    };
+    let index = store
+        .document_index(owner)
         .map_err(|_| WORKSTREAM_UNREADABLE)?;
-    let held = store
-        .workstream_knowledge(&link.workstream_id)
-        .map_err(|_| WORKSTREAM_UNREADABLE)?;
-    let instructions = held.instructions.map(|document| WorkstreamInstructions {
-        stale: is_stale(document.confirmed_at_ms, now_ms),
-        text: document.body,
-    });
     let mut documents = Vec::new();
-    for item in held
-        .index
+    for item in index
         .iter()
         .filter(|item| item.kind == DocumentKind::Reference)
     {
         check_key(&item.key).map_err(|_| WORKSTREAM_UNREADABLE)?;
-        // A document removed since the index was read is no longer the workstream's.
-        if let Some(document) = store
-            .workstream_document(&link.workstream_id, &item.key)
+        let Some(document) = store
+            .document(owner, &item.key)
             .map_err(|_| WORKSTREAM_UNREADABLE)?
-        {
-            documents.push(document);
-        }
-    }
-    let entries = documents
-        .iter()
-        .map(|document| KnowledgeEntry {
+        else {
+            continue;
+        };
+        let entry = KnowledgeEntry {
             key: document.key.clone(),
-            title: document.title.clone(),
-            summary: document.summary.clone(),
+            title: document.title,
+            summary: document.summary,
             stale: is_stale(document.confirmed_at_ms, now_ms),
-            path: status_dir
-                .join(KNOWLEDGE_DIR)
-                .join(format!("{}.md", document.key)),
-        })
-        .collect();
-    let context = WorkstreamContext::new(workstream.title, instructions, entries);
-    if context.is_empty() {
-        return Ok(None);
+            path: dir.join(format!("{}.md", document.key)),
+            source,
+        };
+        documents.push((entry, document.body));
     }
-    // `new` keeps a leading prefix of the entries, so the listed ones pair with their documents
-    // in order, and only a listed document is staged.
-    let files: Vec<(&Path, &str)> = context
-        .knowledge()
-        .iter()
-        .zip(&documents)
-        .map(|(entry, document)| (entry.path.as_path(), document.body.as_str()))
-        .collect();
-    stage_knowledge(status_dir, &files)?;
-    Ok(Some(context))
+    Ok(documents)
 }
 
-/// Writes each document body to its path under `status_dir/knowledge`, owner-only like the
-/// status directory. Nothing is written when there is no document.
-fn stage_knowledge(status_dir: &Path, files: &[(&Path, &str)]) -> Result<(), &'static str> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    orchestrator_store::create_private_dir(&status_dir.join(KNOWLEDGE_DIR))
-        .map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
+/// Writes each document body to its path, owner-only like the status directory: a directory is made
+/// for each path's parent, which a repository's documents need in addition to the workstream's.
+fn stage_knowledge(files: &[(&Path, &str)]) -> Result<(), &'static str> {
     for (path, body) in files {
+        if let Some(parent) = path.parent() {
+            orchestrator_store::create_private_dir(parent).map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
+        }
         orchestrator_store::create_private_file(path).map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
         fs::write(path, body).map_err(|_| KNOWLEDGE_UNSTAGEABLE)?;
     }

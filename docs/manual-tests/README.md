@@ -40,7 +40,7 @@ The docs describe these behaviors differently from the plain-language names abov
 
 Each test case has:
 
-- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings), `TC-K-nn` (workstream knowledge).
+- **ID.** `TC-D-nn` (dispatch), `TC-W-nn` (wake), `TC-S-nn` (sub-orchestrator), `TC-I-nn` (intermediary), `TC-Q-nn` (questions), `TC-B-nn` (worker brief and status), `TC-A-nn` (authority), `TC-P-nn` (preferences), `TC-C-nn` (coordinators), `TC-E-nn` (etiquette and caps), `TC-M-nn` (upgrade), `TC-ST-nn` (settings), `TC-K-nn` (workstream and repository knowledge).
 - **Source.** The doc and the line the expected behavior comes from.
 - **Preconditions.** State that must be true before step 1, and the worker objectives or triggers it needs (`00-setup.md` section 8).
 - **Steps.** Numbered. Each step names the control to use and gives every message to send, word for word.
@@ -102,13 +102,16 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Automatic turns act only on existing work; 5 per reply | same | TC-A-06, TC-A-07 |
 | One-task override | Phase 5 items 14, 15 | TC-A-08 |
 | Unlanded work and Discard changes | Phase 5 items 16 to 18 | TC-A-09 |
+| Workstream actions run on their own in declared repositories and wait as a card outside them | `docs/tasks.md` "Workstream repositories"; `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" | TC-A-10 |
+| A workstream standing approval covers declared repositories only | `docs/settings.md` "Standing approvals"; `docs/design/orchestrator-actions.md` "Standing approvals" | TC-A-11 |
+| Global creates a workstream and declares its repositories for routed work | `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" | TC-A-12 |
 | Preferences: keyed entries, archive, refusals, budgets | `docs/settings.md` "Preferences and learnings" | TC-P-01, TC-P-02, TC-P-03 |
 | Learning on its own, preference proposed; shared read-only outside Global | same; Integration I2, I8 | TC-P-04, TC-P-05 |
 | Wake turns read preferences; staleness; history clear keeps them | Phase 6 items 5, 7, 14 | TC-P-06, TC-P-07, TC-P-08 |
 | Worker brief per task kind; workers never address the user | `firstmate-behavior-plan.md` 5.2 | TC-B-01, TC-B-02 |
 | Waiting for a decision or help; no spend, no slot; no stall notice | `docs/tasks.md` "Task states"; Phase 4 | TC-B-03, TC-B-06, TC-B-07 |
 | Answer and `task.message` resume the same session | Phase 4 items 13 to 20 | TC-B-04, TC-B-05, TC-B-08 |
-| Workers start with their workstream's instructions and a knowledge index; unchanged outside a workstream | `docs/tasks.md` "What a worker gets from its workstream" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13 |
+| Workers start with their workstream's instructions and a knowledge index, and with their repository's knowledge; unchanged when neither applies | `docs/tasks.md` "What a worker gets from its workstream" and "What a worker gets from its repository" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13, TC-B-14 |
 | Routing from Global to workstreams; no repository coordinator can be added | `docs/chat.md` "Route work from Global" | TC-C-01, TC-C-02, TC-C-03, TC-C-09 |
 | Existing coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-04, TC-C-05 |
 | Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-06 |
@@ -124,6 +127,9 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Instructions: one per workstream | `docs/chat.md` "Workstream knowledge" | TC-K-07 |
 | Orchestrator saves a reference document on its own; instructions and removal wait for the user | `docs/security.md` section 6 | TC-K-08, TC-K-09, TC-K-10 |
 | Archived workstream knowledge is readable and refuses changes | `docs/chat.md` "Workstream knowledge" | TC-K-11 |
+| Repository knowledge: its own tab holds reference documents only; add, edit, confirm, remove and restore; an archived repository refuses changes | `docs/chat.md` "Repository knowledge" | TC-K-12 |
+| A workstream lists its declared repositories' documents read only, with a link to each Knowledge tab | `docs/chat.md` "Repository knowledge" | TC-K-13 |
+| Settings points to repository knowledge; repository learnings and preferences moved there | `docs/chat.md` "Repository knowledge" | TC-K-14 |
 | Every Settings page, section and operation | `apps/desktop/src/ui/views/settings/settingsPages.tsx`; `docs/settings.md` | TC-ST-01 to TC-ST-22 (the table in `12-settings.md` lists each one; `sh docs/manual-tests/manual-test.sh settings-coverage` checks it) |
 | Skills list, counts against find, and search | `docs/design/skills-inventory.md` "Design" (Methods, Data shape); `skills-acceptance.mjs counts` | TC-SK-01, TC-SK-02 |
 | Install review, name clash and replace, git pin, uninstall | `docs/design/skills-inventory.md` "Install rules" and "Definition" | TC-SK-03, TC-SK-04, TC-SK-05 |

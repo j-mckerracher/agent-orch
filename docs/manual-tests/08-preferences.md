@@ -5,10 +5,10 @@ Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator a
 **Settings > Orchestrator** has the section **Preferences and learnings**. It has three lists, each with its own add form, entries, byte use and **Removed entries**:
 
 - **Shared preferences**: read by every conversation.
-- **Repository and workstream preferences**: pick one in **Preferences for**. Repositories show by folder name, workstreams by title.
+- **Workstream preferences**: pick one in **Preferences for**. Workstreams show by title. A repository's preferences and learnings are on its **Knowledge** tab.
 - **Learnings**: pick a scope in **Learnings for**, which starts at **Global**.
 
-Each add form sits in a closed disclosure. Its name is **Add shared preference**, **Add repository or workstream preference** or **Add learning**, so expand it first. The shared preference form has **New shared preference key**, **New shared preference text** and **Add shared preference**. The other lists name their fields the same way.
+Each add form sits in a closed disclosure. Its name is **Add shared preference**, **Add workstream preference** or **Add learning**, so expand it first. The shared preference form has **New shared preference key**, **New shared preference text** and **Add shared preference**. The other lists name their fields the same way.
 
 Each entry shows its key, its text, "Written by the user" or "Written by the orchestrator", and "Confirmed" with a date, with **Edit** and **Remove**.
 
@@ -135,7 +135,7 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
 - Step 4: the card reads "Denied" with the same read-only text.
 - Step 5: the card reads "Denied" and "The global conversation has no local preferences. Use a shared preference instead."
 - A model may decline to propose a change it knows is read-only in that conversation. That is a miss for that step (RUNNER.md rule 8); after 3 misses the step is `BLOCKED`, not `FAIL`.
-- Step 6: Shared preferences still has `tone` with `Reply in short sentences`. "Preferences for" `manual-test-project` lists `branch`. "Learnings for" `manual-test-project` lists `test-cmd`.
+- Step 6: Shared preferences still has `tone` with `Reply in short sentences`. The repository's `branch` and `test-cmd` are not in **Preferences for** or **Learnings for**. Repository preferences and learnings are on the repository's **Knowledge** tab (TC-K-14).
 
 ## TC-P-06 Automatic turns read the shared preferences
 

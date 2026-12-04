@@ -256,7 +256,7 @@ describe("S2 project page and new task", () => {
     expect(screen.getAllByRole("button", { name: "New task" })).toHaveLength(1);
     const tabs = within(screen.getByRole("tablist", { name: "Repository pages" })).getAllByRole("tab");
     // Defaults appears only when the daemon can read project defaults (see ProjectDetailDefaults.test).
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Tasks", "Coordinator"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Tasks", "Coordinator", "Knowledge"]);
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
     // No always-open form and none of the removed panels.
     expect(screen.queryByLabelText("Objective")).not.toBeInTheDocument();

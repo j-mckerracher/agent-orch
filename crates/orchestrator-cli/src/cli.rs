@@ -52,6 +52,11 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Find the task a trailer value names: a task id, or the `Correlation-Id` a candidate commit carries.
+    Lookup {
+        /// A task id, or a `Correlation-Id` trailer value.
+        value: String,
+    },
     /// Show one task's metadata-only timeline in journal sequence order.
     Timeline {
         /// Task identifier.
@@ -151,6 +156,10 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::inspect_task(&data_dir, &task_id)?;
             Ok(0)
         }
+        Commands::Lookup { value } => {
+            workflow::lookup_task(&data_dir, &value)?;
+            Ok(0)
+        }
         Commands::Timeline { task_id, json } => {
             workflow::show_timeline(&data_dir, &task_id, json)?;
             Ok(0)
@@ -211,6 +220,7 @@ mod tests {
         let commands = [
             vec!["tasks"],
             vec!["inspect", "task-1"],
+            vec!["lookup", "task-1"],
             vec!["timeline", "task-1", "--json"],
             vec!["pr-outcomes"],
             vec!["pr-outcomes", "--project", "project-1", "--json"],

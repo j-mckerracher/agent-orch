@@ -223,6 +223,7 @@ fn list(sidecar: &Sidecar, words: &[&str]) -> std::result::Result<i32, String> {
                     "headRefOid": sha,
                     "baseRefName": pr.base,
                     "isCrossRepository": false,
+                    "isDraft": false,
                 }));
             }
         } else if head.as_deref().is_none_or(|head| pr.head == head) {
@@ -262,6 +263,7 @@ fn view(sidecar: &Sidecar, number: &str) -> std::result::Result<i32, String> {
             "isCrossRepository": false,
             "headRepositoryOwner": {"login": owner(sidecar)},
             "url": pr_url(sidecar, number),
+            "isDraft": false,
             "mergedAt": null,
             "closedAt": null,
         })

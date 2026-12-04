@@ -12,6 +12,7 @@ import { basename } from "../../format";
 import { useGate, useServices, useStore, useSurface, type SurfaceState } from "../../services";
 import { Badge, Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
+import { NavLink } from "../../shell/NavLink";
 import {
   FIXTURE_TEXT,
   GLOBAL_SCOPE,
@@ -514,20 +515,23 @@ export function PreferencesSection() {
   // A daemon that has the capability but not these methods.
   if (shared.result.status === "unsupported") return null;
   const fixture = !live;
-  const nothingChosen = { value: "", label: projectOptions.length + workstreamOptions.length === 0 ? "No repositories or workstreams to choose" : "Choose a repository or workstream" };
+  const nothingChosen = { value: "", label: workstreamOptions.length === 0 ? "No workstreams to choose" : "Choose a workstream" };
   return (
     <section aria-label={SECTION_TITLE} className="settings-section">
+      <Notice tone="info">
+        Repository preferences and learnings now live on each repository&apos;s Knowledge tab. <NavLink to={{ name: "projects" }}>Open Repositories</NavLink> to choose one.
+      </Notice>
       <MemoryList copy={SHARED_LIST} doc={shared} fixture={fixture} scope={GLOBAL_SCOPE} />
       <MemoryList
         copy={LOCAL_LIST}
         doc={local}
         fixture={fixture}
         scope={localScope === "" ? null : localScope}
-        emptyHint="Choose a repository or workstream to see its preferences."
+        emptyHint="Choose a workstream to see its preferences."
         picker={{
           label: "Preferences for",
           value: localScope,
-          options: { first: nothingChosen, projects: projectOptions, workstreams: workstreamOptions },
+          options: { first: nothingChosen, projects: [], workstreams: workstreamOptions },
           onChange: setLocalScope,
         }}
       />
@@ -539,7 +543,7 @@ export function PreferencesSection() {
         picker={{
           label: "Learnings for",
           value: learningScope,
-          options: { first: { value: GLOBAL_SCOPE, label: "Global" }, projects: projectOptions, workstreams: workstreamOptions },
+          options: { first: { value: GLOBAL_SCOPE, label: "Global" }, projects: [], workstreams: workstreamOptions },
           onChange: setLearningScope,
         }}
       />

@@ -20,7 +20,7 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
-    SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
+    ProjectDefaultsRow, SqliteStore, Store, StoreError, HANDOFF_PAGE_SIZE,
 };
 use serde_json::json;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -988,6 +988,73 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
 }
 
+/// A cloud candidate adopted under an open receipt, in a project in direct-PR mode, with its task archived the way an
+/// archive leaves it.
+fn archived_adopted_receipt(path: &Path) -> SqliteStore {
+    let store = store_with_project(path);
+    store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: PROJECT.to_owned(),
+            mode: "direct-pr".to_owned(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".to_owned(),
+            cloud_execution: true,
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+    start_cloud_task(&store, "cloud-1", RUN);
+    store
+        .record_cloud_candidate("cloud-1", RUN, CANDIDATE)
+        .unwrap();
+    store
+        .transition("cloud-1", TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    raw_exec(
+        path,
+        "UPDATE tasks SET archived_at = CURRENT_TIMESTAMP WHERE id = 'cloud-1'",
+    )
+    .unwrap();
+    assert!(store.task_archived("cloud-1").unwrap());
+    store
+}
+
+#[test]
+fn an_issue_that_publishes_refuses_an_archived_task_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = archived_adopted_receipt(&dir.path().join("store.sqlite"));
+    // A create names its delivery, so it may publish: the archived task is refused.
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, Some(("main", None)))
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
+}
+
+#[test]
+fn an_archived_task_still_records_a_pull_request_that_already_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = archived_adopted_receipt(&dir.path().join("store.sqlite"));
+    // A readback names no delivery and publishes nothing, so the pull request the host shows is recorded.
+    assert!(store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrPending);
+}
+
 #[test]
 fn a_new_receipt_carries_a_uuid_v7_that_a_repeat_claim_returns_unchanged() {
     let directory = tempfile::tempdir().unwrap();
@@ -1011,6 +1078,39 @@ fn a_new_receipt_carries_a_uuid_v7_that_a_repeat_claim_returns_unchanged() {
         .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
         .unwrap();
     assert_eq!(again, HandoffClaim::Existing(first));
+}
+
+#[test]
+fn an_attempts_correlation_id_is_minted_once_copied_to_its_receipt_and_found_by_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    let attempt = store.attempts_for_task("cloud-1").unwrap()[0].id.clone();
+
+    let minted = store
+        .ensure_attempt_correlation_id("cloud-1", &attempt)
+        .unwrap();
+    let again = store
+        .ensure_attempt_correlation_id("cloud-1", &attempt)
+        .unwrap();
+    assert_eq!(again, minted);
+    assert_eq!(
+        uuid::Uuid::parse_str(&minted).unwrap().get_version_num(),
+        7,
+        "{minted}"
+    );
+    assert_eq!(
+        store.task_for_correlation_id(&minted).unwrap(),
+        Some("cloud-1".to_owned())
+    );
+    assert_eq!(store.task_for_correlation_id("not-an-id").unwrap(), None);
+
+    let receipt = claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    assert_eq!(receipt.correlation_id, Some(minted));
 }
 
 #[test]
