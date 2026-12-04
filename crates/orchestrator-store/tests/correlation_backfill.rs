@@ -42,12 +42,17 @@ fn migrate_to(path: &Path, target: i64) {
     });
 }
 
+/// Runs `sql` with foreign keys off, as `migrate_to` does, so the seeded rows need no task row of their own.
 fn exec(path: &Path, sql: &'static str) {
     runtime().block_on(async {
         let mut connection =
             sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
                 .await
                 .unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         sqlx::query(sql).execute(&mut connection).await.unwrap();
     });
 }
