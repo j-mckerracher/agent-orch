@@ -43,7 +43,8 @@ pub const MAX_BRANCH_PREFIX_CHARS: usize = 64;
 /// later prompts follow. `knowledge.set` and `knowledge.remove` (DPES-1108) are left out for the
 /// same reason: a reference document is text the orchestrators read, and an instructions one is
 /// text every worker reads. `workstream.create` is left out because it
-/// names no project or workstream to bind a grant to. `delivery.merge` is listed, but a grant
+/// names no project or workstream to bind a grant to, and `workstream.transfer_work` because it
+/// names two workstreams, where a grant binds to one. `delivery.merge` is listed, but a grant
 /// may name it only as the one kind, on a project, with the unattended-merge confirmation:
 /// [`GrantTerms::validate`] holds those rules.
 pub const GRANTABLE_KINDS: [ActionKind; 9] = [
@@ -407,6 +408,9 @@ mod tests {
             ActionKind::KnowledgeRemove,
             ActionKind::CoordinatorRoute,
             ActionKind::CoordinatorReport,
+            // Autonomous inside the daemon's bounds, and it names two workstreams where a grant
+            // is pinned to one.
+            ActionKind::WorkstreamTransferWork,
             // The new kinds of DPES-1105 part 4 are not grantable yet: no standing grant can cover
             // them until the user widens the allowlist on purpose.
             ActionKind::ProjectRegister,

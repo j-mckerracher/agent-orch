@@ -54,6 +54,7 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "workstream.prioritize": { heading: "Move a workstream to the top", done: "Moved" },
   "workstream.add_repository": { heading: "Add repository to workstream", done: "Added" },
   "workstream.remove_repository": { heading: "Remove repository from workstream", done: "Removed" },
+  "workstream.transfer_work": { heading: "Move work to a sub-workstream", done: "Moved" },
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to a workstream", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
@@ -627,9 +628,12 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
   switch (p.kind) {
     case "workstream.create": {
       const repositories = repositoriesOf(x.repositories, p.target?.repositoryNames);
+      const parentId = text(x.parent_workstream_id);
       return [
         field("Title", text(x.title)),
         field("Summary", text(x.summary)),
+        // A workstream's own split: the card says whose sub-workstream it makes.
+        ...(parentId !== "" ? [field("Sub-workstream of", names.get(parentId) ?? parentId)] : []),
         ...(repositories !== "" ? [field("Repositories", repositories)] : []),
       ];
     }

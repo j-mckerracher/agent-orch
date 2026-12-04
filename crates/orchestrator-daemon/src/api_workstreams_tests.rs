@@ -743,6 +743,7 @@ fn a_create_without_repositories_keeps_its_stored_request_fingerprint() {
         title: "Ship".into(),
         summary: String::new(),
         repositories: Vec::new(),
+        parent_id: None,
         idempotency_key: "k".into(),
     };
     assert_eq!(

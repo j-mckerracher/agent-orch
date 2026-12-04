@@ -21,6 +21,12 @@
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
 //! - a workstream's work runs only in the repositories it declares: a task, retry or link that
 //!   writes in another repository stays a card, even under "always decide and log";
+//! - a workstream splits only inside the tree's bounds: a sub-workstream is created only by a
+//!   top-level workstream with fewer than `MAX_CHILD_WORKSTREAMS` children not archived, for
+//!   repositories its parent declares; a workstream routes and moves work only to its own
+//!   sub-workstreams; Global routes only to a top-level workstream. A refusal here is a failed card
+//!   with a code of its own, in either stance, because no approval widens a bound; a depth or
+//!   breadth refusal also writes one `workstream_cap_hits` row;
 //! - the approve-time re-checks a user approval makes (envelope, promotion) pass;
 //! - a task the orchestrator starts cites its user turn or its wake as its origin, or, for a
 //!   coordinator's task, the open routed request it serves; written before the task is admitted
@@ -39,7 +45,7 @@ use orchestrator_store::{
     ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger, WorkstreamStoreError,
 };
 
-use super::actions::{project_name, ALWAYS_DECIDE_REFUSED};
+use super::actions::{project_name, ALWAYS_DECIDE_REFUSED, SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL};
 use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
@@ -77,6 +83,12 @@ const WEB_CONTENT_DETAIL: &str = "Always decide and log: this reply read web con
 const AUTONOMOUS_OFF_DETAIL: &str = "Always decide and log: autonomous actions are turned off, so this card cannot run on its own and is refused instead of sent to Review. Report what you want done in chat.";
 const WORK_PAUSED_DETAIL: &str = "Always decide and log: work is paused, so this card cannot run on its own and is refused instead of sent to Review. Wait for work to resume, or report what is ready in chat.";
 const PENDING_SWEEP_DETAIL: &str = "Always decide and log: pending proposals cannot wait in Review while always decide and log is active, so this card is refused back to its orchestrator. Decide another way or report what blocks it in chat.";
+const BREADTH_CAP_DETAIL: &str = "This workstream already has the most sub-workstreams it may hold (8 that are not archived), so this create is refused, whatever approval it gets. Give the work to an existing sub-workstream, or ask the user to archive a finished one.";
+const DEPTH_CAP_DETAIL: &str = "Sub-workstreams go three levels deep at most, so this create is refused, whatever approval it gets. A sub-workstream asks its parent to split sideways into a sibling instead.";
+const PARENT_UNAVAILABLE_DETAIL: &str = "The workstream this create hangs under is archived or gone, so it is refused. Report what you meant to split off in chat.";
+const REPOSITORY_NOT_IN_PARENT_DETAIL: &str = "A sub-workstream may declare only repositories its parent workstream declares, so this create is refused, whatever approval it gets. Name only repositories your workstream declares.";
+const ROUTE_NOT_DIRECT_CHILD_DETAIL: &str = "A workstream routes work only to its own sub-workstreams, so this route is refused. Report the work to Global in chat, or create a sub-workstream for it in the same block.";
+const TRANSFER_NOT_DIRECT_CHILD_DETAIL: &str = "A workstream moves work only into its own sub-workstreams, so this move is refused. Name one of your sub-workstreams, or create one in the same block.";
 const UNDECLARED_REPOSITORY_DETAIL: &str = "Always decide and log: this workstream does not declare that repository, so this card cannot run on its own and is refused instead of sent to Review. Report the missing repository in chat so the user can declare it.";
 
 /// A card the pass will refuse back under "always decide and log" once no standing grant took it:
@@ -100,6 +112,59 @@ fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> &'static str
         AutonomyRefusal::NoUserOrigin | AutonomyRefusal::WebContentRead => WEB_CONTENT_DETAIL,
         AutonomyRefusal::UndeclaredRepository => UNDECLARED_REPOSITORY_DETAIL,
     }
+}
+
+/// Why a split, a route or a move breaks the workstream tree's bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HierarchyRefusal {
+    /// The create would hang under a sub-workstream.
+    Depth,
+    /// The parent already holds the most sub-workstreams that are not archived.
+    Breadth,
+    /// The parent is archived or gone.
+    ParentUnavailable,
+    /// The child would declare a repository its parent does not.
+    RepositoryNotInParent,
+    /// A workstream routes to a workstream that is not its sub-workstream.
+    RouteNotDirectChild,
+    /// A workstream moves work into a workstream that is not its sub-workstream.
+    TransferNotDirectChild,
+    /// Global routes to a sub-workstream.
+    SubWorkstreamDirectRoute,
+}
+
+impl HierarchyRefusal {
+    /// The stable code of the failed card.
+    pub(super) const fn code(self) -> &'static str {
+        match self {
+            Self::Depth => "depth_cap_reached",
+            Self::Breadth => "breadth_cap_reached",
+            Self::ParentUnavailable => "parent_archived_or_missing",
+            Self::RepositoryNotInParent => "repository_not_in_parent",
+            Self::RouteNotDirectChild => "route_target_not_direct_child",
+            Self::TransferNotDirectChild => "transfer_target_not_direct_child",
+            Self::SubWorkstreamDirectRoute => "sub_workstream_direct_route_refused",
+        }
+    }
+
+    /// What the orchestrator reads in its next snapshot.
+    const fn detail(self) -> &'static str {
+        match self {
+            Self::Depth => DEPTH_CAP_DETAIL,
+            Self::Breadth => BREADTH_CAP_DETAIL,
+            Self::ParentUnavailable => PARENT_UNAVAILABLE_DETAIL,
+            Self::RepositoryNotInParent => REPOSITORY_NOT_IN_PARENT_DETAIL,
+            Self::RouteNotDirectChild => ROUTE_NOT_DIRECT_CHILD_DETAIL,
+            Self::TransferNotDirectChild => TRANSFER_NOT_DIRECT_CHILD_DETAIL,
+            Self::SubWorkstreamDirectRoute => SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL,
+        }
+    }
+}
+
+/// A refusal of the tree's bounds, and the cap hit it makes when it is a depth or a breadth one.
+pub(super) struct HierarchyBound {
+    pub(super) refusal: HierarchyRefusal,
+    pub(super) cap_hit: Option<orchestrator_store::WorkstreamCapHit>,
 }
 
 /// What a completed turn may run on its own (see `DaemonApi::turn_authority`).
@@ -244,6 +309,22 @@ impl DaemonApi {
                             Some(UNDECLARED_REPOSITORY_DETAIL.to_owned()),
                         ));
                     }
+                    continue;
+                }
+                Err(()) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_bounds_unread", &[]);
+                    continue;
+                }
+            }
+            // The tree's bounds hold in either stance and no approval widens them, so a card that
+            // breaks one fails here with its own code. A depth or breadth refusal is recorded
+            // once, here: the card is never run, so the store never records it again.
+            match self.hierarchy_bound(&proposal, &action, Some(turn_id)) {
+                Ok(None) => {}
+                Ok(Some(bound)) => {
+                    self.deny_for_hierarchy(&proposal, &bound, authority.actor);
                     continue;
                 }
                 Err(()) => {
@@ -467,7 +548,8 @@ impl DaemonApi {
     /// The project bound: a task's project is registered and not removed, and a task the action
     /// names exists in such a project. Work is routed on its own only to a workstream that is not
     /// archived, or to one that a create earlier in the same pass made (the store refuses a route
-    /// whose create did not run). The parser already lets only the global conversation route. The
+    /// whose create did not run). The parser lets only the global conversation and a top-level
+    /// workstream route, and `hierarchy_bound` holds each to its targets. The
     /// executions refuse most of these too; checking first keeps a refused action a card the user
     /// can read instead of a failed run.
     fn inside_bounds(&self, action: &Action) -> Result<bool, ()> {
@@ -611,6 +693,171 @@ impl DaemonApi {
         }))
     }
 
+    /// Fails a card that breaks the tree's bounds, then writes its cap hit. It holds the gate and
+    /// writes the hit only after the denial took, so a person's approval that raced it either wins
+    /// (the card is no longer pending and nothing is recorded) or finds the card failed. A card is
+    /// counted at most once, because it is counted only by the one denial that happened.
+    fn deny_for_hierarchy(&self, proposal: &ActionProposal, bound: &HierarchyBound, actor: &str) {
+        let _held = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (code, detail) = (bound.refusal.code(), bound.refusal.detail());
+        if let Ok(denied) = self
+            .store
+            .deny_action_proposal(&proposal.id, code, Some(detail), actor)
+        {
+            self.log_action_failed(&denied, code, Some(detail));
+            self.record_decision(&denied, "denied", actor, Some(code));
+            self.record_cap_hit(bound);
+        }
+    }
+
+    /// Writes the cap hit of an approved card that failed with `code` because the bounds refused it
+    /// only now, after a restart, when `code` is the bounds' own code. The caller holds the gate
+    /// and has just failed the card, which is its one refusal.
+    pub(super) fn record_cap_hit_after_failure(&self, proposal: &ActionProposal, code: &str) {
+        let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+            return;
+        };
+        if let Ok(Some(bound)) = self.hierarchy_bound(proposal, &action, Some(&proposal.turn_id)) {
+            if bound.refusal.code() == code {
+                self.record_cap_hit(&bound);
+            }
+        }
+    }
+
+    /// Writes the cap hit of a depth or breadth refusal.
+    fn record_cap_hit(&self, bound: &HierarchyBound) {
+        let Some(hit) = &bound.cap_hit else {
+            return;
+        };
+        if self.store.record_workstream_cap_hit(hit).is_err() {
+            self.config.diagnostics.warn(LOG, "cap_hit_unrecorded", &[]);
+        }
+    }
+
+    /// The workstream-tree bound a proposal breaks, or `None` when it keeps them all. A top-level
+    /// workstream's `workstream.create` needs room for one more sub-workstream (fewer than
+    /// `MAX_CHILD_WORKSTREAMS` not archived) and may declare only repositories the parent does. A
+    /// workstream routes and moves work only to its own sub-workstreams, named by id (a ref names
+    /// the create earlier in the block, which this check already held to the same bounds), and
+    /// Global routes only to a top-level workstream. `turn_id` goes on the cap hit a depth or
+    /// breadth refusal makes; the caller records it, so a read-only caller can pass `None`. `Err`
+    /// when the store cannot be read.
+    pub(super) fn hierarchy_bound(
+        &self,
+        proposal: &ActionProposal,
+        action: &Action,
+        turn_id: Option<&str>,
+    ) -> Result<Option<HierarchyBound>, ()> {
+        let refuse = |refusal| {
+            Ok(Some(HierarchyBound {
+                refusal,
+                cap_hit: None,
+            }))
+        };
+        let load = |id: &str| match self.store.get_workstream(id) {
+            Ok(workstream) => Ok(Some(workstream)),
+            Err(WorkstreamStoreError::NotFound { .. }) => Ok(None),
+            Err(_) => Err(()),
+        };
+        let source = proposal.scope_workstream();
+        match (action, source) {
+            (Action::WorkstreamCreate(create), Some(_)) => {
+                let Some(parent_id) = create.parent_workstream_id.as_deref() else {
+                    return Ok(None);
+                };
+                // A create that already ran, and stopped before its card recorded it, is no new
+                // child: it counts among the children, and refusing it would fail a made one.
+                let made = idempotency::stable_id(
+                    "workstream",
+                    &idempotency::stable_id("action", &proposal.id),
+                );
+                if load(&made)?.is_some() {
+                    return Ok(None);
+                }
+                let Some(parent) = load(parent_id)? else {
+                    return refuse(HierarchyRefusal::ParentUnavailable);
+                };
+                let active_children = self
+                    .store
+                    .list_child_workstreams(parent_id)
+                    .map_err(|_| ())?
+                    .iter()
+                    .filter(|child| {
+                        child.state != orchestrator_core::workstream::WorkstreamState::Archived
+                    })
+                    .count();
+                if let Err(rule) = parent.require_can_parent(active_children) {
+                    let refusal = match rule.cap_hit() {
+                        Some((orchestrator_core::workstream::CapKind::Depth, ..)) => {
+                            HierarchyRefusal::Depth
+                        }
+                        Some((orchestrator_core::workstream::CapKind::Breadth, ..)) => {
+                            HierarchyRefusal::Breadth
+                        }
+                        None => HierarchyRefusal::ParentUnavailable,
+                    };
+                    let cap_hit = rule.cap_hit().map(|(kind, observed, limit)| {
+                        orchestrator_store::WorkstreamCapHit {
+                            kind,
+                            workstream_id: parent.id.clone(),
+                            observed,
+                            limit,
+                            turn_id: turn_id.map(str::to_owned),
+                        }
+                    });
+                    return Ok(Some(HierarchyBound { refusal, cap_hit }));
+                }
+                for code in &create.repositories {
+                    // A code that names no registered project fails when the create runs.
+                    let Some(project_id) = project_id_for_code(&self.store, code) else {
+                        continue;
+                    };
+                    if parent.require_declares(&project_id).is_err() {
+                        return refuse(HierarchyRefusal::RepositoryNotInParent);
+                    }
+                }
+                Ok(None)
+            }
+            (Action::CoordinatorRoute(route), Some(source)) => {
+                let Some(target) = route.workstream_id.as_deref() else {
+                    return Ok(None);
+                };
+                match load(target)? {
+                    Some(target) if target.parent_id.as_deref() != Some(source) => {
+                        refuse(HierarchyRefusal::RouteNotDirectChild)
+                    }
+                    _ => Ok(None),
+                }
+            }
+            (Action::WorkstreamTransferWork(transfer), Some(source)) => {
+                let Some(target) = transfer.target_workstream_id.as_deref() else {
+                    return Ok(None);
+                };
+                match load(target)? {
+                    Some(target) if target.parent_id.as_deref() != Some(source) => {
+                        refuse(HierarchyRefusal::TransferNotDirectChild)
+                    }
+                    _ => Ok(None),
+                }
+            }
+            (Action::CoordinatorRoute(route), None) if proposal.scope_project().is_none() => {
+                let Some(target) = route.workstream_id.as_deref() else {
+                    return Ok(None);
+                };
+                match load(target)? {
+                    Some(target) if target.parent_id.is_some() => {
+                        refuse(HierarchyRefusal::SubWorkstreamDirectRoute)
+                    }
+                    _ => Ok(None),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// The restart path's check of a proposal the orchestrator approved: the switch is still on,
     /// the turn still has authority, the action still passes [`autonomy_check_with`] and its
     /// workstream still declares the action's repository. The turn cap is not counted again here.
@@ -646,6 +893,11 @@ impl DaemonApi {
             autonomy_check_with(&action, from_user, 0, settings.unattended_task_policy())
         {
             return Ok(Some(refusal.code()));
+        }
+        match self.hierarchy_bound(proposal, &action, None) {
+            Ok(Some(bound)) => return Ok(Some(bound.refusal.code())),
+            Ok(None) => {}
+            Err(()) => return Err(RpcError::Internal),
         }
         match self.undeclared_repository_bound(proposal, &action) {
             Ok(Some(_)) => Ok(Some(AutonomyRefusal::UndeclaredRepository.code())),

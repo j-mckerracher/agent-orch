@@ -19,8 +19,9 @@ pub const MAX_REPORT_NOTE_BYTES: usize = 1024;
 /// Longest project label the charter names, in bytes.
 pub const MAX_LABEL_BYTES: usize = 160;
 /// Largest rendered charter, in bytes. It shares the command line with the preamble and the
-/// snapshot, so it has its own ceiling.
-pub const MAX_CHARTER_BYTES: usize = 3 * 1024;
+/// snapshot, so it has its own ceiling. Raised from 3 KiB to 3.5 KiB for the sub-workstream rules
+/// of a workstream coordinator's charter.
+pub const MAX_CHARTER_BYTES: usize = 3584;
 /// Longest routed request id: `r-` and lowercase hex.
 pub const MAX_REQUEST_ID_CHARS: usize = 64;
 
@@ -142,16 +143,56 @@ orchestrator for this workstream only. The global orchestrator is your parent.";
 const WORKSTREAM_OPERATING_MODEL: &str =
     "Operating model: you do not do repository work yourself. \
 Every change is a task you propose linked to this workstream. You act only inside this workstream: \
-its objectives, its tasks, its questions and its merges. You never create workstreams, remove a \
-project or route work to a coordinator.";
+its objectives, its tasks, its questions and its merges. You never remove a project.";
+
+/// What a top-level workstream's coordinator may do beyond its own tasks (sub-workstreams, I2).
+const WORKSTREAM_SPLITTING: &str =
+    "Splitting: for a self-contained chunk of your work you may, in \
+one block and with no approval, create a sub-workstream (workstream.create, repositories you \
+declare), move work not yet started into it (workstream.transfer_work) and route work to it \
+(coordinator.route with its workstream_ref). At most 8 sub-workstreams are open at once.";
+
+/// What a sub-workstream's coordinator is told: the tree stops at three levels.
+const SUB_WORKSTREAM_LIMIT: &str = "You are a sub-workstream: you never create a workstream, \
+route to one or move work into one. To split your work, ask your parent in a coordinator.report \
+to split sideways into a sibling.";
+
+const WORKSTREAM_FIXED_BYTES: usize = CHARTER_BEGIN.len()
+    + WORKSTREAM_IDENTITY.len()
+    + WORKSTREAM_OPERATING_MODEL.len()
+    + IDLE.len()
+    + REQUESTS.len()
+    + PARENT_CHANNEL.len()
+    + USER.len()
+    + DONE.len()
+    + CHARTER_END.len()
+    + "Workstream: \nScope: \nPermitted projects: \n".len()
+    + 16;
+
+// The largest label, scope sentence and project list still fit the ceiling, with either addition.
+const _: () = assert!(
+    WORKSTREAM_FIXED_BYTES
+        + 2 * MAX_LABEL_BYTES
+        + MAX_SCOPE_SENTENCE_BYTES
+        + WORKSTREAM_SPLITTING.len()
+        <= MAX_CHARTER_BYTES
+);
+const _: () = assert!(
+    WORKSTREAM_FIXED_BYTES
+        + 2 * MAX_LABEL_BYTES
+        + MAX_SCOPE_SENTENCE_BYTES
+        + SUB_WORKSTREAM_LIMIT.len()
+        <= MAX_CHARTER_BYTES
+);
 
 /// Renders the charter of a workstream coordinator, substituting scope and permitted projects for
 /// the single-project identity while keeping the same idle-by-default, parent identity, routed
-/// work and report contract.
+/// work and report contract. `is_sub` is true for a sub-workstream, which may not split further.
 pub fn render_workstream(
     label: &str,
     scope_sentence: Option<&str>,
     permitted_projects: &[String],
+    is_sub: bool,
 ) -> String {
     let label = one_line(label, MAX_LABEL_BYTES);
     let scope = scope_sentence
@@ -170,6 +211,11 @@ pub fn render_workstream(
         &format!("Scope: {scope}"),
         &format!("Permitted projects: {projects}"),
         WORKSTREAM_OPERATING_MODEL,
+        if is_sub {
+            SUB_WORKSTREAM_LIMIT
+        } else {
+            WORKSTREAM_SPLITTING
+        },
         IDLE,
         REQUESTS,
         PARENT_CHANNEL,
@@ -275,12 +321,25 @@ mod tests {
             "Board (ws-1)",
             Some("Manage board items."),
             &["alpha (p-1)".to_owned()],
+            false,
         );
         assert!(charter.contains("Workstream: Board (ws-1)"));
         assert!(charter.contains("Permitted projects: alpha (p-1)"));
         assert!(charter.contains("send coordinator.report with verb blocked"));
         assert!(charter.contains("when you have nothing left you can do"));
         assert!(charter.len() <= MAX_CHARTER_BYTES);
+    }
+
+    #[test]
+    fn a_top_level_charter_may_split_and_a_sub_workstream_charter_may_not() {
+        let top = render_workstream("Board (ws-1)", None, &[], false);
+        assert!(top.contains("workstream.transfer_work"));
+        assert!(top.contains("At most 8 sub-workstreams are open at once."));
+        assert!(!top.contains("You are a sub-workstream"));
+        let sub = render_workstream("Board (ws-2)", None, &[], true);
+        assert!(sub.contains("ask your parent in a coordinator.report to split sideways"));
+        assert!(!sub.contains("workstream.transfer_work"));
+        assert!(!top.contains("You never create workstreams"));
     }
 
     #[test]

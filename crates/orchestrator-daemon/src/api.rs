@@ -3973,6 +3973,9 @@ mod routing_tests;
 #[path = "api_steer_tests.rs"]
 mod steer_tests;
 #[cfg(test)]
+#[path = "api_sub_workstream_tests.rs"]
+mod sub_workstream_tests;
+#[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;
 #[cfg(test)]

@@ -44,6 +44,9 @@ pub enum CoordinatorError {
     BadText,
     /// The task is of another project, or already has another owner.
     WrongOwner,
+    /// Global routed work to a sub-workstream. Its parent routes to it, so the parent stays in
+    /// the loop.
+    SubWorkstreamDirectRoute,
 }
 
 impl fmt::Display for CoordinatorError {
@@ -55,6 +58,9 @@ impl fmt::Display for CoordinatorError {
             Self::WrongOrigin => "the record does not come from a conversation that may make it",
             Self::BadText => "a coordinator text field is not accepted",
             Self::WrongOwner => "the task cannot be owned by this coordinator",
+            Self::SubWorkstreamDirectRoute => {
+                "work is routed to a sub-workstream by its parent workstream, not by Global"
+            }
         })
     }
 }
@@ -275,6 +281,28 @@ async fn load_request(
         .transpose()
 }
 
+/// The conversation that may route work to `target`: Global for a project or a top-level workstream,
+/// and the parent workstream's own conversation for a sub-workstream. A target that does not exist
+/// reads as Global, so the caller's active check names it.
+async fn route_origin_scope(
+    connection: &mut SqliteConnection,
+    target: &CoordinatorTarget,
+) -> Result<String, StoreError> {
+    let global = ConversationTarget::Global.id();
+    let CoordinatorTarget::Workstream(workstream_id) = target else {
+        return Ok(global);
+    };
+    let parent: Option<Option<String>> =
+        sqlx::query_scalar("SELECT parent_id FROM workstreams WHERE id = ?")
+            .bind(workstream_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    Ok(match parent.flatten() {
+        Some(parent_id) => ConversationTarget::Workstream(parent_id).id(),
+        None => global,
+    })
+}
+
 /// Refuses unless `proposal_id` is an approved or executed proposal of `kind` in `scope`.
 async fn require_origin(
     connection: &mut SqliteConnection,
@@ -440,7 +468,8 @@ impl SqliteStore {
     }
 
     /// Records work routed to a project or workstream coordinator. `origin_proposal_id` must be an
-    /// approved `coordinator.route` proposal of the global conversation. Idempotent on `id`.
+    /// approved `coordinator.route` proposal of the global conversation, or, for a sub-workstream,
+    /// of its parent workstream's conversation. Idempotent on `id`.
     pub fn create_routed_request_for_target(
         &self,
         id: &str,
@@ -463,8 +492,21 @@ impl SqliteStore {
                 transaction.commit().await?;
                 return Ok(found);
             }
-            let global = ConversationTarget::Global.id();
-            require_origin(&mut transaction, &origin, "coordinator.route", &global).await?;
+            let scope = route_origin_scope(&mut transaction, &target).await?;
+            if let Err(refusal) =
+                require_origin(&mut transaction, &origin, "coordinator.route", &scope).await
+            {
+                // Global's own route to a sub-workstream has a code of its own.
+                let global = ConversationTarget::Global.id();
+                if scope != global
+                    && require_origin(&mut transaction, &origin, "coordinator.route", &global)
+                        .await
+                        .is_ok()
+                {
+                    return Err(CoordinatorError::SubWorkstreamDirectRoute.into());
+                }
+                return Err(refusal);
+            }
             require_active_target(&mut transaction, &target).await?;
             sqlx::query(
                 "INSERT INTO routed_requests \

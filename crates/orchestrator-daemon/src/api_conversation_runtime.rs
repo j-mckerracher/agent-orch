@@ -427,6 +427,15 @@ impl WorkstreamDirectory for NoWorkstreams {
     }
 }
 
+/// Where a workstream conversation's workstream sits in the tree.
+struct WorkstreamLevel {
+    id: String,
+    /// It hangs under another workstream.
+    is_sub: bool,
+    /// The level a workstream created under it would take.
+    next_level: usize,
+}
+
 struct Shared {
     store: Arc<SqliteStore>,
     /// Agents that reported a provider limit, so a sub-orchestrator's backup takes over (DPES-1106).
@@ -517,15 +526,35 @@ impl Shared {
     /// Complete a running turn and record its action block in the same store
     /// transaction. A store error rolls that back, so the block is retried as
     /// rejected; if that also fails the turn fails, and is never left running.
-    fn complete(&self, turn_id: &str, target: &ConversationTarget, block: TurnBlock) {
-        let stored = match self.store.complete_conversation_turn(turn_id, block) {
-            Err(_) => self
-                .store
-                .complete_conversation_turn(turn_id, TurnBlock::Rejected),
-            stored => stored,
+    ///
+    /// `hits` are the cap hits of the actions the block was refused for. They are written only when
+    /// the block itself is stored: a reply that is discarded, or stored as rejected, refused nothing.
+    fn complete(
+        &self,
+        turn_id: &str,
+        target: &ConversationTarget,
+        block: TurnBlock,
+        hits: Vec<orchestrator_store::WorkstreamCapHit>,
+    ) {
+        let (stored, block_stored) = match self.store.complete_conversation_turn(turn_id, block) {
+            Err(_) => (
+                self.store
+                    .complete_conversation_turn(turn_id, TurnBlock::Rejected),
+                false,
+            ),
+            stored => (stored, true),
         };
         match stored {
             Ok(Some(proposals)) => {
+                if block_stored {
+                    for hit in &hits {
+                        if let Err(error) = self.store.record_workstream_cap_hit(hit) {
+                            eprintln!(
+                                "orchestrator-daemon: cannot record a depth cap hit: {error}"
+                            );
+                        }
+                    }
+                }
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
                     self.queue_completed(turn_id, proposals);
@@ -875,14 +904,24 @@ impl ReplySink {
         if !end.tail.is_empty() {
             let _ = self.append(&end.tail);
         }
-        let block = self.block(end.block);
-        self.shared.complete(&self.turn_id, &self.target, block);
+        let mut hits = Vec::new();
+        let block = self.block(end.block, &mut hits);
+        self.shared
+            .complete(&self.turn_id, &self.target, block, hits);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
     /// has each `task.propose` checked against the chat envelope: a refused task
     /// is stored as a failed card, never a pending one.
-    fn block(&self, held: Option<HeldBlock>) -> TurnBlock {
+    ///
+    /// `hits` gets the depth cap hit of each action a sub-workstream's reply was refused for. They
+    /// are recorded only if the reply is stored (`Shared::complete`), so a cancelled turn's
+    /// discarded reply leaves none.
+    fn block(
+        &self,
+        held: Option<HeldBlock>,
+        hits: &mut Vec<orchestrator_store::WorkstreamCapHit>,
+    ) -> TurnBlock {
         let text = match held {
             None => return TurnBlock::None,
             Some(_) if !self.actions => return TurnBlock::Stripped,
@@ -894,9 +933,16 @@ impl ReplySink {
             ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
             _ => None,
         };
-        let scope = match (&self.target, &code) {
-            (ConversationTarget::Workstream(id), _) => BlockScope::Workstream(id.as_str()),
-            (ConversationTarget::Project(_), Some(code)) => BlockScope::Project(code.as_str()),
+        let workstream = match &self.target {
+            ConversationTarget::Workstream(id) => Some(self.workstream_level(id)),
+            _ => None,
+        };
+        let scope = match (&self.target, &code, &workstream) {
+            (ConversationTarget::Workstream(id), _, Some(level)) if level.is_sub => {
+                BlockScope::SubWorkstream(id.as_str())
+            }
+            (ConversationTarget::Workstream(id), _, _) => BlockScope::Workstream(id.as_str()),
+            (ConversationTarget::Project(_), Some(code), _) => BlockScope::Project(code.as_str()),
             _ => BlockScope::Global,
         };
         match parse_block(&text, scope) {
@@ -904,6 +950,24 @@ impl ReplySink {
             // now. `resolve_as` checks a task again on approve, because the project's mode
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
             Ok(block) => {
+                // A sub-workstream's create, route or transfer is refused at parse time as the
+                // depth cap. Each refused action is one cap hit, and this is the only place one is
+                // made for it.
+                if let Some(level) = workstream.filter(|level| level.is_sub) {
+                    hits.extend(
+                        block
+                            .rejections()
+                            .iter()
+                            .filter(|rejection| rejection.error == BlockError::DepthCapReached)
+                            .map(|_| self.depth_hit(&level)),
+                    );
+                }
+                // A workstream's create hangs under that workstream, so the card shows, and its
+                // digest binds, the parent.
+                let block = match &self.target {
+                    ConversationTarget::Workstream(id) => block.with_create_parent(id),
+                    _ => block,
+                };
                 let block = block.screened(|_, action| self.target_refusal(action));
                 let store = &*self.shared.store;
                 let roots = self.shared.project_roots.as_ref();
@@ -952,6 +1016,34 @@ impl ReplySink {
             // Some agents end every reply with a block, empty when there is nothing to do.
             Err(BlockError::Empty) => TurnBlock::None,
             Err(_) => TurnBlock::Rejected,
+        }
+    }
+
+    /// Where this workstream sits. A workstream that cannot be read counts as a sub-workstream,
+    /// the side that may split nothing.
+    fn workstream_level(&self, workstream_id: &str) -> WorkstreamLevel {
+        match self.shared.store.get_workstream(workstream_id) {
+            Ok(workstream) => WorkstreamLevel {
+                id: workstream.id.clone(),
+                is_sub: workstream.parent_id.is_some(),
+                next_level: workstream.level() + 1,
+            },
+            Err(_) => WorkstreamLevel {
+                id: workstream_id.to_owned(),
+                is_sub: true,
+                next_level: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH + 1,
+            },
+        }
+    }
+
+    /// The cap hit of this sub-workstream asking for a level below the deepest one.
+    fn depth_hit(&self, level: &WorkstreamLevel) -> orchestrator_store::WorkstreamCapHit {
+        orchestrator_store::WorkstreamCapHit {
+            kind: orchestrator_core::workstream::CapKind::Depth,
+            workstream_id: level.id.clone(),
+            observed: level.next_level,
+            limit: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH,
+            turn_id: Some(self.turn_id.clone()),
         }
     }
 
@@ -1046,12 +1138,14 @@ fn coordinator_charter(store: &SqliteStore, project_id: &str) -> String {
 
 /// The charter of a workstream coordinator, substituting scope and permitted projects.
 fn workstream_charter(store: &SqliteStore, workstream_id: &str) -> String {
-    let (label, scope) = match store.get_workstream(workstream_id) {
+    let (label, scope, is_sub) = match store.get_workstream(workstream_id) {
         Ok(ws) => {
+            let is_sub = ws.parent_id.is_some();
             let scope = (!ws.summary.trim().is_empty()).then_some(ws.summary);
-            (format!("{} ({})", ws.title, ws.id), scope)
+            (format!("{} ({})", ws.title, ws.id), scope, is_sub)
         }
-        Err(_) => (workstream_id.to_owned(), None),
+        // A workstream that cannot be read is told the stricter rule.
+        Err(_) => (workstream_id.to_owned(), None, true),
     };
     let projects: Vec<String> = store
         .list_projects()
@@ -1059,7 +1153,7 @@ fn workstream_charter(store: &SqliteStore, workstream_id: &str) -> String {
         .into_iter()
         .map(|project| super::conversation_snapshot::project_label(&project.id))
         .collect();
-    orchestrator_core::charter::render_workstream(&label, scope.as_deref(), &projects)
+    orchestrator_core::charter::render_workstream(&label, scope.as_deref(), &projects, is_sub)
 }
 
 #[cfg(test)]

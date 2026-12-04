@@ -267,9 +267,10 @@ pub(crate) fn build_snapshot_from(
         }
         blocks.push(dispatch_models(catalogs));
         // Each conversation is offered the kinds its scope allows.
+        let sub = is_sub_workstream(store, target);
         let kinds: Vec<&str> = ActionKind::ALL
             .into_iter()
-            .filter(|kind| offered(target, *kind))
+            .filter(|kind| offered(target, *kind) && !(sub && splits_work(*kind)))
             .map(ActionKind::as_str)
             .collect();
         blocks.push(Block::text(format!("Action kinds: {}", kinds.join(", "))));
@@ -342,10 +343,11 @@ fn run_at_once(store: &SqliteStore, target: &ConversationTarget) -> String {
     if !settings.autonomous_actions {
         return "Run at once: none. Every action waits for the user's approval.".to_owned();
     }
+    let sub = is_sub_workstream(store, target);
     let kinds: Vec<&str> = ActionKind::ALL
         .into_iter()
         .filter(|kind| kind.authority() == ActionAuthority::Autonomous)
-        .filter(|kind| offered(target, *kind))
+        .filter(|kind| offered(target, *kind) && !(sub && splits_work(*kind)))
         .map(ActionKind::as_str)
         .collect();
     format!(
@@ -357,21 +359,43 @@ fn run_at_once(store: &SqliteStore, target: &ConversationTarget) -> String {
     )
 }
 
-/// Whether a conversation's scope allows `kind`. A workstream cannot create one; only the global
-/// conversation routes; only a coordinator reports, and it never touches workstreams, removes
-/// its project or routes (DPES-1108 phase 7).
+/// Whether the workstream `target` names hangs under another workstream. One that cannot be read
+/// counts as a sub-workstream, the side that is offered less.
+fn is_sub_workstream(store: &SqliteStore, target: &ConversationTarget) -> bool {
+    match target {
+        ConversationTarget::Workstream(id) => store
+            .get_workstream(id)
+            .map_or(true, |workstream| workstream.parent_id.is_some()),
+        _ => false,
+    }
+}
+
+/// Whether `kind` splits work off into another workstream. Only a top-level workstream is offered
+/// these (sub-workstreams, step I2).
+fn splits_work(kind: ActionKind) -> bool {
+    matches!(
+        kind,
+        ActionKind::WorkstreamCreate
+            | ActionKind::CoordinatorRoute
+            | ActionKind::WorkstreamTransferWork
+    )
+}
+
+/// Whether a conversation's scope allows `kind`. Global and a top-level workstream route and
+/// create (a workstream's create makes its own sub-workstream, and only it moves work into one),
+/// and a sub-workstream is offered neither (`is_sub_workstream`); only a coordinator reports, and
+/// it never touches workstreams, removes its project or routes (DPES-1108 phase 7).
 fn offered(target: &ConversationTarget, kind: ActionKind) -> bool {
     match target {
-        ConversationTarget::Global => kind != ActionKind::CoordinatorReport,
-        ConversationTarget::Workstream(_) => !matches!(
+        ConversationTarget::Global => !matches!(
             kind,
-            ActionKind::WorkstreamCreate
-                | ActionKind::ProjectRegister
-                | ActionKind::CoordinatorRoute
+            ActionKind::CoordinatorReport | ActionKind::WorkstreamTransferWork
         ),
+        ConversationTarget::Workstream(_) => kind != ActionKind::ProjectRegister,
         ConversationTarget::Project(_) => !matches!(
             kind,
             ActionKind::WorkstreamCreate
+                | ActionKind::WorkstreamTransferWork
                 | ActionKind::WorkstreamUpdate
                 | ActionKind::WorkstreamAddRepository
                 | ActionKind::WorkstreamRemoveRepository
@@ -914,12 +938,19 @@ fn tasks(store: &SqliteStore, uncut: bool) -> Vec<Block> {
     }
 }
 
+/// What a sub-workstream is told when it asked to create, route or move work: the tree stops at
+/// three levels, so it asks its parent to split sideways.
+const DEPTH_CAP_HINT: &str = "- depth_cap_reached: a sub-workstream cannot create, route to or move work into another workstream. Ask your parent workstream to split sideways into a sibling sub-workstream: report it with coordinator.report.";
+
 /// The actions the newest completed turn refused, one code line each, so the agent learns why
 /// and does not repeat them unchanged. Absent when that turn refused none.
 fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
     match store.last_turn_action_rejections(target) {
         Ok(Some(lines)) => {
-            let items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
+            let mut items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
+            if lines.contains(": depth_cap_reached") {
+                items.push(DEPTH_CAP_HINT.to_owned());
+            }
             Some(Block {
                 head: "Refused in your last reply:".to_owned(),
                 total: items.len(),

@@ -158,6 +158,14 @@ describe("approval card copy", () => {
       { label: "Summary", value: "(none)" },
     ]);
 
+    // A workstream's own create says which workstream the new one hangs under.
+    const split = proposal({ params: { title: "Export fixes", summary: "", parent_workstream_id: "ws-1" } });
+    expect(fieldsOf(split, NAMES, null)).toEqual([
+      { label: "Title", value: "Export fixes" },
+      { label: "Summary", value: "(none)" },
+      { label: "Sub-workstream of", value: "Alpha stream" },
+    ]);
+
     const update = proposal({
       kind: "workstream.update",
       params: { workstream_id: "ws-1", expected_revision: 3, state: "archived" },

@@ -34,6 +34,12 @@ pub(super) struct CreateParams {
     /// stored create without the field replays under the same idempotency fingerprint.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) repositories: Vec<String>,
+    /// The workstream a new sub-workstream hangs under. Set only by a top-level workstream's
+    /// `workstream.create` action; no request carries it, so the RPC makes top-level workstreams
+    /// only. Left out of the serialized request when absent, so a stored create replays under the
+    /// same idempotency fingerprint.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(super) parent_id: Option<String>,
     pub(super) idempotency_key: String,
 }
 
@@ -179,6 +185,7 @@ impl DaemonApi {
                     title: GLOBAL_TASKS_TITLE.to_owned(),
                     summary: GLOBAL_TASKS_SUMMARY.to_owned(),
                     repositories: Vec::new(),
+                    parent_id: None,
                     idempotency_key: GLOBAL_TASKS_KEY.to_owned(),
                 },
                 "daemon",
@@ -211,8 +218,11 @@ impl DaemonApi {
         actor: &str,
     ) -> Result<Workstream, WorkstreamStoreError> {
         let id = idempotency::stable_id("workstream", &request.idempotency_key);
-        let workstream = Workstream::new(id, &request.title, &request.summary)?
-            .with_repositories(request.repositories.clone())?;
+        let mut workstream = Workstream::new(id, &request.title, &request.summary)?;
+        if let Some(parent_id) = &request.parent_id {
+            workstream = workstream.with_parent(parent_id)?;
+        }
+        let workstream = workstream.with_repositories(request.repositories.clone())?;
         self.store.create_workstream(&workstream, actor)
     }
 
