@@ -852,6 +852,33 @@ fn a_draft_pull_request_on_the_branch_fails_the_receipt_as_draft() {
 }
 
 #[test]
+fn a_closed_pull_request_is_recorded_only_once_the_required_sink_can_take_it() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+    write_sink_config(&pr, true, true);
+
+    // The required sink cannot take the refusal yet, so the receipt stays pending and is not failed.
+    pr.api.settle_pull_request_receipts(NOW);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+
+    // Once the exporter has armed the spool, the same refusal is recorded. The held pass cooled the receipt down until
+    // NOW + 60 s, so the settle pass runs at that time.
+    let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
+    let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
+    pr.api.settle_pull_request_receipts(NOW + 60_000);
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
+}
+
+#[test]
 fn a_draft_pull_request_for_the_candidate_commit_waits_as_adopted_and_opens_once_ready() {
     let pr = ready();
     let approval = pr.request_and_grant();
@@ -886,6 +913,40 @@ fn a_draft_pull_request_for_the_candidate_commit_waits_as_adopted_and_opens_once
         Some(HandoffState::PrOpened)
     );
     assert_eq!(pr.created().len(), created);
+}
+
+#[test]
+fn a_waiting_draft_retargeted_to_another_base_is_refused_as_exists() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view.clone());
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("draft_pending")
+    );
+
+    // The draft is retargeted to another base. It no longer matches this candidate, so it is refused as another
+    // pull request on the branch rather than waiting for a base that will not come back.
+    view.base_branch = "release".to_owned();
+    pr.github.set_pull_request(&repo(), view);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("pr_exists")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_exists"));
+    assert_eq!(pr.created().len(), 1);
 }
 
 #[test]
