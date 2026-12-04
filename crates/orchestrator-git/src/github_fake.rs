@@ -98,6 +98,7 @@ struct FakeState {
     failures: Vec<(Method, VecDeque<GitHubError>)>,
     after_next_view: Vec<AfterView>,
     on_next_find_by_branch: Option<Box<dyn FnOnce() + Send>>,
+    on_next_find_by_head_commit: Option<Box<dyn FnOnce() + Send>>,
     lose_next_merge_reply: bool,
     lose_next_create_reply: bool,
     /// What each pull request's feedback read answers. Unset, a read is `Forbidden`, as the
@@ -259,6 +260,11 @@ impl FakeGitHub {
         self.lock().on_next_find_by_branch = Some(Box::new(hook));
     }
 
+    /// Runs `hook` once, after the next commit-search lookup has its answer and before the caller sees it.
+    pub fn on_next_find_by_head_commit(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().on_next_find_by_head_commit = Some(Box::new(hook));
+    }
+
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
@@ -343,21 +349,28 @@ impl GitHub for FakeGitHub {
         sha: &str,
         base: &str,
     ) -> Result<Option<u64>, GitHubError> {
-        let state = self.lock();
-        // A ready pull request is preferred to a draft for the same commit, as the real lookup prefers it.
-        Ok(state
-            .pulls
-            .iter()
-            .filter(|((r, number), view)| {
-                r == repo
-                    && view.head_sha == sha
-                    && view.base_branch == base
-                    && view.state == PrState::Open
-                    && !state.cross_repository.contains(&(r.clone(), *number))
-            })
-            .map(|((_, number), view)| (!view.draft, *number))
-            .max()
-            .map(|(_, number)| number))
+        let found = {
+            let state = self.lock();
+            // A ready pull request is preferred to a draft for the same commit, as the real lookup prefers it.
+            state
+                .pulls
+                .iter()
+                .filter(|((r, number), view)| {
+                    r == repo
+                        && view.head_sha == sha
+                        && view.base_branch == base
+                        && view.state == PrState::Open
+                        && !state.cross_repository.contains(&(r.clone(), *number))
+                })
+                .map(|((_, number), view)| (!view.draft, *number))
+                .max()
+                .map(|(_, number)| number)
+        };
+        let hook = self.lock().on_next_find_by_head_commit.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(found)
     }
 
     fn view(&self, repo: &RepoRef, number: u64) -> Result<PullRequestView, GitHubError> {
