@@ -24,6 +24,7 @@ use orchestrator_core::workstream::{
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
+use crate::sqlite_coordinators::OPEN_TASK_STATES;
 use crate::sqlite_ops::open_task_from_row;
 use crate::sqlite_workstream_transfer::TransferRefusal;
 use crate::{OpenTask, SqliteStore, StoreError};
@@ -155,8 +156,8 @@ pub struct WorkstreamTask {
     pub task_state: TaskState,
 }
 
-/// Tasks linked to one workstream: counts per state, then the newest tasks in any
-/// state, newest first.
+/// Tasks linked to one workstream: counts per state, then the tasks in any state, open ones first
+/// and each group newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkstreamTasks {
     pub counts: Vec<(TaskState, usize)>,
@@ -301,7 +302,7 @@ impl SqliteStore {
             .bind(state.map(WorkstreamState::tag))
             .fetch_all(&mut *transaction)
             .await?;
-            let mut declared = declared_repositories(&mut transaction, None).await?;
+            let mut declared = declared_repositories(&mut transaction, None, false).await?;
             rows.iter()
                 .map(|row| {
                     let mut workstream = decode_workstream(row)?;
@@ -315,18 +316,33 @@ impl SqliteStore {
     /// Lists the sub-workstreams of `parent_id` in every state, in priority order. A parent that
     /// does not exist is [`WorkstreamStoreError::NotFound`].
     pub fn list_child_workstreams(&self, parent_id: &str) -> WResult<Vec<Workstream>> {
+        self.child_workstreams(parent_id, false)
+    }
+
+    /// Lists the sub-workstreams of `parent_id` that are not archived, in priority order. An archived
+    /// one is left out by the query itself, so neither its record nor its repositories are read. A
+    /// parent that does not exist is [`WorkstreamStoreError::NotFound`].
+    pub fn list_active_child_workstreams(&self, parent_id: &str) -> WResult<Vec<Workstream>> {
+        self.child_workstreams(parent_id, true)
+    }
+
+    /// The sub-workstreams of `parent_id` in priority order: all of them, or only those not archived.
+    fn child_workstreams(&self, parent_id: &str, active_only: bool) -> WResult<Vec<Workstream>> {
         let parent_id = parent_id.to_owned();
         self.wcall(move |pool| async move {
             let mut transaction = pool.begin().await?;
             load_workstream(&mut transaction, &parent_id).await?;
             let rows = sqlx::query(
                 "SELECT id, title, summary, state, revision, parent_id FROM workstreams \
-                 WHERE parent_id = ? ORDER BY priority, sequence",
+                 WHERE parent_id = ?1 AND (?2 = 0 OR state <> 'archived') \
+                 ORDER BY priority, sequence",
             )
             .bind(&parent_id)
+            .bind(active_only)
             .fetch_all(&mut *transaction)
             .await?;
-            let mut declared = declared_repositories(&mut transaction, Some(&parent_id)).await?;
+            let mut declared =
+                declared_repositories(&mut transaction, Some(&parent_id), active_only).await?;
             rows.iter()
                 .map(|row| {
                     let mut workstream = decode_workstream(row)?;
@@ -880,10 +896,11 @@ impl SqliteStore {
         })
     }
 
-    /// Counts a workstream's linked tasks by state and reads its `limit` newest tasks in
-    /// any state, newest first. Terminal tasks are included, so a finished task still
-    /// shows in its workstream. Archived tasks are left out. Reads task rows only; an unknown
-    /// workstream is empty.
+    /// Counts a workstream's linked tasks by state and reads its `limit` tasks in any state, open
+    /// ones first and then the rest, each group newest first. Open first so a short view never hides
+    /// open work behind finished tasks. Terminal tasks are included, so a finished task still shows in
+    /// its workstream. Archived tasks are left out. Reads task rows only; an unknown workstream is
+    /// empty.
     pub fn workstream_task_overview(
         &self,
         workstream_id: &str,
@@ -892,23 +909,9 @@ impl SqliteStore {
         let workstream_id = workstream_id.to_owned();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.wcall(move |pool| async move {
-            let mut counts = Vec::new();
-            for row in sqlx::query(
-                "SELECT t.state AS state, COUNT(*) AS n FROM workstream_tasks l \
-                 JOIN tasks t ON t.id = l.task_id WHERE l.workstream_id = ? AND t.archived_at IS NULL \
-                 GROUP BY t.state",
-            )
-            .bind(&workstream_id)
-            .fetch_all(&pool)
-            .await?
-            {
-                let state: TaskState = serde_json::from_str(&row.try_get::<String, _>("state")?)?;
-                let n: i64 = row.try_get("n")?;
-                counts.push((state, usize::try_from(n).unwrap_or(0)));
-            }
-            counts.sort_by_key(|(state, _)| *state);
+            let counts = task_counts(&pool, &workstream_id).await?;
             let mut newest = Vec::new();
-            for row in sqlx::query(
+            let sql = format!(
                 "SELECT t.id, t.project_id, t.state, \
                  COALESCE(json_extract(t.contract_json, '$.objective'), '') AS objective, \
                  l.workstream_id, latest.failure_reason, latest.changed_files, \
@@ -920,8 +923,10 @@ impl SqliteStore {
                  LEFT JOIN attempts latest ON latest.task_id = t.id \
                  AND latest.attempt_number = (SELECT MAX(a.attempt_number) FROM attempts a WHERE a.task_id = t.id) \
                  LEFT JOIN task_reports r ON r.task_id = t.id \
-                 WHERE l.workstream_id = ? AND t.archived_at IS NULL ORDER BY t.rowid DESC LIMIT ?",
-            )
+                 WHERE l.workstream_id = ? AND t.archived_at IS NULL \
+                 ORDER BY t.state IN {OPEN_TASK_STATES} DESC, t.rowid DESC LIMIT ?"
+            );
+            for row in sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&workstream_id)
             .bind(limit)
             .fetch_all(&pool)
@@ -931,6 +936,13 @@ impl SqliteStore {
             }
             Ok(WorkstreamTasks { counts, newest })
         })
+    }
+
+    /// Counts a workstream's linked, unarchived tasks by state, as [`Self::workstream_task_overview`]
+    /// does, without reading any task row. An unknown workstream is empty.
+    pub fn workstream_task_counts(&self, workstream_id: &str) -> WResult<Vec<(TaskState, usize)>> {
+        let workstream_id = workstream_id.to_owned();
+        self.wcall(move |pool| async move { task_counts(&pool, &workstream_id).await })
     }
 
     /// Finds the workstream a task serves, if any.
@@ -1153,17 +1165,20 @@ pub(crate) async fn load_workstream(
 }
 
 /// The declared repositories, grouped by workstream and sorted: every workstream's, or only the
-/// sub-workstreams of `parent_id`.
+/// sub-workstreams of `parent_id`. With `active_only`, those of an archived sub-workstream are left out.
 async fn declared_repositories(
     connection: &mut SqliteConnection,
     parent_id: Option<&str>,
+    active_only: bool,
 ) -> WResult<HashMap<String, Vec<String>>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT workstream_id, project_id FROM workstream_repositories \
-         WHERE ?1 IS NULL OR workstream_id IN (SELECT id FROM workstreams WHERE parent_id = ?1) \
+         WHERE ?1 IS NULL OR workstream_id IN \
+           (SELECT id FROM workstreams WHERE parent_id = ?1 AND (?2 = 0 OR state <> 'archived')) \
          ORDER BY workstream_id, project_id",
     )
     .bind(parent_id)
+    .bind(active_only)
     .fetch_all(connection)
     .await?;
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
@@ -1171,6 +1186,27 @@ async fn declared_repositories(
         grouped.entry(workstream_id).or_default().push(project_id);
     }
     Ok(grouped)
+}
+
+/// The linked tasks of `workstream_id` that are not archived, counted by state in state order. Reads
+/// no task row.
+async fn task_counts(pool: &SqlitePool, workstream_id: &str) -> WResult<Vec<(TaskState, usize)>> {
+    let mut counts = Vec::new();
+    for row in sqlx::query(
+        "SELECT t.state AS state, COUNT(*) AS n FROM workstream_tasks l \
+         JOIN tasks t ON t.id = l.task_id WHERE l.workstream_id = ? AND t.archived_at IS NULL \
+         GROUP BY t.state",
+    )
+    .bind(workstream_id)
+    .fetch_all(pool)
+    .await?
+    {
+        let state: TaskState = serde_json::from_str(&row.try_get::<String, _>("state")?)?;
+        let n: i64 = row.try_get("n")?;
+        counts.push((state, usize::try_from(n).unwrap_or(0)));
+    }
+    counts.sort_by_key(|(state, _)| *state);
+    Ok(counts)
 }
 
 /// A declared repository must be a registered project that was not removed.

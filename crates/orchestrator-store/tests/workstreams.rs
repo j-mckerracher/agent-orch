@@ -526,7 +526,7 @@ fn concurrent_writers_cannot_both_win_the_same_revision() {
 }
 
 #[test]
-fn workstream_task_overview_lists_only_linked_tasks_newest_first_with_terminal_ones() {
+fn workstream_task_overview_lists_open_tasks_first_then_newest_with_terminal_ones() {
     let (_directory, store) = seeded();
     for id in ["t3", "t4"] {
         store
@@ -536,17 +536,17 @@ fn workstream_task_overview_lists_only_linked_tasks_newest_first_with_terminal_o
     store.link_task("w1", "t1", None).unwrap();
     store.link_task("w1", "t3", None).unwrap();
     store.link_task("w1", "t4", None).unwrap();
-    // t2 stays unlinked. t3 finishes as cancelled: it must still show.
+    // t2 stays unlinked. t3 finishes as cancelled: it must still show, after the open tasks.
     store.transition("t3", TaskEvent::CancelRequested).unwrap();
 
-    let overview = store.workstream_task_overview("w1", 2).unwrap();
+    let overview = store.workstream_task_overview("w1", 3).unwrap();
     assert_eq!(
         overview.counts,
         vec![(TaskState::Created, 2), (TaskState::Cancelled, 1)]
     );
     let ids: Vec<&str> = overview.newest.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["t4", "t3"]);
-    assert_eq!(overview.newest[1].state, TaskState::Cancelled);
+    assert_eq!(ids, ["t4", "t1", "t3"]);
+    assert_eq!(overview.newest[2].state, TaskState::Cancelled);
     assert!(overview
         .newest
         .iter()
@@ -555,6 +555,34 @@ fn workstream_task_overview_lists_only_linked_tasks_newest_first_with_terminal_o
 
     let empty = store.workstream_task_overview("w-missing", 5).unwrap();
     assert!(empty.counts.is_empty() && empty.newest.is_empty());
+}
+
+#[test]
+fn a_short_task_overview_lists_the_open_tasks_before_twelve_finished_ones() {
+    let (_directory, store) = seeded();
+    for index in 0..12 {
+        let id = format!("done-{index}");
+        store
+            .create(&contract(&id, "p1"), &assignment_for(&contract(&id, "p1")))
+            .unwrap();
+        store.link_task("w1", &id, None).unwrap();
+        store.transition(&id, TaskEvent::CancelRequested).unwrap();
+    }
+    for index in 0..3 {
+        let id = format!("open-{index}");
+        store
+            .create(&contract(&id, "p1"), &assignment_for(&contract(&id, "p1")))
+            .unwrap();
+        store.link_task("w1", &id, None).unwrap();
+    }
+
+    let overview = store.workstream_task_overview("w1", 10).unwrap();
+    let ids: Vec<&str> = overview.newest.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids.len(), 10);
+    assert_eq!(ids[..3].to_vec(), ["open-2", "open-1", "open-0"]);
+    assert!(overview.newest[3..]
+        .iter()
+        .all(|t| t.state == TaskState::Cancelled));
 }
 
 fn register(store: &SqliteStore, id: &str) {

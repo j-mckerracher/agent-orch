@@ -6965,6 +6965,137 @@ fn a_task_outside_any_workstream_is_briefed_with_its_repositorys_documents() {
     api.shutdown();
 }
 
+/// Stores `workstream`'s instructions, when given, and its reference documents `(key, title, summary, body)`.
+fn store_workstream_text(
+    store: &SqliteStore,
+    workstream: &str,
+    instructions: Option<&str>,
+    documents: &[(&str, &str, &str, &str)],
+) {
+    use orchestrator_core::knowledge::DocumentKind;
+    use orchestrator_store::{DocumentInput, DocumentWriter};
+    let mut inputs: Vec<DocumentInput> = documents
+        .iter()
+        .map(|(key, title, summary, body)| DocumentInput {
+            key: (*key).into(),
+            kind: DocumentKind::Reference,
+            title: (*title).into(),
+            summary: (*summary).into(),
+            body: (*body).into(),
+        })
+        .collect();
+    inputs.extend(instructions.map(|body| DocumentInput {
+        key: "instructions".into(),
+        kind: DocumentKind::Instructions,
+        title: "Instructions".into(),
+        summary: "How work is done here.".into(),
+        body: body.into(),
+    }));
+    for input in inputs {
+        store
+            .set_workstream_document(workstream, input, DocumentWriter::User, unix_now_ms())
+            .unwrap();
+    }
+}
+
+/// Creates top-level workstream `ws-parent` and its sub-workstream `ws-child`, each with its own
+/// instructions and documents, and links `task_id` to the child. Both hold a `conventions` document,
+/// so only the child's is staged.
+fn sub_workstream_with(store: &SqliteStore, task_id: &str) {
+    use orchestrator_core::workstream::{Workstream, WorkstreamState, INITIAL_REVISION};
+    let workstream = |id: &str, title: &str, parent: Option<&str>| Workstream {
+        id: id.into(),
+        title: title.into(),
+        summary: "Tidy the billing code.".into(),
+        state: WorkstreamState::Active,
+        revision: INITIAL_REVISION,
+        repositories: Vec::new(),
+        parent_id: parent.map(str::to_owned),
+    };
+    store
+        .create_workstream(&workstream("ws-parent", "Billing cleanup", None), "test")
+        .unwrap();
+    store
+        .create_workstream(
+            &workstream("ws-child", "Invoices", Some("ws-parent")),
+            "test",
+        )
+        .unwrap();
+    store_workstream_text(
+        store,
+        "ws-parent",
+        Some("Parent rule."),
+        &[(
+            "conventions",
+            "Parent conventions",
+            "Parent naming.",
+            "Parent naming body.\n",
+        )],
+    );
+    store_workstream_text(
+        store,
+        "ws-child",
+        Some("Child rule."),
+        &[
+            ("notes", "Child notes", "Child summary.", "Child body.\n"),
+            (
+                "conventions",
+                "Child conventions",
+                "Child naming.",
+                "Child naming body.\n",
+            ),
+        ],
+    );
+    store.link_task("ws-child", task_id, None).unwrap();
+}
+
+#[test]
+fn a_sub_workstream_task_is_briefed_with_its_own_then_its_parents_then_its_repositorys_documents() {
+    let (fixture, api, task_id, first, _resumed) = launch_waiting_with(|store, task_id| {
+        sub_workstream_with(store, task_id);
+        let project = store.list_projects().unwrap().remove(0).id;
+        repository_document(store, &project);
+    });
+    let first_argv = fs::read_to_string(&first).unwrap();
+    let knowledge = worker_status::status_dir(&fixture.data(), &task_id, 1).join("knowledge");
+    let child_notes = knowledge.join("child").join("notes.md");
+    let repository = knowledge.join("repository").join("pr-size.md");
+    assert_eq!(fs::read_to_string(&child_notes).unwrap(), "Child body.\n");
+    assert_eq!(
+        fs::read_to_string(knowledge.join("child").join("conventions.md")).unwrap(),
+        "Child naming body.\n"
+    );
+    assert!(!knowledge.join("parent").join("conventions.md").exists());
+    assert_eq!(
+        fs::read_to_string(&repository).unwrap(),
+        "Keep changes reviewable.\n"
+    );
+    assert!(
+        first_argv.contains("Sub-workstream instructions:\n> Child rule.\n"),
+        "{first_argv}"
+    );
+    assert!(
+        first_argv.contains("Parent workstream instructions:\n> Parent rule.\n"),
+        "{first_argv}"
+    );
+    assert!(
+        first_argv.contains(&format!(
+            "- [sub-workstream] {}: \"Child notes\", \"Child summary.\"",
+            child_notes.display()
+        )),
+        "{first_argv}"
+    );
+    assert!(
+        first_argv.contains(&format!(
+            "- [repository] {}: \"PR size\", \"Under 400 lines.\"",
+            repository.display()
+        )),
+        "{first_argv}"
+    );
+    assert!(!first_argv.contains("Parent conventions"), "{first_argv}");
+    api.shutdown();
+}
+
 #[test]
 fn workstream_instructions_to_skip_the_tests_cannot_weaken_the_verification_gate() {
     let fixture = Fixture::new();
