@@ -55,7 +55,7 @@ const REPOSITORY_ROUTE_DETAIL: &str = "Work is routed only to workstreams now. T
 /// pass would leave to the user, under "always decide and log" (DPES-1108 Section G).
 pub(super) const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
 /// What that refusal tells the orchestrator and the user.
-const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
+const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide choices yourself and record them in the decision log instead of calling decision.ask. Nothing escalates to Review & Decisions.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
 const OVER_BUDGET: &str = "over_budget";
 /// Failure codes of a proposal a grant approved but that did not start: the grant was revoked,
@@ -2426,17 +2426,14 @@ impl DaemonApi {
                 idempotency_key: key,
             }),
             Action::DecisionAsk(ask) => {
-                // Under "always decide and log" an ordinary choice is the orchestrator's to make;
-                // only a question that needs the user's word, a sign-in or uncovered spend gets
-                // through (DPES-1108 Section G).
+                // Under "always decide and log", orchestrators never escalate questions to Review
+                // & Decisions (DPES-1108 Section G).
                 let stance = self
                     .store
                     .orchestrator_settings()
                     .map_err(|_| "internal")?
                     .question_stance;
-                if stance == orchestrator_core::question::QuestionStance::AlwaysDecide
-                    && !super::decisions::ask_needs_user_word(&ask.question, &ask.options)
-                {
+                if stance == orchestrator_core::question::QuestionStance::AlwaysDecide {
                     return Err(ActionError::Refused(
                         ALWAYS_DECIDE_REFUSED,
                         ALWAYS_DECIDE_DETAIL,

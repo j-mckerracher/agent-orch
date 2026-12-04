@@ -78,6 +78,11 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     "review-decisions",
   );
 
+  useEffect(() => {
+    void data.refreshApprovals();
+    void data.refreshProposals();
+  }, [data]);
+
   const live = surfaces.conversation.provenance.kind === "daemon";
   const workstreamsVersion = useWorkstreamsVersion();
   const workstreams = useSurface(
@@ -198,7 +203,20 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const refreshPending = () =>
     void refreshList.run("Refreshing…", async () => {
       try {
-        await refresh();
+        holds.refresh?.();
+        questions.refresh?.();
+        await Promise.all([
+          refresh(),
+          data.refreshApprovals(),
+          data.refreshProposals(),
+          data.refreshHolds(),
+          data.refreshQuestions(),
+        ]);
+        const snap = data.getSnapshot();
+        const sliceError = snap.approvals.error ?? snap.proposals.error ?? snap.holds.error ?? snap.questions.error;
+        if (sliceError !== null) {
+          throw sliceError;
+        }
       } catch (error) {
         const { reason, nextStep } = presentError(asDaemonError(error));
         throw new Error(`Pending decisions were not refreshed. ${reason} ${nextStep}`);
