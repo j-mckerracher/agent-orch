@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orchestrator_core::knowledge::DocumentKind;
+use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
 use orchestrator_core::memory::{MemoryKind, MemoryScope};
 use orchestrator_core::retention::{RetentionSettings, DAY_MS};
 use orchestrator_core::workstream::Workstream;
@@ -966,4 +966,97 @@ fn knowledge_documents_and_their_archived_versions_count_as_memory_in_the_storag
     let usage = store.storage_usage(now, &[]).unwrap();
     let memory = usage.by_kind.iter().find(|k| k.kind == "memory").unwrap();
     assert_eq!(memory.rows, 2);
+}
+
+fn write_repository_knowledge(
+    store: &SqliteStore,
+    owner: &KnowledgeOwner,
+    key: &str,
+    body: &str,
+    now_ms: u64,
+) {
+    store
+        .set_document(
+            owner,
+            DocumentInput {
+                key: key.to_owned(),
+                kind: DocumentKind::Reference,
+                title: format!("Title of {key}"),
+                summary: format!("Summary of {key}"),
+                body: body.to_owned(),
+            },
+            DocumentWriter::User,
+            now_ms,
+        )
+        .unwrap();
+}
+
+#[test]
+fn repository_document_versions_beyond_the_newest_ten_go_and_removed_documents_never_do() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    let owner = KnowledgeOwner::Repository("p1".to_owned());
+    for version in 1..=14 {
+        write_repository_knowledge(
+            &store,
+            &owner,
+            "notes",
+            &format!("Version {version}."),
+            version,
+        );
+    }
+    for number in 0..12 {
+        let key = format!("scratch-{number}");
+        write_repository_knowledge(&store, &owner, &key, "Scratch.", number + 1);
+        store
+            .remove_document(&owner, &key, DocumentWriter::User, number + 1)
+            .unwrap();
+    }
+
+    let now = db_now_ms(&path);
+    let preview = store
+        .preview_retention(&RetentionSettings::default(), now, &[])
+        .unwrap();
+    let memory = preview.items.iter().find(|i| i.kind == "memory").unwrap();
+    assert_eq!(memory.rows_to_remove, 3);
+
+    let report = store.storage_cleanup(now, &[]).unwrap();
+    assert_eq!(report.knowledge_versions_removed, 3);
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM repository_document_archive \
+             WHERE project_id = 'p1' AND key = 'notes' AND reason = 'replaced'"
+        ),
+        10
+    );
+    assert_eq!(
+        strings(
+            &path,
+            "SELECT body FROM repository_document_archive \
+             WHERE project_id = 'p1' AND key = 'notes' AND reason = 'replaced' ORDER BY id"
+        ),
+        (4..=13)
+            .map(|version| format!("Version {version}."))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM repository_document_archive WHERE reason = 'removed'"
+        ),
+        12
+    );
+    assert!(try_sql(
+        &path,
+        "DELETE FROM repository_document_archive WHERE reason = 'removed'"
+    )
+    .is_err());
+    assert_eq!(
+        store
+            .storage_cleanup(now, &[])
+            .unwrap()
+            .knowledge_versions_removed,
+        0
+    );
 }

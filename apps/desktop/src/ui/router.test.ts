@@ -11,6 +11,7 @@ const legacy: Route[] = [
   { name: "fixture-task", projectId: "/repo", id: "fixture:task-queued" },
   { name: "coordinator", projectId: "/repo" },
   { name: "defaults", projectId: "/repo" },
+  { name: "knowledge", projectId: "/repo" },
 ];
 
 describe("global routes", () => {
@@ -195,5 +196,12 @@ describe("non-canonical browser history", () => {
       off();
       history.replaceState(null, "", original);
     }
+  });
+});
+
+describe("repository knowledge route", () => {
+  it("formats and parses the Knowledge tab of a repository", () => {
+    expect(formatRoute({ name: "knowledge", projectId: "/a b/repo" })).toBe("#/project/%2Fa%20b%2Frepo/knowledge");
+    expect(parseRoute("#/project/%2Fa%20b%2Frepo/knowledge")).toEqual({ name: "knowledge", projectId: "/a b/repo" });
   });
 });

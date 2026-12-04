@@ -38,6 +38,10 @@ pub const MAX_PROPOSED_BODY_BYTES: usize = 6 * 1024;
 pub const WORKSTREAM_BUDGET_BYTES: usize = 256 * 1024;
 /// Most documents one workstream holds. A new key past it is refused, an existing key is not.
 pub const MAX_DOCUMENTS: usize = 50;
+/// Budget of one repository's documents: the key, title, summary and body bytes of all of them.
+pub const REPOSITORY_BUDGET_BYTES: usize = 256 * 1024;
+/// Most documents one repository holds. A new key past it is refused, an existing key is not.
+pub const REPOSITORY_MAX_DOCUMENTS: usize = 50;
 /// Days after which an unconfirmed document is listed as stale. The rule for learnings.
 pub const STALE_AFTER_DAYS: u64 = memory::LEARNING_STALE_AFTER_DAYS;
 
@@ -67,6 +71,75 @@ impl DocumentKind {
             "reference" => Some(Self::Reference),
             "instructions" => Some(Self::Instructions),
             _ => None,
+        }
+    }
+}
+
+/// Which kind of owner keeps a set of documents. A workstream keeps reference documents and its
+/// instructions. A repository keeps reference documents only: its material reaches the
+/// orchestrators and the user, never every worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeOwnerKind {
+    Workstream,
+    Repository,
+}
+
+impl KnowledgeOwnerKind {
+    /// Stable name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workstream => "workstream",
+            Self::Repository => "repository",
+        }
+    }
+
+    /// The budget of the owner's documents: the key, title, summary and body bytes of all of them.
+    pub const fn budget_bytes(self) -> usize {
+        match self {
+            Self::Workstream => WORKSTREAM_BUDGET_BYTES,
+            Self::Repository => REPOSITORY_BUDGET_BYTES,
+        }
+    }
+
+    /// The most documents the owner holds.
+    pub const fn max_documents(self) -> usize {
+        match self {
+            Self::Workstream => MAX_DOCUMENTS,
+            Self::Repository => REPOSITORY_MAX_DOCUMENTS,
+        }
+    }
+
+    /// Whether the owner may hold an instructions document, which its workers all read.
+    pub const fn allows_instructions(self) -> bool {
+        match self {
+            Self::Workstream => true,
+            Self::Repository => false,
+        }
+    }
+}
+
+/// The owner a document belongs to: a workstream by id, or a repository by its project id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeOwner {
+    Workstream(String),
+    Repository(String),
+}
+
+impl KnowledgeOwner {
+    /// Which kind of owner this is.
+    pub fn kind(&self) -> KnowledgeOwnerKind {
+        match self {
+            Self::Workstream(_) => KnowledgeOwnerKind::Workstream,
+            Self::Repository(_) => KnowledgeOwnerKind::Repository,
+        }
+    }
+
+    /// The workstream id or the project id.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Workstream(id) | Self::Repository(id) => id,
         }
     }
 }
@@ -120,6 +193,12 @@ pub enum KnowledgeRefusal {
     WorkstreamArchived,
     /// The archived version was restored before.
     AlreadyRestored,
+    /// The owner may not hold an instructions document. Only a workstream's instructions reach
+    /// its workers.
+    InstructionsNotAllowed,
+    /// The repository is archived. Its documents stay readable, and writes wait until it is
+    /// registered again.
+    RepositoryArchived,
 }
 
 impl KnowledgeRefusal {
@@ -142,6 +221,8 @@ impl KnowledgeRefusal {
             Self::KeyInUse => "key_in_use",
             Self::WorkstreamArchived => "workstream_archived",
             Self::AlreadyRestored => "already_restored",
+            Self::InstructionsNotAllowed => "instructions_not_allowed",
+            Self::RepositoryArchived => "repository_archived",
         }
     }
 
@@ -160,12 +241,14 @@ impl KnowledgeRefusal {
             | Self::InstructionsExists
             | Self::KeyInUse
             | Self::WorkstreamArchived
-            | Self::AlreadyRestored => None,
+            | Self::AlreadyRestored
+            | Self::InstructionsNotAllowed
+            | Self::RepositoryArchived => None,
         }
     }
 }
 
-/// Checks a document's key, title, summary and body for `kind`, in that order.
+/// Checks a workstream's document: its key, title, summary and body for `kind`, in that order.
 pub fn check_document(
     key: &str,
     kind: DocumentKind,
@@ -173,6 +256,29 @@ pub fn check_document(
     summary: &str,
     body: &str,
 ) -> Result<(), KnowledgeRefusal> {
+    check_document_for(
+        KnowledgeOwnerKind::Workstream,
+        key,
+        kind,
+        title,
+        summary,
+        body,
+    )
+}
+
+/// Checks a document of `owner`: an instructions document only where the owner allows one, then
+/// the key, title, summary and body for `kind`, in that order.
+pub fn check_document_for(
+    owner: KnowledgeOwnerKind,
+    key: &str,
+    kind: DocumentKind,
+    title: &str,
+    summary: &str,
+    body: &str,
+) -> Result<(), KnowledgeRefusal> {
+    if kind == DocumentKind::Instructions && !owner.allows_instructions() {
+        return Err(KnowledgeRefusal::InstructionsNotAllowed);
+    }
     check_key(key)?;
     check_title(title)?;
     check_summary(summary)?;
@@ -261,13 +367,13 @@ fn has_only_body_characters(body: &str) -> bool {
     true
 }
 
-/// The bytes a document takes from its workstream's budget: its key, title, summary and body.
+/// The bytes a document takes from its owner's budget: its key, title, summary and body.
 /// The index reports the same number.
 pub const fn document_bytes(key: &str, title: &str, summary: &str, body: &str) -> usize {
     key.len() + title.len() + summary.len() + body.len()
 }
 
-/// A document a workstream holds, as the write rules count it.
+/// A document an owner holds, as the write rules count it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldDocument {
     pub key: String,
@@ -276,19 +382,37 @@ pub struct HeldDocument {
 }
 
 /// Checks that a write of `key` as `kind`, `bytes` long, may be stored among the `held` documents
-/// of its workstream. A key keeps its kind. A new key counts toward [`MAX_DOCUMENTS`]. An
-/// instructions document is the only one. The budget is checked with [`memory::check_budget`], so
-/// a write that does not grow an over-budget workstream still fits and can edit it down.
+/// of a workstream. See [`check_write_for`].
 pub fn check_write(
     held: &[HeldDocument],
     key: &str,
     kind: DocumentKind,
     bytes: usize,
 ) -> Result<(), KnowledgeRefusal> {
+    check_write_for(KnowledgeOwnerKind::Workstream, held, key, kind, bytes)
+}
+
+/// Checks that a write of `key` as `kind`, `bytes` long, may be stored among the `held` documents
+/// of `owner`. A key keeps its kind. A new key counts toward the owner's document cap. An
+/// instructions document is for an owner that allows one, and it is the only one. The budget is
+/// checked with [`memory::check_budget`], so a write that does not grow an over-budget owner still
+/// fits and can edit it down.
+pub fn check_write_for(
+    owner: KnowledgeOwnerKind,
+    held: &[HeldDocument],
+    key: &str,
+    kind: DocumentKind,
+    bytes: usize,
+) -> Result<(), KnowledgeRefusal> {
+    if kind == DocumentKind::Instructions && !owner.allows_instructions() {
+        return Err(KnowledgeRefusal::InstructionsNotAllowed);
+    }
     let current = held.iter().find(|document| document.key == key);
     match current {
         Some(current) if current.kind != kind => return Err(KnowledgeRefusal::KeyInUse),
-        None if held.len() >= MAX_DOCUMENTS => return Err(KnowledgeRefusal::TooManyDocuments),
+        None if held.len() >= owner.max_documents() => {
+            return Err(KnowledgeRefusal::TooManyDocuments)
+        }
         _ => {}
     }
     let other_instructions = held
@@ -299,7 +423,7 @@ pub fn check_write(
     }
     let total: usize = held.iter().map(|document| document.bytes).sum();
     let replaced = current.map_or(0, |document| document.bytes);
-    memory::check_budget(total, replaced, bytes, WORKSTREAM_BUDGET_BYTES)
+    memory::check_budget(total, replaced, bytes, owner.budget_bytes())
         .map(|_| ())
         .map_err(KnowledgeRefusal::OverBudget)
 }
@@ -731,6 +855,16 @@ mod tests {
                 None,
             ),
             (KnowledgeRefusal::AlreadyRestored, "already_restored", None),
+            (
+                KnowledgeRefusal::InstructionsNotAllowed,
+                "instructions_not_allowed",
+                None,
+            ),
+            (
+                KnowledgeRefusal::RepositoryArchived,
+                "repository_archived",
+                None,
+            ),
         ];
         for (refusal, code, field) in cases {
             assert_eq!(refusal.code(), code);
@@ -751,5 +885,171 @@ mod tests {
         );
         assert_eq!(DocumentKind::parse("Reference"), None);
         assert_eq!(DocumentKind::Instructions.as_str(), "instructions");
+    }
+
+    #[test]
+    fn a_repository_holds_reference_documents_and_no_instructions() {
+        assert_eq!(
+            check_document_for(
+                KnowledgeOwnerKind::Repository,
+                "standing",
+                DocumentKind::Instructions,
+                "Title",
+                "Summary",
+                "Body",
+            ),
+            Err(KnowledgeRefusal::InstructionsNotAllowed)
+        );
+        assert_eq!(
+            check_write_for(
+                KnowledgeOwnerKind::Repository,
+                &[],
+                "standing",
+                DocumentKind::Instructions,
+                5,
+            ),
+            Err(KnowledgeRefusal::InstructionsNotAllowed)
+        );
+        assert_eq!(
+            check_document_for(
+                KnowledgeOwnerKind::Workstream,
+                "standing",
+                DocumentKind::Instructions,
+                "Title",
+                "Summary",
+                "Body",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_repository_checks_a_reference_document_exactly_as_a_workstream_does() {
+        let oversized = prose(MAX_BODY_BYTES + 1);
+        let cases = [
+            ("notes", "Title", "Summary", "Body"),
+            ("Bad Key", "Title", "Summary", "Body"),
+            ("notes", "", "Summary", "Body"),
+            ("notes", "Title", "two\nlines", "Body"),
+            ("notes", "Title", "Summary", ""),
+            ("notes", "Title", "Summary", "bell\u{7}"),
+            ("notes", "token ghp_abcdefghijklmnop", "Summary", "Body"),
+            ("notes", "Title", "Summary", oversized.as_str()),
+        ];
+        for (key, title, summary, body) in cases {
+            assert_eq!(
+                check_document_for(
+                    KnowledgeOwnerKind::Repository,
+                    key,
+                    DocumentKind::Reference,
+                    title,
+                    summary,
+                    body,
+                ),
+                check_document_for(
+                    KnowledgeOwnerKind::Workstream,
+                    key,
+                    DocumentKind::Reference,
+                    title,
+                    summary,
+                    body,
+                ),
+                "{key} {title}"
+            );
+        }
+        assert_eq!(
+            check_document_for(
+                KnowledgeOwnerKind::Repository,
+                "notes",
+                DocumentKind::Reference,
+                "Title",
+                "Summary",
+                &oversized,
+            ),
+            Err(KnowledgeRefusal::BodyTooLong)
+        );
+    }
+
+    #[test]
+    fn a_repository_refuses_a_write_past_its_own_budget() {
+        let held_now = [held(
+            "big",
+            DocumentKind::Reference,
+            REPOSITORY_BUDGET_BYTES - 100,
+        )];
+        assert_eq!(
+            check_write_for(
+                KnowledgeOwnerKind::Repository,
+                &held_now,
+                "new",
+                DocumentKind::Reference,
+                100,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check_write_for(
+                KnowledgeOwnerKind::Repository,
+                &held_now,
+                "new",
+                DocumentKind::Reference,
+                101,
+            ),
+            Err(KnowledgeRefusal::OverBudget(OverBudget {
+                bytes: REPOSITORY_BUDGET_BYTES + 1,
+                budget: REPOSITORY_BUDGET_BYTES,
+            }))
+        );
+    }
+
+    #[test]
+    fn a_repository_refuses_a_new_key_past_its_own_document_cap() {
+        let full: Vec<HeldDocument> = (0..REPOSITORY_MAX_DOCUMENTS)
+            .map(|n| held(&format!("d-{n}"), DocumentKind::Reference, 1))
+            .collect();
+        assert_eq!(
+            check_write_for(
+                KnowledgeOwnerKind::Repository,
+                &full,
+                "fresh",
+                DocumentKind::Reference,
+                1,
+            ),
+            Err(KnowledgeRefusal::TooManyDocuments)
+        );
+        assert_eq!(
+            check_write_for(
+                KnowledgeOwnerKind::Repository,
+                &full,
+                "d-0",
+                DocumentKind::Reference,
+                1,
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_repository_writes_a_reference_document_exactly_as_a_workstream_does() {
+        let held_now = [held("notes", DocumentKind::Reference, 10)];
+        for (key, bytes) in [("notes", 5), ("fresh", 5), ("fresh", 300_000)] {
+            assert_eq!(
+                check_write_for(
+                    KnowledgeOwnerKind::Repository,
+                    &held_now,
+                    key,
+                    DocumentKind::Reference,
+                    bytes,
+                ),
+                check_write_for(
+                    KnowledgeOwnerKind::Workstream,
+                    &held_now,
+                    key,
+                    DocumentKind::Reference,
+                    bytes,
+                ),
+                "{key} {bytes}"
+            );
+        }
     }
 }

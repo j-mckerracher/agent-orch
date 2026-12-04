@@ -82,6 +82,17 @@ const KNOWLEDGE_HEADINGS: Readonly<Record<string, string>> = {
 /** The kinds that save or remove a workstream document. Their card copy and refusals read in document words. */
 const KNOWLEDGE_KINDS: readonly string[] = ["knowledge.set", "knowledge.remove"];
 
+const REPOSITORY_NOT_DECLARED = "This workstream does not declare that repository. Declare it on the workstream first.";
+/** A knowledge card names the repository it changes by `project`; a workstream's card names its workstream by `workstream_id`. */
+const isRepositoryKnowledge = (params: Readonly<Record<string, unknown>>): boolean => text(params.project) !== "";
+/** The line a knowledge card shows for the workstream or repository it changes. */
+function knowledgeTargetField(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field {
+  if (!isRepositoryKnowledge(p.params)) return field("Workstream", workstreamOf(text(p.params.workstream_id), names, parent));
+  const project = text(p.params.project);
+  const name = p.target?.projectName;
+  return field("Repository", name ? `${name} (${project})` : project);
+}
+
 /** The kinds that act on a task. Their failures read in task words. */
 const TASK_KINDS: readonly string[] = ["task.propose", "task.cancel", "task.retry", "workstream.link_task"];
 
@@ -197,6 +208,8 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     conflict: "The workstream changed or is archived, or it already declares this repository. Nothing was changed.",
     invalid: "The workstream already declares the most repositories it can, or the change is not valid. Nothing was changed.",
   },
+  "knowledge.set": { repository_not_declared: REPOSITORY_NOT_DECLARED },
+  "knowledge.remove": { repository_not_declared: REPOSITORY_NOT_DECLARED },
   "workstream.remove_repository": {
     not_found: "The workstream is gone. Nothing was changed.",
     conflict: "The workstream changed or is archived, or it does not declare this repository. Nothing was changed.",
@@ -246,6 +259,8 @@ const REFERENCE_EFFECT = "The document is saved to this workstream. Its old text
 const INSTRUCTIONS_EFFECT =
   "These standing instructions replace the current ones for this workstream. The old text goes under Removed documents.";
 const KNOWLEDGE_REMOVE_EFFECT = "The document is archived and leaves this workstream. Restore brings it back from Removed documents.";
+const REPOSITORY_REFERENCE_EFFECT = "The document is saved to this repository. Its old text, if it had any, goes under Removed documents.";
+const REPOSITORY_REMOVE_EFFECT = "The document is archived and leaves this repository. Restore brings it back from Removed documents.";
 
 /** What approving does, for each kind whose card says it above its details (DPES-1105). */
 const EFFECT_OF: Readonly<Record<string, string>> = {
@@ -268,7 +283,11 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
 
 /** What approving does, in card words. A `knowledge.set` names the document it saves, so its effect depends on that. */
 function effectOf(p: ActionProposal): string | null {
-  if (p.kind === "knowledge.set") return text(p.params.document) === "instructions" ? INSTRUCTIONS_EFFECT : REFERENCE_EFFECT;
+  if (p.kind === "knowledge.set") {
+    if (text(p.params.document) === "instructions") return INSTRUCTIONS_EFFECT;
+    return isRepositoryKnowledge(p.params) ? REPOSITORY_REFERENCE_EFFECT : REFERENCE_EFFECT;
+  }
+  if (p.kind === "knowledge.remove" && isRepositoryKnowledge(p.params)) return REPOSITORY_REMOVE_EFFECT;
   return lookup(EFFECT_OF, p.kind);
 }
 
@@ -344,6 +363,9 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>): str
   const copy = copyOf(kind);
   if (copy === null) return null;
   if (kind === "memory.set") return lookup(MEMORY_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
+  if (KNOWLEDGE_KINDS.includes(kind) && isRepositoryKnowledge(params)) {
+    return kind === "knowledge.set" ? "Save a repository reference document" : "Remove a repository document";
+  }
   if (kind === "knowledge.set") return lookup(KNOWLEDGE_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
   if (isRepositoryRoute(kind, params)) return "Route work to a repository coordinator";
   return copy.heading;
@@ -770,7 +792,7 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
     case "knowledge.set": {
       const document = text(x.document);
       return [
-        field("Workstream", workstreamOf(text(x.workstream_id), names, parent)),
+        knowledgeTargetField(p, names, parent),
         field("Saves as", document === "instructions" ? "Standing instructions" : "Reference document"),
         field("Key", text(x.key)),
         field("Title", text(x.title)),
@@ -779,7 +801,7 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
       ];
     }
     case "knowledge.remove":
-      return [field("Workstream", workstreamOf(text(x.workstream_id), names, parent)), field("Key", text(x.key))];
+      return [knowledgeTargetField(p, names, parent), field("Key", text(x.key))];
     case "delivery.merge": {
       const pull = p.target?.pull;
       const verdict = mergeVerdict(pull, p.denial);
@@ -842,7 +864,9 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
 export function failureText(p: ActionProposal): string {
   const code = p.errorCode;
   if (code === "action_denied") return denialText(p);
-  if (isRefusalCode(code) && KNOWLEDGE_KINDS.includes(p.kind)) return refusalText(code, null, CORE_KNOWLEDGE_LIMITS, null, null);
+  if (isRefusalCode(code) && KNOWLEDGE_KINDS.includes(p.kind)) {
+    return refusalText(code, null, CORE_KNOWLEDGE_LIMITS, null, null, isRepositoryKnowledge(p.params) ? "repository" : "workstream");
+  }
   const own = Object.prototype.hasOwnProperty.call(KIND_FAILURE_TEXT, p.kind) ? lookup(KIND_FAILURE_TEXT[p.kind], code) : null;
   if (own !== null) return own;
   if (code === "stale_revision" && p.kind === "objective.revise") {

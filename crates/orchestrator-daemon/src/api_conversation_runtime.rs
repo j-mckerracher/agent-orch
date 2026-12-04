@@ -1437,6 +1437,7 @@ impl ConversationService {
     /// the rest wait for the user (DPES-1108 phase 5). `turn_id` is stable per batch, so a second
     /// call returns the stored turn (`created == false`). A turn already running in the
     /// conversation is an error, never cancelled: a wake never takes a turn from the user.
+    #[cfg(test)]
     pub(crate) fn start_wake(
         &self,
         target: &ConversationTarget,
