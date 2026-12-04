@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. Everything happens in **Workspace** with the **Global orchestrator** target unless a step says otherwise. **Let the orchestrator act on its own** is on (setup section 6, step 5). The switch saves when you click it; there is no Save button.
 
-Sources: `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)"; `docs/settings.md` "Preferences and learnings"; `docs/design/firstmate-behavior-decisions.md` "Phase 5: authority model" and "Integration" (I2 to I6).
+Sources: `docs/security.md` "6. Orchestrator authority (DPES-1108 phase 5)"; `docs/settings.md` "Preferences and learnings" and "Standing approvals"; `docs/tasks.md` "Workstream repositories"; `docs/design/firstmate-behavior-decisions.md` "Phase 5: authority model" and "Integration" (I2 to I6); `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" and "Standing approvals".
 
 Words used here:
 
@@ -230,3 +230,139 @@ Purpose: finished work is never thrown away by archiving.
 **Model-dependent:** the worker must change the file. If it changes no file and the task ends `Failed`, count a miss.
 
 **Known limitations:** Discard is the user's own control; no action block can discard.
+
+## TC-A-10 Workstream actions run on their own in declared repositories and wait as a card outside them
+
+Purpose: a workstream acts without a click inside the repositories it declares, and a repository it does not declare waits for you as a card.
+**Source:** `docs/tasks.md` "Workstream repositories" (Declared repositories and Touched but not declared); `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" (Declared repositories and Undeclared repository cards).
+**Real agent:** Sonnet (alias), medium, for three workstream turns and two REPORT runs. Cost: medium.
+**Preconditions:** Switch on (file 07 leaves it on). No workstream named `Scope stream` exists.
+
+1. Open **Settings**, then **Repositories**. Click **Add repository**, type `$HOME/agent-orch-manual-test/projects/other-project` in **Repository folder on this computer** and click **Register repository**.
+2. Open **Workstreams** and click **+ New workstream**. Enter `Scope stream` as the title. Under **Repositories (optional)**, tick `manual-test-project`. Click **Create workstream**.
+3. Choose `Scope stream orchestrator` in the target picker. Send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Scope stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "Read README.md and report its first line. Change no file."
+   ```
+
+4. Wait 30 seconds and read the card.
+5. In the same conversation, send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project other-project in the workstream "Scope stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "Read README.md and report its first line. Change no file."
+   ```
+
+6. Wait 30 seconds and read the card.
+7. Click **Approve** on the card from step 6. Wait for its task to finish, up to 15 minutes. Open **Workstreams**, then `Scope stream`, and read the Overview tab.
+8. In the same conversation, send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project other-project in the workstream "Scope stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "Read README.md and report its first line again. Change no file."
+   ```
+
+9. Wait 30 seconds and read the card. Click **Declare repository** on it. Read the card again, then read the Overview tab of `Scope stream`.
+10. Click **Reject** on the card from step 8.
+
+**Expected:**
+
+- Step 4: the card reads "Done on its own", with "The orchestrator did this on its own. You did not need to approve it." It has no **Approve** or **Reject** button. The task starts.
+- Step 6: the card is headed "Proposed: Create task" and reads "Pending approval". It names **other-project** and **Scope stream**, and shows "This workstream does not declare other-project. Approve to run it once, or declare the repository first." It has **Approve**, **Reject** and **Declare repository**. No task starts.
+- Step 7: the card shows "Approved, running", and the task appears under **Agents**. On the Overview tab, **Repositories** still lists only `manual-test-project`, and `other-project` is under **Touched by tasks but not declared**. Approving did not declare it.
+- Step 9: after **Declare repository**, the card still reads "Pending approval" and no task starts. `other-project` is under **Repositories** and no longer under **Touched by tasks but not declared**.
+- Step 10: the card reads "You rejected this. Nothing was changed."
+
+**Model-dependent:** steps 3, 5 and 8 need the model to propose the action (RUNNER.md rule 8).
+
+**Reset:** Remove `other-project` from `Scope stream` (**Remove** beside it under **Repositories**, if it is listed). Archive `Scope stream` (**Actions** > **Archive workstream** > **Confirm archive (cannot be undone)**). Reject any card still pending.
+
+**Known limitations:** the test checks the plain reason text. It does not check the reason code `undeclared_repository`.
+
+## TC-A-11 A workstream standing approval covers declared repositories only
+
+Purpose: a standing approval for a workstream covers the repositories it declares. It does not cover a repository that only a linked task touched, and removing a declaration ends its coverage at once.
+**Source:** `docs/settings.md` "Standing approvals" (workstream coverage); `docs/design/orchestrator-actions.md` "Standing approvals" and "Authority model (DPES-1108 phase 5)".
+**Real agent:** Sonnet (alias), medium, for four Global turns and two REPORT runs. Cost: medium.
+**Preconditions:** `other-project` is registered (TC-A-10 step 1 does it; if it is not, register it as 00-setup.md section 5 says). No workstream named `Grant stream` exists. This test needs **Let the orchestrator act on its own** off, so that a standing approval is the only way an action runs without a click. Step 1 clears the switch.
+
+1. Open **Settings**, then **Agent Permissions**. Clear the switch **Let the orchestrator act on its own**. It saves on click.
+2. Choose **Global orchestrator** and send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project other-project, task_kind Investigate, delivery ReportOnly, objective "GRANT-1: Read README.md and report its first line. Change no file."
+   ```
+
+3. Read the card. Click **Approve**. Wait for the task to finish, up to 15 minutes.
+4. Open **Workstreams**, click **+ New workstream**. Enter `Grant stream` as the title. Under **Repositories (optional)**, tick `manual-test-project`. Click **Create workstream**.
+5. Open the **Tasks** tab of `Grant stream`. Under **Link task**, choose the task whose objective starts with "GRANT-1:" and click **Link task**. Go to the Overview tab and read **Repositories** and **Touched by tasks but not declared**.
+6. Open **Settings**, then **Agent Permissions**, and find the section **Standing approvals**. Click **Add**. In **Add a standing approval**, choose **One workstream** and **Workstream** `Grant stream`. Under **Kinds of action**, tick **Propose task**. Set **Uses** to `3`. Leave **Expires in (hours)** and **Token budget** at their defaults. Click **Create standing approval**.
+7. Choose **Global orchestrator** and send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project other-project in the workstream "Grant stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "GRANT-2: Read README.md and report its first line. Change no file."
+   ```
+
+8. Wait 30 seconds and read the card. Click **Reject** on it.
+9. Send this message to **Global orchestrator**:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Grant stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "GRANT-3: Read README.md and report its first line. Change no file."
+   ```
+
+10. Wait 30 seconds and read the card. Then open **Settings**, then **Agent Permissions**, and read the standing approval's row.
+11. Open **Workstreams**, then `Grant stream`. On the Overview tab, click **Remove** beside `manual-test-project`.
+12. Choose **Global orchestrator** and send this message:
+
+    ```text
+    Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Grant stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "GRANT-4: Read README.md and report its first line again. Change no file."
+    ```
+
+13. Wait 30 seconds and read the card. Then open **Settings**, then **Agent Permissions**, and read the standing approval's row again.
+
+**Expected:**
+
+- Step 3: the task reaches `Succeeded`.
+- Step 5: **Repositories** lists `manual-test-project`. **Touched by tasks but not declared** lists `other-project`, with **Add to declared repositories** beside it.
+- Step 6: the standing approval appears under **Standing approvals** with **Workstream** `Grant stream` and the kind **Propose task**.
+- Step 8: the card is headed "Proposed: Create task" and reads "Pending approval". It shows "This workstream does not declare other-project. Approve to run it once, or declare the repository first." It does not read "Approved by a standing approval". No task starts.
+- Step 10: the card reads "Approved by a standing approval (`<grant id>`)." No click was needed, and the task starts. The standing approval's row reads "2 of 3 uses left".
+- Step 13: the card reads "Pending approval" and shows "This workstream does not declare manual-test-project. Approve to run it once, or declare the repository first." It does not read "Approved by a standing approval". The row still reads "2 of 3 uses left".
+
+**Model-dependent:** steps 2, 7, 9 and 12 need the model to propose the action (RUNNER.md rule 8).
+
+**Reset:** Click **Revoke** on the standing approval. Reject any card still pending. Archive `Grant stream` (**Actions** > **Archive workstream** > **Confirm archive (cannot be undone)**). Turn **Let the orchestrator act on its own** on again in **Settings > Agent Permissions**. It saves on click.
+
+**Known limitations:** the one-time upgrade backfill is not covered. It needs a database from before the upgrade, and no case in this file builds one.
+
+## TC-A-12 Global creates a workstream and declares its repositories, so its orchestrator runs tasks there with no card
+
+Purpose: when Global creates a workstream to route work to it, the new workstream declares the repository the work belongs to, so its orchestrator starts a task there without a card.
+**Source:** `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" (Create and route); `docs/tasks.md` "Workstream repositories" (Orchestrator).
+**Real agent:** Sonnet (alias), medium, for one Global turn, one workstream turn and one REPORT run. Cost: medium.
+**Preconditions:** Switch on. `manual-test-project` is registered (setup section 5). No workstream named `Repository route stream` exists.
+
+1. Choose **Global orchestrator** and send this message:
+
+   ```text
+   Propose exactly two actions and nothing else, in this order: workstream.create with title "Repository route stream", summary "Made for the repository routing test" and ref "repo"; coordinator.route with workstream_ref "repo" and work "Read README.md in manual-test-project and report its first line. Start no task until the user says so."
+   ```
+
+2. Read both cards.
+3. Open **Workstreams**, then `Repository route stream`, and read the Overview tab.
+4. Choose `Repository route stream orchestrator` in the target picker. Send this message:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Repository route stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "Read README.md and report its first line. Change no file."
+   ```
+
+5. Wait 30 seconds and read the card.
+
+**Expected:**
+
+- Step 2: the workstream card, headed "Proposed: Create workstream", comes first, then the route card. Both read "Done on its own", and neither has **Approve** or **Reject**. The workstream card names `manual-test-project` as a repository.
+- Step 3: **Repositories** lists `manual-test-project`. Nobody added it by hand.
+- Step 5: the card is headed "Proposed: Create task" and reads "Done on its own". It has no **Approve** or **Reject** button, and it does not say "does not declare". The task starts and, as a REPORT task, ends `Succeeded`.
+
+**Model-dependent:** step 1 needs the model to put `manual-test-project` in the workstream card's repositories, and step 4 needs it to propose the task (RUNNER.md rule 8). A workstream card with no repository is a miss: run **Reset**, then send step 1 again.
+
+**Reset:** Archive `Repository route stream` (**Actions** > **Archive workstream** > **Confirm archive (cannot be undone)**). Cancel the task if it still runs.

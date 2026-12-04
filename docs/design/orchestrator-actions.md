@@ -262,6 +262,8 @@ Firstmate's `+yolo`, away mode and captain-approved autonomy become explicit gra
 
 The daemon matches each new proposal against active grants. A full match executes and the card says "Approved by standing approval", with a revoke link. Anything outside the scope gets a normal card.
 
+A workstream grant covers an action only when every repository the action touches is a declared repository of that workstream. Linked-task membership no longer counts, so a repository that only linked tasks run in is not covered. Project grants are unchanged. Removing a repository from a workstream stops that workstream's grants covering it at once.
+
 Never grantable: grant creation or change (only the user, in the UI, never by proposal), `project.remove`, discarding work, a delivery that widens the envelope, a permission level above Auto, a merge with a red or missing required check, and publishing to MCAO's own upstream (N7). `delivery.merge` is covered only by the merge grant in the next section. The default stays per-action approval; phase 5 adds grants, and nothing earlier uses them.
 
 ## Pull request watching and merge
@@ -316,8 +318,8 @@ Every action has an `ActionAuthority`, from one exhaustive `match` over `ActionK
 
 | Class | Kinds | What happens |
 | --- | --- | --- |
-| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `workstream.add_repository`, `workstream.remove_repository`, `objective.add`, `objective.revise`, `task.propose`, `task.cancel`, `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`, `task.message`, `memory.set` with `document: learnings`, `brief` or `commitment` (from a turn with the user's words), `coordinator.route` (global only, to an active coordinator), `coordinator.report` (a coordinator only) | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
-| User word | `task.revise`, `delivery.merge`, `project.remove`, `decision.hold`, `workstream.update` to `archived`, `memory.set` with `document: shared` or `local` | A card the user approves. Only `delivery.merge` may be covered by a merge grant; the never-grantable list is unchanged, so no grant covers `task.cancel` while the switch is off. |
+| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `workstream.remove_repository`, `objective.add`, `objective.revise`, `task.propose`, `task.cancel`, `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`, `task.message`, `memory.set` with `document: learnings`, `brief` or `commitment` (from a turn with the user's words), `coordinator.route` (global only, to an active coordinator), `coordinator.report` (a coordinator only) | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
+| User word | `task.revise`, `delivery.merge`, `project.remove`, `project.register`, `workstream.add_repository`, `decision.hold`, `workstream.update` to `archived`, `memory.set` with `document: shared` or `local` | A card the user approves. Only `delivery.merge` may be covered by a merge grant; `workstream.add_repository` may be covered by a workstream standing grant; the never-grantable list is unchanged, so no grant covers `task.cancel` while the switch is off. |
 
 Bounds, all checked by the daemon (`api_authority.rs`, `autonomy_check` in core):
 
@@ -329,6 +331,10 @@ Bounds, all checked by the daemon (`api_authority.rs`, `autonomy_check` in core)
 - The pass looks at a turn's own new cards once, right after the turn completes, and before the grant matcher. A card it leaves is never picked up later, so turning the switch on does not run old cards.
 - Caps, the load gate, attempt limits, the wake budget (per scope, so each coordinator has its own) and token budget are unchanged.
 - Under "Always decide and log" (DPES-1105), a card this pass would otherwise leave pending is instead refused back to its orchestrator, with denial `always_decide_refused` and a reason, unless the card needs the user's word: `task.revise`, `decision.hold`, or a card already excluded above (a pull-request task, a task above Auto, a task with a work item, or one from a turn that read web content). The orchestrator reads the reason in its next turn and decides another way; the user's Review queue holds only cards that need the user.
+- **Declared repositories.** A workstream conversation's `task.propose` and `task.retry` run on their own only inside the workstream's declared repositories. A cross-repository `workstream.link_task`, which brings in a task from a repository, runs on its own only when that repository is declared. A global `task.propose` that names a `workstream_id` follows the same rule. Linking a task does not declare its repository, and the rule applies in wake turns too.
+- **Undeclared repository cards.** An action outside those repositories stays a pending card for the user, with reason code `undeclared_repository`. The card names the repository and the workstream, and says `This workstream does not declare <repo>. Approve to run it once, or declare the repository first.` It has a separate shortcut, **Declare repository**. Approving the card runs that action once and never declares the repository. Declaring is a separate action.
+- **Upgrade backfill.** On upgrade, a one-time backfill runs at daemon startup and is audited. It declares each non-archived workstream's existing linked-task repositories, bumps the workstream's revision and writes a `workstream_revisions` snapshot with actor `migration`. Existing standing grants and workstream reach are kept, because the repositories their linked tasks already ran in stay covered. Archived workstreams are not changed.
+- **Create and route.** When the global orchestrator creates a workstream to route new work to it, it includes `repositories` in `workstream.create`. The new workstream's conversation then stays autonomous inside those repositories.
 
 The snapshot tells each turn which kinds run at once ("Run at once: ..."); the preamble says the rest wait for the user's approval.
 
@@ -419,7 +425,7 @@ The wrong claims come from the frame text and the missing context. PR 1a replace
   to `gh pr checks --required`, so host branch protection is the backstop.
 - **Report relay redaction is word-based.** Emails, IP addresses, short secrets and secrets split by spaces can survive it. The relay turn is Restricted and can only propose, and every proposal needs a user approval. A proposal made after a relay is labelled "Made after reading a report".
 - **`projects.register` restores an archived project.** It clears the archive marker, so a token-only session that knows the root path can un-archive it. The archive is soft and no row is lost. Such a session can already register any path and submit tasks, so it gains no authority.
-- **A workstream grant covers a task on any member project,** even when the task is not linked to the workstream.
+- **A workstream grant covers an action in any repository the workstream declares,** even when no task linked to the workstream runs there.
 - **The workstream snapshot keeps the global `Open tasks` block.** The MCP server hides tasks of other workstreams, so the two views differ.
 - **Five connections without a valid hello disable the optional tools for a turn.** The MCP listener closes for that turn. An unauthenticated local process can cause this. It fails closed.
 - **The approver token opens direct `tasks.*` and `workstreams.*` calls.** It is not a sandbox against a same-user process, which can still edit the store or replace the daemon.

@@ -19,7 +19,7 @@ use std::future::Future;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::workstream::{
     AcceptanceGate, GateState, Objective, Workstream, WorkstreamRuleError, WorkstreamState,
-    INITIAL_REVISION,
+    INITIAL_REVISION, MAX_REPOSITORIES,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -166,6 +166,15 @@ pub struct WorkstreamRevision {
     pub snapshot: serde_json::Value,
     pub actor: String,
     pub created_at: String,
+}
+
+/// What [`SqliteStore::backfill_workstream_repositories`] declared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RepositoryBackfillReport {
+    /// Workstreams that gained at least one declared repository.
+    pub workstreams: usize,
+    /// Repositories declared, in all.
+    pub repositories: usize,
 }
 
 type WResult<T> = Result<T, WorkstreamStoreError>;
@@ -420,6 +429,88 @@ impl SqliteStore {
             .await?;
             transaction.commit().await?;
             Ok(next)
+        })
+    }
+
+    /// Declares, once per store, each repository that an unarchived workstream's linked tasks run in
+    /// and that it does not declare yet (migration 0133). Each declaration is a workstream change: a
+    /// revision bump and a snapshot with `actor`. A repository past [`MAX_REPOSITORIES`] is skipped,
+    /// not an error. The marker row commits with the changes, so a later run does nothing, even
+    /// after the person removed a declaration.
+    pub fn backfill_workstream_repositories(
+        &self,
+        actor: &str,
+    ) -> WResult<RepositoryBackfillReport> {
+        let actor = actor.to_owned();
+        self.wcall(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let marked: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM workstream_repository_backfill")
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if marked.is_some() {
+                return Ok(RepositoryBackfillReport::default());
+            }
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM workstreams WHERE state <> 'archived' ORDER BY id",
+            )
+            .fetch_all(&mut *transaction)
+            .await?;
+            let mut report = RepositoryBackfillReport::default();
+            for id in ids {
+                // The projects of every linked task, registered and not removed, as a declaration
+                // requires. A task whose project was removed keeps its link and stays undeclared.
+                let projects: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT t.project_id FROM workstream_tasks l \
+                     JOIN tasks t ON t.id = l.task_id \
+                     JOIN projects p ON p.id = t.project_id \
+                     WHERE l.workstream_id = ? AND p.archived_at IS NULL \
+                     ORDER BY t.project_id",
+                )
+                .bind(&id)
+                .fetch_all(&mut *transaction)
+                .await?;
+                let mut current = load_workstream(&mut transaction, &id).await?;
+                let mut declared = 0;
+                for project_id in projects {
+                    if current.repositories.len() >= MAX_REPOSITORIES
+                        || current.repositories.contains(&project_id)
+                    {
+                        continue;
+                    }
+                    let next = current.apply_add_repository(&project_id)?;
+                    insert_repository(&mut transaction, &next.id, &project_id).await?;
+                    sqlx::query(
+                        "UPDATE workstreams SET revision = ?, updated_at = CURRENT_TIMESTAMP \
+                         WHERE id = ? AND revision = ?",
+                    )
+                    .bind(next.revision)
+                    .bind(&next.id)
+                    .bind(current.revision)
+                    .execute(&mut *transaction)
+                    .await?;
+                    record_revision(
+                        &mut transaction,
+                        "workstream",
+                        &next.id,
+                        next.revision,
+                        &serde_json::to_string(&next)?,
+                        &actor,
+                    )
+                    .await?;
+                    current = next;
+                    declared += 1;
+                }
+                if declared > 0 {
+                    report.workstreams += 1;
+                    report.repositories += declared;
+                }
+            }
+            sqlx::query("INSERT INTO workstream_repository_backfill (id) VALUES (1)")
+                .execute(&mut *transaction)
+                .await?;
+            transaction.commit().await?;
+            Ok(report)
         })
     }
 
