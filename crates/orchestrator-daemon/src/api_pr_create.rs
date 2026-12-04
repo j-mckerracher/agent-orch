@@ -868,18 +868,10 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
-                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. It is
-                // recorded for the landing observer, as an adopted pull request is, so its CI and review are seen.
+                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. Nothing is
+                // bound to the task while it waits, because a landing binding is permanent; the pull request is bound once
+                // it is adopted.
                 if view.draft {
-                    let watched = Watched {
-                        task_id: task_id.to_owned(),
-                        project_id: task.contract.project_id.clone(),
-                        branch: view.head_branch.clone(),
-                        number: Some(number),
-                    };
-                    let now_ms = crate::executor::unix_now_ms();
-                    self.store_one(&watched, remote, number, &view, now_ms)
-                        .map_err(|_| "record_failed")?;
                     return Err(DRAFT_WAIT);
                 }
                 if !head_branch_ok(&view.head_branch)
@@ -898,7 +890,22 @@ impl DaemonApi {
             if receipt.version <= 2 {
                 match self.github.find_by_branch(remote, &candidate.branch) {
                     Ok(None) => {}
-                    Ok(Some(_)) => return Err(fail("pr_exists")),
+                    // A pull request already on the branch is refused, and its state says why: open, closed or merged.
+                    // The refusal waits while a required audit sink cannot take it, as the other refusals of an observed
+                    // pull request do.
+                    Ok(Some(number)) => {
+                        let view = self
+                            .github
+                            .view(remote, number)
+                            .map_err(|_| "lookup_failed")?;
+                        let reason = match view.state {
+                            PrState::Open => "pr_exists",
+                            PrState::Merged => "pr_merged",
+                            PrState::Closed => "pr_closed",
+                        };
+                        self.require_audit_sink_commit()?;
+                        return Err(fail(reason));
+                    }
                     Err(_) => return Err("lookup_failed"),
                 }
             }
