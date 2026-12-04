@@ -29,7 +29,9 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::commit_trailers::{checked_out_branch, delivered_commits, TrailerError};
+use orchestrator_git::commit_trailers::{
+    checked_out_branch, delivered_commits, is_ancestor, TrailerError,
+};
 use orchestrator_git::github::{
     GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
 };
@@ -51,13 +53,14 @@ pub(super) const PERMANENT_RETRY_MS: u64 = 10 * 60 * 1000;
 /// The first wait after a refusal that may clear. Each further refusal doubles it.
 const TRANSIENT_BASE_MS: u64 = 30_000;
 /// The refusals a later pass may clear. Every other refusal is permanent.
-const TRANSIENT: [&str; 6] = [
+const TRANSIENT: [&str; 7] = [
     "host_unavailable",
     "unknown",
     "remote_unreachable",
     "internal",
     "rate_limited",
     "audit_sink_unavailable",
+    "target_rewritten",
 ];
 /// The most characters of the objective a pull request body carries.
 pub(super) const MAX_BODY_CHARS: usize = 4_000;
@@ -325,6 +328,14 @@ impl DaemonApi {
         };
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
+        // The target is read again right before the pull request opens. A target that no longer holds the commit read
+        // first was rewritten, and GitHub would count commits this check never saw. A target that moved forward keeps
+        // the commits GitHub counts within the ones checked above.
+        let current = branch_push::fetch_branch(&repository, &endpoint, &target)
+            .map_err(|_| "remote_unreachable")?;
+        if !is_ancestor(slot, &upstream, &current).map_err(|_| "worktree_unreadable")? {
+            return Err("target_rewritten");
+        }
         match self.github.create_pull_request(&remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),
