@@ -31,9 +31,9 @@ export const SHARED_LIST: ListCopy = {
 
 export const LOCAL_LIST: ListCopy = {
   kind: "preference",
-  title: "Repository and workstream preferences",
-  caption: "Preferences for one repository or one workstream. Its conversation follows them together with the shared preferences.",
-  noun: "repository or workstream preference",
+  title: "Workstream preferences",
+  caption: "Preferences for one workstream. Its conversation follows them together with the shared preferences.",
+  noun: "workstream preference",
 };
 
 export const LEARNINGS_LIST: ListCopy = {

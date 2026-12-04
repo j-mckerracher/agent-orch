@@ -17,7 +17,7 @@ use crate::authorization::Authorization;
 use crate::contract::{
     limits, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
 };
-use crate::knowledge::{DocumentKind, KnowledgeField, KnowledgeRefusal};
+use crate::knowledge::{DocumentKind, KnowledgeField, KnowledgeOwnerKind, KnowledgeRefusal};
 use crate::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use crate::project_mode::MergeMethod;
 use crate::task_envelope::{check_task, Denial};
@@ -890,10 +890,11 @@ pub struct SetMemory {
     pub text: String,
 }
 
-/// `knowledge.set` (DPES-1108). Writes one document of the workstream it names, keyed, so the same
-/// key updates it in place. `document` is `reference` unless the block names `instructions`, which
-/// reaches every worker and so needs the user's word ([`Action::authority`]). Exactly one of
-/// `workstream_id` or `workstream_ref` is set.
+/// `knowledge.set` (DPES-1108). Writes one document of the workstream or repository it names, keyed,
+/// so the same key updates it in place. `document` is `reference` unless the block names
+/// `instructions`, which reaches every worker and so needs the user's word ([`Action::authority`]).
+/// Exactly one of `workstream_id`, `workstream_ref` or `project` is set. A project names a
+/// repository, which holds reference documents only.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetKnowledge {
@@ -901,6 +902,9 @@ pub struct SetKnowledge {
     pub workstream_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workstream_ref: Option<String>,
+    /// The repository's project code: `p-` and eight hex digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub key: String,
     #[serde(default)]
     pub document: DocumentKind,
@@ -909,7 +913,8 @@ pub struct SetKnowledge {
     pub body: String,
 }
 
-/// `knowledge.remove` (DPES-1108). Archives one document of the workstream it names. UserWord.
+/// `knowledge.remove` (DPES-1108). Archives one document of the workstream or repository it names.
+/// Exactly one of `workstream_id`, `workstream_ref` or `project` is set. UserWord.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveKnowledge {
@@ -917,6 +922,9 @@ pub struct RemoveKnowledge {
     pub workstream_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workstream_ref: Option<String>,
+    /// The repository's project code: `p-` and eight hex digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub key: String,
 }
 
@@ -1360,15 +1368,17 @@ fn resolve_refs(actions: &[Action]) -> Vec<Result<Option<usize>, BlockError>> {
                     index,
                     &resolve,
                 ),
-                Action::KnowledgeSet(set) => named_workstream(
+                Action::KnowledgeSet(set) => knowledge_owner(
                     set.workstream_id.as_deref(),
                     set.workstream_ref.as_deref(),
+                    set.project.as_deref(),
                     index,
                     &resolve,
                 ),
-                Action::KnowledgeRemove(remove) => named_workstream(
+                Action::KnowledgeRemove(remove) => knowledge_owner(
                     remove.workstream_id.as_deref(),
                     remove.workstream_ref.as_deref(),
+                    remove.project.as_deref(),
                     index,
                     &resolve,
                 ),
@@ -1405,9 +1415,30 @@ fn named_workstream(
     }
 }
 
-/// The field a knowledge refusal names. Every refusal `check_document` returns names one.
+/// The workstream a knowledge action names, or none when it names a project instead. Exactly one
+/// owner is set: a workstream by id or by ref, or a project, which takes no workstream.
+fn knowledge_owner(
+    workstream_id: Option<&str>,
+    workstream_ref: Option<&str>,
+    project: Option<&str>,
+    index: usize,
+    resolve: &impl Fn(&str, usize) -> Result<Option<usize>, BlockError>,
+) -> Result<Option<usize>, BlockError> {
+    match (workstream_id, workstream_ref, project) {
+        (None, None, Some(_)) => Ok(None),
+        (None, None, None) => Err(BlockError::InvalidField("workstream_id")),
+        (_, _, Some(_)) => Err(BlockError::InvalidField("project")),
+        _ => named_workstream(workstream_id, workstream_ref, index, resolve),
+    }
+}
+
+/// The field a knowledge refusal names. An instructions document is refused as the document; every
+/// other refusal `check_document_for` returns names a field.
 fn knowledge_field(refusal: KnowledgeRefusal) -> &'static str {
-    refusal.field().map_or("body", KnowledgeField::as_str)
+    match refusal {
+        KnowledgeRefusal::InstructionsNotAllowed => "document",
+        _ => refusal.field().map_or("body", KnowledgeField::as_str),
+    }
 }
 
 /// The longest `why` a card shows, in characters.
@@ -1604,12 +1635,25 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             if let Some(workstream_id) = &set.workstream_id {
                 check(validate_id("workstream_id", workstream_id), "workstream_id")?;
             }
+            if set
+                .project
+                .as_deref()
+                .is_some_and(|project| !is_project_code(project))
+            {
+                return Err(BlockError::InvalidField("project"));
+            }
             // The block and the stored parameters bound a proposal, so a larger body is one the user
             // writes in the app.
             if set.body.len() > crate::knowledge::MAX_PROPOSED_BODY_BYTES {
                 return Err(BlockError::InvalidField("body"));
             }
-            crate::knowledge::check_document(
+            let owner = if set.project.is_some() {
+                KnowledgeOwnerKind::Repository
+            } else {
+                KnowledgeOwnerKind::Workstream
+            };
+            crate::knowledge::check_document_for(
+                owner,
                 &set.key,
                 set.document,
                 &set.title,
@@ -1621,6 +1665,13 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
         Action::KnowledgeRemove(remove) => {
             if let Some(workstream_id) = &remove.workstream_id {
                 check(validate_id("workstream_id", workstream_id), "workstream_id")?;
+            }
+            if remove
+                .project
+                .as_deref()
+                .is_some_and(|project| !is_project_code(project))
+            {
+                return Err(BlockError::InvalidField("project"));
             }
             crate::knowledge::check_key(&remove.key).map_err(|_| BlockError::InvalidField("key"))
         }
@@ -1947,11 +1998,17 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         Action::TaskArchive(_) | Action::TaskDiscard(_) | Action::MemoryRemove(_) => true,
         Action::WorkstreamUnlinkTask(unlink) => unlink.workstream_id == workstream,
         Action::WorkstreamPrioritize(prioritize) => prioritize.workstream_id == workstream,
+        // A repository's document is in scope for any workstream: the daemon checks that the
+        // workstream declares the repository.
         Action::KnowledgeSet(set) => {
-            set.workstream_ref.is_none() && set.workstream_id.as_deref() == Some(workstream)
+            set.project.is_some()
+                || (set.workstream_ref.is_none()
+                    && set.workstream_id.as_deref() == Some(workstream))
         }
         Action::KnowledgeRemove(remove) => {
-            remove.workstream_ref.is_none() && remove.workstream_id.as_deref() == Some(workstream)
+            remove.project.is_some()
+                || (remove.workstream_ref.is_none()
+                    && remove.workstream_id.as_deref() == Some(workstream))
         }
         Action::WorkstreamAddRepository(add) => add.workstream_id == workstream,
         Action::WorkstreamRemoveRepository(remove) => remove.workstream_id == workstream,
@@ -2249,22 +2306,28 @@ impl Action {
             // A newer write to the same entry replaces one the user has not approved yet.
             Self::MemorySet(set) => format!("memory.set:{}:{}", set.document.as_str(), set.key),
             // A newer write to the same document replaces one the user has not approved yet.
-            Self::KnowledgeSet(set) => {
-                let workstream = set.workstream_id.as_deref().or(parent).unwrap_or_default();
-                format!(
-                    "knowledge.set:{workstream}:{}:{}",
-                    set.document.as_str(),
-                    set.key
-                )
-            }
-            Self::KnowledgeRemove(remove) => {
-                let workstream = remove
-                    .workstream_id
-                    .as_deref()
-                    .or(parent)
-                    .unwrap_or_default();
-                format!("knowledge.remove:{workstream}:{}", remove.key)
-            }
+            Self::KnowledgeSet(set) => match &set.project {
+                Some(project) => format!("knowledge.set:project:{project}:{}", set.key),
+                None => {
+                    let workstream = set.workstream_id.as_deref().or(parent).unwrap_or_default();
+                    format!(
+                        "knowledge.set:{workstream}:{}:{}",
+                        set.document.as_str(),
+                        set.key
+                    )
+                }
+            },
+            Self::KnowledgeRemove(remove) => match &remove.project {
+                Some(project) => format!("knowledge.remove:project:{project}:{}", remove.key),
+                None => {
+                    let workstream = remove
+                        .workstream_id
+                        .as_deref()
+                        .or(parent)
+                        .unwrap_or_default();
+                    format!("knowledge.remove:{workstream}:{}", remove.key)
+                }
+            },
             // The same work routed to the same workstream again is the same card. A ref names the
             // workstream by the proposal of its create, as an objective or task does.
             Self::CoordinatorRoute(route) => {
@@ -5003,6 +5066,95 @@ mod tests {
             );
             assert!(parse_block(&block(text), BlockScope::Global).is_ok());
         }
+    }
+
+    #[test]
+    fn a_repository_document_names_a_project_and_no_workstream() {
+        let set = json!({"kind": "knowledge.set", "project": "p-3fa9c1d2", "key": "pr-size",
+            "title": "PR size", "summary": "Keep pull requests small.",
+            "body": "Keep pull requests under 400 changed lines."})
+        .to_string();
+        let parsed = parse(&block(&set)).expect("valid block");
+        let action = &parsed.actions()[0];
+        assert_eq!(action.kind(), ActionKind::KnowledgeSet);
+        assert_eq!(action.authority(), ActionAuthority::Autonomous);
+        assert_eq!(
+            action.canonical(None).subject,
+            "knowledge.set:project:p-3fa9c1d2:pr-size"
+        );
+        let remove = json!({"kind": "knowledge.remove", "project": "p-3fa9c1d2", "key": "pr-size"})
+            .to_string();
+        let parsed = parse(&block(&remove)).expect("valid block");
+        let removal = &parsed.actions()[0];
+        assert_eq!(removal.authority(), ActionAuthority::UserWord);
+        assert_eq!(
+            removal.canonical(None).subject,
+            "knowledge.remove:project:p-3fa9c1d2:pr-size"
+        );
+    }
+
+    #[test]
+    fn a_repository_document_is_in_scope_for_any_workstream_but_not_a_project_coordinator() {
+        let set = json!({"kind": "knowledge.set", "project": "p-3fa9c1d2", "key": "k",
+            "title": "t", "summary": "s", "body": "b"})
+        .to_string();
+        let remove =
+            json!({"kind": "knowledge.remove", "project": "p-3fa9c1d2", "key": "k"}).to_string();
+        for text in [&set, &remove] {
+            assert_eq!(sole_refusal(&block(text), BlockScope::Global), Ok(()));
+            assert_eq!(
+                sole_refusal(&block(text), BlockScope::Workstream("ws-1")),
+                Ok(())
+            );
+            assert_eq!(
+                sole_refusal(&block(text), BlockScope::Project("p-3fa9c1d2")),
+                Err(BlockError::OutOfScope)
+            );
+        }
+    }
+
+    #[test]
+    fn a_repository_document_names_exactly_one_owner_and_a_project_code() {
+        let both = json!({"kind": "knowledge.set", "workstream_id": "ws-1",
+            "project": "p-3fa9c1d2", "key": "k", "title": "t", "summary": "s", "body": "b"})
+        .to_string();
+        let neither = json!({"kind": "knowledge.set", "key": "k", "title": "t",
+            "summary": "s", "body": "b"})
+        .to_string();
+        let blank = json!({"kind": "knowledge.set", "project": "", "key": "k", "title": "t",
+            "summary": "s", "body": "b"})
+        .to_string();
+        let remove_both = json!({"kind": "knowledge.remove", "workstream_id": "ws-1",
+            "project": "p-3fa9c1d2", "key": "k"})
+        .to_string();
+        assert_eq!(
+            sole_refusal(&block(&both), BlockScope::Global),
+            Err(BlockError::InvalidField("project"))
+        );
+        assert_eq!(
+            sole_refusal(&block(&neither), BlockScope::Global),
+            Err(BlockError::InvalidField("workstream_id"))
+        );
+        assert_eq!(
+            sole_refusal(&block(&blank), BlockScope::Global),
+            Err(BlockError::InvalidField("project"))
+        );
+        assert_eq!(
+            sole_refusal(&block(&remove_both), BlockScope::Global),
+            Err(BlockError::InvalidField("project"))
+        );
+    }
+
+    #[test]
+    fn a_repository_refuses_an_instructions_document() {
+        let instructions = json!({"kind": "knowledge.set", "project": "p-3fa9c1d2",
+            "document": "instructions", "key": "standing", "title": "Standing rules",
+            "summary": "How every worker runs.", "body": "Run the tests before a pull request."})
+        .to_string();
+        assert_eq!(
+            sole_refusal(&block(&instructions), BlockScope::Global),
+            Err(BlockError::InvalidField("document"))
+        );
     }
 
     #[test]

@@ -53,7 +53,21 @@ When you replace or remove a document, its old version moves to **Removed docume
 
 An archived workstream keeps its knowledge readable. Its documents cannot be added, edited, confirmed, removed or restored.
 
-A worker for a task in the workstream starts with the instructions document inline and an index of the other documents; see [What a worker gets from its workstream](tasks.md#what-a-worker-gets-from-its-workstream).
+A worker for a task in the workstream starts with the instructions document inline and an index of the other documents, including the documents of the task's repository; see [What a worker gets from its workstream](tasks.md#what-a-worker-gets-from-its-workstream) and [Repository knowledge](#repository-knowledge).
+
+## Repository knowledge
+
+A repository keeps its own knowledge: reference documents that belong to that repository. Open the repository from **Repositories** and choose its **Knowledge** tab. The tab works like a workstream's Knowledge tab. Each document has a key, a title, a one-line summary and a body in plain markdown. A document that nobody confirms for 180 days is marked **Stale**, and a replaced or removed version moves to **Removed documents**, where you can restore it.
+
+A repository holds reference documents only, so its tab has no **Instructions** slot. A repository's standing instructions belong in its `AGENTS.md` or `CLAUDE.md`. A save of an instructions document is refused with "Repositories hold reference documents only. Put instructions in the repository's AGENTS.md or CLAUDE.md."
+
+You add, edit, confirm, remove and restore a repository's documents on its own Knowledge tab. The Global conversation and a workstream's conversation may propose changes to a repository's documents, and their cards read "Save a repository reference document" and "Remove a repository document". A project coordinator cannot change them. Removing a document waits for your **Approve**, as a workstream document's removal does.
+
+Repository knowledge reaches the work in two places. A workstream's Knowledge tab lists, under **Inherited from declared repositories**, the documents of each repository the workstream declares. That list is read only and grouped by repository. Each group has an **Open Knowledge** button that opens the repository's tab, where its documents are changed. A worker for a task in a repository sees that repository's index in its brief, whether the task is in a workstream or not; see [What a worker gets from its repository](tasks.md#what-a-worker-gets-from-its-repository). Repository knowledge is reference material. It never changes the verification gate, the bounds, the grants or the settings.
+
+A repository holds up to 50 documents and 262,144 bytes in all. Its key, title, summary and body limits are the same as a workstream's. An archived repository keeps its knowledge readable and refuses every change, with "This repository is archived. Register it again before changing its knowledge."
+
+Repository learnings and repository preferences now live here. They moved out of memory when this release first ran. So **Settings** > **Preferences and learnings** no longer offers a repository in **Preferences for** or **Learnings for**. That page keeps a note that links to **Repositories**, where each repository's **Knowledge** tab is.
 
 ## Choose a harness, provider, and model
 
