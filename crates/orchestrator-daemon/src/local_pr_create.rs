@@ -277,12 +277,16 @@ impl DaemonApi {
         if let Some(number) = existing {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
-        // Every commit this pull request adds must name the task, so a candidate with a commit that does not is
-        // refused before anything is pushed. The requester and audit id are the ones those commits carry, so the
-        // body names what the commits say even if the audit export changed after they were stamped.
+        // The target's history is read fresh, so a force-push that removed commits is seen. Every commit this pull
+        // request adds must name the task, and the check reads the head this attempt verified and will push, not the
+        // worktree's tip, so a commit that moved in after verification cannot pass. A candidate with a commit that
+        // does not name the task is refused before anything is pushed. The body takes its requester and audit id
+        // from those commits.
+        branch_push::fetch_branch(&repository, "origin", &target).map_err(|_| "remote_unreachable")?;
         let upstream = format!("refs/remotes/origin/{target}");
         let identity = match task_identity(
             slot,
+            &head,
             &workspace.base_commit,
             Some(upstream.as_str()),
             task_id,

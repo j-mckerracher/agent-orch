@@ -85,6 +85,19 @@ pub fn remote_head(
     }))
 }
 
+/// Refreshes `refs/remotes/<remote>/<branch>` from the remote, so a delivery check reads the target's
+/// current history and not the one of the last fetch. A force-push that removed history is seen here.
+pub fn fetch_branch(repository: &Repository, remote: &str, branch: &str) -> Result<(), Error> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    git_bounded(
+        "fetch_branch",
+        repository.path(),
+        &["fetch", "--no-tags", "--quiet", remote, refspec.as_str()],
+        READ_TIMEOUT,
+    )
+    .map(|_| ())
+}
+
 /// The branch `remote` names as its default, such as `main`, or `None` when it names none.
 pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let listing = git_bounded(
