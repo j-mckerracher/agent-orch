@@ -875,3 +875,42 @@ fn a_repository_with_a_graft_is_refused_and_nothing_moves() {
     ));
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
 }
+
+#[test]
+fn a_boundary_on_the_base_side_refuses_a_merge_of_older_history_and_nothing_moves() {
+    // The base's history is cut at a boundary, so the walk from the base cannot see the commit beneath it. A merge of
+    // that commit would count as the candidate's own, and stamping would rewrite a commit the base already holds.
+    let (dir, _) = repository();
+    let path = dir.path();
+    write_and_commit(path, "older.txt", "older");
+    let older = git(path, &["rev-parse", "HEAD"]);
+    write_and_commit(path, "boundary.txt", "boundary");
+    let boundary = git(path, &["rev-parse", "HEAD"]);
+    write_and_commit(path, "tip.txt", "tip");
+    let base = git(path, &["rev-parse", "HEAD"]);
+    std::fs::write(path.join(".git").join("shallow"), format!("{boundary}\n")).unwrap();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    // The task branch holds a merge of the older commit, which the walk from the base cannot reach past the boundary.
+    let tree = git(path, &["rev-parse", "HEAD^{tree}"]);
+    let merge = git(
+        path,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-p",
+            &older,
+            "-m",
+            "merge older history",
+        ],
+    );
+    git(path, &["update-ref", "refs/heads/task", &merge]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "task", &trailers(REQUESTER)),
+        Err(TrailerError::TruncatedHistory)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), merge);
+}

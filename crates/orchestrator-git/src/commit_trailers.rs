@@ -69,7 +69,7 @@ pub enum TrailerError {
     MalformedCommit,
     #[error("this repository's Git configuration does not read the trailers MCAO writes, so the candidate is refused")]
     Unreadable,
-    #[error("this repository's history passes a shallow or grafted commit, so MCAO cannot see every commit the candidate adds, and refuses it")]
+    #[error("this repository's history is shallow or grafted, so MCAO cannot see every commit the candidate adds, and refuses it")]
     TruncatedHistory,
     #[error(
         "a commit on the task's branch is larger than MCAO reads, so the candidate is refused"
@@ -151,6 +151,7 @@ pub fn prepare_stamp(
 ) -> Result<Stamp, TrailerError> {
     trailers.check()?;
     require_branch(slot, branch)?;
+    refuse_truncated(slot)?;
     let lines = trailers.lines();
     let subject = format!("agent-orch candidate {}", trailers.task_id);
     let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
@@ -159,7 +160,6 @@ pub fn prepare_stamp(
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
     let range = commits_between(slot, &head, &excluded)?;
-    refuse_truncated(slot, &range)?;
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
             .parse()
@@ -247,42 +247,23 @@ pub fn delivered_commits(
     head: &str,
     upstream: &str,
 ) -> Result<Vec<String>, TrailerError> {
-    let range = commits_between(slot, head, &[upstream.to_owned()])?;
-    refuse_truncated(slot, &range)?;
-    Ok(range)
+    refuse_truncated(slot)?;
+    commits_between(slot, head, &[upstream.to_owned()])
 }
 
-/// Refuses a walk that a graft or a shallow boundary could have altered. A graft can change the parents of any commit on
-/// either side of a walk, so any graft refuses it. A boundary hides the history beneath the commit it names, so a range
-/// that reaches one refuses too.
-fn refuse_truncated(slot: &Path, range: &[String]) -> Result<(), TrailerError> {
-    let state = truncation(slot)?;
-    if state.grafted || range.iter().any(|commit| state.boundaries.contains(commit)) {
-        return Err(TrailerError::TruncatedHistory);
-    }
-    Ok(())
-}
-
-/// What the repository's grafts and shallow file change: whether any graft is present, and the commits the shallow file
-/// marks as boundaries.
-struct Truncation {
-    grafted: bool,
-    boundaries: HashSet<String>,
-}
-
-fn truncation(slot: &Path) -> Result<Truncation, TrailerError> {
+/// Refuses a repository whose history is shallow or grafted. A boundary hides the history beneath it, and a graft
+/// changes the parents of a commit. A boundary on the base or excluded side hides commits the candidate shares with
+/// that side; the walk would count them as the candidate's own, and stamping would rewrite them. Neither can be
+/// checked range by range, so any shallow or grafted repository is refused.
+fn refuse_truncated(slot: &Path) -> Result<(), TrailerError> {
     let grafted = read_lines(slot, "info/grafts")?
         .iter()
         .any(|line| !line.trim().is_empty() && !line.starts_with('#'));
-    let boundaries = read_lines(slot, "shallow")?
-        .iter()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect();
-    Ok(Truncation {
-        grafted,
-        boundaries,
-    })
+    let shallow = !read_lines(slot, "shallow")?.is_empty();
+    if grafted || shallow {
+        return Err(TrailerError::TruncatedHistory);
+    }
+    Ok(())
 }
 
 /// The lines of a file in the repository's Git directory, or none when the file is absent.
