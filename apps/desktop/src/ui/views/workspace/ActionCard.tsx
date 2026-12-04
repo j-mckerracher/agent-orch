@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { DaemonError } from "../../../daemon/errors";
-import type { ActionProposal, Decision } from "../../../sources/surfaces/types";
+import { asDaemonError, type DaemonError } from "../../../daemon/errors";
+import type { ActionProposal, Decision, UndeclaredRepository } from "../../../sources/surfaces/types";
 import type { Route } from "../../router";
 import { NavLink } from "../../shell/NavLink";
 import { Badge, Button, Disclosure, Pill } from "../../theme";
@@ -18,6 +18,7 @@ import {
   overrideLines,
   projectFolderField,
   requestErrorText,
+  undeclaredRepositoryName,
   viewOf,
   type ProjectFolders,
   type WorkstreamNames,
@@ -46,6 +47,8 @@ export interface ActionCardProps {
   notice: string | null;
   error: DaemonError | null;
   onDecide: (decision: Decision) => void;
+  /** Adds the repository a pending card names to its workstream. Shown only when the card can name the repository's folder. */
+  onDeclareRepository?: (workstreamId: string, revision: number, projectId: string, repoName: string) => Promise<void>;
 }
 
 /** How many facts the compact card shows; the Details section lists every field. */
@@ -67,6 +70,7 @@ export function ActionCard({
   notice,
   error,
   onDecide,
+  onDeclareRepository,
 }: ActionCardProps) {
   const headingId = useId();
   const pillId = useId();
@@ -82,6 +86,20 @@ export function ActionCard({
     setSent(decision);
     onDecide(decision);
   };
+  // Declaring is its own write, never actions.resolve, so it keeps its own pending state and failure.
+  const [declaring, setDeclaring] = useState(false);
+  const [declareError, setDeclareError] = useState<DaemonError | null>(null);
+  const declareRepository = async (target: UndeclaredRepository, folder: string) => {
+    setDeclaring(true);
+    setDeclareError(null);
+    try {
+      await onDeclareRepository?.(target.workstreamId, target.workstreamRevision, folder, undeclaredRepositoryName(target));
+    } catch (thrown) {
+      setDeclareError(asDaemonError(thrown));
+    } finally {
+      setDeclaring(false);
+    }
+  };
   const view = viewOf(proposal, parent, { canDecide, connected, approver, deciding, names });
   const phrase = actionPhrase(proposal, names);
   const link = view.state === "executed" ? openWorkstreamId(proposal, parent, scope) : null;
@@ -92,6 +110,8 @@ export function ActionCard({
   const fields = fieldsOf(proposal, names, parent);
   const brief = briefOf(proposal);
   const folder = projectFolderField(proposal, projectFolders);
+  const undeclared = proposal.undeclaredRepository ?? null;
+  const repoFolder = undeclared === null ? undefined : projectFolders.get(undeclared.projectCode);
   const detailFields = folder === null ? fields : [...fields, folder];
   // "Nothing runs until you approve." is the card's resting message; every other message says why something is off or what happened.
   const restingMessage = view.state === "pending" && view.message.tone === "info";
@@ -160,12 +180,17 @@ export function ActionCard({
           {requestErrorText(error, parent)}
         </Notice>
       )}
+      {declareError !== null && (
+        <Notice tone="bad" role="alert">
+          {requestErrorText(declareError, parent)}
+        </Notice>
+      )}
       {view.state === "pending" && (
         <div className="ws-action-buttons">
           <Button
             variant="approve"
             aria-label={`Approve: ${phrase}`}
-            aria-describedby={view.approve.enabled ? briefId : `${briefId} ${messageId}`}
+            aria-describedby={view.message.tone === "info" ? briefId : `${briefId} ${messageId}`}
             pending={approving}
             disabled={!view.approve.enabled && !approving}
             onClick={() => decide("approve")}
@@ -182,6 +207,17 @@ export function ActionCard({
           >
             Reject
           </Button>
+          {undeclared !== null && repoFolder !== undefined && onDeclareRepository !== undefined && (
+            <Button
+              variant="quiet"
+              aria-label={`Declare repository ${undeclaredRepositoryName(undeclared)} on ${undeclared.workstreamTitle}`}
+              pending={declaring}
+              disabled={deciding || declaring || !canDecide || !connected}
+              onClick={() => void declareRepository(undeclared, repoFolder)}
+            >
+              Declare repository
+            </Button>
+          )}
         </div>
       )}
       {(taskLink !== null || link !== null) && (

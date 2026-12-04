@@ -53,6 +53,16 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
     // These are left out when absent or empty, so an older daemon's card keeps its shape.
     ...(wire.autonomous === true && { autonomous: true }),
     ...(wire.after_web === true && { afterWeb: true }),
+    ...(typeof wire.card_reason_code === "string" && { cardReasonCode: wire.card_reason_code }),
+    ...(wire.undeclared_repository && {
+      undeclaredRepository: {
+        workstreamId: wire.undeclared_repository.workstream_id,
+        workstreamTitle: wire.undeclared_repository.workstream_title,
+        workstreamRevision: wire.undeclared_repository.workstream_revision,
+        projectCode: wire.undeclared_repository.project_code,
+        projectName: wire.undeclared_repository.project_name,
+      },
+    }),
     ...(typeof wire.why === "string" && wire.why !== "" && { why: wire.why }),
     ...(overrides.length > 0 && { overrides }),
     target: wire.target

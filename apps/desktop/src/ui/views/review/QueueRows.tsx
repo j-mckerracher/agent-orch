@@ -1,7 +1,8 @@
 // The rows of the Review queue. A row says what the item is (the type chip), what it is about, and offers the one
 // thing to do next: a proposed action or a question is decided in the row; a candidate opens its own page.
 import { useId, useMemo, useState, type ReactNode } from "react";
-import type { ActionProposal, ConversationTarget } from "../../../sources/surfaces/types";
+import type { ActionProposal, ConversationTarget, UndeclaredRepository } from "../../../sources/surfaces/types";
+import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
 import { Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
@@ -18,6 +19,7 @@ import {
   proposalHeadline,
   questionDraft,
   requestErrorText,
+  undeclaredRepositoryName,
   viewOf,
   type ProjectFolders,
   type WorkstreamNames,
@@ -56,6 +58,8 @@ export interface RowEnv {
   discussTask: (projectId: string, taskId: string, questionId: string, text: string) => void;
   /** Whether the Workspace offers this chat. A chat it does not offer would open a different one, so its rows have no Ask about this. */
   canOpen: (target: ConversationTarget) => boolean;
+  /** Adds a repository to a workstream, for a pending card that names one the workstream does not declare. Live only. */
+  declareRepository?: (workstreamId: string, revision: number, projectId: string, repoName: string) => Promise<void>;
 }
 
 const projectName = (projectId: string | null) => (projectId === null ? null : basename(projectId));
@@ -145,6 +149,22 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const approvedBy = approvedByText(proposal);
   const pending = view.state === "pending";
   const brief = briefOf(proposal);
+  const undeclared = proposal.undeclaredRepository ?? null;
+  const repoFolder = undeclared === null ? undefined : env.projectFolders.get(undeclared.projectCode);
+  // Declaring is its own write, never decisions.decide, so it keeps its own pending state and failure.
+  const [declaring, setDeclaring] = useState(false);
+  const [declareError, setDeclareError] = useState<DaemonError | null>(null);
+  const declareRepository = async (target: UndeclaredRepository, folder: string) => {
+    setDeclaring(true);
+    setDeclareError(null);
+    try {
+      await env.declareRepository?.(target.workstreamId, target.workstreamRevision, folder, undeclaredRepositoryName(target));
+    } catch (thrown) {
+      setDeclareError(asDaemonError(thrown));
+    } finally {
+      setDeclaring(false);
+    }
+  };
   // Also on a decided row: the card is settled, but the conversation about it does not end.
   const askAbout = env.canOpen(item.proposal.scope) ? (
     <Button
@@ -169,7 +189,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
             <Button
               variant="approve"
               aria-label={`Approve: ${phrase}`}
-              aria-describedby={view.approve.enabled ? briefId : `${briefId} ${messageId}`}
+              aria-describedby={view.message.tone === "info" ? briefId : `${briefId} ${messageId}`}
               pending={sending === "approve"}
               disabled={!view.approve.enabled && sending !== "approve"}
               onClick={() => {
@@ -192,6 +212,17 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
             >
               Reject
             </Button>
+            {undeclared !== null && repoFolder !== undefined && env.declareRepository !== undefined && (
+              <Button
+                variant="quiet"
+                aria-label={`Declare repository ${undeclaredRepositoryName(undeclared)} on ${undeclared.workstreamTitle}`}
+                pending={declaring}
+                disabled={deciding || declaring || !env.canDecide || !env.connected}
+                onClick={() => void declareRepository(undeclared, repoFolder)}
+              >
+                Declare repository
+              </Button>
+            )}
             {item.hold !== null && <Release item={item} env={env} label={phrase} />}
             {askAbout}
           </>
@@ -215,7 +246,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
             <p className="rq-note">What approving does: {brief.approve}</p>
           ))}
       </div>
-      {(!pending || !view.approve.enabled) && (
+      {(!pending || view.message.tone !== "info") && (
         <Notice id={messageId} tone={view.message.tone}>
           {view.message.text}
         </Notice>
@@ -231,6 +262,11 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
       {error !== null && (
         <Notice tone="bad" role="alert">
           {requestErrorText(error, null)}
+        </Notice>
+      )}
+      {declareError !== null && (
+        <Notice tone="bad" role="alert">
+          {requestErrorText(declareError, null)}
         </Notice>
       )}
       <Disclosure summary="Details">

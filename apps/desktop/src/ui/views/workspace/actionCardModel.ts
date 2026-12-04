@@ -4,7 +4,7 @@
  * guesses an outcome.
  */
 import { APPROVER_REQUIRED_NOTICE, presentError, type DaemonError } from "../../../daemon/errors";
-import type { ActionProposal, QuestionItem } from "../../../sources/surfaces/types";
+import type { ActionProposal, QuestionItem, UndeclaredRepository } from "../../../sources/surfaces/types";
 import { parseInstant } from "../../../sources/surfaces/instant";
 import type { Tone } from "../../theme";
 import { formatHoldDay } from "../review/holdDates";
@@ -96,6 +96,7 @@ const FAILURE_TEXT: Readonly<Record<string, string>> = {
   autonomy_off: "Acting on its own was turned off before this ran. Nothing was changed. Ask the orchestrator to propose again.",
   no_user_origin: "The orchestrator cannot start new work on its own without a message from you. Nothing was changed.",
   web_content_read: "The orchestrator did not run this on its own, because its turn fetched web content. Nothing was changed.",
+  undeclared_repository: "This workstream does not declare that repository, so it did not run on its own. Nothing was changed.",
   user_word_required: "This change needs your approval, so it did not run on its own. Nothing was changed.",
   grant_expired: "The standing approval had expired before this ran. Nothing was changed. Ask the orchestrator to propose again, or approve it yourself.",
   internal: "The app could not finish this change. Nothing else was changed. Ask the orchestrator to propose it again.",
@@ -580,6 +581,20 @@ export function questionDraft(q: QuestionItem): string {
  * `parent` names the workstream an objective or a task goes into when it does not name one yet.
  */
 export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field[] {
+  const fields = kindFieldsOf(p, names, parent);
+  const undeclared = p.undeclaredRepository;
+  if (!undeclared) return fields;
+  // A card that waits on an undeclared repository names it and its workstream, unless the kind's own fields already do.
+  const labels = fields.map((f) => f.label);
+  return [
+    ...(labels.includes("Repository") ? [] : [field("Repository", undeclaredRepositoryName(undeclared))]),
+    ...(labels.includes("Workstream") ? [] : [field("Workstream", undeclared.workstreamTitle || undeclared.workstreamId)]),
+    ...fields,
+  ];
+}
+
+/** One kind's own fields, before `fieldsOf` adds an undeclared repository's. */
+function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field[] {
   const x = p.params;
   switch (p.kind) {
     case "workstream.create": {
@@ -845,6 +860,17 @@ export function projectFolderField(p: ActionProposal, folders: ProjectFolders): 
   return folder === undefined ? null : { label: "Repository folder", value: folder };
 }
 
+/** The name an undeclared repository is shown by: its folder name, else its code. */
+export function undeclaredRepositoryName(repository: UndeclaredRepository): string {
+  return repository.projectName || repository.projectCode;
+}
+
+/** The reason a pending card gives for a repository its workstream does not declare. Null when there is none. */
+function undeclaredRepositoryReason(p: ActionProposal): string | null {
+  if (p.cardReasonCode !== "undeclared_repository" || !p.undeclaredRepository) return null;
+  return `This workstream does not declare ${undeclaredRepositoryName(p.undeclaredRepository)}. Approve to run it once, or declare the repository first.`;
+}
+
 /** A short grant id is enough to tell two apart; the full id is never shown. */
 const GRANT_LABEL_CHARS = 10;
 
@@ -1038,12 +1064,14 @@ function pendingView(p: ActionProposal, parent: ActionProposal | null, ctx: View
             ? waitingText
             : mergeNotReady(p);
   const rejectEnabled = ctx.canDecide && ctx.approver && !ctx.deciding;
+  // Approve stays on for an undeclared repository: the card warns, and says Approve runs it once.
+  const notice = approveBlock ?? undeclaredRepositoryReason(p);
   // A card from a turn that fetched web content waits for the user, and the card says why (DPES-1105 part 3b).
   const webNote = p.afterWeb === true ? " This came from a turn that fetched web content, so the orchestrator did not run it on its own." : "";
   return {
     state: "pending",
     pill: { tone: "info", text: "Pending approval" },
-    message: { tone: approveBlock === null ? "info" : "warn", text: (approveBlock ?? "Nothing runs until you approve.") + webNote },
+    message: { tone: notice === null ? "info" : "warn", text: (notice ?? "Nothing runs until you approve.") + webNote },
     detail: null,
     approve: { enabled: approveBlock === null, reason: approveBlock },
     reject: { enabled: rejectEnabled, reason: rejectEnabled ? null : approveBlock },

@@ -1190,6 +1190,15 @@ export interface ProposalTargetWire {
   repository_names?: string[] | null;
 }
 
+/** A repository a pending proposal touches that its target workstream does not declare. The card offers to declare it. */
+export interface UndeclaredRepositoryWire {
+  workstream_id: string;
+  workstream_title: string;
+  workstream_revision: number;
+  project_code: string;
+  project_name: string;
+}
+
 /** One proposed action (DPES-1105). `params` is the canonical JSON the digest binds; it may hold `kind`. */
 export interface ActionProposalWire {
   id: string;
@@ -1221,6 +1230,10 @@ export interface ActionProposalWire {
   autonomous?: boolean;
   /** True when the turn that made the card started a web fetch or search, so the card never ran on its own (DPES-1105 part 3b). Absent from older daemons. */
   after_web?: boolean;
+  /** The reason a pending card waits on, when one applies: `undeclared_repository` for a repository its workstream does not declare. Absent from older daemons; null when none applies. */
+  card_reason_code?: string | null;
+  /** Set when a pending card touches a repository its workstream does not declare. Absent from older daemons; null otherwise. */
+  undeclared_repository?: UndeclaredRepositoryWire | null;
   /** On an executed `task.propose`: what this one task changes from the project default, at the user's request. Absent from older daemons. */
   overrides?: ProposalOverrideWire[];
   created_at: string;
