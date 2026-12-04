@@ -326,16 +326,21 @@ impl DaemonApi {
             title: &title,
             body: &body,
         };
-        self.still_wanted(task_id, project)?;
-        self.require_audit_sink_commit()?;
-        // The target is read again right before the pull request opens. A target that no longer holds the commit read
-        // first was rewritten, and GitHub would count commits this check never saw. A target that moved forward keeps
-        // the commits GitHub counts within the ones checked above.
+        // The target and the task branch are read again after the push, right before the pull request opens. A target
+        // that no longer holds the commit read first was rewritten, and a branch that no longer names the checked head
+        // would put commits this check never saw into the pull request.
         let current = branch_push::fetch_branch(&repository, &endpoint, &target)
             .map_err(|_| "remote_unreachable")?;
         if !is_ancestor(slot, &upstream, &current).map_err(|_| "worktree_unreadable")? {
             return Err("target_rewritten");
         }
+        let pushed = branch_push::fetch_branch(&repository, &endpoint, &workspace.branch)
+            .map_err(|_| "remote_unreachable")?;
+        if pushed != head {
+            return Err("branch_moved");
+        }
+        self.still_wanted(task_id, project)?;
+        self.require_audit_sink_commit()?;
         match self.github.create_pull_request(&remote, &request) {
             Ok(()) => {}
             Err(error) if error.may_have_reached_host() => return Err("unknown"),

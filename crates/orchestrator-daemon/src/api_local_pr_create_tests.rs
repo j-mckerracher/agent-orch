@@ -16,7 +16,7 @@ use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::github::{GitHub, GitHubError, PullRequestView, RepoRef};
-use orchestrator_git::github_fake::{FakeGitHub, Method};
+use orchestrator_git::github_fake::{Call, FakeGitHub, Method};
 use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
 use serde_json::json;
 
@@ -299,6 +299,94 @@ fn a_candidate_whose_commits_name_no_task_is_refused_before_any_push() {
 
     assert_eq!(refusal(&local.api), Some("unstamped_candidate"));
     assert_eq!(origin_head(&local.origin), None);
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+/// Whether the host was asked to open a pull request.
+fn a_pull_request_was_asked_for(github: &FakeGitHub) -> bool {
+    github
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::CreatePullRequest { .. }))
+}
+
+#[test]
+fn a_worktree_on_another_branch_is_refused_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    git(&local.workspace, &["checkout", "-q", "-b", "elsewhere"]);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("unexpected_branch"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_candidate_that_adds_no_commit_is_refused_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    // The worktree is back at the base, which the verifier has passed for this attempt.
+    git(
+        &local.workspace,
+        &["reset", "-q", "--hard", &local.base_commit],
+    );
+    local
+        .api
+        .store
+        .record_verification_result(
+            &VerificationRun {
+                id: format!("{TASK}-verification-base"),
+                task_id: TASK.to_owned(),
+                commit: local.base_commit.clone(),
+                status: "passed".to_owned(),
+                log_path: None,
+            },
+            1,
+            2,
+            &json!({"commands": [{"argv": ["true"], "status": "passed"}]}),
+        )
+        .unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("no_task_commits"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_shallow_history_is_refused_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    // The shared shallow file marks the base as a boundary, which hides the history beneath it.
+    fs::write(
+        local.project.join(".git").join("shallow"),
+        format!("{}\n", local.base_commit),
+    )
+    .unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("truncated_history"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn an_unreachable_remote_is_refused_before_any_push_and_no_pull_request_is_opened() {
+    let local = local();
+    switch_on(&local.api);
+    fs::remove_dir_all(&local.origin).unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("remote_unreachable"));
+    assert!(!a_pull_request_was_asked_for(&local.github));
     assert!(local.api.store.pull_request(TASK).unwrap().is_none());
 }
 
