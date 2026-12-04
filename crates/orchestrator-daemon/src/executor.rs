@@ -79,7 +79,9 @@ use orchestrator_core::worker_status::{
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
-use orchestrator_git::commit_trailers::{finish_stamp, prepare_stamp, CandidateTrailers};
+use orchestrator_git::commit_trailers::{
+    finish_stamp, prepare_stamp, require_branch, CandidateTrailers, TrailerError,
+};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -4410,40 +4412,37 @@ fn finish(
             let committed = if job.in_place {
                 Ok(None)
             } else {
-                candidate_stamp(inner, store, job).and_then(
-                    |(requester, correlation_id)| match &job.slot {
+                candidate_stamp(inner, store, job)
+                    .map_err(CandidateFailure::from)
+                    .and_then(|stamp| match &job.slot {
                         Some(slot) => commit_candidate(
                             store,
                             &job.worktree,
-                            &job.task_id,
                             &job.base_commit,
                             &slot.common,
+                            &stamp.branch,
                             &CandidateTrailers {
                                 task_id: &job.task_id,
-                                requester: &requester,
-                                correlation_id: &correlation_id,
+                                requester: &stamp.requester,
+                                correlation_id: &stamp.correlation_id,
                             },
                         ),
-                        None => Err("the worktree's Git directories were never read".to_owned()),
-                    },
-                )
+                        None => Err(CandidateFailure::from(
+                            "the worktree's Git directories were never read".to_owned(),
+                        )),
+                    })
             };
             let changed = match committed {
                 Ok(changed) => changed,
-                Err(error) => {
+                Err(failure) => {
                     record_summary(store, job, final_message, None);
-                    store
-                        .update_attempt_state(&job.task_id, &job.attempt_id, AttemptState::Failed)
-                        .map_err(|e| format!("cannot fail attempt: {e}"))?;
-                    store
-                        .transition(&job.task_id, TaskEvent::ExecutionFailed)
-                        .map_err(|e| format!("cannot fail task: {e}"))?;
+                    fail_records(store, job, SessionState::Exited, Some(failure.reason));
                     let (worktree, uncommitted) = preserved_work(job);
                     job.diag.error(
                         LOG,
                         "candidate_commit_failed",
                         &job.event_fields(&[
-                            ("error", &error),
+                            ("error", &failure.detail),
                             ("worktree", &worktree),
                             ("uncommitted_paths", &uncommitted),
                             (
@@ -4453,7 +4452,10 @@ fn finish(
                         ]),
                     );
                     close(resolution)?;
-                    return Err(format!("cannot record candidate commit: {error}"));
+                    return Err(format!(
+                        "cannot record candidate commit: {}",
+                        failure.detail
+                    ));
                 }
             };
             // Only an investigation may end with nothing changed: its finding is the product. An
@@ -4966,14 +4968,22 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String
     }
 }
 
-/// The requester and the audit correlation id the candidate's commits are stamped with (DPES-741). The
-/// requester is the home's own account, as the pull request body names it. The correlation id is the
-/// attempt's: minted the first time it is asked for, and read back unchanged after that.
+/// What the candidate's commits are stamped with (DPES-741): the requester, the attempt's audit id, and the task's
+/// branch, which is the only branch a stamp may move.
+struct CandidateStamp {
+    requester: String,
+    correlation_id: String,
+    branch: String,
+}
+
+/// The requester, the audit correlation id and the branch the candidate's commits are stamped with. The requester is the
+/// home's own account, as the pull request body names it. The correlation id is the attempt's: minted the first time it
+/// is asked for, and read back unchanged after that. The branch is the task's newest workspace's.
 fn candidate_stamp(
     inner: &Inner,
     store: &SqliteStore,
     job: &Job,
-) -> Result<(String, String), String> {
+) -> Result<CandidateStamp, String> {
     let requester = crate::api::home_requester(
         &inner.config.data_dir,
         inner.config.export_user_id.as_deref(),
@@ -4982,25 +4992,75 @@ fn candidate_stamp(
     let correlation_id = store
         .ensure_attempt_correlation_id(&job.task_id, &job.attempt_id)
         .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
-    Ok((requester, correlation_id))
+    let branch = store
+        .latest_workspace_for_task(&job.task_id)
+        .map_err(|error| format!("cannot read the task's workspace: {error}"))?
+        .ok_or("the task has no workspace to stamp")?
+        .branch;
+    Ok(CandidateStamp {
+        requester,
+        correlation_id,
+        branch,
+    })
 }
 
-/// Makes the candidate a stable commit on the task branch, never touching the primary checkout.
-/// The agent may have committed on the branch already: those commits are the candidate, and any
-/// files it left uncommitted are committed on top. Returns how many files the candidate changes
-/// from `base`, or `None` when it changes none. Every commit it leaves on the branch is stamped with the
-/// candidate's trailers first (DPES-741).
+/// Why a candidate's commits could not be made or stamped. `reason` is what the attempt records for the desktop: an
+/// explanation with its recovery, and no commit content or trailer value. `detail` goes to diagnostics only.
+#[derive(Debug)]
+pub(crate) struct CandidateFailure {
+    reason: &'static str,
+    detail: String,
+}
+
+const CANDIDATE_REASON: &str = "MCAO could not commit or stamp the candidate on the task's branch. The worktree is kept with the agent's changes; retry the task.";
+const BRANCH_REASON: &str = "The worktree's HEAD is not on the task's branch, so MCAO did not commit or stamp the candidate. Check out the task's branch in the worktree, then retry the task.";
+const FOREIGN_TRAILERS_REASON: &str = "A commit on the task's branch names trailers MCAO did not write, so MCAO refused to stamp the candidate. Remove those trailers from that commit, then retry the task.";
+const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the candidate's commits. Check the home account's export identity, then retry the task.";
+
+impl From<String> for CandidateFailure {
+    fn from(detail: String) -> Self {
+        Self {
+            reason: CANDIDATE_REASON,
+            detail,
+        }
+    }
+}
+
+/// The failure for a refusal from the commit trailers. Its reason names the recovery for that kind of refusal.
+fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
+    let reason = match error {
+        TrailerError::WrongBranch => BRANCH_REASON,
+        TrailerError::ForeignTrailers => FOREIGN_TRAILERS_REASON,
+        TrailerError::InvalidValue { .. } => TRAILER_VALUE_REASON,
+        TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
+    };
+    CandidateFailure { reason, detail }
+}
+
+/// Makes the candidate a stable commit on the task's branch, never touching the primary checkout. The agent may have
+/// committed on the branch already: those commits are the candidate, and any files it left uncommitted are committed on
+/// top. The branch is checked first, so a worktree on another branch keeps its files where the agent left them. Returns
+/// how many files the candidate changes from `base`, or `None` when it changes none. Every commit it leaves on the branch
+/// is stamped with the candidate's trailers first (DPES-741).
 fn commit_candidate(
     store: &SqliteStore,
     worktree: &Path,
-    task_id: &str,
     base: &str,
     common: &Path,
+    branch: &str,
     trailers: &CandidateTrailers<'_>,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<usize>, CandidateFailure> {
     if !slot_attached_to(worktree, common) {
-        return Err("worktree is attached to a different Git repository".to_owned());
+        return Err("worktree is attached to a different Git repository"
+            .to_owned()
+            .into());
     }
+    require_branch(worktree, branch).map_err(|error| {
+        refused(
+            &error,
+            format!("cannot commit on the task's branch: {error}"),
+        )
+    })?;
     let status = git_checked(
         worktree,
         &["status", "--porcelain", "--untracked-files=all"],
@@ -5011,7 +5071,7 @@ fn commit_candidate(
             .status
             .success()
         {
-            let message = format!("agent-orch candidate {task_id}");
+            let message = format!("agent-orch candidate {}", trailers.task_id);
             let name = format!("user.name={}", orchestrator_git::AGENT_NAME);
             let email = format!("user.email={}", orchestrator_git::AGENT_EMAIL);
             git_checked(
@@ -5020,12 +5080,7 @@ fn commit_candidate(
             )?;
         }
     }
-    let branch = store
-        .latest_workspace_for_task(trailers.task_id)
-        .map_err(|error| format!("cannot read the task's workspace: {error}"))?
-        .ok_or("the task has no workspace to stamp")?
-        .branch;
-    stamp_candidate(store, worktree, base, &branch, trailers)?;
+    stamp_candidate(store, worktree, base, branch, trailers)?;
     // NUL-terminated names, so a file name that contains a newline still counts as one file.
     let changed = git_checked(
         worktree,
@@ -5047,22 +5102,26 @@ fn commit_candidate(
     Ok((files > 0).then_some(files))
 }
 
-/// Stamps the candidate's commits with the task's trailers and records each commit MCAO writes in the store
-/// before the branch moves to it (DPES-741). A commit only a rewritten parent moved takes the record of the
-/// commit it replaces. Returns the branch's new tip.
+/// Stamps the candidate's commits with the task's trailers and records each commit MCAO writes in the store before the
+/// branch moves to it (DPES-741). A commit only a rewritten parent moved takes the record of the commit it replaces.
+/// Returns the branch's new tip.
 pub(crate) fn stamp_candidate(
     store: &SqliteStore,
     worktree: &Path,
     base: &str,
     branch: &str,
     trailers: &CandidateTrailers<'_>,
-) -> Result<String, String> {
-    let recorded = store
-        .stamped_commits(trailers.task_id)
-        .map_err(|error| format!("cannot read the stamped commits: {error}"))?;
+) -> Result<String, CandidateFailure> {
+    let recorded = store.stamped_commits(trailers.task_id).map_err(|error| {
+        CandidateFailure::from(format!("cannot read the stamped commits: {error}"))
+    })?;
     let known: HashSet<String> = recorded.keys().cloned().collect();
-    let stamp = prepare_stamp(worktree, base, branch, trailers, &known)
-        .map_err(|error| format!("cannot stamp the candidate's commits: {error}"))?;
+    let stamp = prepare_stamp(worktree, base, branch, trailers, &known).map_err(|error| {
+        refused(
+            &error,
+            format!("cannot stamp the candidate's commits: {error}"),
+        )
+    })?;
     let mut records = Vec::with_capacity(stamp.rewrites().len());
     for rewrite in stamp.rewrites() {
         let (requester, correlation_id) = if rewrite.fresh {
@@ -5071,9 +5130,11 @@ pub(crate) fn stamp_candidate(
                 trailers.correlation_id.to_owned(),
             )
         } else {
-            let previous = recorded
-                .get(&rewrite.previous)
-                .ok_or("a rewritten commit has no record of the commit it replaces")?;
+            let previous = recorded.get(&rewrite.previous).ok_or_else(|| {
+                CandidateFailure::from(
+                    "a rewritten commit has no record of the commit it replaces".to_owned(),
+                )
+            })?;
             (previous.requester.clone(), previous.correlation_id.clone())
         };
         records.push(StampedCommit {
@@ -5084,9 +5145,15 @@ pub(crate) fn stamp_candidate(
     }
     store
         .record_stamped_commits(trailers.task_id, &records)
-        .map_err(|error| format!("cannot record the stamped commits: {error}"))?;
-    finish_stamp(worktree, &stamp)
-        .map_err(|error| format!("cannot move the candidate's branch: {error}"))?;
+        .map_err(|error| {
+            CandidateFailure::from(format!("cannot record the stamped commits: {error}"))
+        })?;
+    finish_stamp(worktree, &stamp).map_err(|error| {
+        refused(
+            &error,
+            format!("cannot move the candidate's branch: {error}"),
+        )
+    })?;
     Ok(stamp.tip().to_owned())
 }
 

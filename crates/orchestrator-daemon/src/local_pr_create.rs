@@ -574,5 +574,8 @@ pub(super) fn local_body(
         return footer;
     }
     let kept: String = plain.chars().take(MAX_BODY_CHARS).collect();
-    format!("{}\n\n{footer}", kept.trim_end())
+    // The objective is Markdown and the footer follows it, so an unclosed `<!--` in the objective would hide the footer.
+    // `&` and `<` are escaped first, so the objective renders as written and no HTML comment or tag can open.
+    let escaped = kept.trim_end().replace('&', "&amp;").replace('<', "&lt;");
+    format!("{escaped}\n\n{footer}")
 }

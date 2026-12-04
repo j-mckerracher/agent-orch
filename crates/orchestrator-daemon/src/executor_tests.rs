@@ -6960,3 +6960,76 @@ fn a_launch_whose_knowledge_cannot_be_staged_is_refused_and_never_starts_the_age
     );
     executor.shutdown();
 }
+
+/// Runs `git` in `repo` and returns its trimmed standard output.
+fn stdout_of_git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn a_candidate_on_another_branch_is_refused_before_anything_is_committed() {
+    // The worker left another branch checked out with an uncommitted file. The task's branch must not receive the file.
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    run_git(&project, &["init", "-q", "-b", "main"]);
+    fs::write(project.join("base.txt"), "base\n").unwrap();
+    run_git(&project, &["add", "base.txt"]);
+    run_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let base = stdout_of_git(&project, &["rev-parse", "HEAD"]);
+    run_git(&project, &["branch", "task-branch", &base]);
+    let slot = root.path().join("slot");
+    run_git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            slot.to_str().unwrap(),
+            &base,
+        ],
+    );
+    fs::write(slot.join("dirty.txt"), "uncommitted\n").unwrap();
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
+    let trailers = CandidateTrailers {
+        task_id: "task-x",
+        requester: "requester-login",
+        correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001",
+    };
+
+    let failure = commit_candidate(
+        &store,
+        &slot,
+        &base,
+        &project.join(".git"),
+        "task-branch",
+        &trailers,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.reason, BRANCH_REASON);
+    assert_eq!(stdout_of_git(&project, &["rev-parse", "task-branch"]), base);
+    assert_eq!(stdout_of_git(&project, &["rev-parse", "other"]), base);
+    assert!(stdout_of_git(&slot, &["status", "--porcelain"]).contains("?? dirty.txt"));
+}
