@@ -15,11 +15,13 @@
 
 use orchestrator_agents::modes::ModeRequest;
 use orchestrator_core::permission::PermissionLevel;
-use orchestrator_core::question::{escalate_question_routing, QuestionOption, QuestionRouting};
+use orchestrator_core::question::{
+    escalate_question_routing, holding_tier, QuestionOption, QuestionRouting,
+};
 use orchestrator_store::{
     ClosingKind, ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget,
-    DecisionQuestion, DecisionRecord, NewCoordinatorFact, NewWakeRecord, QuestionError,
-    QuestionRaiser, WakeKind, MAX_CONVERSATION_MESSAGE_BYTES,
+    DecisionQuestion, DecisionRecord, NewCoordinatorFact, QuestionError, QuestionRaiser,
+    MAX_CONVERSATION_MESSAGE_BYTES,
 };
 
 use super::holds::hold_end_ms;
@@ -293,25 +295,26 @@ impl DaemonApi {
         }
     }
 
-    /// Where a question is held for the purpose of who may act on it. A question held for the
-    /// dispatching orchestrator whose task no longer has one (unlinked from its workstream, or its
-    /// coordinator removed) belongs to the global orchestrator, so it is never left with nobody.
+    /// Where a question is held now, for who may act on it: its stored tier, or the first tier above
+    /// that can act. A tier its state stops (suspended or archived, or a parent that is) is passed
+    /// over, so a question is never left with nobody. The usage limits are not read here: they route
+    /// a question (`WakeService::question_scan`), and must not stop a turn from answering the question
+    /// it was just given.
     pub(super) fn effective_routing(
         &self,
         question: &DecisionQuestion,
     ) -> Result<QuestionRouting, super::actions::ActionError> {
-        if question.routing != QuestionRouting::DispatchingOrchestrator {
-            return Ok(question.routing);
-        }
-        let supervised = match question.task_id.as_deref() {
-            Some(task_id) => self.store.task_supervisor(task_id)?.is_some(),
-            None => false,
-        };
-        Ok(if supervised {
-            QuestionRouting::DispatchingOrchestrator
-        } else {
-            QuestionRouting::GlobalOrchestrator
-        })
+        let holders = super::wake::question_holders(&self.store, question)?;
+        let runs_wake_turns = self.store.orchestrator_settings()?.mode.runs_wake_turns();
+        Ok(holding_tier(
+            question.routing,
+            holders.parent.is_some(),
+            |tier| {
+                super::wake::holder_target(tier, &holders).is_some_and(|holder| {
+                    super::wake::tier_state_admits(&self.store, &holder, runs_wake_turns)
+                })
+            },
+        ))
     }
 
     /// The decision-log row of an orchestrator's act on a question. Its id derives from the action,
@@ -403,10 +406,13 @@ impl DaemonApi {
         let target = super::wake::target_of(scope).ok_or(RpcError::InvalidParams)?;
         self.verify_question_ownership(&question, &target)?;
         let held = self.effective_routing(&question)?;
+        let has_parent = super::wake::question_holders(&self.store, &question)?
+            .parent
+            .is_some();
         // The stance the question was raised under, not the setting now: a later change of the
         // setting does not change the rules for a question that is already open.
-        let next =
-            escalate_question_routing(held, question.stance).map_err(|_| RpcError::Forbidden)?;
+        let next = escalate_question_routing(held, question.stance, has_parent)
+            .map_err(|_| RpcError::Forbidden)?;
         let audit = Self::question_audit(
             &question,
             &target,
@@ -430,25 +436,13 @@ impl DaemonApi {
         updated: &DecisionQuestion,
     ) -> Result<(), super::actions::ActionError> {
         match updated.routing {
-            QuestionRouting::GlobalOrchestrator => {
-                let task_id = updated.task_id.clone().unwrap_or_default();
+            QuestionRouting::GlobalOrchestrator | QuestionRouting::ParentWorkstream => {
+                let holders = super::wake::question_holders(&self.store, updated)?;
+                let holder = super::wake::holder_target(updated.routing, &holders)
+                    .ok_or(super::actions::ActionError::Retry)?;
                 // Ids only: the question text and the reason are untrusted and can be long. The
-                // global orchestrator reads the question from its own snapshot.
-                let notice = format!(
-                    "Question {} of task {} was escalated to the global orchestrator.",
-                    updated.id,
-                    cut_chars(&task_id, 64),
-                );
-                let record = NewWakeRecord {
-                    scope: "conversation:global".to_owned(),
-                    kind: WakeKind::WorkerNeedsDecision,
-                    subject: cut_chars(&task_id, 128),
-                    dedupe_key: format!("escalated:{}:global", updated.id),
-                    notice,
-                    needs_model: true,
-                    stalled_task_id: None,
-                    task_id: Some(task_id),
-                };
+                // holder reads the question from its own snapshot.
+                let record = super::wake::escalation_handoff(updated, updated.routing, &holder);
                 let scheduled = match &self.wake {
                     Some(wake) => wake.enqueue(&[record]).map(|_| ()),
                     None => {
@@ -531,6 +525,14 @@ impl DaemonApi {
             (QuestionRouting::DispatchingOrchestrator, ConversationTarget::Project(project_id)) => {
                 let owner = self.store.task_supervisor(task_id)?;
                 if matches!(&owner, Some((CoordinatorTarget::Project(p), _)) if p == project_id) {
+                    Ok(())
+                } else {
+                    Err(RpcError::Forbidden.into())
+                }
+            }
+            (QuestionRouting::ParentWorkstream, ConversationTarget::Workstream(workstream_id)) => {
+                let holders = super::wake::question_holders(&self.store, question)?;
+                if holders.parent.as_deref() == Some(workstream_id.as_str()) {
                     Ok(())
                 } else {
                     Err(RpcError::Forbidden.into())
@@ -630,9 +632,3 @@ pub(super) fn map_question_error(error: StoreError) -> RpcError {
 fn question_audit_id(decision: &str, idempotency_key: &str) -> String {
     idempotency::stable_id("decision", &format!("{decision}:{idempotency_key}"))
 }
-
-/// `text` cut to at most `limit` characters.
-fn cut_chars(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
-}
-

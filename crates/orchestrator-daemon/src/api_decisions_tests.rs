@@ -1422,3 +1422,195 @@ fn legacy_always_decide_conversation_question_reroutes_and_can_be_answered() {
         .unwrap()
         .is_empty());
 }
+
+/// A running task linked to `workstream`, whose worker is not waiting yet.
+fn running_worker_in(api: &DaemonApi, key: &str, workstream: &str) -> String {
+    let task_id = super::actions_task_tests::running_task(api, key);
+    api.store.link_task(workstream, &task_id, None).unwrap();
+    task_id
+}
+
+/// The worker of `task_id` waits on one question of its own.
+fn wait_for_decision(api: &DaemonApi, task_id: &str, question_id: &str, text: &str) {
+    use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_store::WorkerQuestion;
+    api.store
+        .add_session(
+            task_id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "codex".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_session_state(task_id, "session-1", SessionState::Running)
+        .unwrap();
+    api.store
+        .enter_waiting(
+            task_id,
+            "attempt-1",
+            "session-1",
+            WaitReason::Decision,
+            &[WorkerQuestion {
+                id: question_id.to_owned(),
+                question: text.to_owned(),
+                key: Some(format!("k-{question_id}")),
+            }],
+        )
+        .unwrap();
+}
+
+/// A top-level workstream `ws-top` with one sub-workstream `kid`, and questions raised under `stance`.
+fn top_with_child(api: &DaemonApi, stance: QuestionStance) {
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::SettingsPatch;
+    register_project(api, ALPHA);
+    api.store
+        .create_workstream(&Workstream::new("ws-top", "Top", "").unwrap(), "user")
+        .unwrap();
+    api.store
+        .create_workstream(
+            &Workstream::new("kid", "Sub", "")
+                .unwrap()
+                .with_parent("ws-top")
+                .unwrap(),
+            "user",
+        )
+        .unwrap();
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(stance),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+/// Suspends workstream `id`: its tasks pause and it stops holding questions.
+fn suspend_workstream(api: &DaemonApi, id: &str) {
+    use orchestrator_core::workstream::WorkstreamState;
+    let workstream = api.store.get_workstream(id).unwrap();
+    api.store
+        .update_workstream(
+            id,
+            workstream.revision,
+            None,
+            None,
+            Some(WorkstreamState::Suspended),
+            "user",
+        )
+        .unwrap();
+}
+
+fn routing_of(api: &DaemonApi, question_id: &str) -> QuestionRouting {
+    api.store
+        .decision_question(question_id)
+        .unwrap()
+        .unwrap()
+        .routing
+}
+
+#[test]
+fn a_worker_question_climbs_child_then_parent_then_global_then_the_person() {
+    let (_directory, api) = new_api();
+    top_with_child(&api, QuestionStance::DecideWhenConfident);
+    let task = running_worker_in(&api, "s-kid", "kid");
+    wait_for_decision(&api, &task, "q-kid", "Which store?");
+    assert_eq!(
+        routing_of(&api, "q-kid"),
+        QuestionRouting::DispatchingOrchestrator
+    );
+
+    assert_eq!(
+        api.orchestrator_escalate_question(
+            "q-kid",
+            "Needs the parent.",
+            "conversation:workstream:kid",
+            "esc-1"
+        )
+        .unwrap(),
+        "escalated:q-kid:parent_workstream"
+    );
+    assert_eq!(routing_of(&api, "q-kid"), QuestionRouting::ParentWorkstream);
+    assert_eq!(
+        api.orchestrator_escalate_question(
+            "q-kid",
+            "Needs Global.",
+            "conversation:workstream:ws-top",
+            "esc-2"
+        )
+        .unwrap(),
+        "escalated:q-kid:global_orchestrator"
+    );
+    assert_eq!(
+        routing_of(&api, "q-kid"),
+        QuestionRouting::GlobalOrchestrator
+    );
+    assert_eq!(
+        api.orchestrator_escalate_question(
+            "q-kid",
+            "Needs the person.",
+            "conversation:global",
+            "esc-3"
+        )
+        .unwrap(),
+        "escalated:q-kid:user"
+    );
+    assert!(api
+        .store
+        .open_questions()
+        .unwrap()
+        .iter()
+        .any(|question| question.id == "q-kid"));
+}
+
+#[test]
+fn a_question_on_a_suspended_child_is_held_by_its_parent_from_the_start() {
+    let (_directory, api) = new_api();
+    top_with_child(&api, QuestionStance::DecideWhenConfident);
+    let task = running_worker_in(&api, "s-kid", "kid");
+    suspend_workstream(&api, "kid");
+    wait_for_decision(&api, &task, "q-kid", "Which store?");
+    assert_eq!(routing_of(&api, "q-kid"), QuestionRouting::ParentWorkstream);
+    let question = api.store.decision_question("q-kid").unwrap().unwrap();
+    assert_eq!(
+        api.effective_routing(&question).unwrap(),
+        QuestionRouting::ParentWorkstream
+    );
+    assert_eq!(
+        api.orchestrator_answer_question(
+            "q-kid",
+            "Use SQLite.",
+            "The parent decides.",
+            "conversation:workstream:ws-top",
+            "ans-1"
+        )
+        .unwrap(),
+        "answered:q-kid"
+    );
+}
+
+#[test]
+fn when_every_orchestrator_level_is_down_the_question_is_the_persons_even_under_always_decide() {
+    use orchestrator_core::supervision::MonitoringMode;
+    let (_directory, api) = new_api();
+    top_with_child(&api, QuestionStance::AlwaysDecide);
+    let task = running_worker_in(&api, "s-kid", "kid");
+    wait_for_decision(&api, &task, "q-down", "Which store?");
+    assert_eq!(
+        routing_of(&api, "q-down"),
+        QuestionRouting::DispatchingOrchestrator
+    );
+    suspend_workstream(&api, "kid");
+    suspend_workstream(&api, "ws-top");
+    api.store
+        .set_monitoring_mode(MonitoringMode::Off, crate::executor::unix_now_ms())
+        .unwrap();
+    let question = api.store.decision_question("q-down").unwrap().unwrap();
+    assert_eq!(
+        api.effective_routing(&question).unwrap(),
+        QuestionRouting::User
+    );
+}

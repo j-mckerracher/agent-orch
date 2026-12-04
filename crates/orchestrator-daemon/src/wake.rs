@@ -18,19 +18,21 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use orchestrator_core::question::QuestionRouting;
+use orchestrator_core::question::{holding_tier, tier_above, QuestionRouting};
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
     admit, admits_heartbeat, advance_worktree, stalled, Activity, Admission, Clock, Debounce,
     MonitoringMode, PauseReason, Stall, WorktreeMark, DEBOUNCE_MS, HOUR_MS, STALL_QUIET_FLOOR,
 };
 use orchestrator_core::task::TaskState;
+use orchestrator_core::workstream::WorkstreamState;
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_git::Repository;
 use orchestrator_store::{
-    ConversationError, ConversationTarget, CoordinatorFact, NewCoordinatorFact, NewWakeRecord,
-    OrchestratorSettings, Settle, SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts,
-    TurnState, WakeKind, WakeOutcome, WakeRecord, WakeState,
+    ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget, DecisionQuestion,
+    DecisionRecord, NewCoordinatorFact, NewWakeRecord, OrchestratorSettings, QuestionError, Settle,
+    SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts, TurnState, WakeKind, WakeOutcome,
+    WakeRecord, WakeState,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -84,6 +86,10 @@ const REPORT_RELAY_TRIES: u32 = 2;
 const WAKE_FAIL_PAUSE_AFTER: u32 = 3;
 /// How long a pause holds after the newest failed wake turn started, in seconds.
 const WAKE_FAIL_PAUSE_SECS: u64 = 30 * 60;
+
+/// How long a worker's question waits at an orchestrator tier, with no turn running there, before
+/// it moves up one tier. The wait starts when the question reaches that tier.
+const ORCHESTRATOR_QUESTION_ESCALATE_AFTER_MS: u64 = 15 * 60 * 1000;
 
 /// The conversation id the wake tables use for a target.
 pub(crate) fn scope_of(target: &ConversationTarget) -> String {
@@ -163,7 +169,9 @@ fn coordinator_fact(
             // reaches the user (`orchestrator_escalate_question`), so the parent hears of it once.
             WakeKind::WorkerNeedsDecision => match facts.and_then(|facts| facts.question_routing) {
                 Some(
-                    QuestionRouting::DispatchingOrchestrator | QuestionRouting::GlobalOrchestrator,
+                    QuestionRouting::DispatchingOrchestrator
+                    | QuestionRouting::ParentWorkstream
+                    | QuestionRouting::GlobalOrchestrator,
                 ) => None,
                 _ => Some(CoordinatorFact::QuestionRaised),
             },
@@ -201,6 +209,180 @@ fn owning_target(facts: Option<&TaskWakeFacts>) -> Option<orchestrator_store::Co
 /// notice, and the next turn reads it in the app state.
 fn report_needs_model(author: &str, verb: &str) -> bool {
     author == "coordinator" || matches!(verb, "task_failed" | "question_raised" | "worker_blocked")
+}
+
+/// Who holds a question's tiers: the workstream or project that supervises its task, and the
+/// workstream above a sub-workstream supervisor. A question with no task has neither.
+pub(crate) struct QuestionHolders {
+    pub(crate) supervisor: Option<CoordinatorTarget>,
+    pub(crate) parent: Option<String>,
+}
+
+pub(crate) fn question_holders(
+    store: &SqliteStore,
+    question: &DecisionQuestion,
+) -> Result<QuestionHolders, orchestrator_store::StoreError> {
+    let Some(task_id) = question.task_id.as_deref() else {
+        return Ok(QuestionHolders {
+            supervisor: None,
+            parent: None,
+        });
+    };
+    let supervisor = store.task_supervisor(task_id)?.map(|(target, _)| target);
+    let parent = match &supervisor {
+        Some(CoordinatorTarget::Workstream(_)) => store
+            .task_wake_facts(task_id)?
+            .and_then(|facts| facts.parent_workstream),
+        _ => None,
+    };
+    Ok(QuestionHolders { supervisor, parent })
+}
+
+/// The conversation that holds a question at `tier`, or `None` when no one does: the person's
+/// queue, or a tier with no supervisor or parent.
+pub(crate) fn holder_target(
+    tier: QuestionRouting,
+    holders: &QuestionHolders,
+) -> Option<ConversationTarget> {
+    match tier {
+        QuestionRouting::DispatchingOrchestrator => {
+            holders
+                .supervisor
+                .as_ref()
+                .map(|supervisor| match supervisor {
+                    CoordinatorTarget::Workstream(id) => ConversationTarget::Workstream(id.clone()),
+                    CoordinatorTarget::Project(id) => ConversationTarget::Project(id.clone()),
+                })
+        }
+        QuestionRouting::ParentWorkstream => {
+            holders.parent.clone().map(ConversationTarget::Workstream)
+        }
+        QuestionRouting::GlobalOrchestrator => Some(ConversationTarget::Global),
+        QuestionRouting::User => None,
+    }
+}
+
+/// Whether a holder's state lets it act on a question: its wake turns run at all, and a workstream
+/// is active, with the workstream above it too when it has one. A project has no state here.
+pub(crate) fn tier_state_admits(
+    store: &SqliteStore,
+    holder: &ConversationTarget,
+    runs_wake_turns: bool,
+) -> bool {
+    if !runs_wake_turns {
+        return false;
+    }
+    let ConversationTarget::Workstream(workstream_id) = holder else {
+        return true;
+    };
+    let Ok(workstream) = store.get_workstream(workstream_id) else {
+        return false;
+    };
+    if !matches!(workstream.state, WorkstreamState::Active) {
+        return false;
+    }
+    workstream.parent_id.is_none_or(|parent| {
+        store
+            .get_workstream(&parent)
+            .is_ok_and(|parent| matches!(parent.state, WorkstreamState::Active))
+    })
+}
+
+/// The scope a candidate's wake is written to. A question held for a sub-workstream's parent wakes
+/// that parent, and one held for Global wakes Global: a sub-workstream's task events write no Global
+/// copy, so the holder is woken directly, not the task's own workstream.
+fn candidate_scope(candidate: &Candidate, facts: &TaskWakeFacts) -> String {
+    match (
+        candidate.kind,
+        facts.question_routing,
+        facts.parent_workstream.as_deref(),
+    ) {
+        (WakeKind::WorkerNeedsDecision, Some(QuestionRouting::ParentWorkstream), Some(parent)) => {
+            scope_of(&ConversationTarget::Workstream(parent.to_owned()))
+        }
+        (WakeKind::WorkerNeedsDecision, Some(QuestionRouting::GlobalOrchestrator), Some(_)) => {
+            GLOBAL_SCOPE.to_owned()
+        }
+        _ => facts.scope.clone(),
+    }
+}
+
+/// The decision-log row of a move the daemon made on a question. Its key is the move itself, from
+/// the moment the question reached `from`, so the same move writes one row and a question that
+/// comes back to a tier and leaves it again writes another.
+fn reroute_audit(
+    question: &DecisionQuestion,
+    from: QuestionRouting,
+    to: QuestionRouting,
+    reason: &str,
+    holders: &QuestionHolders,
+    now: u64,
+) -> DecisionRecord {
+    let (scope_kind, scope_id, workstream_id) = match holder_target(from, holders) {
+        Some(ConversationTarget::Workstream(id)) => ("workstream", Some(id.clone()), Some(id)),
+        Some(ConversationTarget::Project(id)) => ("project", Some(id), None),
+        Some(ConversationTarget::Global) | None => ("global", None, None),
+    };
+    DecisionRecord {
+        id: crate::idempotency::stable_id(
+            "decision",
+            &format!(
+                "reroute:{}:{}:{}:{}",
+                question.id,
+                from.as_str(),
+                to.as_str(),
+                question.routed_at_ms
+            ),
+        ),
+        scope_kind: scope_kind.to_owned(),
+        scope_id,
+        task_id: question.task_id.clone(),
+        workstream_id,
+        actor: "daemon".to_owned(),
+        decision: "escalated_question".to_owned(),
+        reason: Some(format!(
+            "question {}: to {}: {reason}",
+            question.id,
+            to.as_str()
+        )),
+        created_at_ms: now,
+    }
+}
+
+/// The wake a question's new holder gets. Its key names the question and the tier, so a repeat of
+/// the same move writes no second wake.
+pub(crate) fn escalation_handoff(
+    question: &DecisionQuestion,
+    tier: QuestionRouting,
+    holder: &ConversationTarget,
+) -> NewWakeRecord {
+    let task_id = question.task_id.clone().unwrap_or_default();
+    let (word, who) = match tier {
+        QuestionRouting::ParentWorkstream => ("parent", "its parent workstream"),
+        _ => ("global", "the global orchestrator"),
+    };
+    let short_task: String = task_id.chars().take(64).collect();
+    NewWakeRecord {
+        scope: scope_of(holder),
+        kind: WakeKind::WorkerNeedsDecision,
+        subject: task_id.chars().take(128).collect(),
+        dedupe_key: format!("escalated:{}:{word}", question.id),
+        notice: format!(
+            "Question {} of task {short_task} was escalated to {who}.",
+            question.id
+        ),
+        needs_model: true,
+        stalled_task_id: None,
+        task_id: Some(task_id),
+    }
+}
+
+/// The notice a parent gets for a stalled sub-workstream. It names the child by id, never a title.
+fn child_stall_notice(child_id: &str) -> String {
+    format!(
+        "Sub-workstream {child_id} has an open request, no open task, no pending proposal and no \
+         turn for a while. Nudge it, take its work back, or report it blocked."
+    )
 }
 
 /// A stable id: the same prefix and seed always give the same value.
@@ -464,6 +646,7 @@ impl WakeService {
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
         report.recorded += self.proposal_scan(&settings, now)?;
+        report.recorded += self.question_scan(&settings, now)?;
         self.start_ready(now, &mut report)?;
         // Drain due batches before arming the next check. At the one-minute floor the
         // interval equals the debounce: checking first would skip every other wake.
@@ -794,7 +977,12 @@ impl WakeService {
     /// instead relay in Global, with a notice in the workstream. A coordinator's task is its
     /// coordinator's alone, reports included: Global hears of it only through the parent
     /// channel (`coordinator_scan`), never through a copy of the record (DPES-1108 phase 7).
-    fn expand(candidate: Candidate, scope: &str, out: &mut Vec<NewWakeRecord>) {
+    fn expand(
+        candidate: Candidate,
+        scope: &str,
+        notify_global: bool,
+        out: &mut Vec<NewWakeRecord>,
+    ) {
         if scope.starts_with(PROJECT_PREFIX) {
             out.push(NewWakeRecord {
                 scope: scope.to_owned(),
@@ -815,11 +1003,13 @@ impl WakeService {
             dedupe_key: candidate.dedupe_key.clone(),
             notice: candidate.notice.clone(),
             needs_model: candidate.kind.needs_model()
-                && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
+                && (candidate.kind != WakeKind::ScoutReportReady
+                    || scope == GLOBAL_SCOPE
+                    || !notify_global),
             stalled_task_id: candidate.stalled_task_id,
             task_id: candidate.raw_task_id.clone(),
         });
-        if scope != GLOBAL_SCOPE {
+        if scope != GLOBAL_SCOPE && notify_global {
             out.push(NewWakeRecord {
                 scope: GLOBAL_SCOPE.to_owned(),
                 kind: candidate.kind,
@@ -925,11 +1115,15 @@ impl WakeService {
                 }
             }
             if let Some(candidate) = candidate {
-                let scope = facts
+                let scope = match facts.as_ref() {
+                    Some(facts) => candidate_scope(&candidate, facts),
+                    None => GLOBAL_SCOPE.to_owned(),
+                };
+                let notify_global = facts
                     .as_ref()
-                    .map_or(GLOBAL_SCOPE, |facts| facts.scope.as_str());
+                    .is_none_or(|facts| facts.parent_workstream.is_none());
                 let fresh = match open_wait_key(
-                    scope,
+                    &scope,
                     &candidate.subject,
                     candidate.kind,
                     &candidate.dedupe_key,
@@ -938,7 +1132,7 @@ impl WakeService {
                     None => true,
                 };
                 if fresh {
-                    Self::expand(candidate, scope, &mut records);
+                    Self::expand(candidate, &scope, notify_global, &mut records);
                 }
             }
         }
@@ -981,7 +1175,7 @@ impl WakeService {
                 task_id: None,
             })
             .collect();
-        records.extend(reports.iter().map(|report| {
+        for report in &reports {
             let label = match &report.target {
                 orchestrator_store::CoordinatorTarget::Project(project_id) => {
                     super::conversation_snapshot::project_label(project_id)
@@ -990,8 +1184,8 @@ impl WakeService {
                     format!("workstream {workstream_id}")
                 }
             };
-            NewWakeRecord {
-                scope: GLOBAL_SCOPE.to_owned(),
+            records.push(NewWakeRecord {
+                scope: self.report_scope(&report.target)?,
                 kind: WakeKind::CoordinatorReport,
                 subject: report.id.clone(),
                 dedupe_key: format!("coordinator_report:{}", report.id),
@@ -999,8 +1193,8 @@ impl WakeService {
                 needs_model: report_needs_model(&report.author, &report.verb),
                 stalled_task_id: None,
                 task_id: report.task_id.clone(),
-            }
-        }));
+            });
+        }
         let recorded = self.record(settings, &records, now)?;
         let report_ids: Vec<String> = reports.into_iter().map(|report| report.id).collect();
         let request_ids: Vec<String> = requests.into_iter().map(|request| request.id).collect();
@@ -1225,13 +1419,222 @@ impl WakeService {
                 .store
                 .task_wake_facts(&task_id)
                 .map_err(|_| "cannot read task facts".to_owned())?;
+            let notify_global = facts
+                .as_ref()
+                .is_none_or(|facts| facts.parent_workstream.is_none());
             let candidate = stall_candidate(&task_id, &attempt_id, stall, facts.as_ref());
-            Self::expand(candidate, &scope, &mut records);
+            Self::expand(candidate, &scope, notify_global, &mut records);
         }
+        records.extend(self.child_stall_records(settings, now)?);
         if records.is_empty() {
             return Ok(0);
         }
         self.record(settings, &records, now)
+    }
+
+    /// Where a coordinator's report wakes: a sub-workstream's to its parent, which summarises it
+    /// upward, and every other report's to Global.
+    fn report_scope(&self, target: &CoordinatorTarget) -> Result<String, String> {
+        let CoordinatorTarget::Workstream(workstream_id) = target else {
+            return Ok(GLOBAL_SCOPE.to_owned());
+        };
+        let workstream = self
+            .store
+            .get_workstream(workstream_id)
+            .map_err(|_| "cannot read workstream".to_owned())?;
+        Ok(workstream.parent_id.map_or_else(
+            || GLOBAL_SCOPE.to_owned(),
+            |parent| scope_of(&ConversationTarget::Workstream(parent)),
+        ))
+    }
+
+    /// One notice to the parent of each sub-workstream whose open request has gone quiet. Its key
+    /// names the request, so the parent hears of each stall once, and no turn runs on the child.
+    fn child_stall_records(
+        &self,
+        settings: &OrchestratorSettings,
+        now: u64,
+    ) -> Result<Vec<NewWakeRecord>, String> {
+        let quiet_ms = u64::from(settings.supervision.base_interval_secs) * 2 * 1000;
+        let stalled = self
+            .store
+            .stalled_child_requests(now, quiet_ms)
+            .map_err(|_| "cannot read sub-workstream requests".to_owned())?;
+        Ok(stalled
+            .into_iter()
+            .map(|child| NewWakeRecord {
+                scope: scope_of(&ConversationTarget::Workstream(child.parent_id)),
+                kind: WakeKind::CoordinatorReport,
+                subject: child.child_id.clone(),
+                dedupe_key: format!("child_stall:{}", child.request_id),
+                notice: child_stall_notice(&child.child_id),
+                needs_model: true,
+                stalled_task_id: None,
+                task_id: None,
+            })
+            .collect())
+    }
+
+    /// Moves each open orchestrator question to the tier that can act on it: up past a tier that
+    /// cannot, and one tier up once it has waited `ORCHESTRATOR_QUESTION_ESCALATE_AFTER_MS` with no
+    /// turn running at its tier. A move is a compare-and-set on the tier it was read at, so a
+    /// question moves once however often this runs, including after a restart.
+    fn question_scan(&self, settings: &OrchestratorSettings, now: u64) -> Result<usize, String> {
+        let mut recorded = 0;
+        for tier in [
+            QuestionRouting::DispatchingOrchestrator,
+            QuestionRouting::ParentWorkstream,
+            QuestionRouting::GlobalOrchestrator,
+        ] {
+            let questions = self
+                .store
+                .open_questions_for_routing(tier)
+                .map_err(|_| "cannot read open questions".to_owned())?;
+            for question in questions
+                .iter()
+                .filter(|question| question.task_id.is_some())
+            {
+                recorded += self.move_question(settings, question, now)?;
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// Moves one question if its tier cannot act on it, or it has waited too long at its tier.
+    /// Returns how many wake records its new holder got.
+    fn move_question(
+        &self,
+        settings: &OrchestratorSettings,
+        question: &DecisionQuestion,
+        now: u64,
+    ) -> Result<usize, String> {
+        let holders = question_holders(&self.store, question)
+            .map_err(|_| "cannot read question holders".to_owned())?;
+        let stored = question.routing;
+        let has_parent = holders.parent.is_some();
+        let held = holding_tier(stored, has_parent, |tier| {
+            holder_target(tier, &holders)
+                .is_some_and(|holder| self.tier_available(&holder, settings, now))
+        });
+        let (to, reason) = if held != stored {
+            (held, "unavailable")
+        } else if self.idle_at(question, held, &holders, now) {
+            (tier_above(held, has_parent), "idle")
+        } else {
+            return Ok(0);
+        };
+        // The new holder's wake is written before the move, so a question never moves without one.
+        let woken = match holder_target(to, &holders) {
+            Some(holder) => {
+                self.record(settings, &[escalation_handoff(question, to, &holder)], now)?
+            }
+            None => 0,
+        };
+        let audit = reroute_audit(question, stored, to, reason, &holders, now);
+        match self
+            .store
+            .escalate_question(&question.id, stored, to, &audit)
+        {
+            Ok(_) => {}
+            // Another move or an answer got there first, and it wrote its own wake.
+            Err(error) if matches!(QuestionError::of(&error), Some(QuestionError::Closed)) => {
+                return Ok(0)
+            }
+            Err(_) => return Err("cannot move a question".to_owned()),
+        }
+        if to == QuestionRouting::User {
+            self.record_user_fact(question, &holders)?;
+        }
+        Ok(woken)
+    }
+
+    /// Whether a question has waited past the limit at an orchestrator tier with no turn running
+    /// there. Global ends the automatic chain, so a question never ages from it into the person's
+    /// queue.
+    fn idle_at(
+        &self,
+        question: &DecisionQuestion,
+        tier: QuestionRouting,
+        holders: &QuestionHolders,
+        now: u64,
+    ) -> bool {
+        let waited = now.saturating_sub(u64::try_from(question.routed_at_ms).unwrap_or(0));
+        matches!(
+            tier,
+            QuestionRouting::DispatchingOrchestrator | QuestionRouting::ParentWorkstream
+        ) && waited >= ORCHESTRATOR_QUESTION_ESCALATE_AFTER_MS
+            && holder_target(tier, holders).is_some_and(|holder| {
+                matches!(self.store.running_conversation_turn(&holder), Ok(None))
+            })
+    }
+
+    /// Whether an orchestrator tier can act on a question now: its state admits it, its wake
+    /// turns are not held by the limits, and its agent is not in a failure pause.
+    fn tier_available(
+        &self,
+        holder: &ConversationTarget,
+        settings: &OrchestratorSettings,
+        now: u64,
+    ) -> bool {
+        if !tier_state_admits(&self.store, holder, settings.mode.runs_wake_turns()) {
+            return false;
+        }
+        // A turn already running here claimed its slot against the caps, and may be answering.
+        if matches!(self.store.running_conversation_turn(holder), Ok(Some(_))) {
+            return true;
+        }
+        let within_limits = self
+            .store
+            .wake_usage(&scope_of(holder), now)
+            .is_ok_and(|usage| admit(&settings.wake_limits, &usage) == Admission::Go);
+        within_limits && self.agent_runs(holder, now)
+    }
+
+    /// Whether the agent of `holder`'s selected runtime can take a turn now.
+    fn agent_runs(&self, holder: &ConversationTarget, now: u64) -> bool {
+        let Ok((choice, mode)) = self.conversations.wake_composer_selection(holder) else {
+            return false;
+        };
+        if self
+            .conversations
+            .selection_unavailable(choice.as_ref(), &mode)
+            .is_some()
+        {
+            return false;
+        }
+        let runtime = self.conversations.runtime_name(choice.as_ref());
+        matches!(self.agent_pause_for(&runtime, now), Ok(None))
+    }
+
+    /// The parent-channel fact a question writes once it reaches the person. Its id is the one an
+    /// orchestrator's escalation to the person writes, so it is written once.
+    fn record_user_fact(
+        &self,
+        question: &DecisionQuestion,
+        holders: &QuestionHolders,
+    ) -> Result<(), String> {
+        let task_id = question.task_id.as_deref();
+        let owner = holders.supervisor.clone();
+        let (Some(task_id), Some(owner)) = (task_id, owner) else {
+            return Ok(());
+        };
+        self.store
+            .record_coordinator_facts(&[NewCoordinatorFact {
+                id: crate::idempotency::stable_id(
+                    "fact",
+                    &format!(
+                        "{}:{}",
+                        question.id,
+                        CoordinatorFact::QuestionRaised.as_str()
+                    ),
+                ),
+                target: owner,
+                fact: CoordinatorFact::QuestionRaised,
+                task_id: task_id.to_owned(),
+                key: question.key.clone(),
+            }])
+            .map(|_| ())
+            .map_err(|_| "cannot record a question fact".to_owned())
     }
 
     fn activity(&self, attempt: &orchestrator_store::RunningAttempt) -> Activity {

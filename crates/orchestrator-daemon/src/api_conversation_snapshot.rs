@@ -1790,6 +1790,24 @@ fn orchestrator_questions(store: &SqliteStore, target: &ConversationTarget) -> O
                     _ => false,
                 }
             }));
+            if let ConversationTarget::Workstream(workstream_id) = target {
+                let Ok(parented) =
+                    store.open_questions_for_routing(QuestionRouting::ParentWorkstream)
+                else {
+                    return Some(Block::unavailable("Questions routed to you"));
+                };
+                // Handed up from a child, so before the parent's own: the cap on listed
+                // questions must not hide the one that woke it.
+                let handed_up: Vec<_> = parented
+                    .into_iter()
+                    .filter(|question| {
+                        super::wake::question_holders(store, question).is_ok_and(|holders| {
+                            holders.parent.as_deref() == Some(workstream_id.as_str())
+                        })
+                    })
+                    .collect();
+                held.splice(0..0, handed_up);
+            }
         }
     }
     if held.is_empty() {

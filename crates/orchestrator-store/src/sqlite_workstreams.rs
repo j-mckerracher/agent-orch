@@ -265,17 +265,37 @@ impl SqliteStore {
             .bind(&workstream_id)
             .fetch_all(&pool)
             .await?;
-            let mut counts = CapHitCounts::default();
-            for (kind, count, last) in rows {
-                let count = u64::try_from(count).unwrap_or(0);
-                match kind.as_str() {
-                    "depth" => counts.depth = count,
-                    _ => counts.breadth = count,
-                }
-                counts.last_hit_at_ms = counts.last_hit_at_ms.max(Some(last));
-            }
-            Ok(counts)
+            Ok(Self::tally_cap_hits(rows))
         })
+    }
+
+    /// How often any workstream refused a sub-workstream since `since_ms`, by cap.
+    pub fn workstream_cap_hits_since(&self, since_ms: u64) -> WResult<CapHitCounts> {
+        let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
+        self.wcall(move |pool| async move {
+            let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+                "SELECT cap_kind, COUNT(*), MAX(recorded_at_ms) FROM workstream_cap_hits \
+                 WHERE recorded_at_ms >= ? GROUP BY cap_kind",
+            )
+            .bind(since)
+            .fetch_all(&pool)
+            .await?;
+            Ok(Self::tally_cap_hits(rows))
+        })
+    }
+
+    /// The counts of each cap kind, from grouped `workstream_cap_hits` rows.
+    fn tally_cap_hits(rows: Vec<(String, i64, i64)>) -> CapHitCounts {
+        let mut counts = CapHitCounts::default();
+        for (kind, count, last) in rows {
+            let count = u64::try_from(count).unwrap_or(0);
+            match kind.as_str() {
+                "depth" => counts.depth = count,
+                _ => counts.breadth = count,
+            }
+            counts.last_hit_at_ms = counts.last_hit_at_ms.max(Some(last));
+        }
+        counts
     }
 
     /// Loads one workstream. Its row and its repositories are read in one transaction, so they

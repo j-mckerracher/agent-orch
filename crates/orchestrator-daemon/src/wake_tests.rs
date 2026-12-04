@@ -4166,7 +4166,7 @@ fn a_deferred_wait_runs_as_soon_as_the_turn_before_it_ends() {
 fn a_workstream_stall_journals_from_its_own_record_and_not_from_the_global_copy() {
     let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
     let mut records = Vec::new();
-    WakeService::expand(stall, "conversation:workstream:alpha", &mut records);
+    WakeService::expand(stall, "conversation:workstream:alpha", true, &mut records);
     let journaled: Vec<(&str, Option<&str>)> = records
         .iter()
         .map(|record| (record.scope.as_str(), record.stalled_task_id.as_deref()))
@@ -4228,5 +4228,149 @@ fn cutover_05_detect_drift_and_recover_live_worker_without_discarding_changes() 
     assert_eq!(
         std::fs::read_to_string(&dirty_file).unwrap(),
         "// in-progress worker edits\n"
+    );
+}
+
+#[test]
+fn an_idle_parent_moves_a_question_up_once_and_a_restart_does_not_move_it_again() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_store::QuestionRaiser;
+
+    let f = fixture();
+    f.api
+        .store
+        .create_workstream(&Workstream::new("w1", "Top", "").unwrap(), "user")
+        .unwrap();
+    f.api
+        .store
+        .create_workstream(
+            &Workstream::new("kid", "Sub", "")
+                .unwrap()
+                .with_parent("w1")
+                .unwrap(),
+            "user",
+        )
+        .unwrap();
+    queue_task(&f, "t-kid", "Pick the store");
+    f.api.store.link_task("kid", "t-kid", None).unwrap();
+    f.api
+        .store
+        .raise_question_detailed(
+            "q-idle",
+            Some("t-kid"),
+            None,
+            None,
+            "Which store?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Worker,
+            QuestionRouting::ParentWorkstream,
+            QuestionStance::DecideWhenConfident,
+        )
+        .unwrap();
+    let routing = |f: &Fixture| {
+        f.api
+            .store
+            .decision_question("q-idle")
+            .unwrap()
+            .unwrap()
+            .routing
+    };
+    let escalations = |f: &Fixture| {
+        global_records(f)
+            .into_iter()
+            .filter(|record| record.dedupe_key == "escalated:q-idle:global")
+            .count()
+    };
+    assert_eq!(routing(&f), QuestionRouting::ParentWorkstream);
+
+    advance(&f, 16 * MINUTE);
+    tick(&f);
+    assert_eq!(routing(&f), QuestionRouting::GlobalOrchestrator);
+    assert_eq!(escalations(&f), 1);
+
+    advance(&f, 16 * MINUTE);
+    restarted(&f).tick().unwrap();
+    assert_eq!(routing(&f), QuestionRouting::GlobalOrchestrator);
+    assert_eq!(escalations(&f), 1);
+    assert!(f.api.store.open_questions().unwrap().is_empty());
+}
+
+#[test]
+fn a_sub_workstream_stall_writes_no_global_up_notice() {
+    let stall = stall_candidate("t-12ab", "a-1", Stall::NoEvents { quiet_ms: 600_000 }, None);
+    let mut records = Vec::new();
+    WakeService::expand(stall, "conversation:workstream:kid", false, &mut records);
+    let scopes: Vec<&str> = records.iter().map(|record| record.scope.as_str()).collect();
+    assert_eq!(scopes, ["conversation:workstream:kid"]);
+}
+
+#[test]
+fn a_question_on_a_child_the_tree_budget_pauses_goes_to_global_past_its_parent() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_store::QuestionRaiser;
+
+    let f = fixture();
+    let store = &f.api.store;
+    store
+        .create_workstream(&Workstream::new("w1", "Top", "").unwrap(), "user")
+        .unwrap();
+    store
+        .create_workstream(
+            &Workstream::new("kid", "Sub", "")
+                .unwrap()
+                .with_parent("w1")
+                .unwrap(),
+            "user",
+        )
+        .unwrap();
+    queue_task(&f, "t-kid", "Pick the store");
+    store.link_task("kid", "t-kid", None).unwrap();
+    store
+        .raise_question_detailed(
+            "q-budget",
+            Some("t-kid"),
+            None,
+            None,
+            "Which store?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Worker,
+            QuestionRouting::DispatchingOrchestrator,
+            QuestionStance::DecideWhenConfident,
+        )
+        .unwrap();
+    set_settings(
+        &f,
+        "budget",
+        json!({"wake_limits": {"daily_token_budget": 1000}}),
+    )
+    .unwrap();
+    store
+        .record_conversation_usage(&ConversationUsageReceipt {
+            conversation_id: "conversation:workstream:kid".into(),
+            turn_id: "kid-turn".into(),
+            trigger: TurnTrigger::Wake,
+            receipt_key: "usage".into(),
+            reported_at_ms: f.clock.now_ms(),
+            input_tokens: Some(1000),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cost: None,
+            model: None,
+        })
+        .unwrap();
+    tick(&f);
+    assert_eq!(
+        store
+            .decision_question("q-budget")
+            .unwrap()
+            .unwrap()
+            .routing,
+        QuestionRouting::GlobalOrchestrator
     );
 }

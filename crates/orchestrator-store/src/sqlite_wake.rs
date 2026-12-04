@@ -724,8 +724,8 @@ impl SqliteStore {
         })
     }
 
-    /// Ledger counts over the last hour and day, and wake tokens over the last day. A turn
-    /// started exactly one hour (or day) ago has left its window.
+    /// Ledger counts over the last hour and day, and wake tokens over the last day: a workstream's
+    /// tokens are its whole tree's. A turn started exactly one hour (or day) ago has left its window.
     pub fn wake_usage(&self, scope: &str, now_ms: u64) -> Result<WakeUsage, StoreError> {
         let now = to_i64(now_ms)?;
         let owned_scope = scope.to_owned();
@@ -758,7 +758,10 @@ impl SqliteStore {
             day_count,
             oldest_hour_ms,
             oldest_day_ms,
-            day_tokens: self.wake_tokens_since(scope, day_start)?,
+            day_tokens: match scope.strip_prefix("conversation:workstream:") {
+                Some(id) => self.wake_tree_tokens_since(id, day_start)?,
+                None => self.wake_tokens_since(scope, day_start)?,
+            },
         })
     }
 
@@ -1949,5 +1952,40 @@ mod tests {
             .collect();
         assert_eq!(keys, vec!["failed:t1:2", "failed:t1:3", "failed:t1:4"]);
         assert!(!store.wake_records_page(GLOBAL, 5).unwrap().1);
+    }
+
+    #[test]
+    fn a_noisy_sub_workstreams_turns_spend_its_own_hourly_cap_and_not_its_siblings() {
+        use orchestrator_core::supervision::{admit, Admission, PauseReason, WakeLimits};
+        let (_directory, store) = open();
+        let now = 2_000_000_000_000_u64;
+        let started = (now - 1_000).to_string();
+        for turn in ["kid-turn-1", "kid-turn-2"] {
+            execute(
+                &store,
+                "INSERT INTO wake_turn_ledger (turn_id, scope, started_ms) VALUES (?, ?, ?)",
+                &[turn, "conversation:workstream:kid", started.as_str()],
+            )
+            .unwrap();
+        }
+        let limits = WakeLimits {
+            hourly: Some(2),
+            daily: None,
+            daily_tokens: None,
+        };
+        let kid = store
+            .wake_usage("conversation:workstream:kid", now)
+            .unwrap();
+        assert!(matches!(
+            admit(&limits, &kid),
+            Admission::Paused {
+                reason: PauseReason::Hourly,
+                ..
+            }
+        ));
+        let sibling = store
+            .wake_usage("conversation:workstream:sib", now)
+            .unwrap();
+        assert_eq!(admit(&limits, &sibling), Admission::Go);
     }
 }

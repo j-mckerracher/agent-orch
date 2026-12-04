@@ -1253,13 +1253,14 @@ async fn raise_worker_question(
     let routing = if monitoring == "off" {
         orchestrator_core::question::QuestionRouting::User
     } else {
-        orchestrator_core::question::initial_question_routing(stance, has_coordinator)
+        let base = orchestrator_core::question::initial_question_routing(stance, has_coordinator);
+        held_tier_at_raise(transaction, task_id, base).await?
     };
     sqlx::query(
         "INSERT INTO decision_holds \
          (id, subject_kind, subject_id, set_by, question, options_json, question_key, routing, \
-          stance) \
-         VALUES (?, 'question', ?, ?, ?, '[]', ?, ?, ?)",
+          stance, routed_at_ms) \
+         VALUES (?, 'question', ?, ?, ?, '[]', ?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
     )
     .bind(&question.id)
     .bind(task_id)
@@ -1271,6 +1272,43 @@ async fn raise_worker_question(
     .execute(&mut **transaction)
     .await?;
     Ok(())
+}
+
+/// The tier that holds a new question of `task_id`: `base`, unless the task's workstream is
+/// suspended or archived, or the workstream above it is, and then the first tier above that can
+/// act. A task with no workstream keeps `base`.
+async fn held_tier_at_raise(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    base: orchestrator_core::question::QuestionRouting,
+) -> Result<orchestrator_core::question::QuestionRouting, StoreError> {
+    let workstream: Option<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT ws.state, p.id IS NOT NULL, p.state \
+         FROM workstream_tasks wt \
+         JOIN workstreams ws ON ws.id = wt.workstream_id \
+         LEFT JOIN workstreams p ON p.id = ws.parent_id \
+         WHERE wt.task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    let Some((state, has_parent, parent_state)) = workstream else {
+        return Ok(base);
+    };
+    Ok(orchestrator_core::question::holding_tier(
+        base,
+        has_parent != 0,
+        |tier| match tier {
+            orchestrator_core::question::QuestionRouting::DispatchingOrchestrator => {
+                state == "active"
+            }
+            orchestrator_core::question::QuestionRouting::ParentWorkstream => {
+                parent_state.as_deref() == Some("active")
+            }
+            orchestrator_core::question::QuestionRouting::GlobalOrchestrator
+            | orchestrator_core::question::QuestionRouting::User => true,
+        },
+    ))
 }
 
 async fn set_session_state(

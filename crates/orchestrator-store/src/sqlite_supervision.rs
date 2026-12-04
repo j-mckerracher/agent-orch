@@ -15,6 +15,7 @@ use orchestrator_core::task::{AttemptState, SessionState, TaskState};
 use sqlx::Row;
 
 use crate::sqlite_conversations::ConversationTarget;
+use crate::sqlite_coordinators::OPEN_TASK_STATES;
 use crate::{SqliteStore, StoreError};
 
 /// Longest objective a notice may carry, in bytes.
@@ -74,6 +75,16 @@ pub struct TaskWakeFacts {
     /// Who holds the task's newest open worker question: an orchestrator while a question stance
     /// routes it, the user otherwise. `None` when the task has no open question.
     pub question_routing: Option<orchestrator_core::question::QuestionRouting>,
+    /// The parent of the workstream a task is linked to, when that workstream is a sub-workstream.
+    pub parent_workstream: Option<String>,
+}
+
+/// A sub-workstream whose open request has gone quiet, as `stalled_child_requests` finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalledChild {
+    pub request_id: String,
+    pub child_id: String,
+    pub parent_id: String,
 }
 
 /// Longest failure reason a wake fact carries, in bytes.
@@ -227,10 +238,11 @@ impl SqliteStore {
     /// The work each scope holds, sorted by scope. A scope with no work is left out, so a
     /// scope absent from the answer arms no check. Only a Running task is work: a task in
     /// Verifying waits for the user's review and must not keep the check timer going.
-    /// Workstream scopes count only their own running tasks. Global counts every running task it
-    /// supervises, and one more unit for each workstream that is an active sub-orchestrator. A
-    /// task a coordinator owns counts for that coordinator only (DPES-1108 phase 7), so a
-    /// coordinator with no running owned task is absent and gets no work check, and Global stops
+    /// A workstream counts its own running tasks and one unit for each active direct child (a
+    /// sub-workstream with running work or a waiting decision). Global counts the running tasks it
+    /// supervises directly and one unit for each active top-level workstream: never a sub-workstream's
+    /// tasks or units. A task a coordinator owns counts for that coordinator only (DPES-1108 phase 7),
+    /// so a coordinator with no running owned task is absent and gets no work check, and Global stops
     /// checking work it routed away.
     pub fn supervision_load(&self) -> Result<Vec<ScopeLoad>, StoreError> {
         let running = encode(&TaskState::Running)?;
@@ -257,9 +269,10 @@ impl SqliteStore {
                     work_units: u32::try_from(count).unwrap_or(u32::MAX),
                 });
             }
-            let rows: Vec<(Option<String>, i64)> = sqlx::query_as(
-                "SELECT ws.workstream_id, COUNT(*) FROM tasks t \
+            let rows: Vec<(Option<String>, Option<String>, i64)> = sqlx::query_as(
+                "SELECT ws.workstream_id, w.parent_id, COUNT(*) FROM tasks t \
                  LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
+                 LEFT JOIN workstreams w ON w.id = ws.workstream_id \
                  WHERE t.state = ? AND (ws.workstream_id IS NOT NULL OR NOT EXISTS ( \
                    SELECT 1 FROM coordinator_scopes cs \
                    WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0)) \
@@ -268,14 +281,17 @@ impl SqliteStore {
             .bind(&running)
             .fetch_all(&pool)
             .await?;
-            for (workstream_id, count) in rows {
+            for (workstream_id, parent_id, count) in rows {
                 let count = u32::try_from(count).unwrap_or(u32::MAX);
-                total = total.saturating_add(count);
                 if let Some(id) = workstream_id {
                     scopes
                         .entry(ConversationTarget::Workstream(id).id())
                         .or_default()
                         .0 = count;
+                }
+                // A sub-workstream's tasks are its own unit, counted by its parent and never by Global.
+                if parent_id.is_none() {
+                    total = total.saturating_add(count);
                 }
             }
             let waiting: Vec<String> = sqlx::query_scalar(
@@ -289,18 +305,61 @@ impl SqliteStore {
                     scopes.entry(scope).or_default().1 = true;
                 }
             }
+            // A child's worker can wait on an open question after its wake was handled or routed up.
+            let asking: Vec<String> = sqlx::query_scalar(
+                "SELECT 'conversation:workstream:' || w.id FROM decision_holds h \
+                 JOIN workstream_tasks wt ON wt.task_id = h.subject_id \
+                 JOIN workstreams w ON w.id = wt.workstream_id \
+                 WHERE h.subject_kind = 'question' AND h.state = 'active' \
+                   AND w.parent_id IS NOT NULL \
+                 UNION SELECT h.subject_id FROM decision_holds h \
+                 JOIN workstreams w ON h.subject_id = 'conversation:workstream:' || w.id \
+                 WHERE h.subject_kind = 'question' AND h.state = 'active' \
+                   AND w.parent_id IS NOT NULL",
+            )
+            .fetch_all(&pool)
+            .await?;
+            for scope in asking {
+                scopes.entry(scope).or_default().1 = true;
+            }
+            let children: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT id, parent_id, state FROM workstreams WHERE parent_id IS NOT NULL",
+            )
+            .fetch_all(&pool)
+            .await?;
+            // A non-archived child with running work or a waiting decision is one unit of its parent.
+            let mut parent_of: BTreeMap<String, String> = BTreeMap::new();
+            let mut active_children: BTreeMap<String, u32> = BTreeMap::new();
+            for (child, parent, state) in children {
+                let child_scope = ConversationTarget::Workstream(child).id();
+                let (running_tasks, waiting) =
+                    scopes.get(&child_scope).copied().unwrap_or((0, false));
+                if state != "archived" && (running_tasks > 0 || waiting) {
+                    let parent_scope = ConversationTarget::Workstream(parent.clone()).id();
+                    *active_children.entry(parent_scope).or_default() += 1;
+                }
+                parent_of.insert(child_scope, parent);
+            }
+            let mut activity = scopes;
+            for parent_scope in active_children.keys() {
+                activity.entry(parent_scope.clone()).or_default();
+            }
             let mut sub_orchestrators = 0_u32;
             let mut loads = Vec::new();
-            for (scope, (running_tasks, waiting)) in scopes {
-                let sub_active = running_tasks > 0 || waiting;
-                if sub_active {
+            for (scope, (running_tasks, waiting)) in activity {
+                let children = active_children.get(&scope).copied().unwrap_or(0);
+                let sub_active = running_tasks > 0 || waiting || children > 0;
+                if !sub_active {
+                    continue;
+                }
+                if !parent_of.contains_key(&scope) {
                     sub_orchestrators += 1;
                 }
                 loads.push(ScopeLoad {
                     scope,
                     running_tasks,
                     sub_active,
-                    work_units: running_tasks,
+                    work_units: running_tasks.saturating_add(children),
                 });
             }
             let global_units = total.saturating_add(sub_orchestrators);
@@ -315,6 +374,50 @@ impl SqliteStore {
             loads.extend(coordinators);
             loads.sort_by(|a, b| a.scope.cmp(&b.scope));
             Ok(loads)
+        })
+    }
+
+    /// Sub-workstreams whose open routed request has gone quiet for `quiet_ms`: the request is older
+    /// than the window, the child has no open task or pending proposal, and no wake turn of the child
+    /// started inside the window. Each row is one request, so its parent is told once.
+    pub fn stalled_child_requests(
+        &self,
+        now_ms: u64,
+        quiet_ms: u64,
+    ) -> Result<Vec<StalledChild>, StoreError> {
+        let cutoff = i64::try_from(now_ms.saturating_sub(quiet_ms)).unwrap_or(0);
+        let sql = format!(
+            "SELECT r.id, c.id, c.parent_id FROM routed_requests r \
+             JOIN workstreams c ON c.id = r.target_id \
+             WHERE r.target_kind = 'workstream' AND c.parent_id IS NOT NULL \
+               AND c.state <> 'archived' \
+               AND CAST(strftime('%s', r.created_at) AS INTEGER) * 1000 <= ?1 \
+               AND NOT EXISTS (SELECT 1 FROM coordinator_reports rp \
+                               WHERE rp.request_id = r.id AND rp.verb = 'answer') \
+               AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt \
+                               JOIN tasks t ON t.id = wt.task_id \
+                               WHERE wt.workstream_id = c.id AND t.state IN {OPEN_TASK_STATES}) \
+               AND NOT EXISTS (SELECT 1 FROM action_proposals ap \
+                               WHERE ap.scope = 'conversation:workstream:' || c.id \
+                                 AND ap.state = 'pending') \
+               AND NOT EXISTS (SELECT 1 FROM wake_turn_ledger l \
+                               WHERE l.scope = 'conversation:workstream:' || c.id \
+                                 AND l.started_ms > ?1) \
+             ORDER BY r.created_at, r.id"
+        );
+        self.call(move |pool| async move {
+            let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(cutoff)
+                .fetch_all(&pool)
+                .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(request_id, child_id, parent_id)| StalledChild {
+                    request_id,
+                    child_id,
+                    parent_id,
+                })
+                .collect())
         })
     }
 
@@ -342,7 +445,8 @@ impl SqliteStore {
                           (SELECT o.request_text FROM task_origins o WHERE o.task_id = t.id) AS request_text, \
                           (SELECT h.routing FROM decision_holds h WHERE h.subject_kind = 'question' \
                             AND h.state = 'active' AND h.subject_id = t.id \
-                          ORDER BY h.rowid DESC LIMIT 1) AS question_routing \
+                          ORDER BY h.rowid DESC LIMIT 1) AS question_routing, \
+                          (SELECT w.parent_id FROM workstreams w WHERE w.id = ws.workstream_id) AS parent_workstream \
                  FROM tasks t LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
                  LEFT JOIN projects p ON p.id = t.project_id \
                  LEFT JOIN attempts latest ON latest.task_id = t.id \
@@ -401,6 +505,7 @@ impl SqliteStore {
                         .and_then(|routing| {
                             orchestrator_core::question::QuestionRouting::parse(&routing)
                         }),
+                    parent_workstream: row.try_get::<Option<String>, _>("parent_workstream")?,
                 })
             })
             .transpose()
@@ -1315,5 +1420,47 @@ mod tests {
             store.update_orchestrator_settings(&patch).unwrap();
             assert_eq!(store.wake_cursor().unwrap(), 42);
         }
+    }
+
+    #[test]
+    fn a_sub_workstream_is_one_unit_of_its_parent_and_global_does_not_count_its_tasks() {
+        let (_directory, store) = open();
+        workstream(&store, "w1");
+        store
+            .create_workstream(
+                &Workstream::new("kid", "kid", "")
+                    .unwrap()
+                    .with_parent("w1")
+                    .unwrap(),
+                "user",
+            )
+            .unwrap();
+        run_task(&store, "t1");
+        run_task(&store, "t2");
+        run_task(&store, "t3");
+        run_task(&store, "t4");
+        store.link_task("w1", "t1", None).unwrap();
+        store.link_task("kid", "t2", None).unwrap();
+        store.link_task("kid", "t3", None).unwrap();
+        let loads = store.supervision_load().unwrap();
+        let by_scope: Vec<(&str, u32, bool, u32)> = loads
+            .iter()
+            .map(|load| {
+                (
+                    load.scope.as_str(),
+                    load.running_tasks,
+                    load.sub_active,
+                    load.work_units,
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_scope,
+            vec![
+                ("conversation:global", 2, false, 3),
+                ("conversation:workstream:kid", 2, true, 2),
+                ("conversation:workstream:w1", 1, true, 2),
+            ]
+        );
     }
 }

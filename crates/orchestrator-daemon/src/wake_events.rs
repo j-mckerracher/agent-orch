@@ -267,7 +267,9 @@ fn wait(
             // A question a stance routes to an orchestrator is not waiting for the user.
             match facts.and_then(|facts| facts.question_routing) {
                 Some(
-                    QuestionRouting::DispatchingOrchestrator | QuestionRouting::GlobalOrchestrator,
+                    QuestionRouting::DispatchingOrchestrator
+                    | QuestionRouting::ParentWorkstream
+                    | QuestionRouting::GlobalOrchestrator,
                 ) => "has a question held for its orchestrator to answer or escalate",
                 _ => "is waiting for the user's decision",
             },
@@ -406,7 +408,15 @@ pub(crate) fn coordinator_report_notice(
             let note = report
                 .note
                 .as_deref()
-                .map(|note| cut(&reason_text(note), REPORT_NOTE_BYTES))
+                .map(|note| {
+                    let note = reason_text(note);
+                    let cut_note = cut(&note, REPORT_NOTE_BYTES);
+                    if cut_note.len() < note.len() {
+                        format!("{cut_note} [note cut: the rest is unknown]")
+                    } else {
+                        cut_note
+                    }
+                })
                 .unwrap_or_default();
             let head = match verb {
                 "answer" => "answers",
@@ -635,6 +645,7 @@ mod tests {
             wait_note: None,
             request_text: None,
             question_routing: None,
+            parent_workstream: None,
         }
     }
 

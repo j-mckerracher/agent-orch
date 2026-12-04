@@ -232,6 +232,31 @@ impl SqliteStore {
             Ok(u64::try_from(total).unwrap_or(0))
         })
     }
+
+    /// Tokens a workstream tree's wake turns used at or after `since_ms`, summed over its root
+    /// workstream and that root's direct children, so a split does not multiply the daily budget.
+    /// `id` is any workstream of the tree: its parent when it has one, else itself.
+    pub fn wake_tree_tokens_since(&self, id: &str, since_ms: u64) -> Result<u64, StoreError> {
+        let id = id.to_owned();
+        let since = to_i64(since_ms)?;
+        self.call(move |pool| async move {
+            let total: i64 = sqlx::query_scalar(
+                "WITH root AS (SELECT COALESCE(parent_id, id) AS id FROM workstreams WHERE id = ?1) \
+                 SELECT COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(cache_read_tokens, 0) \
+                 + COALESCE(cache_write_tokens, 0) + COALESCE(output_tokens, 0)), 0) \
+                 FROM conversation_usage_receipts \
+                 WHERE trigger_kind = 'wake' AND reported_at_ms >= ?2 \
+                 AND conversation_id IN (SELECT 'conversation:workstream:' || w.id \
+                     FROM workstreams w, root \
+                     WHERE w.id = root.id OR w.parent_id = root.id)",
+            )
+            .bind(&id)
+            .bind(since)
+            .fetch_one(&pool)
+            .await?;
+            Ok(u64::try_from(total).unwrap_or(0))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -374,6 +399,73 @@ mod tests {
                 .wake_tokens_since("conversation:global", 9_501)
                 .unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn a_sub_workstreams_wake_tokens_are_its_trees_total_and_a_siblings_count_too() {
+        use orchestrator_core::supervision::{admit, Admission, PauseReason, WakeLimits};
+        use orchestrator_core::workstream::Workstream;
+        let (_directory, store) = open();
+        store
+            .create_workstream(&Workstream::new("root", "Root", "").unwrap(), "user")
+            .unwrap();
+        for child in ["kid", "sib"] {
+            store
+                .create_workstream(
+                    &Workstream::new(child, child, "")
+                        .unwrap()
+                        .with_parent("root")
+                        .unwrap(),
+                    "user",
+                )
+                .unwrap();
+        }
+        store
+            .create_workstream(&Workstream::new("other", "Other", "").unwrap(), "user")
+            .unwrap();
+        let now = 2_000_000_000_000_u64;
+        let spend = |workstream: &str, tokens: u64| ConversationUsageReceipt {
+            conversation_id: format!("conversation:workstream:{workstream}"),
+            turn_id: format!("turn-{workstream}"),
+            trigger: TurnTrigger::Wake,
+            receipt_key: "usage".into(),
+            reported_at_ms: now - 1_000,
+            input_tokens: Some(tokens),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cost: None,
+            model: None,
+        };
+        store
+            .record_conversation_usage(&spend("root", 600))
+            .unwrap();
+        store.record_conversation_usage(&spend("kid", 300)).unwrap();
+        store
+            .record_conversation_usage(&spend("other", 999))
+            .unwrap();
+        let usage = |workstream: &str| {
+            store
+                .wake_usage(&format!("conversation:workstream:{workstream}"), now)
+                .unwrap()
+        };
+        assert_eq!(usage("root").day_tokens, 900);
+        assert_eq!(usage("kid").day_tokens, 900);
+        assert_eq!(usage("sib").day_tokens, 900);
+        assert_eq!(usage("other").day_tokens, 999);
+        let limits = WakeLimits {
+            hourly: None,
+            daily: None,
+            daily_tokens: Some(900),
+        };
+        assert_eq!(
+            admit(&limits, &usage("sib")),
+            Admission::Paused {
+                reason: PauseReason::Tokens,
+                until_ms: None,
+            }
         );
     }
 }
