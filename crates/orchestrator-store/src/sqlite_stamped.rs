@@ -36,24 +36,19 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin().await?;
             for record in &commits {
-                let known = sqlx::query(
-                    "SELECT 1 FROM stamped_commits WHERE task_id = ? AND commit_sha = ?",
-                )
-                .bind(&task_id)
-                .bind(&record.commit)
-                .fetch_optional(&mut *transaction)
-                .await?;
-                if known.is_some() {
-                    continue;
-                }
+                // One statement: the row is inserted only when none exists, decided under the write lock, so two stamps
+                // racing for the same commit cannot both insert it.
                 sqlx::query(
-                    "INSERT INTO stamped_commits \
-                     (task_id, commit_sha, requester, correlation_id) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO stamped_commits (task_id, commit_sha, requester, correlation_id) \
+                     SELECT ?, ?, ?, ? WHERE NOT EXISTS \
+                     (SELECT 1 FROM stamped_commits WHERE task_id = ? AND commit_sha = ?)",
                 )
                 .bind(&task_id)
                 .bind(&record.commit)
                 .bind(&record.requester)
                 .bind(&record.correlation_id)
+                .bind(&task_id)
+                .bind(&record.commit)
                 .execute(&mut *transaction)
                 .await?;
             }
