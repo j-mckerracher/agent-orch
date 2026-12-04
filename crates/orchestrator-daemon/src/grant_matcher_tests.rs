@@ -1321,6 +1321,53 @@ fn removing_a_declaration_stops_the_workstream_grant_covering_that_repository() 
     assert_eq!(uses_used(&api, &grant), 1);
 }
 
+/// A grant is pinned to one workstream. A parent's grant never covers its sub-workstream, even
+/// though the sub-workstream's repositories are the parent's; the sub-workstream's own grant does.
+#[test]
+fn a_parents_grant_never_covers_its_sub_workstream() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let parent = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&parent, 1, ALPHA, "user")
+        .unwrap();
+    let child = Workstream::new("kid", "Export fixes", "")
+        .unwrap()
+        .with_parent(&parent)
+        .unwrap()
+        .with_repositories(vec![ALPHA.to_owned()])
+        .unwrap();
+    api.store.create_workstream(&child, "user").unwrap();
+    let parents_grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": parent}),
+        json!(["task.propose"]),
+        "g-parent",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "t1",
+        &workstream_task("kid", ALPHA, "Work in the sub-workstream."),
+    );
+
+    assert_eq!(tick(&api).approved, 0);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(uses_used(&api, &parents_grant), 0);
+
+    let childs_grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": "kid"}),
+        json!(["task.propose"]),
+        "g-child",
+        json!({}),
+    );
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &childs_grant), 1);
+    assert_eq!(uses_used(&api, &parents_grant), 0);
+}
+
 #[test]
 fn a_project_grant_covers_a_repository_that_no_workstream_declares() {
     let (_directory, api) = new_api();

@@ -1018,3 +1018,81 @@ fn the_rebuilt_archive_guard_still_refuses_a_workstream_with_an_unanswered_reque
         "open work",
     );
 }
+
+/// An approved `coordinator.route` in the conversation `scope`: the global one, or a workstream's.
+fn approved_route_in(f: &Fixture, scope: &str, proposal: &str, index: u32) {
+    let (conversation, turn) = match scope.strip_prefix("conversation:workstream:") {
+        Some(id) => (
+            format!(
+                "INSERT OR IGNORE INTO conversations (id, target_kind, workstream_id) \
+                 VALUES ('{scope}', 'workstream', '{id}')"
+            ),
+            format!("turn-{id}"),
+        ),
+        None => (
+            "INSERT OR IGNORE INTO conversations (id, target_kind) \
+             VALUES ('conversation:global', 'global')"
+                .to_owned(),
+            "turn-g".to_owned(),
+        ),
+    };
+    for statement in [
+        conversation,
+        format!(
+            "INSERT OR IGNORE INTO conversation_turns (id, conversation_id, state, runtime_name, \
+             runtime_version) VALUES ('{turn}', '{scope}', 'completed', 'test-runtime', '1.0.0')"
+        ),
+        format!(
+            "INSERT INTO action_proposals (id, scope, turn_id, idx, kind, params_json, digest, \
+             subject, state) VALUES ('{proposal}', '{scope}', '{turn}', {index}, \
+             'coordinator.route', '{{}}', '{:064x}', 's-{proposal}', 'approved')",
+            index + 1
+        ),
+    ] {
+        try_sql(&f.path, &statement).unwrap();
+    }
+}
+
+#[test]
+fn work_is_routed_to_a_sub_workstream_only_by_its_parent() {
+    let f = fixture();
+    top(&f.store, "w1", &["p1"]);
+    top(&f.store, "w2", &["p1"]);
+    child(&f.store, "c1", "w1", &["p1"]);
+    let to_child = CoordinatorTarget::Workstream("c1".into());
+    let to_top = CoordinatorTarget::Workstream("w2".into());
+    let route = |request: &str, target: &CoordinatorTarget, origin: &str| {
+        f.store
+            .create_routed_request_for_target(request, target, "Fix the nightly export.", origin)
+            .map_err(|error| CoordinatorError::of(&error))
+    };
+
+    // Global's route to a sub-workstream has a refusal of its own, and writes nothing.
+    approved_route_in(&f, GLOBAL, "g-1", 0);
+    assert_eq!(
+        route("r-global", &to_child, "g-1"),
+        Err(Some(CoordinatorError::SubWorkstreamDirectRoute))
+    );
+    // Another workstream's route is the wrong origin, and so is a parent's route to a workstream
+    // that is not its child.
+    approved_route_in(&f, "conversation:workstream:w2", "w2-1", 0);
+    assert_eq!(
+        route("r-sibling", &to_child, "w2-1"),
+        Err(Some(CoordinatorError::WrongOrigin))
+    );
+    approved_route_in(&f, "conversation:workstream:w1", "w1-1", 0);
+    assert_eq!(
+        route("r-sideways", &to_top, "w1-1"),
+        Err(Some(CoordinatorError::WrongOrigin))
+    );
+    for refused in ["r-global", "r-sibling", "r-sideways"] {
+        assert_eq!(f.store.routed_request(refused).unwrap(), None, "{refused}");
+    }
+
+    // Its parent routes to it, and Global still routes to a top-level workstream.
+    approved_route_in(&f, "conversation:workstream:w1", "w1-2", 1);
+    let routed = route("r-parent", &to_child, "w1-2").unwrap();
+    assert_eq!(routed.target, to_child);
+    assert_eq!(routed.origin_proposal_id, "w1-2");
+    assert_eq!(route("r-top", &to_top, "g-1").unwrap().target, to_top);
+}

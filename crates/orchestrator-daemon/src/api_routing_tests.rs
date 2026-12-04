@@ -5,6 +5,7 @@
 //! starts.
 
 use orchestrator_core::orchestrator_action::{parse_block, BlockError, BlockScope};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::ConversationTarget;
 
 use super::actions::project_code;
@@ -124,9 +125,14 @@ fn a_routed_task_carries_the_routed_marker_in_the_workstream_snapshot() {
 }
 
 #[test]
-fn a_workstream_snapshot_hides_the_workstream_create_kind_and_global_keeps_it() {
+fn a_sub_workstream_snapshot_hides_the_splitting_kinds_and_a_top_level_one_keeps_them() {
     let (_directory, api) = new_api();
     let own = create_workstream(&api, "Own", "w-1");
+    let child = Workstream::new("w-child", "Child", "")
+        .unwrap()
+        .with_parent(&own)
+        .unwrap();
+    api.store.create_workstream(&child, "test").unwrap();
     let kinds = |text: &str| -> String {
         text.lines()
             .find(|line| line.starts_with("Action kinds:"))
@@ -134,30 +140,50 @@ fn a_workstream_snapshot_hides_the_workstream_create_kind_and_global_keeps_it() 
             .to_owned()
     };
 
-    let in_workstream = kinds(&snapshot(&api, &workstream_target(&own), true));
+    let top_level = kinds(&snapshot(&api, &workstream_target(&own), true));
+    let in_child = kinds(&snapshot(&api, &workstream_target("w-child"), true));
     let global = kinds(&snapshot(&api, &ConversationTarget::Global, true));
 
-    assert!(
-        !in_workstream.contains("workstream.create"),
-        "{in_workstream}"
-    );
-    assert!(
-        in_workstream.contains("workstream.update"),
-        "{in_workstream}"
-    );
-    assert!(in_workstream.contains("task.propose"), "{in_workstream}");
+    for kind in [
+        "workstream.create",
+        "coordinator.route",
+        "workstream.transfer_work",
+    ] {
+        assert!(top_level.contains(kind), "{top_level}");
+        assert!(!in_child.contains(kind), "{in_child}");
+    }
+    for kept in ["workstream.update", "task.propose"] {
+        assert!(top_level.contains(kept), "{top_level}");
+        assert!(in_child.contains(kept), "{in_child}");
+    }
+    // Global creates and routes, but only a workstream moves its own work.
     assert!(
         global.starts_with("Action kinds: workstream.create, "),
         "{global}"
     );
+    assert!(!global.contains("workstream.transfer_work"), "{global}");
 }
 
 #[test]
-fn a_workstream_conversation_cannot_create_a_workstream() {
+fn a_workstream_conversation_creates_only_its_own_sub_workstream() {
     let create = r#"{"kind": "workstream.create", "title": "Child"}"#;
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{create}]}}\n```");
-    let parsed = parse_block(&held, BlockScope::Workstream("w-own")).unwrap();
+    // A sub-workstream asks for a third level and is refused as the depth cap.
+    let parsed = parse_block(&held, BlockScope::SubWorkstream("w-own")).unwrap();
     assert!(parsed.actions().is_empty());
+    assert_eq!(
+        parsed
+            .rejections()
+            .iter()
+            .map(|r| r.error)
+            .collect::<Vec<_>>(),
+        [BlockError::DepthCapReached]
+    );
+    // A top-level workstream may not name another workstream as the parent.
+    let foreign =
+        r#"{"kind": "workstream.create", "title": "Child", "parent_workstream_id": "w-other"}"#;
+    let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{foreign}]}}\n```");
+    let parsed = parse_block(&held, BlockScope::Workstream("w-own")).unwrap();
     assert_eq!(
         parsed
             .rejections()
@@ -167,7 +193,7 @@ fn a_workstream_conversation_cannot_create_a_workstream() {
         [BlockError::OutOfScope]
     );
 
-    // A card stored all the same fails at execution, and nothing is created.
+    // A card stored all the same, with no parent, fails at execution, and nothing is created.
     let (_directory, api) = new_api();
     let own = create_workstream(&api, "Own", "w-1");
     let ids = propose_in(
@@ -342,7 +368,7 @@ fn routed_in_row_and_snapshot_line_hold_no_path_from_the_objective() {
 #[test]
 fn the_preamble_names_the_scope_rule_and_stays_under_the_cap() {
     for sentence in [
-        "A workstream conversation acts only inside its own workstream and cannot create workstreams.",
+        "A workstream acts only inside itself; only a top-level one splits off sub-workstreams, and a sub-workstream asks its parent to split sideways.",
         "In the global conversation, name a workstream_id in task.propose only if the user names that workstream; otherwise omit it and the task joins Global tasks.",
         "With no clear project, use the one marked home.",
     ] {
