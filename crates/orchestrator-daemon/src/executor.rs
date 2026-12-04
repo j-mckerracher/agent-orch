@@ -4412,25 +4412,19 @@ fn finish(
             let committed = if job.in_place {
                 Ok(None)
             } else {
-                candidate_stamp(inner, store, job)
-                    .map_err(CandidateFailure::from)
-                    .and_then(|stamp| match &job.slot {
-                        Some(slot) => commit_candidate(
-                            store,
-                            &job.worktree,
-                            &job.base_commit,
-                            &slot.common,
-                            &stamp.branch,
-                            &CandidateTrailers {
-                                task_id: &job.task_id,
-                                requester: &stamp.requester,
-                                correlation_id: &stamp.correlation_id,
-                            },
-                        ),
-                        None => Err(CandidateFailure::from(
-                            "the worktree's Git directories were never read".to_owned(),
-                        )),
-                    })
+                match &job.slot {
+                    Some(slot) => commit_candidate(
+                        store,
+                        &job.worktree,
+                        &job.base_commit,
+                        &slot.common,
+                        &job.task_id,
+                        || candidate_stamp(inner, store, job),
+                    ),
+                    None => Err(CandidateFailure::from(
+                        "the worktree's Git directories were never read".to_owned(),
+                    )),
+                }
             };
             let changed = match committed {
                 Ok(changed) => changed,
@@ -5046,16 +5040,18 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
 
 /// Makes the candidate a stable commit on the task's branch, never touching the primary checkout. The agent may have
 /// committed on the branch already: those commits are the candidate, and any files it left uncommitted are committed on
-/// top. Branch validation runs before any write, so a worktree on another branch keeps its files where the agent left them. Returns
-/// how many files the candidate changes from `base`, or `None` when it changes none. Every commit it leaves on the branch
-/// is stamped with the candidate's trailers first (DPES-741).
+/// top. A clean worktree at its base has no candidate, so it returns before the stamping input is read: the requester,
+/// the audit id and the branch are read only for a candidate that has commits to stamp. Branch validation runs before any
+/// write, so a worktree on another branch keeps its files where the agent left them. Returns how many files the candidate
+/// changes from `base`, or `None` when it changes none. Every commit it leaves on the branch is stamped with the
+/// candidate's trailers first (DPES-741).
 fn commit_candidate(
     store: &SqliteStore,
     worktree: &Path,
     base: &str,
     common: &Path,
-    branch: &str,
-    trailers: &CandidateTrailers<'_>,
+    task_id: &str,
+    stamp: impl FnOnce() -> Result<CandidateStamp, String>,
 ) -> Result<Option<usize>, CandidateFailure> {
     if !slot_attached_to(worktree, common) {
         return Err("worktree is attached to a different Git repository"
@@ -5067,12 +5063,12 @@ fn commit_candidate(
         &["status", "--porcelain", "--untracked-files=all"],
     )?;
     let head = git_checked(worktree, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    // A clean worktree at its base has no candidate: nothing to commit or stamp, and a read-only investigation may leave
-    // HEAD detached there. Branch validation guards every write, so it runs before the first one.
+    // A clean worktree at its base has no candidate: nothing to commit or stamp, so nothing about the stamp is read.
     if status.stdout.is_empty() && String::from_utf8_lossy(&head.stdout).trim() == base {
         return Ok(None);
     }
-    require_branch(worktree, branch).map_err(|error| {
+    let stamp = stamp().map_err(CandidateFailure::from)?;
+    require_branch(worktree, &stamp.branch).map_err(|error| {
         refused(
             &error,
             format!("cannot commit on the task's branch: {error}"),
@@ -5084,7 +5080,7 @@ fn commit_candidate(
             .status
             .success()
         {
-            let message = format!("agent-orch candidate {}", trailers.task_id);
+            let message = format!("agent-orch candidate {task_id}");
             let name = format!("user.name={}", orchestrator_git::AGENT_NAME);
             let email = format!("user.email={}", orchestrator_git::AGENT_EMAIL);
             git_checked(
@@ -5093,7 +5089,12 @@ fn commit_candidate(
             )?;
         }
     }
-    stamp_candidate(store, worktree, base, branch, trailers)?;
+    let trailers = CandidateTrailers {
+        task_id,
+        requester: &stamp.requester,
+        correlation_id: &stamp.correlation_id,
+    };
+    stamp_candidate(store, worktree, base, &stamp.branch, &trailers)?;
     // NUL-terminated names, so a file name that contains a newline still counts as one file.
     let changed = git_checked(
         worktree,

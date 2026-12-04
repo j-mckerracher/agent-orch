@@ -7012,19 +7012,19 @@ fn a_candidate_on_another_branch_is_refused_before_anything_is_committed() {
     );
     fs::write(slot.join("dirty.txt"), "uncommitted\n").unwrap();
     let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
-    let trailers = CandidateTrailers {
-        task_id: "task-x",
-        requester: "requester-login",
-        correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001",
-    };
-
     let failure = commit_candidate(
         &store,
         &slot,
         &base,
         &project.join(".git"),
-        "task-branch",
-        &trailers,
+        "task-x",
+        || {
+            Ok(CandidateStamp {
+                requester: "requester-login".to_owned(),
+                correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001".to_owned(),
+                branch: "task-branch".to_owned(),
+            })
+        },
     )
     .unwrap_err();
 
@@ -7070,19 +7070,14 @@ fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
         ],
     );
     let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
-    let trailers = CandidateTrailers {
-        task_id: "task-x",
-        requester: "requester-login",
-        correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001",
-    };
-
+    // The identity is unreadable here, and the investigation still finishes: a candidate with no commits never reads it.
     let changed = commit_candidate(
         &store,
         &slot,
         &base,
         &project.join(".git"),
-        "task-branch",
-        &trailers,
+        "task-x",
+        || Err("the requester identity is malformed".to_owned()),
     )
     .unwrap();
 
