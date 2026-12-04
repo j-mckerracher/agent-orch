@@ -43,11 +43,14 @@ When Codex finishes, the CLI records the candidate commit and prints `candidate:
 ```sh
 agent-orch tasks                 # list task IDs and states
 agent-orch inspect <task-id>     # attempts, sessions, worktree, result
+agent-orch lookup <value>        # the task a Task or Correlation-Id trailer names
 agent-orch timeline <task-id>    # metadata-only event timeline; --json for JSON
 agent-orch diff <task-id>        # changes since the base commit
 ```
 
-`timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
+`timeline <task-id>` lists one row per journal event, in sequence order. Each row carries the sequence number, the write time, the event kind, the session id, and the allowlisted detail fields such as `state` or `tool_name`. Kinds and session ids appear as the journal holds them. A string detail value appears only when it is an ASCII identifier of letters, digits, `.`, `_`, `:` or `-`: a tool name of up to 64 characters, and any other id of up to 256, so a value that reads like prose is dropped. Numbers and booleans, such as `duration_ms` and `success`, appear as they are. Prompts, command text, and tool output are not exported. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
+
+A candidate the daemon makes gets three trailers on each commit it adds, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). MCAO records each commit it writes with its requester and audit ID, and publication accepts only recorded commits, so trailers a worker writes itself never name a requester. MCAO never rewrites a commit that a local ref holds (a branch, a tag or a remote-tracking ref) or that the base holds. A candidate is refused when a commit carries one of these trailer keys without MCAO's record, when its worktree has another branch checked out, when the repository is shallow or grafted, or when a merge embeds a signed tag over a commit MCAO would rewrite. Publication detects what is published only from the local repository's refs, so a commit a push made under a URL with no local remote-tracking ref is not seen. A candidate made by `agent-orch run` is not stamped, and publication refuses it as unstamped; so is a candidate made before this change, which has no trailers. `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task, or names two different tasks, exits nonzero.
 
 ## Count pull request outcomes
 
@@ -56,14 +59,30 @@ agent-orch pr-outcomes                       # Markdown table, every repository
 agent-orch pr-outcomes --project <id> --json # one repository, as JSON
 ```
 
-The command reads the stored pull requests and writes nothing. It counts `merged` and `closed_unmerged` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed.
+The command reads the stored pull requests and writes nothing. It counts `merged`, `closed_unmerged` and `reverted` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed. The JSON adds `revert_coverage`, one entry for each project and base branch, so that a zero `reverted` count is not read as a complete result.
 
-These definitions are provisional defaults for DPES-748. A metrics owner may revise them.
+These are the first-release definitions for DPES-748. A metrics owner may revise them.
 
 - **Cohort.** Every pull request MCAO stores for a recorded task: one MCAO opened, or one it adopted from a worker. Human-authored pull requests have no task and are not counted.
-- **Period.** The UTC day of `merged_at` for a merged pull request and of `closed_at` for a closed one.
+- **Merged.** A pull request GitHub reports as merged into its base branch, including one that a later change reverted.
+- **Closed unmerged.** A pull request closed without a merge.
+- **Reverted.** A merged pull request that a later change on the same base branch reverted. A change names the pull request by its number in this repository, when its title or first body line begins with a revert word and carries the number, as in `Revert "... (#N)"` or `Reverts owner/repo#N`. A reference qualified with another repository names nothing here. A change also names the pull request when a commit message says `This reverts commit <sha>` with the pull request's merge commit id. The daemon reads each base branch over the last 14 days, every six hours, so a revert is found soon after it lands. A revert of a revert is not followed, so the pull request it reverted keeps its mark.
+- **Coverage.** `revert_coverage` gives the state of the last finished revert scan of each project and base branch: `complete` when the scan read every list to its end, `incomplete` when a bound stopped it so a revert may be missing, and `not_scanned` when no scan has finished, so that base's `reverted` count is unknown rather than zero. `scanned_at` is when that scan ran. The table shows the same states under the counts. A local-only project, or one whose stored pull requests belong to another repository than its origin, is not scanned.
+- **Period.** The UTC day of `merged_at` for a merged pull request and of `closed_at` for a closed one. A reverted pull request is counted in the period of its merge, not of its revert, so `reverted` never exceeds `merged` in a period.
 - **Unknown time.** A merged or closed pull request with no usable time shows on the `unknown_time` row and in no period. Pull requests that settled before the times were stored (migration 0101) are in this row.
-- **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, so earlier periods can change between reads.
+- **Known limits.** A merged pull request moved to the outcome history before this release has no recorded base branch, so no revert matches it. A pull request whose merge was read before this release has no stored merge commit, so only a revert that names its number counts it. A revert that landed before the first scan, and is older than the lookback, is not found.
+- **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, and a revert found later raises `reverted` for an earlier period.
+
+## Daily activity rollups
+
+```sh
+agent-orch daily-rollups         # Markdown table, one row per UTC day with activity
+agent-orch daily-rollups --json  # the same rows as a JSON array
+```
+
+The command reads this home's journal and writes nothing to it. Each row covers one UTC day that has journal events: `event_count`, `task_count`, the count of each event kind in `kinds`, and `pr_event_count` for pull request events. A day with activity but no pull request still has a row. A day with no events has none.
+
+Each row names its home (`home_id`, one per data directory) and its human (`human`, the GitHub login that `gh` is signed in to, lowercased). The pair of `human` and `day` (UTC `YYYY-MM-DD`) is the key for joining gh-aw activity. This command does not read gh-aw data. It needs `gh` signed in and fails rather than write a row without a login. Rollups hold counts and event kind names only: no prompts, command text, or payloads.
 
 ## Cancel a task
 

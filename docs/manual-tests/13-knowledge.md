@@ -1,4 +1,4 @@
-# 13 Workstream knowledge
+# 13 Workstream and repository knowledge
 
 Setup: [00-setup.md](00-setup.md), sections 6 and 8. Every step happens in the app: **Workstreams** in the sidebar, then a workstream's **Knowledge** tab. **Let the orchestrator act on its own** is on (setup section 6, step 5).
 
@@ -282,3 +282,75 @@ Purpose: archiving a workstream keeps its documents readable and refuses every c
 **Reset:** none. `Archive stream` stays archived.
 
 **Known limitations:** a proposal to change an archived workstream's knowledge is not tested here.
+
+## TC-K-12 A repository's Knowledge tab holds reference documents only
+
+Purpose: a repository keeps its own reference documents, with no instructions slot, and each change happens on its Knowledge tab.
+**Source:** `docs/chat.md` "Repository knowledge".
+**Real agent:** none. Cost: low.
+**Preconditions:** A repository is registered in **Repositories**, for example the folder `$HOME/agent-orch-manual-test/repo`. Quit the app, wait two minutes, and check that `pgrep -fl orchestrator-daemon` prints nothing.
+
+1. Open the repository's page and click its **Knowledge** tab.
+2. Read the line under the tab's heading. Look for an **Instructions** slot in the list.
+3. Expand **Add document**. Look for a **Kind** choice.
+4. Type key `build-steps`, title `Build steps`, summary `How to build` and body `Run make.`, then click **Add document**.
+5. Click **View** on `build-steps`. Then click **Edit**, change the body to `Run make test.`, and click **Save**. Then click **Confirm** on `build-steps`.
+6. Click **Remove** on `build-steps`. Open **Removed documents** and click **Restore** on its row.
+7. Have the repository removed from the repository list (approve a **Remove repository** card for it in **Workspace**). If the app still opens its Knowledge tab, look at the write controls.
+
+**Expected:**
+
+- Step 1: the **Knowledge** tab opens, and the address reads `#/project/<repository path>/knowledge`.
+- Step 2: the line reads "Reference material for this repository." and names `AGENTS.md` or `CLAUDE.md`. There is no **Instructions** slot.
+- Step 3: no **Kind** choice is shown.
+- Step 4: "Added build-steps." `build-steps` is listed with its title and summary.
+- Step 5: "Changed build-steps. The old text is under Removed documents.", then "Confirmed build-steps.". **View** shows the new body.
+- Step 6: "Removed build-steps. It is under Removed documents.", then "Restored build-steps.".
+- Step 7: if the tab still opens, every write control is disabled, and the page reads "This repository is archived, so its knowledge is read-only."
+
+**Reset:** register the repository again. `build-steps` stays live for TC-K-13 and TC-K-14.
+
+**Known limitations:** the daemon's refusal of an instructions document for a repository is covered by the core tests, not here, because the page never offers that kind.
+
+## TC-K-13 A workstream lists its declared repositories' documents, read only
+
+Purpose: a workstream's Knowledge tab shows each declared repository's documents with no way to change them, and links to that repository's tab.
+**Source:** `docs/chat.md` "Repository knowledge".
+**Real agent:** none. Cost: low.
+**Preconditions:** TC-K-12 done, so the repository has `build-steps`. Create `Inherit stream` with **+ New workstream** (title `Inherit stream`, summary `Inherit tests`). On its **Overview** tab, declare the repository in the **Repositories** panel.
+
+1. Open `Inherit stream` and its **Knowledge** tab.
+2. Find the section **Inherited from declared repositories**.
+3. In the repository's group, click **View** on `build-steps`.
+4. Look inside the group for **Add document**, **Edit**, **Confirm**, **Remove** and **Restore**.
+5. In the group, click **Open Knowledge**.
+
+**Expected:**
+
+- Step 2: the section has one group, named for the repository's folder name. The group lists `build-steps` with its title and summary.
+- Step 3: the body "Run make test." appears under the document.
+- Step 4: none of those controls is in the group. The workstream's own documents above are unchanged.
+- Step 5: the app opens the repository's page on its **Knowledge** tab.
+
+**Reset:** none. `Inherit stream` keeps the repository declared for TC-B-14.
+
+## TC-K-14 Settings points to repository knowledge, and repository memory moved there
+
+Purpose: **Preferences and learnings** no longer offers repositories, its note leads to the repositories, and a repository's learnings and preferences are in its Knowledge tab.
+**Source:** `docs/chat.md` "Repository knowledge".
+**Real agent:** none. Cost: low.
+**Preconditions:** A repository that had a learning or a preference before this release, so the migration has moved them. The migration runs once, when the new daemon first starts. If no such repository exists, the case is `BLOCKED`. Open **Settings**, then **Preferences and learnings**.
+
+1. Read the note at the top of the section.
+2. Open **Preferences for** and **Learnings for** and read their options.
+3. In the note, click **Open Repositories**.
+4. Open the repository's **Knowledge** tab.
+
+**Expected:**
+
+- Step 1: the note reads "Repository preferences and learnings now live on each repository's Knowledge tab." and links to **Repositories**.
+- Step 2: **Preferences for** offers **Choose a workstream** and the workstreams only. **Learnings for** offers **Global** and the workstreams only. No repository appears in either.
+- Step 3: the **Repositories** page opens.
+- Step 4: the repository's old learnings and preferences appear as reference documents, each with its old text.
+
+**Reset:** none.

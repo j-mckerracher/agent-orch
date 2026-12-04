@@ -1,6 +1,7 @@
-/** S2: a project's page: its task list first, with Coordinator and Defaults one tab away. */
+/** S2: a project's page: its task list first, with Coordinator, Knowledge and Defaults one tab away. */
 import { useState } from "react";
 import type { WorkItemWire } from "../daemon/types";
+import { repositoryOwner } from "../sources/surfaces/knowledge";
 import { Coordinator } from "./Coordinator";
 import { Crumbs } from "./ConnectionStrip";
 import { basename, pendingApprovals, taskBucket } from "./format";
@@ -11,12 +12,13 @@ import { useServices, useStore, useSurface } from "./services";
 import { TaskList } from "./TaskList";
 import { Button } from "./theme";
 import { ActionMenu } from "./views/workstreams/ActionMenu";
+import { KnowledgeSection } from "./views/workstreams/KnowledgeSection";
 import { Notice } from "./widgets";
 import "./projectScreens.css";
 
-export type ProjectTab = "tasks" | "coordinator" | "defaults";
+export type ProjectTab = "tasks" | "coordinator" | "knowledge" | "defaults";
 
-const TAB_LABELS: Record<ProjectTab, string> = { tasks: "Tasks", coordinator: "Coordinator", defaults: "Defaults" };
+const TAB_LABELS: Record<ProjectTab, string> = { tasks: "Tasks", coordinator: "Coordinator", knowledge: "Knowledge", defaults: "Defaults" };
 
 export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: string; tab: ProjectTab; filter?: TaskFilter }) {
   const { data, router, surfaces } = useServices();
@@ -51,6 +53,7 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
   const tabs: ProjectTab[] = [
     "tasks",
     ...(hasCoordinator ? (["coordinator"] as const) : []),
+    "knowledge",
     ...(defaults.status === "unsupported" ? [] : (["defaults"] as const)),
   ];
   const show = (next: ProjectTab) =>
@@ -106,6 +109,7 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
       <div role="tabpanel" aria-label={TAB_LABELS[tab]}>
         {tab === "tasks" && <TaskList projectId={projectId} filter={filter} />}
         {tab === "coordinator" && <Coordinator projectId={projectId} />}
+        {tab === "knowledge" && <KnowledgeSection owner={repositoryOwner(projectId)} />}
         {tab === "defaults" && (
           <>
             <p className="muted">

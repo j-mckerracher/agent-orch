@@ -24,9 +24,10 @@
 //! The store holds no token, URL, diff or command output. The branch is remote text: this layer caps
 //! it and refuses control characters. Times are written by SQLite.
 //!
-//! Each receipt carries a per-delivery correlation id. The store mints a UUIDv7 when it writes the
-//! receipt, and the column never changes (migration 0119). A receipt written before that migration
-//! has none.
+//! Each receipt carries its attempt's audit correlation id (DPES-741). The id is the one the attempt
+//! already has, minted when its local candidate was created, or a UUIDv7 minted on this claim. The
+//! receipt copies it and the column never changes (migration 0119). The attempt's id never changes
+//! either (migration 0133).
 
 use std::fmt;
 use std::io;
@@ -149,7 +150,7 @@ pub struct HandoffReceipt {
     pub version: u32,
     pub created_at: String,
     pub updated_at: String,
-    /// The per-delivery UUIDv7 the store minted when it wrote the receipt. `None` for a receipt
+    /// The attempt's UUIDv7 correlation id, copied when the receipt was written. `None` for a receipt
     /// written before migration 0119.
     pub correlation_id: Option<String>,
 }
@@ -330,7 +331,8 @@ impl SqliteStore {
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     /// `delivery` is the destination a pull request is created for, with the configured base as the caller
     /// read it. The receipt moves only while the project is unarchived, has a delivery mode, and still has
-    /// that configured base. `None` records a pull request that already exists, which no later check can undo.
+    /// that configured base. A `delivery` publishes, so an archived task is refused too. `None` records a pull
+    /// request that already exists, which no later check can undo, so an archived task's record is still written.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
@@ -354,6 +356,15 @@ impl SqliteStore {
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
+            // A publication is not issued for an archived task, whose slot is returned. A readback names no delivery,
+            // so it records a pull request that exists for an archived task too.
+            let archived = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
+            )
+            .bind(task_id.as_str())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .is_some();
             let granted = match &grant {
                 None => true,
                 Some((approval_id, expected)) => {
@@ -398,7 +409,7 @@ impl SqliteStore {
                     }
                 }
             };
-            if discarded || !granted || !delivery_ok {
+            if discarded || (delivery.is_some() && archived) || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }
@@ -699,7 +710,12 @@ async fn claim_new(
     if open.is_some() {
         return Err(StoreError::from(HandoffError::TaskBusy));
     }
-    let correlation_id = uuid::Uuid::now_v7().hyphenated().to_string();
+    let correlation_id = crate::sqlite_attempts::ensure_correlation_id(
+        transaction,
+        &binding.task_id,
+        i64::from(binding.attempt),
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO handoff_receipts \
          (task_id, run_id, attempt, base_sha, candidate_sha, branch, state, correlation_id) \

@@ -794,6 +794,70 @@ fn a_commit_the_agent_made_is_the_candidate_when_its_tree_is_clean() {
 }
 
 #[test]
+fn every_commit_of_a_local_candidate_names_its_task_requester_and_correlation_id() {
+    let fixture = Fixture::new();
+    let agent = fixture.script(
+        "two-commit-agent",
+        &format!(
+            "{THREAD_STARTED}echo one > one.txt\ngit add one.txt\n\
+             git -c user.name=Agent -c user.email=agent@example.com commit -q -m agent-one\n\
+             echo two > two.txt\ngit add two.txt\n\
+             git -c user.name=Agent -c user.email=agent@example.com commit -q -m agent-two\n\
+             {TURN_COMPLETED}"
+        ),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit(&api, "stamped-candidate-1", 0);
+
+    wait_state(&api, &task_id, "Succeeded");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let workspace = store
+        .latest_workspace_for_task(&task_id)
+        .unwrap()
+        .expect("the candidate keeps its workspace");
+    let log = Command::new("git")
+        .current_dir(&workspace.path)
+        .args(["log", "--reverse", "--format=%B%x00"])
+        .arg(format!("{}..HEAD", workspace.base_commit))
+        .output()
+        .unwrap();
+    let messages: Vec<String> = String::from_utf8_lossy(&log.stdout)
+        .split('\0')
+        .map(|message| message.trim().to_owned())
+        .filter(|message| !message.is_empty())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    let correlation = messages[0]
+        .lines()
+        .find_map(|line| line.strip_prefix("Correlation-Id: "))
+        .expect("the candidate's commits carry a correlation id")
+        .to_owned();
+    for message in &messages {
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Task: {task_id}")),
+            "{message}"
+        );
+        assert!(
+            message.lines().any(|line| line.starts_with("Requester: ")),
+            "{message}"
+        );
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Correlation-Id: {correlation}")),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        store.task_for_correlation_id(&correlation).unwrap(),
+        Some(task_id.clone())
+    );
+    api.shutdown();
+}
+
+#[test]
 fn the_daemons_git_calls_in_a_slot_run_no_hook_the_agent_wrote() {
     let fixture = Fixture::new();
     let marker = fixture.marker("hook-ran");
@@ -6626,6 +6690,7 @@ fn workstream_with(
                 state: WorkstreamState::Active,
                 revision: INITIAL_REVISION,
                 repositories: Vec::new(),
+                parent_id: None,
             },
             "test",
         )
@@ -6812,6 +6877,94 @@ fn tasks_outside_a_workstream_or_in_an_empty_one_launch_with_an_unchanged_brief(
     api.shutdown();
 }
 
+/// Stores one reference document in `project`, the repository every task the fixture submits names.
+fn repository_document(store: &SqliteStore, project: &str) {
+    use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
+    use orchestrator_store::{DocumentInput, DocumentWriter};
+    store
+        .set_document(
+            &KnowledgeOwner::Repository(project.to_owned()),
+            DocumentInput {
+                key: "pr-size".into(),
+                kind: DocumentKind::Reference,
+                title: "PR size".into(),
+                summary: "Under 400 lines.".into(),
+                body: "Keep changes reviewable.\n".into(),
+            },
+            DocumentWriter::User,
+            unix_now_ms(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_task_in_a_workstream_is_briefed_with_its_repositorys_documents_staged_outside_the_worktree() {
+    let (fixture, api, task_id, first, _resumed) = launch_waiting_with(|store, task_id| {
+        workstream_with(store, task_id, Some("Prefer small commits."), &[]);
+        let project = store.list_projects().unwrap().remove(0).id;
+        repository_document(store, &project);
+    });
+    let first_argv = fs::read_to_string(&first).unwrap();
+    let staged = worker_status::status_dir(&fixture.data(), &task_id, 1)
+        .join("knowledge")
+        .join("repository")
+        .join("pr-size.md");
+    assert!(first_argv.contains("## Knowledge"), "{first_argv}");
+    assert!(
+        first_argv.contains(&format!(
+            "- [repository] {}: \"PR size\", \"Under 400 lines.\"",
+            staged.display()
+        )),
+        "{first_argv}"
+    );
+    assert!(
+        !first_argv.contains("Keep changes reviewable."),
+        "{first_argv}"
+    );
+    assert_eq!(
+        fs::read_to_string(&staged).unwrap(),
+        "Keep changes reviewable.\n"
+    );
+    let added = task(&api, &task_id)["attempts"][0]["workstream_context_bytes"]
+        .as_u64()
+        .unwrap() as usize;
+    assert!(added > 0 && added < first_argv.len(), "{first_argv}");
+    api.shutdown();
+}
+
+#[test]
+fn a_task_outside_any_workstream_is_briefed_with_its_repositorys_documents() {
+    let (fixture, api, task_id, first, _resumed) = launch_waiting_with(|store, _| {
+        let project = store.list_projects().unwrap().remove(0).id;
+        repository_document(store, &project);
+    });
+    let first_argv = fs::read_to_string(&first).unwrap();
+    let staged = worker_status::status_dir(&fixture.data(), &task_id, 1)
+        .join("knowledge")
+        .join("repository")
+        .join("pr-size.md");
+    assert!(
+        first_argv.contains("## Repository knowledge"),
+        "{first_argv}"
+    );
+    assert!(
+        first_argv.contains(&format!(
+            "- [repository] {}: \"PR size\", \"Under 400 lines.\"",
+            staged.display()
+        )),
+        "{first_argv}"
+    );
+    assert_eq!(
+        fs::read_to_string(&staged).unwrap(),
+        "Keep changes reviewable.\n"
+    );
+    let added = task(&api, &task_id)["attempts"][0]["workstream_context_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(added > 0, "{first_argv}");
+    api.shutdown();
+}
+
 #[test]
 fn workstream_instructions_to_skip_the_tests_cannot_weaken_the_verification_gate() {
     let fixture = Fixture::new();
@@ -6895,4 +7048,128 @@ fn a_launch_whose_knowledge_cannot_be_staged_is_refused_and_never_starts_the_age
         "the agent must not start without the staged knowledge"
     );
     executor.shutdown();
+}
+
+/// Runs `git` in `repo` and returns its trimmed standard output.
+fn stdout_of_git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn a_candidate_on_another_branch_is_refused_before_anything_is_committed() {
+    // The worker left another branch checked out with an uncommitted file. The task's branch must not receive the file.
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    run_git(&project, &["init", "-q", "-b", "main"]);
+    fs::write(project.join("base.txt"), "base\n").unwrap();
+    run_git(&project, &["add", "base.txt"]);
+    run_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let base = stdout_of_git(&project, &["rev-parse", "HEAD"]);
+    run_git(&project, &["branch", "task-branch", &base]);
+    let slot = root.path().join("slot");
+    run_git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            slot.to_str().unwrap(),
+            &base,
+        ],
+    );
+    fs::write(slot.join("dirty.txt"), "uncommitted\n").unwrap();
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
+    let failure = commit_candidate(
+        &store,
+        &slot,
+        &base,
+        &project.join(".git"),
+        "task-x",
+        || {
+            Ok(CandidateStamp {
+                requester: "requester-login".to_owned(),
+                correlation_id: "0190d6e1-7c2a-7f00-8a00-000000000001".to_owned(),
+                branch: "task-branch".to_owned(),
+            })
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.reason, BRANCH_REASON);
+    assert_eq!(stdout_of_git(&project, &["rev-parse", "task-branch"]), base);
+    assert_eq!(stdout_of_git(&project, &["rev-parse", "other"]), base);
+    assert!(stdout_of_git(&slot, &["status", "--porcelain"]).contains("?? dirty.txt"));
+}
+
+#[test]
+fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
+    // A clean worktree detached at its base has no candidate: the investigation's finding is its product, not a commit.
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    run_git(&project, &["init", "-q", "-b", "main"]);
+    fs::write(project.join("base.txt"), "base\n").unwrap();
+    run_git(&project, &["add", "base.txt"]);
+    run_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let base = stdout_of_git(&project, &["rev-parse", "HEAD"]);
+    let slot = root.path().join("slot");
+    run_git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            slot.to_str().unwrap(),
+            &base,
+        ],
+    );
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
+    // The identity is unreadable here, and the investigation still finishes: a candidate with no commits never reads it.
+    let changed = commit_candidate(
+        &store,
+        &slot,
+        &base,
+        &project.join(".git"),
+        "task-x",
+        || Err("the requester identity is malformed".to_owned()),
+    )
+    .unwrap();
+
+    assert_eq!(changed, None);
+    assert_eq!(stdout_of_git(&slot, &["rev-parse", "HEAD"]), base);
 }

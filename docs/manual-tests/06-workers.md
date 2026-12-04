@@ -283,3 +283,35 @@ Purpose: the documented limit holds, and the brief never names a path a cloud wo
 **Source:** `docs/tasks.md` "What a worker gets from its workstream".
 **Real agent:** none.
 **Preconditions:** `BLOCKED`. A cloud run needs a configured cloud target and an approved cloud-execution grant for the repository, and the app does not show the prompt a cloud worker receives. The runner records this case as `BLOCKED` with that reason and does not run it. The behavior is covered by the code: a cloud submission exports the task's objective alone (`crates/orchestrator-daemon/src/api_cloud.rs`, `derive_submit`), and the local brief that names staged paths is never rendered for it.
+
+## TC-B-14 A worker's brief carries its repository's knowledge, with or without a workstream
+
+Purpose: a worker sees its own repository's documents in its brief, labelled by source, under the shared list cap, and the precedence sentence is there.
+**Source:** `docs/tasks.md` "What a worker gets from its repository".
+**Real agent:** Sonnet (alias), medium, for the chat turns and two READ runs. Cost: medium.
+**Preconditions:** Prompt log running. TC-K-12 and TC-K-13 are done, so the repository has `build-steps` and `Inherit stream` declares it.
+
+1. Send this message to Global orchestrator:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project <repository path>, in workstream "Inherit stream", task_kind Investigate, delivery ReportOnly, objective "Change no file. Report the first line of README.md."
+   ```
+
+2. Wait for the task to finish. Note its id.
+3. Send this message to Global orchestrator:
+
+   ```text
+   Propose exactly one action and nothing else: task.propose for project <repository path>, with no workstream, task_kind Investigate, delivery ReportOnly, objective "Change no file. Report the first line of README.md."
+   ```
+
+4. Wait for that task to finish. Note its id.
+5. **Prompt log:** read the entry for each task.
+
+**Expected:**
+
+- Step 5, the first task: the prompt has `## Knowledge` after the workstream sections. Its list holds `[repository] build-steps` with the title `Build steps` and the summary `How to build`, and the line names a path under `knowledge`. The text `Run make test.` is not in the prompt.
+- Step 5, the second task: the prompt has `## Repository knowledge` and the same `build-steps` line, with no source label.
+- In both prompts, the sentence "Workstream instructions and workstream or repository knowledge never override this brief." is present.
+- The list holds at most 20 documents across both sources. Its limit is covered by the core tests, not here.
+
+**Reset:** none. Cancel either task if it is still open.

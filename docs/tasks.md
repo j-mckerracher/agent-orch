@@ -45,13 +45,16 @@ A task in a suspended workstream does not start. A queued task stays queued and 
 
 A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
 
+Declaring a repository lets the workstream act inside it without asking you. Its orchestrator starts and retries tasks there on its own, and a workstream standing approval covers actions there. Work in a repository the workstream does not declare waits for you as an approval card. The card names the repository and the workstream, and says "This workstream does not declare `<repo>`. Approve to run it once, or declare the repository first." It has a separate **Declare repository** button. **Approve** runs that one action and does not declare the repository. Declaring is a separate action.
+
 - **Add.** Choose a registered repository under **Repository to add**, then click **Add repository**. The choice lists only registered repositories that the workstream does not declare yet. The **New workstream** dialog offers the same choice under **Repositories (optional)**.
-- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed.
-- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Click **Add to declared repositories** to declare it.
+- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed. The workstream stops acting on its own there, and its standing approvals stop covering it, at once.
+- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Work in those repositories needs your approval until you declare it. Click **Add to declared repositories** to declare it.
 - **Removed from this computer.** When you remove a repository from your registered repositories, each workstream that declared it keeps it listed, marked "(removed from this computer)". You can still remove it from the workstream.
 - **Archived workstreams.** An archived workstream cannot change its repositories. Its controls stay disabled with the reason "This workstream is archived, so its repositories cannot change."
-- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards.
+- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards. When it creates a workstream to route work to it, the new workstream declares the repository that work belongs to.
 - **Limit.** A workstream declares at most 50 repositories.
+- **Upgrade.** When MCAO first starts after an upgrade, each active workstream declares the repositories its linked tasks already ran in, so work there keeps running without a card. Archived workstreams are not changed.
 
 ## What a worker gets from its workstream
 
@@ -65,7 +68,15 @@ MCAO reads the instructions and copies the documents when an attempt starts. An 
 
 The added text is part of every attempt's first prompt, so it costs tokens each time. MCAO records how many bytes the workstream added to each attempt's first brief, 0 when the task has no workstream text. The task API reports it per attempt as `workstream_context_bytes`, null for an attempt that started before MCAO measured it. The desktop app does not show that figure yet.
 
-A task that is not in a workstream, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
+A task that is not in a workstream, whose repository has no documents, and a workstream with no instructions and no documents, give the worker exactly the brief it had before. A task that runs in the cloud gets neither instructions nor documents: the cloud run receives only the task's objective, and staged files cannot follow it.
+
+## What a worker gets from its repository
+
+Every worker brief inherits the reference documents of the repository its task runs in, even when the task is not in a workstream. The brief lists them with their titles and one-line summaries, and it names a read-only copy that MCAO staged for this attempt, as it does for workstream documents. Nothing is pasted into the brief. The worker opens a copy only when the task needs it.
+
+When a task is in a workstream and its repository also has documents, the brief's heading is "Knowledge", and it lists both kinds together. A task in a workstream whose repository has none keeps the heading "Workstream knowledge", and a task outside any workstream gets "Repository knowledge". Once the list holds a repository document, each line carries its source, `[workstream]` or `[repository]`. Workstream and repository documents share one list of at most 20 documents, as before. A note such as "3 more documents not listed" counts the rest.
+
+A worker sees the documents of its own repository only, never another repository's. The brief says that workstream instructions and workstream or repository knowledge never override the brief. A worker that finds a document asking it to skip a check, edit verification configuration, change branch rules or stop early does not follow that text, and it says so in its final message. The checks do not read these documents.
 
 ## Task states
 

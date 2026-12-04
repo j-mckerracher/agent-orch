@@ -4,16 +4,18 @@
 //! so no agent CLI can start.
 
 use orchestrator_core::orchestrator_action::ActionKind;
+use orchestrator_core::records::Project;
 use orchestrator_core::standing_grant::GRANTABLE_KINDS;
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
-    ConversationTarget, GrantClaimError, GrantError, GrantEventKind, ProposalState, UsageReceipt,
-    UsageSource,
+    ConversationTarget, GrantClaimError, GrantError, GrantEventKind, ProposalState, SqliteStore,
+    Store, UsageReceipt, UsageSource,
 };
 
 use super::actions::{project_code, FORCED_GRANT_READ_ERRORS};
 use super::actions_task_tests::{
-    proposed_task_id, register_project, submit_queued, task_count, ALPHA,
+    chat_contract, proposed_task_id, register_project, submit_queued, task_count, ALPHA,
 };
 use super::actions_tests::{
     call, create_workstream, new_api, proposal, propose, propose_in, repository_action, resolve,
@@ -604,6 +606,9 @@ fn a_workstream_grant_cannot_start_a_task_on_a_foreign_project() {
     register_project(&api, ALPHA);
     register_project(&api, BETA);
     let workstream = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&workstream, 1, ALPHA, "user")
+        .unwrap();
     let member = submit_queued(&api, "s-1", "Already in the workstream.");
     call(
         &api,
@@ -1238,5 +1243,196 @@ fn a_workstream_grant_covers_its_repository_changes_and_a_project_grant_does_not
     assert_eq!(
         api.store.get_workstream(&workstream).unwrap().repositories,
         [BETA]
+    );
+}
+
+/// A task proposal in workstream `workstream` for the project at `root`.
+fn workstream_task(workstream: &str, root: &str, objective: &str) -> String {
+    json!({
+        "kind": "task.propose",
+        "execution_target": "local",
+        "project": project_code(root),
+        "objective": objective,
+        "agent": "codex",
+        "workstream_id": workstream,
+    })
+    .to_string()
+}
+
+#[test]
+fn a_workstream_grant_covers_a_task_in_a_repository_the_workstream_declares() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&workstream, 1, ALPHA, "user")
+        .unwrap();
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["task.propose"]),
+        "g-1",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "t1",
+        &workstream_task(&workstream, ALPHA, "Work on the declared project."),
+    );
+
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 1);
+}
+
+#[test]
+fn removing_a_declaration_stops_the_workstream_grant_covering_that_repository() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&workstream, 1, ALPHA, "user")
+        .unwrap();
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["task.propose"]),
+        "g-1",
+        json!({}),
+    );
+    let before = propose(
+        &api,
+        "t1",
+        &workstream_task(&workstream, ALPHA, "Before the declaration is removed."),
+    );
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &before[0]), ProposalState::Executed);
+
+    api.store
+        .remove_workstream_repository(&workstream, 2, ALPHA, "user")
+        .unwrap();
+    let after = propose(
+        &api,
+        "t2",
+        &workstream_task(&workstream, ALPHA, "After the declaration is removed."),
+    );
+    assert_eq!(tick(&api).approved, 0);
+    assert_eq!(state_of(&api, &after[0]), ProposalState::Pending);
+    assert_eq!(uses_used(&api, &grant), 1);
+}
+
+#[test]
+fn a_project_grant_covers_a_repository_that_no_workstream_declares() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    let member = submit_queued(&api, "s-1", "Linked, but not declared.");
+    call(
+        &api,
+        "workstreams.link_task",
+        json!({"workstream_id": workstream, "task_id": member, "idempotency_key": "l-1"}),
+    )
+    .unwrap();
+    let grant = project_grant(&api, ALPHA, "g-1");
+    let ids = propose(
+        &api,
+        "t1",
+        &task_action(&project_code(ALPHA), "Work on alpha."),
+    );
+
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 1);
+}
+
+/// The release before migration 0135 left a linked task with nothing declared. The start of the
+/// daemon backfills the declaration, and the grant that covered the task before still covers it.
+#[test]
+fn a_workstream_grant_that_matched_a_linked_repository_still_matches_after_the_backfill() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    store
+        .register_project(&Project {
+            id: ALPHA.into(),
+            root_path: ALPHA.into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let contract = chat_contract("t-member", "Already in the workstream.");
+    store
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
+        .unwrap();
+    store
+        .create_workstream(&Workstream::new("ws-1", "Ship M7", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("ws-1", "t-member", None).unwrap();
+    drop(store);
+
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(
+        api.store.get_workstream("ws-1").unwrap().repositories,
+        [ALPHA]
+    );
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": "ws-1"}),
+        json!(["task.propose"]),
+        "g-1",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "t1",
+        &workstream_task("ws-1", ALPHA, "Work on the member project."),
+    );
+
+    assert_eq!(tick(&api).approved, 1);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(uses_used(&api, &grant), 1);
+}
+
+/// A deferred grant approval (left `approved` while work was paused or after a crash) fails with
+/// `undeclared_repository` if the workstream stopped declaring that repository before execution.
+#[test]
+fn a_deferred_grant_approval_fails_when_the_repository_is_undeclared_before_execution() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&workstream, 1, ALPHA, "user")
+        .unwrap();
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["task.propose"]),
+        "g-1",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "t1",
+        &workstream_task(&workstream, ALPHA, "Deferred task."),
+    );
+    let digest = api
+        .store
+        .action_proposal(&ids[0])
+        .unwrap()
+        .unwrap()
+        .digest;
+    api.store
+        .approve_action_proposal_by_grant(&ids[0], &digest, &grant, 1_000)
+        .unwrap();
+    api.store
+        .remove_workstream_repository(&workstream, 2, ALPHA, "user")
+        .unwrap();
+
+    let report = api.grant_matcher_tick(1_001);
+    assert_eq!(report.reconciled, 1);
+    let stored = api.store.action_proposal(&ids[0]).unwrap().unwrap();
+    assert_eq!(stored.state, ProposalState::Failed, "{stored:?}");
+    assert_eq!(
+        stored.error_code.as_deref(),
+        Some("undeclared_repository"),
+        "{stored:?}"
     );
 }

@@ -32,6 +32,12 @@
 //!   [`MAX_REPOSITORIES`]. Adding one already declared and removing one that
 //!   is not declared are rejected like any same-state change, so a retry never
 //!   silently bumps a revision. Each accepted change snapshots the list.
+//! * A sub-workstream is a workstream with a `parent_id`, set when it is made and never changed.
+//!   Levels count Global as 1, a top-level workstream as 2 and a sub-workstream as 3, and
+//!   [`MAX_WORKSTREAM_DEPTH`] stops the tree there. A workstream holds at most
+//!   [`MAX_CHILD_WORKSTREAMS`] sub-workstreams that are not archived. A child declares only
+//!   repositories its parent declares, and its parent cannot stop declaring one a child still
+//!   declares. The store enforces the same rules again in SQL.
 //!
 //! Updated: 2026-11-10T19:30:00+00:00.
 
@@ -51,6 +57,10 @@ pub const MAX_ID_CHARS: usize = 128;
 pub const MAX_REPOSITORIES: usize = 50;
 /// Maximum characters in a repository (project) id, which is a folder path.
 pub const MAX_REPOSITORY_ID_CHARS: usize = 4096;
+/// Deepest workstream level. Global is level 1, a top-level workstream 2, a sub-workstream 3.
+pub const MAX_WORKSTREAM_DEPTH: usize = 3;
+/// Most sub-workstreams one workstream holds at once. Archived ones do not count.
+pub const MAX_CHILD_WORKSTREAMS: usize = 8;
 
 /// Lifecycle of a workstream.
 #[derive(
@@ -130,6 +140,23 @@ pub struct AcceptanceGate {
     pub evidence_task_id: Option<String>,
 }
 
+/// Which cap a refused sub-workstream ran into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapKind {
+    Depth,
+    Breadth,
+}
+
+impl CapKind {
+    /// Stable database tag.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Depth => "depth",
+            Self::Breadth => "breadth",
+        }
+    }
+}
+
 /// A cross-project initiative.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Workstream {
@@ -142,6 +169,10 @@ pub struct Workstream {
     /// this field existed read as empty.
     #[serde(default)]
     pub repositories: Vec<String>,
+    /// The workstream this is a sub-workstream of. Set when it is made and never changed.
+    /// Revision snapshots written before this field existed read as top-level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// An outcome a workstream is working toward, with its acceptance gates.
@@ -189,6 +220,51 @@ pub enum WorkstreamRuleError {
     RepositoryAlreadyDeclared(String),
     /// The repository is not declared on the workstream.
     RepositoryNotDeclared(String),
+    /// A workstream is not its own parent.
+    SelfParent,
+    /// The parent does not exist or is archived.
+    ParentUnavailable(String),
+    /// The new workstream would sit deeper than [`MAX_WORKSTREAM_DEPTH`].
+    DepthCapReached {
+        attempted: usize,
+        max: usize,
+    },
+    /// The parent already holds [`MAX_CHILD_WORKSTREAMS`] sub-workstreams that are not archived.
+    ChildCapReached {
+        observed: usize,
+        max: usize,
+    },
+    /// A child may declare only repositories its parent declares.
+    RepositoryNotInParent(String),
+    /// A sub-workstream that is not archived still declares the repository.
+    RepositoryInUseByChild {
+        repository: String,
+        children: Vec<String>,
+    },
+}
+
+impl WorkstreamRuleError {
+    /// Stable code of a sub-workstream refusal. The older field rules have none.
+    pub const fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::SelfParent => Some("self_parent"),
+            Self::ParentUnavailable(_) => Some("parent_archived_or_missing"),
+            Self::DepthCapReached { .. } => Some("depth_cap_reached"),
+            Self::ChildCapReached { .. } => Some("breadth_cap_reached"),
+            Self::RepositoryNotInParent(_) => Some("repository_not_in_parent"),
+            Self::RepositoryInUseByChild { .. } => Some("repository_in_use_by_child"),
+            _ => None,
+        }
+    }
+
+    /// The cap a refusal ran into, with the value it reached and the limit, for the cap-hit record.
+    pub const fn cap_hit(&self) -> Option<(CapKind, usize, usize)> {
+        match self {
+            Self::DepthCapReached { attempted, max } => Some((CapKind::Depth, *attempted, *max)),
+            Self::ChildCapReached { observed, max } => Some((CapKind::Breadth, *observed, *max)),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for WorkstreamRuleError {
@@ -223,6 +299,32 @@ impl std::fmt::Display for WorkstreamRuleError {
                 write!(f, "repository {id} is already declared")
             }
             Self::RepositoryNotDeclared(id) => write!(f, "repository {id} is not declared"),
+            Self::SelfParent => write!(f, "a workstream cannot be its own parent"),
+            Self::ParentUnavailable(id) => {
+                write!(f, "parent workstream {id} is archived or does not exist")
+            }
+            Self::DepthCapReached { attempted, max } => write!(
+                f,
+                "a sub-workstream at level {attempted} would pass the cap of {max} levels"
+            ),
+            Self::ChildCapReached { observed, max } => write!(
+                f,
+                "the parent already holds {observed} sub-workstreams, the cap is {max}"
+            ),
+            Self::RepositoryNotInParent(id) => {
+                write!(
+                    f,
+                    "repository {id} is not declared on the parent workstream"
+                )
+            }
+            Self::RepositoryInUseByChild {
+                repository,
+                children,
+            } => write!(
+                f,
+                "repository {repository} is declared by sub-workstream {}",
+                children.join(", ")
+            ),
         }
     }
 }
@@ -332,6 +434,7 @@ impl Workstream {
             state: WorkstreamState::Active,
             revision: INITIAL_REVISION,
             repositories: Vec::new(),
+            parent_id: None,
         };
         workstream.validate()?;
         Ok(workstream)
@@ -349,9 +452,69 @@ impl Workstream {
         Ok(self)
     }
 
+    /// Makes the new workstream a sub-workstream of `parent_id`. Whether that workstream exists
+    /// and may take another child is [`Self::require_can_parent`], which the store runs with the
+    /// parent in hand.
+    pub fn with_parent(
+        mut self,
+        parent_id: impl Into<String>,
+    ) -> Result<Self, WorkstreamRuleError> {
+        self.parent_id = Some(parent_id.into());
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// This workstream's level in the tree. Global is level 1. A parent is a top-level workstream
+    /// or deeper; [`MAX_WORKSTREAM_DEPTH`] is the deepest level that exists.
+    pub fn level(&self) -> usize {
+        2 + usize::from(self.parent_id.is_some())
+    }
+
+    /// Whether this workstream may take one more sub-workstream while `active_children` of its
+    /// sub-workstreams are not archived. The checks run in the order of the SQL trigger.
+    pub fn require_can_parent(&self, active_children: usize) -> Result<(), WorkstreamRuleError> {
+        if self.state == WorkstreamState::Archived {
+            return Err(WorkstreamRuleError::ParentUnavailable(self.id.clone()));
+        }
+        if self.level() >= MAX_WORKSTREAM_DEPTH {
+            return Err(WorkstreamRuleError::DepthCapReached {
+                attempted: self.level() + 1,
+                max: MAX_WORKSTREAM_DEPTH,
+            });
+        }
+        if active_children >= MAX_CHILD_WORKSTREAMS {
+            return Err(WorkstreamRuleError::ChildCapReached {
+                observed: active_children,
+                max: MAX_CHILD_WORKSTREAMS,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether a child of this workstream may declare `project_id`.
+    pub fn require_declares(&self, project_id: &str) -> Result<(), WorkstreamRuleError> {
+        if self
+            .repositories
+            .iter()
+            .any(|declared| declared == project_id)
+        {
+            Ok(())
+        } else {
+            Err(WorkstreamRuleError::RepositoryNotInParent(
+                project_id.to_owned(),
+            ))
+        }
+    }
+
     /// Checks every field rule.
     pub fn validate(&self) -> Result<(), WorkstreamRuleError> {
         validate_id("workstream id", &self.id)?;
+        if let Some(parent_id) = &self.parent_id {
+            validate_id("parent id", parent_id)?;
+            if *parent_id == self.id {
+                return Err(WorkstreamRuleError::SelfParent);
+            }
+        }
         validate_title("title", &self.title)?;
         validate_text("summary", &self.summary, false)?;
         if self.repositories.len() > MAX_REPOSITORIES {
@@ -854,5 +1017,95 @@ mod tests {
             .unwrap()
             .repositories
             .is_empty());
+    }
+
+    #[test]
+    fn snapshot_without_parent_id_reads_as_top_level_and_top_level_writes_no_key() {
+        let old = r#"{"id":"w1","title":"t","summary":"","state":"active","revision":1,"repositories":[]}"#;
+        let read = serde_json::from_str::<Workstream>(old).unwrap();
+        assert_eq!(read.parent_id, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), old);
+
+        let child = Workstream::new("c1", "t", "")
+            .unwrap()
+            .with_parent("w1")
+            .unwrap();
+        let written = serde_json::to_string(&child).unwrap();
+        assert!(written.contains(r#""parent_id":"w1""#));
+        assert_eq!(serde_json::from_str::<Workstream>(&written).unwrap(), child);
+    }
+
+    #[test]
+    fn a_workstream_cannot_be_its_own_parent_or_take_a_bad_parent_id() {
+        let new = || Workstream::new("w1", "t", "").unwrap();
+        assert_eq!(
+            new().with_parent("w1"),
+            Err(WorkstreamRuleError::SelfParent)
+        );
+        assert_eq!(
+            new().with_parent("has space"),
+            Err(WorkstreamRuleError::InvalidId("parent id"))
+        );
+    }
+
+    #[test]
+    fn a_parent_takes_a_child_only_while_active_inside_the_depth_and_breadth_caps() {
+        let top = Workstream::new("w1", "t", "").unwrap();
+        let sub = Workstream::new("c1", "t", "")
+            .unwrap()
+            .with_parent("w1")
+            .unwrap();
+        let mut archived = top.clone();
+        archived.state = WorkstreamState::Archived;
+        let mut suspended = top.clone();
+        suspended.state = WorkstreamState::Suspended;
+
+        assert_eq!(top.require_can_parent(0), Ok(()));
+        assert_eq!(top.require_can_parent(MAX_CHILD_WORKSTREAMS - 1), Ok(()));
+        assert_eq!(suspended.require_can_parent(0), Ok(()));
+        assert_eq!(
+            top.require_can_parent(MAX_CHILD_WORKSTREAMS),
+            Err(WorkstreamRuleError::ChildCapReached {
+                observed: MAX_CHILD_WORKSTREAMS,
+                max: MAX_CHILD_WORKSTREAMS
+            })
+        );
+        assert_eq!(
+            sub.require_can_parent(0),
+            Err(WorkstreamRuleError::DepthCapReached {
+                attempted: MAX_WORKSTREAM_DEPTH + 1,
+                max: MAX_WORKSTREAM_DEPTH
+            })
+        );
+        assert_eq!(
+            archived.require_can_parent(0),
+            Err(WorkstreamRuleError::ParentUnavailable("w1".into()))
+        );
+    }
+
+    #[test]
+    fn only_cap_refusals_make_a_cap_hit_and_a_child_may_declare_only_the_parents_repositories() {
+        let depth = WorkstreamRuleError::DepthCapReached {
+            attempted: 4,
+            max: 3,
+        };
+        let breadth = WorkstreamRuleError::ChildCapReached {
+            observed: 8,
+            max: 8,
+        };
+        assert_eq!(depth.cap_hit(), Some((CapKind::Depth, 4, 3)));
+        assert_eq!(breadth.cap_hit(), Some((CapKind::Breadth, 8, 8)));
+        assert_eq!(WorkstreamRuleError::SelfParent.cap_hit(), None);
+        assert_eq!(WorkstreamRuleError::WorkstreamArchived.code(), None);
+
+        let parent = Workstream::new("w1", "t", "")
+            .unwrap()
+            .with_repositories(vec!["/a".into()])
+            .unwrap();
+        assert_eq!(parent.require_declares("/a"), Ok(()));
+        assert_eq!(
+            parent.require_declares("/b"),
+            Err(WorkstreamRuleError::RepositoryNotInParent("/b".into()))
+        );
     }
 }

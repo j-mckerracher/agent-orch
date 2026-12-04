@@ -1218,3 +1218,100 @@ describe("Details at a glance", () => {
     expect(routine.map((f) => f.label)).toEqual(["Agent", "Autonomy", "Repository folder"]);
   });
 });
+
+describe("repository knowledge cards", () => {
+  const repoSave = (over: Partial<ActionProposal> = {}) =>
+    proposal({
+      kind: "knowledge.set",
+      params: {
+        kind: "knowledge.set",
+        project: "/work/api",
+        document: "reference",
+        key: "build-steps",
+        title: "Build steps",
+        summary: "How to build",
+        body: "Run make.",
+      },
+      ...over,
+    });
+  const repoRemove = (over: Partial<ActionProposal> = {}) =>
+    proposal({ kind: "knowledge.remove", params: { kind: "knowledge.remove", project: "/work/api", key: "build-steps" }, ...over });
+
+  it("names a repository document by its repository in the heading, the subject and the fields", () => {
+    expect(cardTitle("knowledge.set", repoSave().params)).toBe("Proposed: Save a repository reference document");
+    expect(cardTitle("knowledge.remove", repoRemove().params)).toBe("Proposed: Remove a repository document");
+    expect(actionPhrase(repoSave(), NAMES)).toBe("save a repository reference document build-steps");
+    expect(fieldsOf(repoSave(), NAMES, null)).toEqual([
+      { label: "Repository", value: "/work/api" },
+      { label: "Saves as", value: "Reference document" },
+      { label: "Key", value: "build-steps" },
+      { label: "Title", value: "Build steps" },
+      { label: "Summary", value: "How to build" },
+      { label: "Body", value: "Run make.", preformatted: true },
+    ]);
+    expect(fieldsOf(repoRemove(), NAMES, null)).toEqual([
+      { label: "Repository", value: "/work/api" },
+      { label: "Key", value: "build-steps" },
+    ]);
+  });
+
+  it("says what approving a repository document does, in repository words", () => {
+    expect(briefOf(repoSave()).approve).toBe("The document is saved to this repository. Its old text, if it had any, goes under Removed documents.");
+    expect(briefOf(repoRemove()).approve).toBe("The document is archived and leaves this repository. Restore brings it back from Removed documents.");
+  });
+
+  it("reads a repository refusal in repository words, and an undeclared repository in workstream words", () => {
+    expect(failureText(repoSave({ state: "failed", errorCode: "instructions_not_allowed" }))).toBe(
+      "Repositories hold reference documents only. Put instructions in the repository's AGENTS.md or CLAUDE.md.",
+    );
+    expect(failureText(repoRemove({ state: "failed", errorCode: "repository_archived" }))).toBe(
+      "This repository is archived. Register it again before changing its knowledge.",
+    );
+    expect(failureText(repoSave({ state: "failed", errorCode: "repository_not_declared" }))).toBe(
+      "This workstream does not declare that repository. Declare it on the workstream first.",
+    );
+  });
+});
+
+describe("undeclared repository", () => {
+  const UNDECLARED = { workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamRevision: 2, projectCode: "p-3fa9c1d2", projectName: "alpha" };
+  const REASON = "This workstream does not declare alpha. Approve to run it once, or declare the repository first.";
+  const waiting = (kind: string, params: Record<string, unknown>) =>
+    proposal({ kind, params, cardReasonCode: "undeclared_repository", undeclaredRepository: UNDECLARED });
+
+  it("says the workstream does not declare the repository, and still lets the user approve the card once", () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["task.propose", { project: "p-3fa9c1d2", objective: "Fix the parser." }],
+      ["task.retry", { task_id: "task-1" }],
+      ["workstream.link_task", { workstream_id: "ws-1", task_id: "task-1" }],
+    ];
+    for (const [kind, params] of cases) {
+      const view = viewOf(waiting(kind, params), null, LIVE);
+      expect(view.state).toBe("pending");
+      expect(view.message).toEqual({ tone: "warn", text: REASON });
+      expect(view.approve.enabled).toBe(true);
+    }
+  });
+
+  it("keeps a card that names no undeclared repository resting, with Approve on", () => {
+    const view = viewOf(proposal({ kind: "task.retry", params: { task_id: "task-1" } }), null, LIVE);
+    expect(view.message.tone).toBe("info");
+    expect(view.approve.enabled).toBe(true);
+  });
+
+  it("shows the repository and the workstream first on a retry that names neither", () => {
+    expect(fieldsOf(waiting("task.retry", { task_id: "task-1" }), NAMES, null).slice(0, 2)).toEqual([
+      { label: "Repository", value: "alpha" },
+      { label: "Workstream", value: "Alpha stream" },
+    ]);
+  });
+
+  it("uses the undeclared workstream title on task.propose when the caller has no workstream name map", () => {
+    const fields = fieldsOf(
+      waiting("task.propose", { project: "p-3fa9c1d2", workstream_id: "ws-1", objective: "Fix the parser." }),
+      new Map(),
+      null,
+    );
+    expect(fields.find((f) => f.label === "Workstream")).toEqual({ label: "Workstream", value: "Alpha stream" });
+  });
+});

@@ -10,10 +10,11 @@ use std::sync::MutexGuard;
 
 use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
-use orchestrator_core::knowledge::DocumentKind;
+use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
 use orchestrator_core::orchestrator_action::{
-    Action, ActionBlock, AutonomyRefusal, ProposeTask, ReviseTask, UnattendedTaskPolicy,
+    Action, ActionBlock, AutonomyRefusal, ProposeTask, RemoveKnowledge, ReviseTask, SetKnowledge,
+    UnattendedTaskPolicy,
 };
 use orchestrator_core::task::AuditEvent;
 use orchestrator_core::task_envelope::{
@@ -29,6 +30,7 @@ use orchestrator_store::{
 };
 
 use super::authority::is_autonomous_actor;
+use super::knowledge::knowledge_owner;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::envelope_for;
 use super::workstreams::{
@@ -58,6 +60,8 @@ pub(super) const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
 const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide choices yourself and record them in the decision log instead of calling decision.ask. Nothing escalates to Review & Decisions.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
 const OVER_BUDGET: &str = "over_budget";
+/// The refusal of a workstream's write to a repository that it does not declare.
+const REPOSITORY_NOT_DECLARED: &str = "repository_not_declared";
 /// Failure codes of a proposal a grant approved but that did not start: the grant was revoked,
 /// or had expired, by then.
 pub(super) const GRANT_REVOKED: &str = "grant_revoked";
@@ -386,10 +390,14 @@ struct MemoryParams {
     idempotency_key: String,
 }
 
-/// A `knowledge.set`: the document one approved proposal writes, in the workstream it names.
+/// A `knowledge.set`: the document one approved proposal writes, in the workstream or the repository
+/// it names. Exactly one of the two ids is set.
 #[derive(Serialize)]
 struct SetKnowledgeParams {
-    workstream_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workstream_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     key: String,
     document: DocumentKind,
     title: String,
@@ -398,10 +406,14 @@ struct SetKnowledgeParams {
     idempotency_key: String,
 }
 
-/// A `knowledge.remove`: the document one approved proposal archives.
+/// A `knowledge.remove`: the document one approved proposal archives, in the workstream or the
+/// repository it names. Exactly one of the two ids is set.
 #[derive(Serialize)]
 struct RemoveKnowledgeParams {
-    workstream_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workstream_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     key: String,
     idempotency_key: String,
 }
@@ -729,8 +741,12 @@ impl Execution {
                 }
             }
             Self::SetKnowledge(request) => {
-                let outcome = api.store.set_workstream_document(
-                    &request.workstream_id,
+                let owner = knowledge_owner(
+                    request.workstream_id.as_deref(),
+                    request.project_id.as_deref(),
+                )?;
+                let outcome = api.store.set_document(
+                    &owner,
                     DocumentInput {
                         key: request.key.clone(),
                         kind: request.document,
@@ -749,8 +765,12 @@ impl Execution {
                 }
             }
             Self::RemoveKnowledge(request) => {
-                match api.store.remove_workstream_document(
-                    &request.workstream_id,
+                let owner = knowledge_owner(
+                    request.workstream_id.as_deref(),
+                    request.project_id.as_deref(),
+                )?;
+                match api.store.remove_document(
+                    &owner,
                     &request.key,
                     DocumentWriter::Orchestrator,
                     crate::executor::unix_now_ms(),
@@ -1824,7 +1844,10 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal, self.unattended_policy()?),
+                None => match self.grant_scope_stop_code(id, proposal)? {
+                    Some(code) => Some(code),
+                    None => card_only_code(proposal, self.unattended_policy()?),
+                },
             },
             None => None,
         };
@@ -2004,6 +2027,28 @@ impl DaemonApi {
         }
     }
 
+    /// Stops a deferred grant approval whose workstream no longer declares a repository the action
+    /// touches. A store read error returns `Err` so the next reconcile pass checks again.
+    fn grant_scope_stop_code(
+        &self,
+        grant_id: &str,
+        proposal: &ActionProposal,
+    ) -> Result<Option<&'static str>, RpcError> {
+        let grant = match self.store.standing_grant(grant_id) {
+            Ok(Some(grant)) => grant,
+            Ok(None) => return Ok(Some(GRANT_REVOKED)),
+            Err(error) => return Err(internal("grants", &error)),
+        };
+        match self.grant_covers_current_scope(&grant, proposal) {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(
+                orchestrator_core::orchestrator_action::AutonomyRefusal::UndeclaredRepository
+                    .code(),
+            )),
+            Err(()) => Err(RpcError::Internal),
+        }
+    }
+
     pub(super) fn record_grant_outcome(
         &self,
         grant_id: &str,
@@ -2105,8 +2150,16 @@ impl DaemonApi {
                 request.target == CoordinatorTarget::Workstream(workstream.to_owned())
             }
             Execution::RegisterProject(_) => false,
-            Execution::SetKnowledge(request) => request.workstream_id == workstream,
-            Execution::RemoveKnowledge(request) => request.workstream_id == workstream,
+            Execution::SetKnowledge(request) => self.knowledge_in_workstream(
+                workstream,
+                request.workstream_id.as_deref(),
+                request.project_id.as_deref(),
+            )?,
+            Execution::RemoveKnowledge(request) => self.knowledge_in_workstream(
+                workstream,
+                request.workstream_id.as_deref(),
+                request.project_id.as_deref(),
+            )?,
             Execution::RemoveProject(_) | Execution::Route(_) => false,
         })
     }
@@ -2177,6 +2230,45 @@ impl DaemonApi {
     fn task_in_workstream(&self, task_id: &str, workstream: &str) -> Result<bool, ActionError> {
         let link = self.store.workstream_task_link(task_id)?;
         Ok(link.is_some_and(|link| link.workstream_id == workstream))
+    }
+
+    /// The owner a knowledge action names: the repository its project code names, or else the
+    /// workstream it names or joins by ref. Exactly one of the two ids comes back set.
+    fn knowledge_target(
+        &self,
+        project: Option<String>,
+        workstream_id: Option<String>,
+        parent: Option<&ActionProposal>,
+    ) -> Result<(Option<String>, Option<String>), ActionError> {
+        match project {
+            Some(code) => Ok((None, Some(self.resolve_project(&code)?))),
+            None => Ok((Some(workstream_of(workstream_id, parent)?), None)),
+        }
+    }
+
+    /// Whether a workstream may write the owner's documents: its own, and a repository only where it
+    /// declares one. An undeclared repository is refused as `repository_not_declared`.
+    fn knowledge_in_workstream(
+        &self,
+        workstream: &str,
+        workstream_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> Result<bool, ActionError> {
+        match knowledge_owner(workstream_id, project_id)? {
+            KnowledgeOwner::Workstream(id) => Ok(id == workstream),
+            KnowledgeOwner::Repository(project_id) => {
+                if self
+                    .store
+                    .get_workstream(workstream)?
+                    .repositories
+                    .contains(&project_id)
+                {
+                    Ok(true)
+                } else {
+                    Err(ActionError::Code(REPOSITORY_NOT_DECLARED))
+                }
+            }
+        }
     }
 
     /// Runs the execution under its own key. A replay returns the stored outcome,
@@ -2485,9 +2577,11 @@ impl DaemonApi {
                 })
             }
             Action::KnowledgeSet(set) => {
-                let workstream_id = workstream_of(set.workstream_id, parent)?;
+                let (workstream_id, project_id) =
+                    self.knowledge_target(set.project, set.workstream_id, parent)?;
                 Execution::SetKnowledge(SetKnowledgeParams {
                     workstream_id,
+                    project_id,
                     key: set.key,
                     document: set.document,
                     title: set.title,
@@ -2497,9 +2591,11 @@ impl DaemonApi {
                 })
             }
             Action::KnowledgeRemove(remove) => {
-                let workstream_id = workstream_of(remove.workstream_id, parent)?;
+                let (workstream_id, project_id) =
+                    self.knowledge_target(remove.project, remove.workstream_id, parent)?;
                 Execution::RemoveKnowledge(RemoveKnowledgeParams {
                     workstream_id,
+                    project_id,
                     key: remove.key,
                     idempotency_key: key,
                 })
@@ -2867,6 +2963,25 @@ impl DaemonApi {
     /// `target` holds what a card needs to name the project or task, read now.
     fn proposal_wire(&self, proposal: &ActionProposal) -> Value {
         let approved_by = self.proposal_approved_by(proposal);
+        let undeclared = match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(action) if proposal.state == ProposalState::Pending => self
+                .undeclared_repository_bound(proposal, &action)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let card_reason_code = undeclared
+            .as_ref()
+            .map(|_| AutonomyRefusal::UndeclaredRepository.code());
+        let undeclared_repository = undeclared.map(|found| {
+            json!({
+                "workstream_id": found.workstream_id,
+                "workstream_title": found.workstream_title,
+                "workstream_revision": found.workstream_revision,
+                "project_code": found.project_code,
+                "project_name": found.project_name,
+            })
+        });
         json!({
             "id": proposal.id,
             "turn_id": proposal.turn_id,
@@ -2891,6 +3006,9 @@ impl DaemonApi {
             "autonomous": approved_by.as_deref().is_some_and(is_autonomous_actor),
             "overrides": self.proposal_overrides(proposal),
             "target": self.proposal_target(proposal),
+            // Why the card waits for the user: its workstream does not declare the repository.
+            "card_reason_code": card_reason_code,
+            "undeclared_repository": undeclared_repository,
             // Whether the turn that made the proposal was handed a scout report.
             "after_report": self.store.turn_read_report(&proposal.turn_id).unwrap_or(false),
             // Whether the turn started a web fetch or search, so it cannot act on its own (part 3b).
@@ -2980,6 +3098,14 @@ impl DaemonApi {
             }
             Action::ProjectRemove(remove) => return self.remove_target(&remove.project),
             Action::WorkstreamAddRepository(add) => return self.repository_target(&add.project),
+            Action::KnowledgeSet(SetKnowledge {
+                project: Some(project),
+                ..
+            })
+            | Action::KnowledgeRemove(RemoveKnowledge {
+                project: Some(project),
+                ..
+            }) => return self.repository_target(project),
             Action::WorkstreamRemoveRepository(remove) => {
                 return self.repository_target(&remove.project)
             }
@@ -3095,12 +3221,18 @@ fn error_code(error: &WorkstreamStoreError) -> &'static str {
         WorkstreamStoreError::AlreadyExists { .. }
         | WorkstreamStoreError::TaskAlreadyLinked { .. }
         | WorkstreamStoreError::TaskIsGateEvidence { .. }
+        | WorkstreamStoreError::Transfer(_)
         | WorkstreamStoreError::Rule(
             WorkstreamRuleError::IllegalWorkstreamTransition { .. }
             | WorkstreamRuleError::IllegalGateTransition { .. }
             | WorkstreamRuleError::WorkstreamArchived
             | WorkstreamRuleError::RepositoryAlreadyDeclared(_)
-            | WorkstreamRuleError::RepositoryNotDeclared(_),
+            | WorkstreamRuleError::RepositoryNotDeclared(_)
+            | WorkstreamRuleError::RepositoryNotInParent(_)
+            | WorkstreamRuleError::RepositoryInUseByChild { .. }
+            | WorkstreamRuleError::ParentUnavailable(_)
+            | WorkstreamRuleError::DepthCapReached { .. }
+            | WorkstreamRuleError::ChildCapReached { .. },
         ) => "conflict",
         WorkstreamStoreError::Store(_) => "internal",
         _ => INVALID,

@@ -1,6 +1,6 @@
 /**
- * Workstream knowledge (DPES-1108): `knowledge.list`, `knowledge.get`, `knowledge.set`, `knowledge.confirm`,
- * `knowledge.remove` and `knowledge.restore`.
+ * Workstream and repository knowledge (DPES-1108): `knowledge.list`, `knowledge.get`, `knowledge.set`, `knowledge.confirm`,
+ * `knowledge.remove` and `knowledge.restore`. An owner is a workstream or a repository; each keeps its own index, budget and archive.
  *
  * Rules (as `memory.ts`):
  * - the live source never imports fixtures. A failed read is `unavailable`, `unsupported` when the daemon has no
@@ -12,7 +12,7 @@
 import type { ConnectionManager } from "../../daemon/connection";
 import { asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { KnowledgeListWire, KnowledgeGetWire } from "../../daemon/types";
+import type { KnowledgeGetWire, KnowledgeListWire, KnowledgeOwner } from "../../daemon/types";
 import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
@@ -41,10 +41,15 @@ export const KNOWLEDGE_METHODS = [
 
 export const FIXTURE_KNOWLEDGE_NOTICE = "Fixture data: nothing was saved.";
 
+/** A workstream's knowledge, by the workstream's id. */
+export const workstreamOwner = (id: string): KnowledgeOwner => ({ kind: "workstream", id });
+/** A repository's knowledge, by the repository's project id (its root path). */
+export const repositoryOwner = (id: string): KnowledgeOwner => ({ kind: "repository", id });
+
 export function mapKnowledgeList(wire: KnowledgeListWire): KnowledgeSnapshot {
   return {
-    workstreamId: wire.workstream_id,
-    workstreamArchived: wire.workstream_archived,
+    owner: "workstream_id" in wire ? workstreamOwner(wire.workstream_id) : repositoryOwner(wire.project_id),
+    ownerArchived: "workstream_id" in wire ? wire.workstream_archived : wire.repository_archived,
     documents: wire.documents.map((doc) => ({
       key: doc.key,
       kind: doc.kind,
@@ -87,7 +92,7 @@ export function mapKnowledgeList(wire: KnowledgeListWire): KnowledgeSnapshot {
 
 export function mapKnowledgeGet(wire: KnowledgeGetWire): KnowledgeDocument {
   return {
-    workstreamId: wire.workstream_id,
+    owner: "workstream_id" in wire ? workstreamOwner(wire.workstream_id) : repositoryOwner(wire.project_id),
     key: wire.key,
     kind: wire.kind,
     title: wire.title,
@@ -120,27 +125,27 @@ export function createLiveKnowledge(
   };
   return {
     provenance,
-    list: (workstreamId, archiveBeforeId) =>
-      liveRead(provenance, now, async () => mapKnowledgeList(await connection.api().knowledgeList(workstreamId, archiveBeforeId))),
-    get: (workstreamId, key) => liveRead(provenance, now, async () => mapKnowledgeGet(await connection.api().knowledgeGet(workstreamId, key))),
-    set: (workstreamId, input) =>
-      change(`knowledge:set:${workstreamId}:${input.key}`, JSON.stringify(input), async (idempotencyKey) => {
-        const wire = await connection.api().knowledgeSet(workstreamId, input, idempotencyKey);
+    list: (owner, archiveBeforeId) =>
+      liveRead(provenance, now, async () => mapKnowledgeList(await connection.api().knowledgeList(owner, archiveBeforeId))),
+    get: (owner, key) => liveRead(provenance, now, async () => mapKnowledgeGet(await connection.api().knowledgeGet(owner, key))),
+    set: (owner, input) =>
+      change(`knowledge:set:${owner.kind}:${owner.id}:${input.key}`, JSON.stringify(input), async (idempotencyKey) => {
+        const wire = await connection.api().knowledgeSet(owner, input, idempotencyKey);
         return { key: wire.key, outcome: wire.outcome, refusal: wire.refusal ?? null, field: wire.field ?? null, bytes: wire.bytes, budget: wire.budget };
       }),
-    confirm: (workstreamId, key) =>
-      change(`knowledge:confirm:${workstreamId}:${key}`, "", async (idempotencyKey) => {
-        const wire = await connection.api().knowledgeConfirm(workstreamId, key, idempotencyKey);
+    confirm: (owner, key) =>
+      change(`knowledge:confirm:${owner.kind}:${owner.id}:${key}`, "", async (idempotencyKey) => {
+        const wire = await connection.api().knowledgeConfirm(owner, key, idempotencyKey);
         return { key: wire.key, outcome: wire.outcome, refusal: wire.refusal ?? null };
       }),
-    remove: (workstreamId, key) =>
-      change(`knowledge:remove:${workstreamId}:${key}`, "", async (idempotencyKey) => {
-        const wire = await connection.api().knowledgeRemove(workstreamId, key, idempotencyKey);
+    remove: (owner, key) =>
+      change(`knowledge:remove:${owner.kind}:${owner.id}:${key}`, "", async (idempotencyKey) => {
+        const wire = await connection.api().knowledgeRemove(owner, key, idempotencyKey);
         return { key: wire.key, outcome: wire.outcome, refusal: wire.refusal ?? null };
       }),
-    restore: (archiveId) =>
-      change(`knowledge:restore:${archiveId}`, "", async (idempotencyKey) => {
-        const wire = await connection.api().knowledgeRestore(archiveId, idempotencyKey);
+    restore: (owner, archiveId) =>
+      change(`knowledge:restore:${owner.kind}:${owner.id}:${archiveId}`, "", async (idempotencyKey) => {
+        const wire = await connection.api().knowledgeRestore(archiveId, idempotencyKey, owner);
         return { archiveId: wire.archive_id, outcome: wire.outcome, refusal: wire.refusal ?? null, bytes: wire.bytes ?? null, budget: wire.budget ?? null };
       }),
   };
@@ -162,7 +167,7 @@ export const CORE_KNOWLEDGE_LIMITS: KnowledgeLimits = {
   staleAfterDays: 180,
 };
 
-function fixtureDocuments(workstreamId: string, now: number): KnowledgeDocument[] {
+function fixtureDocuments(owner: KnowledgeOwner, now: number): KnowledgeDocument[] {
   const doc = (
     key: string,
     kind: KnowledgeKind,
@@ -173,7 +178,7 @@ function fixtureDocuments(workstreamId: string, now: number): KnowledgeDocument[
     ageDays: number,
     stale = false,
   ): KnowledgeDocument => ({
-    workstreamId,
+    owner,
     key,
     kind,
     title,
@@ -184,11 +189,14 @@ function fixtureDocuments(workstreamId: string, now: number): KnowledgeDocument[
     confirmedAtMs: now - ageDays * DAY_MS,
     stale,
   });
-  return [
-    doc("standing-rules", "instructions", "Standing rules", "Rules for this workstream", "Keep changes small and reviewable.", "user", 3),
+  const references = [
     doc("api-notes", "reference", "API notes", "How the billing API pages", "Pages are cursor based. Follow next_cursor.", "user", 5),
     doc("release-freeze", "reference", "Release freeze", "Releases freeze on Fridays after noon.", "No releases after noon on Fridays.", "orchestrator", 200, true),
   ];
+  // A repository holds reference documents only: its instructions live in its AGENTS.md or CLAUDE.md.
+  return owner.kind === "workstream"
+    ? [doc("standing-rules", "instructions", "Standing rules", "Rules for this workstream", "Keep changes small and reviewable.", "user", 3), ...references]
+    : references;
 }
 
 export function createFixtureKnowledge(scenario: SurfaceFixtureScenario, now: () => number): KnowledgeSource {
@@ -196,15 +204,15 @@ export function createFixtureKnowledge(scenario: SurfaceFixtureScenario, now: ()
   const simulated = <T>(): Promise<KnowledgeReceipt<T>> => Promise.resolve({ simulated: true, provenance, notice: FIXTURE_KNOWLEDGE_NOTICE });
   return {
     provenance,
-    list(workstreamId) {
+    list(owner) {
       if (scenario === "loading") return new Promise(() => undefined);
       if (scenario === "unavailable" || scenario === "unsupported" || scenario === "unknown") {
         return Promise.resolve(notOk(provenance, scenario, `Fixture scenario: knowledge is ${scenario}.`, observation(now())));
       }
-      const documents = scenario === "empty" ? [] : fixtureDocuments(workstreamId, now());
+      const documents = scenario === "empty" ? [] : fixtureDocuments(owner, now());
       const snapshot: KnowledgeSnapshot = {
-        workstreamId,
-        workstreamArchived: false,
+        owner,
+        ownerArchived: false,
         documents: documents.map((doc) => ({
           key: doc.key,
           kind: doc.kind,
@@ -243,9 +251,9 @@ export function createFixtureKnowledge(scenario: SurfaceFixtureScenario, now: ()
       };
       return Promise.resolve(okResult(provenance, snapshot, observation(now())));
     },
-    get(workstreamId, key) {
+    get(owner, key) {
       if (scenario === "loading") return new Promise(() => undefined);
-      const found = (scenario === "empty" ? [] : fixtureDocuments(workstreamId, now())).find((doc) => doc.key === key);
+      const found = (scenario === "empty" ? [] : fixtureDocuments(owner, now())).find((doc) => doc.key === key);
       return Promise.resolve(
         found
           ? okResult(provenance, found, observation(now()))

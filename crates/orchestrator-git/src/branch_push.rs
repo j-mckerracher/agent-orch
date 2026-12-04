@@ -85,6 +85,51 @@ pub fn remote_head(
     }))
 }
 
+/// Fetches `branch` from `remote_url`, the endpoint the push is pinned to, and returns the commit it fetched. The tip is
+/// read once from the remote, and that exact commit is fetched by id, so nothing in the shared repository is read back and
+/// no concurrent ref update can change the commit the delivery check uses. Hooks, fsmonitor and submodule recursion are
+/// off, because the repository's configuration is shared with the agent's worktrees.
+pub fn fetch_branch(
+    repository: &Repository,
+    remote_url: &str,
+    branch: &str,
+) -> Result<String, Error> {
+    let tip =
+        remote_head(repository, remote_url, branch)?.ok_or_else(|| Error::RemoteBranchMissing {
+            branch: branch.to_owned(),
+        })?;
+    git_bounded(
+        "fetch_branch",
+        repository.path(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--quiet",
+            remote_url,
+            tip.as_str(),
+        ],
+        PUSH_TIMEOUT,
+    )?;
+    git_bounded(
+        "fetch_branch",
+        repository.path(),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{tip}^{{commit}}"),
+        ],
+        READ_TIMEOUT,
+    )?;
+    Ok(tip)
+}
+
 /// The branch `remote` names as its default, such as `main`, or `None` when it names none.
 pub fn default_branch(repository: &Repository, remote: &str) -> Result<Option<String>, Error> {
     let listing = git_bounded(
@@ -417,6 +462,56 @@ mod tests {
             remote_head(&repo, "origin", "moa/x").unwrap(),
             Some(existing)
         );
+    }
+
+    /// Whether `dir` holds `commit` as a complete commit object, as Git itself reads it.
+    fn has_commit(dir: &Path, commit: &str) -> bool {
+        std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+            .status()
+            .expect("run git")
+            .success()
+    }
+
+    #[test]
+    fn fetch_branch_returns_the_advertised_commit_and_writes_no_ref_or_fetch_head() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        // Another clone advances the remote, so the commit is new to `repo`.
+        let other = root.path().join("other");
+        run_git(root.path(), &["clone", origin_url, other.to_str().unwrap()]);
+        let advanced = commit(&other, "advance.txt", "two");
+        run_git(&other, &["push", "origin", "main"]);
+        assert!(!has_commit(repo.path(), &advanced));
+        let fetch_head = repo.path().join(".git").join("FETCH_HEAD");
+        let fetch_head_before = fs::read(&fetch_head).ok();
+        let refs_before = git_out(repo.path(), &["for-each-ref"]);
+
+        let fetched = fetch_branch(&repo, origin_url, "main").unwrap();
+
+        // The SHA returned is the one the remote advertised, and its object is now local.
+        assert_eq!(fetched, advanced);
+        assert!(has_commit(repo.path(), &fetched));
+        // Nothing the clone shares was written: no ref moved, and FETCH_HEAD is as it was.
+        assert_eq!(git_out(repo.path(), &["for-each-ref"]), refs_before);
+        assert_eq!(fs::read(&fetch_head).ok(), fetch_head_before);
+    }
+
+    #[test]
+    fn fetch_branch_refuses_a_branch_the_remote_does_not_advertise_and_writes_no_ref() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = root.path().join("origin.git");
+        let refs_before = git_out(repo.path(), &["for-each-ref"]);
+
+        assert!(matches!(
+            fetch_branch(&repo, origin.to_str().unwrap(), "no-such-branch"),
+            Err(Error::RemoteBranchMissing { branch }) if branch == "no-such-branch"
+        ));
+        assert_eq!(git_out(repo.path(), &["for-each-ref"]), refs_before);
     }
 
     #[test]

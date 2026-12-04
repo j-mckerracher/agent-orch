@@ -1,11 +1,13 @@
 /**
- * A workstream's knowledge on its Knowledge tab (DPES-1108): the Instructions slot first, then the index of reference
- * documents. A document's body opens on request; its edit, confirm and remove controls send one write each. Below the
- * index: the add form and the removed documents, which can be restored. A refusal is named by its plain sentence, keeps
- * the typed text, and saves nothing.
+ * A workstream's or a repository's knowledge on its Knowledge tab (DPES-1108). A workstream shows its Instructions slot
+ * first, then its reference documents; a repository shows reference documents only. A document's body opens on request;
+ * its edit, confirm and remove controls send one write each. Below the index: the add form and the removed documents,
+ * which can be restored. A workstream also lists, read only, the documents of each repository it declares. A refusal is
+ * named by its plain sentence, keeps the typed text, and saves nothing.
  */
 import { useEffect, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
+import { repositoryOwner } from "../../../sources/surfaces/knowledge";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type {
   KnowledgeArchived,
@@ -13,6 +15,7 @@ import type {
   KnowledgeEntry,
   KnowledgeField,
   KnowledgeKind,
+  KnowledgeOwner,
   KnowledgeReceipt,
   KnowledgeRefusalCode,
   KnowledgeSetResult,
@@ -21,17 +24,19 @@ import type {
   SurfaceResult,
 } from "../../../sources/surfaces/types";
 import { useAction } from "../../action";
+import { basename } from "../../format";
 import { useGate, useServices, useSurface, type SurfaceState } from "../../services";
 import { Badge, Button, Disclosure, Markdown, Pill } from "../../theme";
 import { Notice } from "../../widgets";
 import { bytesText, dayText, textBytes } from "../settings/preferencesModel";
 import {
   ARCHIVED_REASON,
+  ARCHIVED_REPOSITORY_REASON,
   INSTRUCTIONS_EMPTY,
-  NOT_CONNECTED_REASON,
   changeFailedText,
   documentBytes,
   draftRefusal,
+  notConnectedReason,
   projectedBytes,
   refusalText,
   savedText,
@@ -68,12 +73,12 @@ interface Status {
 /**
  * The index and its first `pages` pages of removed documents. Each page after the first starts below the oldest row read so far.
  */
-async function readIndex(source: KnowledgeSource, workstreamId: string, pages: number): Promise<SurfaceResult<KnowledgeSnapshot>> {
-  const first = await source.list(workstreamId);
+async function readIndex(source: KnowledgeSource, owner: KnowledgeOwner, pages: number): Promise<SurfaceResult<KnowledgeSnapshot>> {
+  const first = await source.list(owner);
   if (first.status !== "ok") return first;
   let snapshot = first.data;
   for (let page = 1; page < pages && snapshot.archiveHasMore; page++) {
-    const older = await source.list(workstreamId, snapshot.archived[snapshot.archived.length - 1].id);
+    const older = await source.list(owner, snapshot.archived[snapshot.archived.length - 1].id);
     if (older.status !== "ok") return older;
     snapshot = { ...snapshot, archived: [...snapshot.archived, ...older.data.archived], archiveHasMore: older.data.archiveHasMore };
   }
@@ -82,42 +87,122 @@ async function readIndex(source: KnowledgeSource, workstreamId: string, pages: n
 
 /**
  * The index, read again on `reload`, on the poll and on focus, so an orchestrator's write shows without a reload. The last
- * answer for the same workstream stays on screen while a refresh loads.
+ * answer for the same owner stays on screen while a refresh loads.
  */
-function useKnowledgeIndex(source: KnowledgeSource, workstreamId: string, enabled: boolean, pages: number) {
+function useKnowledgeIndex(source: KnowledgeSource, owner: KnowledgeOwner, enabled: boolean, pages: number) {
   const [nonce, setNonce] = useState(0);
   const loaded = useSurface(
     () =>
       enabled
-        ? readIndex(source, workstreamId, pages)
+        ? readIndex(source, owner, pages)
         : Promise.resolve(notOk<KnowledgeSnapshot>(source.provenance, "unsupported", "Nothing to read.", observation(Date.now()))),
-    `knowledge:${workstreamId}:${pages}#${nonce}`,
+    `knowledge:${owner.kind}:${owner.id}:${pages}#${nonce}`,
     source.provenance,
     enabled ? { pollMs: KNOWLEDGE_POLL_MS, onFocus: true } : undefined,
   );
   const last = useRef<SurfaceState<KnowledgeSnapshot> | null>(null);
   if (loaded.status !== "loading") last.current = loaded;
   const kept = last.current;
-  const result = loaded.status === "loading" && kept?.status === "ok" && kept.data.workstreamId === workstreamId ? kept : loaded;
+  const result = loaded.status === "loading" && kept?.status === "ok" && kept.data.owner.kind === owner.kind && kept.data.owner.id === owner.id ? kept : loaded;
   return { result, reload: () => setNonce((value) => value + 1) };
 }
 
+/** One declared repository's documents on a workstream's Knowledge tab: read only, as the workers of that workstream see them. */
+function InheritedRepository({ projectId, onOpen }: { projectId: string; onOpen?: (projectId: string) => void }) {
+  const { surfaces } = useServices();
+  const source = surfaces.knowledge;
+  const owner = repositoryOwner(projectId);
+  const name = basename(projectId);
+  const loaded = useSurface(() => source.list(owner), `inherited-knowledge:${projectId}`, source.provenance);
+  const [shown, setShown] = useState<KnowledgeDocument | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const view = async (key: string) => {
+    if (shown?.key === key) {
+      setShown(null);
+      return;
+    }
+    const result = await source.get(owner, key);
+    if (result.status === "ok") {
+      setFailure(null);
+      setShown(result.data);
+    } else {
+      setFailure(`${key} could not be read. ${result.reason}`);
+    }
+  };
+
+  return (
+    <div className="ws-inherited-repository" data-repository={projectId}>
+      <div className="ws-doc-head">
+        <strong>{name}</strong>
+        {onOpen && (
+          <Button aria-label={`Open ${name} knowledge`} onClick={() => onOpen(projectId)}>
+            Open Knowledge
+          </Button>
+        )}
+      </div>
+      {loaded.status === "loading" && <p className="ws-subtle">Loading {name} knowledge.</p>}
+      {loaded.status !== "loading" && loaded.status !== "ok" && (
+        <Notice tone="warn" role="status">
+          {name} knowledge could not be read. {loaded.reason}
+        </Notice>
+      )}
+      {loaded.status === "ok" && loaded.data.documents.length === 0 && (
+        <p className="ws-subtle">No reference documents yet. Add them on the repository's Knowledge tab.</p>
+      )}
+      {loaded.status === "ok" && loaded.data.documents.length > 0 && (
+        <ul className="ws-doc-list" aria-label={`${name} knowledge documents`}>
+          {loaded.data.documents.map((doc) => (
+            <li key={doc.key} className="ws-doc" data-kind="reference">
+              <div className="ws-doc-head">
+                <code>{doc.key}</code>
+                <strong>{doc.title}</strong>
+                {doc.stale && <Pill tone="warn">Stale</Pill>}
+              </div>
+              <p className="ws-doc-summary">{doc.summary}</p>
+              <div className="ws-row">
+                <Button aria-label={`View document ${doc.key} of ${name}`} aria-expanded={shown?.key === doc.key} onClick={() => void view(doc.key)}>
+                  View
+                </Button>
+              </div>
+              {shown?.key === doc.key && (
+                <div className="ws-doc-body">
+                  <Markdown text={shown.body} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {failure !== null && (
+        <p className="ws-reason" role="status">
+          {failure}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function KnowledgeBody({
-  workstreamId,
+  owner,
   snapshot,
   access,
   live,
   reload,
   showOlder,
+  declaredRepositories,
+  onOpenRepositoryKnowledge,
 }: {
-  workstreamId: string;
+  owner: KnowledgeOwner;
   snapshot: KnowledgeSnapshot;
-  /** Why writes are off before this workstream's own state is considered: no connection, no approver, or the page's lock. */
+  /** Why writes are off before this owner's own state is considered: no connection, no approver, or the page's lock. */
   access: string | null;
   live: boolean;
   reload: () => void;
   /** Shows the next page of removed documents. */
   showOlder: () => void;
+  declaredRepositories: readonly string[];
+  onOpenRepositoryKnowledge?: (projectId: string) => void;
 }) {
   const { surfaces } = useServices();
   const source = surfaces.knowledge;
@@ -128,7 +213,8 @@ function KnowledgeBody({
   const [editing, setEditing] = useState<Edit | null>(null);
   const [addDraft, setAddDraft] = useState<Draft>(EMPTY_DRAFT);
   const { documents, archived, limits, budget, archiveHasMore } = snapshot;
-  const blocked = access ?? (snapshot.workstreamArchived ? ARCHIVED_REASON : null);
+  const workstream = owner.kind === "workstream";
+  const blocked = access ?? (snapshot.ownerArchived ? (workstream ? ARCHIVED_REASON : ARCHIVED_REPOSITORY_REASON) : null);
   const busy = action.pending;
   const writeOff = blocked !== null || busy;
   const mine = (control: string) => busy && target === control;
@@ -159,7 +245,7 @@ function KnowledgeBody({
   /** A refusal in the core's words: the sentence, and the code and field a test or a support person can read. */
   const refused = (code: KnowledgeRefusalCode | null, field: KnowledgeField | null, bytes: number | null, budgetOf: number | null): Status => ({
     tone: "bad",
-    text: refusalText(code ?? "", field, limits, bytes, budgetOf),
+    text: refusalText(code ?? "", field, limits, bytes, budgetOf, owner.kind),
     refusal: { code: code ?? "", field },
   });
 
@@ -185,7 +271,7 @@ function KnowledgeBody({
         if (next.tone === "ok") done?.();
         return { kind: next.tone === "bad" ? "failed" : "saved", text: next.text };
       } catch (error) {
-        setStatus({ tone: "bad", text: changeFailedText(asDaemonError(error)) });
+        setStatus({ tone: "bad", text: changeFailedText(asDaemonError(error), owner.kind) });
         return { kind: "failed", text: "" };
       }
     });
@@ -198,7 +284,7 @@ function KnowledgeBody({
 
   /** Reads one document with its body, or says why it could not be read. */
   const read = async (key: string): Promise<KnowledgeDocument | null> => {
-    const result = await source.get(workstreamId, key);
+    const result = await source.get(owner, key);
     if (result.status === "ok") return result.data;
     setStatus({ tone: "bad", text: `${key} could not be read. ${result.reason}` });
     return null;
@@ -224,7 +310,7 @@ function KnowledgeBody({
     perform(
       `edit:${draft.key}`,
       "Saving…",
-      () => source.set(workstreamId, { key: draft.key, kind: draft.kind, title: draft.title, summary: draft.summary, body: draft.body }),
+      () => source.set(owner, { key: draft.key, kind: draft.kind, title: draft.title, summary: draft.summary, body: draft.body }),
       setAnswer,
       () => {
         setEditing(null);
@@ -239,7 +325,7 @@ function KnowledgeBody({
     perform(
       "add",
       "Adding…",
-      () => source.set(workstreamId, { ...draft }),
+      () => source.set(owner, { ...draft }),
       setAnswer,
       () => {
         setAddDraft(EMPTY_DRAFT);
@@ -252,7 +338,7 @@ function KnowledgeBody({
     perform(
       `confirm:${key}`,
       "Confirming…",
-      () => source.confirm(workstreamId, key),
+      () => source.confirm(owner, key),
       (result) => (result.outcome === "refused" ? refused(result.refusal, null, null, null) : { tone: "ok", text: `Confirmed ${key}.` }),
     );
 
@@ -260,7 +346,7 @@ function KnowledgeBody({
     perform(
       `remove:${key}`,
       "Removing…",
-      () => source.remove(workstreamId, key),
+      () => source.remove(owner, key),
       (result) =>
         result.outcome === "refused" ? refused(result.refusal, null, null, null) : { tone: "ok", text: `Removed ${key}. It is under Removed documents.` },
       () => forgetDocument(key),
@@ -270,14 +356,14 @@ function KnowledgeBody({
     perform(
       `restore:${row.id}`,
       "Restoring…",
-      () => source.restore(row.id),
+      () => source.restore(owner, row.id),
       (result) => (result.outcome === "refused" ? refused(result.refusal, null, result.bytes, result.budget) : { tone: "ok", text: `Restored ${row.key}.` }),
     );
 
   /** The sentence a refusal the form found shows, with the code and field it carries. */
   const refusalNotice = (refusal: DraftRefusal) => (
     <p className="ws-reason" role="status" data-refusal={refusal.code} data-field={refusal.field ?? undefined}>
-      {refusalText(refusal.code, refusal.field, limits, refusal.bytes, refusal.budget)}
+      {refusalText(refusal.code, refusal.field, limits, refusal.bytes, refusal.budget, owner.kind)}
     </p>
   );
 
@@ -376,7 +462,11 @@ function KnowledgeBody({
   return (
     <div className="ws-knowledge">
       {!live && <Badge tone="placeholder">Fixture data</Badge>}
-      <p className="ws-subtle">Reference material for this workstream. It never changes a gate, a bound or a grant.</p>
+      <p className="ws-subtle">
+        {workstream
+          ? "Reference material for this workstream. It never changes a gate, a bound or a grant."
+          : "Reference material for this repository. It never changes a gate, a bound or a grant. Its instructions live in its AGENTS.md or CLAUDE.md."}
+      </p>
       <p className="ws-subtle">{bytesText(snapshot.bytes, budget)} used.</p>
       {documents.some((doc) => doc.stale) && <p className="ws-subtle">{staleCaption(limits.staleAfterDays)}</p>}
       {blocked !== null && (
@@ -386,9 +476,11 @@ function KnowledgeBody({
       )}
 
       <ul className="ws-doc-list" aria-label="Knowledge documents">
-        <li className="ws-doc" data-slot="instructions">
-          {instructions ? documentItem(instructions) : <p className="ws-subtle">{INSTRUCTIONS_EMPTY}</p>}
-        </li>
+        {workstream && (
+          <li className="ws-doc" data-slot="instructions">
+            {instructions ? documentItem(instructions) : <p className="ws-subtle">{INSTRUCTIONS_EMPTY}</p>}
+          </li>
+        )}
         {references.length === 0 && <li className="ws-subtle">No reference documents yet.</li>}
         {references.map((doc) => (
           <li key={doc.key} className="ws-doc" data-kind="reference">
@@ -407,17 +499,19 @@ function KnowledgeBody({
             addDocument();
           }}
         >
-          <label>
-            Kind
-            <select
-              value={addDraft.kind}
-              disabled={writeOff}
-              onChange={(event) => setAddDraft({ ...addDraft, kind: event.target.value === "instructions" ? "instructions" : "reference" })}
-            >
-              <option value="reference">Reference</option>
-              <option value="instructions">Instructions</option>
-            </select>
-          </label>
+          {workstream && (
+            <label>
+              Kind
+              <select
+                value={addDraft.kind}
+                disabled={writeOff}
+                onChange={(event) => setAddDraft({ ...addDraft, kind: event.target.value === "instructions" ? "instructions" : "reference" })}
+              >
+                <option value="reference">Reference</option>
+                <option value="instructions">Instructions</option>
+              </select>
+            </label>
+          )}
           <label>
             New document key
             <input type="text" autoComplete="off" value={addDraft.key} disabled={writeOff} onChange={(event) => setAddDraft({ ...addDraft, key: event.target.value })} />
@@ -493,6 +587,16 @@ function KnowledgeBody({
         </details>
       )}
 
+      {workstream && declaredRepositories.length > 0 && (
+        <section aria-label="Inherited from declared repositories" className="ws-inherited">
+          <h3>Inherited from declared repositories</h3>
+          <p className="ws-subtle">Read only here. Each repository&apos;s documents change on its Knowledge tab, and workers on this workstream read them too.</p>
+          {declaredRepositories.map((projectId) => (
+            <InheritedRepository key={projectId} projectId={projectId} onOpen={onOpenRepositoryKnowledge} />
+          ))}
+        </section>
+      )}
+
       <div className="ws-knowledge-result">
         <div role="status" aria-live="polite">
           {busy && action.state.phase === "pending" && <span className="ui-action-pending">{action.state.text}</span>}
@@ -509,22 +613,34 @@ function KnowledgeBody({
 }
 
 /**
- * A workstream's knowledge. Writes need a live connection and an approver, as the other user-only changes do; a page
- * lock (a stale connection, unread data, or an archived workstream) turns them off with its reason.
+ * A workstream's or a repository's knowledge. Writes need a live connection and an approver, as the other user-only changes do; a page
+ * lock (a stale connection, unread data, or an archived owner) turns them off with its reason. A workstream passes its declared
+ * repositories, whose documents it lists read only, and a way to open each repository's Knowledge tab.
  */
-export function KnowledgeSection({ workstreamId, locked }: { workstreamId: string; locked: string | null }) {
+export function KnowledgeSection({
+  owner,
+  locked = null,
+  declaredRepositories = [],
+  onOpenRepositoryKnowledge,
+}: {
+  owner: KnowledgeOwner;
+  locked?: string | null;
+  declaredRepositories?: readonly string[];
+  onOpenRepositoryKnowledge?: (projectId: string) => void;
+}) {
   const { surfaces } = useServices();
   const gate = useGate();
   const source = surfaces.knowledge;
   const live = source.provenance.kind === "daemon";
   // Read from the negotiated list, so the tab does not flicker while the connection restarts.
   const supported = !live || gate.connection.capabilities.includes("standing_approvals");
-  // How many pages of removed documents the page shows, for the workstream on screen.
-  const [paging, setPaging] = useState({ workstreamId, pages: 1 });
-  const pages = paging.workstreamId === workstreamId ? paging.pages : 1;
-  const index = useKnowledgeIndex(source, workstreamId, supported, pages);
+  const key = `${owner.kind}:${owner.id}`;
+  // How many pages of removed documents the page shows, for the owner on screen.
+  const [paging, setPaging] = useState({ key, pages: 1 });
+  const pages = paging.key === key ? paging.pages : 1;
+  const index = useKnowledgeIndex(source, owner, supported, pages);
   if (!supported) return <p className="ws-subtle">Knowledge is not available on this daemon.</p>;
-  const access = live && !gate.connected ? NOT_CONNECTED_REASON : live && !gate.connection.approver ? APPROVER_REQUIRED_NOTICE : locked;
+  const access = live && !gate.connected ? notConnectedReason(owner.kind) : live && !gate.connection.approver ? APPROVER_REQUIRED_NOTICE : locked;
   const { result } = index;
   if (result.status === "loading") return <p className="ws-subtle" role="status">Loading knowledge.</p>;
   if (result.status !== "ok") {
@@ -536,13 +652,15 @@ export function KnowledgeSection({ workstreamId, locked }: { workstreamId: strin
   }
   return (
     <KnowledgeBody
-      key={workstreamId}
-      workstreamId={workstreamId}
+      key={key}
+      owner={owner}
       snapshot={result.data}
       access={access}
       live={live}
       reload={index.reload}
-      showOlder={() => setPaging({ workstreamId, pages: pages + 1 })}
+      showOlder={() => setPaging({ key, pages: pages + 1 })}
+      declaredRepositories={declaredRepositories}
+      onOpenRepositoryKnowledge={onOpenRepositoryKnowledge}
     />
   );
 }

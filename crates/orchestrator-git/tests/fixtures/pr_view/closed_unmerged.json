@@ -10,6 +10,7 @@
   "isCrossRepository": false,
   "headRepositoryOwner": {"login": "octo"},
   "url": "https://github.com/octo/demo/pull/7",
+  "isDraft": false,
   "mergedAt": null,
   "closedAt": "2026-11-27T09:30:00Z"
 }

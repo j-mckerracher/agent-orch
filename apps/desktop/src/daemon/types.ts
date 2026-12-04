@@ -1190,6 +1190,15 @@ export interface ProposalTargetWire {
   repository_names?: string[] | null;
 }
 
+/** A repository a pending proposal touches that its target workstream does not declare. The card offers to declare it. */
+export interface UndeclaredRepositoryWire {
+  workstream_id: string;
+  workstream_title: string;
+  workstream_revision: number;
+  project_code: string;
+  project_name: string;
+}
+
 /** One proposed action (DPES-1105). `params` is the canonical JSON the digest binds; it may hold `kind`. */
 export interface ActionProposalWire {
   id: string;
@@ -1221,6 +1230,10 @@ export interface ActionProposalWire {
   autonomous?: boolean;
   /** True when the turn that made the card started a web fetch or search, so the card never ran on its own (DPES-1105 part 3b). Absent from older daemons. */
   after_web?: boolean;
+  /** The reason a pending card waits on, when one applies: `undeclared_repository` for a repository its workstream does not declare. Absent from older daemons; null when none applies. */
+  card_reason_code?: string | null;
+  /** Set when a pending card touches a repository its workstream does not declare. Absent from older daemons; null otherwise. */
+  undeclared_repository?: UndeclaredRepositoryWire | null;
   /** On an executed `task.propose`: what this one task changes from the project default, at the user's request. Absent from older daemons. */
   overrides?: ProposalOverrideWire[];
   created_at: string;
@@ -2171,6 +2184,13 @@ export type KnowledgeKindWire = "reference" | "instructions";
 /** Who wrote a workstream document: the user, or the orchestrator through a proposal it made. */
 export type KnowledgeAuthorWire = "user" | "orchestrator";
 
+/** Whose knowledge a `knowledge.*` call names (DPES-1108): a workstream, or a repository by its project id. */
+export type KnowledgeOwner = { kind: "workstream"; id: string } | { kind: "repository"; id: string };
+/** The owner a `knowledge.*` reply names by its wire field: `workstream_id`, or `project_id` for a repository. */
+export type KnowledgeOwnerIdWire = { workstream_id: string } | { project_id: string };
+/** The owner a `knowledge.list` reply names, with that owner's archive flag. */
+export type KnowledgeOwnerStateWire = { workstream_id: string; workstream_archived: boolean } | { project_id: string; repository_archived: boolean };
+
 /** A refusal's stable code, named by the core. The app words it; the daemon never sends text. */
 export type KnowledgeRefusalWire =
   | "bad_key"
@@ -2188,7 +2208,9 @@ export type KnowledgeRefusalWire =
   | "instructions_exists"
   | "workstream_archived"
   | "key_in_use"
-  | "already_restored";
+  | "already_restored"
+  | "instructions_not_allowed"
+  | "repository_archived";
 
 /** The field a content refusal names. */
 export type KnowledgeFieldWire = "key" | "title" | "summary" | "body";
@@ -2222,12 +2244,10 @@ export interface KnowledgeArchivedWire {
 }
 
 /**
- * `knowledge.list` result: one workstream's index (instructions first, then most recently confirmed), one page of its archive
+ * `knowledge.list` result: one owner's index (a workstream's instructions first, then most recently confirmed), one page of its archive
  * (newest first, at most 50, and the rows below `archive_before_id` when that was sent) and its limits. Bodies are never listed.
  */
-export interface KnowledgeListWire {
-  workstream_id: string;
-  workstream_archived: boolean;
+export type KnowledgeListWire = KnowledgeOwnerStateWire & {
   documents: KnowledgeDocumentWire[];
   /** Bytes used: the key, title, summary and body bytes of every document. */
   bytes: number;
@@ -2245,11 +2265,10 @@ export interface KnowledgeListWire {
     max_instructions_bytes: number;
     stale_after_days: number;
   };
-}
+};
 
 /** `knowledge.get` result: one document with its body. */
-export interface KnowledgeGetWire {
-  workstream_id: string;
+export type KnowledgeGetWire = KnowledgeOwnerIdWire & {
   key: string;
   kind: KnowledgeKindWire;
   title: string;
@@ -2259,7 +2278,7 @@ export interface KnowledgeGetWire {
   created_at_ms: number;
   confirmed_at_ms: number;
   stale: boolean;
-}
+};
 
 /** The document `knowledge.set` writes. The idempotency key is passed separately. */
 export interface KnowledgeDocumentInputWire {
@@ -2271,8 +2290,7 @@ export interface KnowledgeDocumentInputWire {
 }
 
 /** `knowledge.set` result. It never echoes the title, summary or body. A refusal wrote nothing. */
-export interface KnowledgeSetWire {
-  workstream_id: string;
+export type KnowledgeSetWire = KnowledgeOwnerIdWire & {
   key: string;
   outcome: "created" | "updated" | "confirmed" | "refused";
   refusal?: KnowledgeRefusalWire;
@@ -2280,23 +2298,21 @@ export interface KnowledgeSetWire {
   /** The workstream's total after the write, or the size it would have had for `over_budget`. */
   bytes: number;
   budget: number;
-}
+};
 
 /** `knowledge.confirm` result. */
-export interface KnowledgeConfirmWire {
-  workstream_id: string;
+export type KnowledgeConfirmWire = KnowledgeOwnerIdWire & {
   key: string;
   outcome: "confirmed" | "refused";
   refusal?: KnowledgeRefusalWire;
-}
+};
 
 /** `knowledge.remove` result. A removed document moves to the archive. */
-export interface KnowledgeRemoveWire {
-  workstream_id: string;
+export type KnowledgeRemoveWire = KnowledgeOwnerIdWire & {
   key: string;
   outcome: "removed" | "refused";
   refusal?: KnowledgeRefusalWire;
-}
+};
 
 /** `knowledge.restore` result. `bytes` and `budget` are sent with a refusal that concerns size. */
 export interface KnowledgeRestoreWire {

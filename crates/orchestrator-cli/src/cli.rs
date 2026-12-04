@@ -52,6 +52,11 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Find the task a trailer value names: a task id, or the `Correlation-Id` a candidate commit carries.
+    Lookup {
+        /// A task id, or a `Correlation-Id` trailer value.
+        value: String,
+    },
     /// Show one task's metadata-only timeline in journal sequence order.
     Timeline {
         /// Task identifier.
@@ -60,12 +65,19 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Count merged and closed-unmerged pull requests by UTC day and week.
+    /// Count merged, closed-unmerged and reverted pull requests by UTC day and week.
     PrOutcomes {
         /// Count only this project's pull requests.
         #[arg(long)]
         project: Option<String>,
         /// Print the counts as JSON instead of a Markdown table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print this home's daily activity rollups, one row per UTC day with journal activity.
+    /// The rows are keyed by the signed-in GitHub login for the gh-aw join (DPES-745).
+    DailyRollups {
+        /// Print the rollups as a JSON array instead of a Markdown table.
         #[arg(long)]
         json: bool,
     },
@@ -144,12 +156,20 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::inspect_task(&data_dir, &task_id)?;
             Ok(0)
         }
+        Commands::Lookup { value } => {
+            workflow::lookup_task(&data_dir, &value)?;
+            Ok(0)
+        }
         Commands::Timeline { task_id, json } => {
             workflow::show_timeline(&data_dir, &task_id, json)?;
             Ok(0)
         }
         Commands::PrOutcomes { project, json } => {
             workflow::show_pr_outcomes(&data_dir, project.as_deref(), json)?;
+            Ok(0)
+        }
+        Commands::DailyRollups { json } => {
+            workflow::show_daily_rollups(&data_dir, json)?;
             Ok(0)
         }
         Commands::Cancel { task_id } => {
@@ -200,6 +220,7 @@ mod tests {
         let commands = [
             vec!["tasks"],
             vec!["inspect", "task-1"],
+            vec!["lookup", "task-1"],
             vec!["timeline", "task-1", "--json"],
             vec!["pr-outcomes"],
             vec!["pr-outcomes", "--project", "project-1", "--json"],

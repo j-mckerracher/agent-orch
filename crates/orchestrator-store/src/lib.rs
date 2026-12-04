@@ -90,6 +90,8 @@ mod sqlite_review;
 mod sqlite_settings;
 mod sqlite_skill_audit;
 pub use sqlite_skill_audit::SkillAuditRow;
+mod sqlite_stamped;
+pub use sqlite_stamped::StampedCommit;
 mod sqlite_supervision;
 mod sqlite_thinking;
 mod sqlite_tool_calls;
@@ -97,6 +99,7 @@ mod sqlite_turn_links;
 mod sqlite_verification;
 mod sqlite_wake;
 mod sqlite_worker_status;
+mod sqlite_workstream_transfer;
 mod sqlite_workstreams;
 pub use sqlite_actions::{
     stored_error_detail, ActionBlockOutcome, ActionOutcome, ActionProposal, ProposalEvent,
@@ -129,8 +132,9 @@ pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, Coordinat
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_knowledge::{
     ArchivePage, ArchiveReason, ArchivedDocument, ConfirmOutcome, DocumentIndexEntry,
-    DocumentInput, DocumentWriteOutcome, DocumentWriter, RemoveOutcome, RestoreOutcome,
-    WorkstreamDocument, WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
+    DocumentInput, DocumentWriteOutcome, DocumentWriter, ProjectMemoryMigrationReport,
+    ProjectMemoryMigrationSkipped, RemoveOutcome, RestoreOutcome, WorkstreamDocument,
+    WorkstreamKnowledge, KNOWLEDGE_ARCHIVE_LISTED,
 };
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
 pub use sqlite_mcp_servers::McpServerStoreError;
@@ -173,8 +177,10 @@ pub use sqlite_worker_status::{
     MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
     MAX_QUEUED_MESSAGES,
 };
+pub use sqlite_workstream_transfer::{TransferOutcome, TransferRefusal};
 pub use sqlite_workstreams::{
-    WorkstreamRevision, WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
+    CapHitCounts, RepositoryBackfillReport, WorkstreamCapHit, WorkstreamRevision,
+    WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
 pub mod audit_batch;
 mod audit_canonical;
@@ -184,7 +190,7 @@ pub mod audit_envelope;
 pub mod audit_identity;
 mod audit_sanitize;
 mod daily_rollup;
-pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
+pub use daily_rollup::{daily_rollups, DailyRollup, HomeDailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 pub use siem_spool::AssumedKeyRows;
@@ -194,7 +200,8 @@ mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod pr_outcomes;
 pub use pr_outcomes::{
-    count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes,
+    count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes, RevertCoverage,
+    RevertCoverageState,
 };
 mod task_timeline;
 pub use task_timeline::{task_timeline, task_timeline_with_page_size, TimelineEntry};
@@ -387,6 +394,9 @@ pub enum StoreError {
     /// An embedded SQLite migration failed while opening the store.
     #[error("database migration: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
+    /// The journal cannot be folded into daily rollups: a malformed login or a bad timestamp.
+    #[error("daily rollup: {0}")]
+    Rollup(#[from] RollupError),
     /// Event cursor must be nonnegative.
     #[error("event cursor must be nonnegative")]
     InvalidEventCursor,

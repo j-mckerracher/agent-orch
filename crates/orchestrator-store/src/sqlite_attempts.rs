@@ -7,6 +7,7 @@ use crate::sqlite_ops::{bump_task_version, current_task_state, validate_task_id}
 use orchestrator_core::task::Attempt;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::SqliteConnection;
 
 use crate::{SqliteStore, StoreError};
 
@@ -40,6 +41,48 @@ pub(crate) fn attempt_from_row(task_id: &str, row: &SqliteRow) -> Result<Attempt
     })
 }
 
+/// The attempt's audit correlation id, minted and stored on its row when the row has none. The UPDATE
+/// names `correlation_id IS NULL`, and the id is read back afterwards, so two first callers agree on one.
+pub(crate) async fn ensure_correlation_id(
+    connection: &mut SqliteConnection,
+    task_id: &str,
+    attempt_number: i64,
+) -> Result<String, StoreError> {
+    const READ: &str =
+        "SELECT correlation_id FROM attempts WHERE task_id = ? AND attempt_number = ?";
+    let stored: Option<String> = sqlx::query_scalar::<_, Option<String>>(READ)
+        .bind(task_id)
+        .bind(attempt_number)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or_else(|| StoreError::RecordNotFound {
+            entity: "attempt",
+            id: format!("{task_id}/{attempt_number}"),
+        })?;
+    if let Some(id) = stored {
+        return Ok(id);
+    }
+    let minted = uuid::Uuid::now_v7().hyphenated().to_string();
+    sqlx::query(
+        "UPDATE attempts SET correlation_id = ? \
+         WHERE task_id = ? AND attempt_number = ? AND correlation_id IS NULL",
+    )
+    .bind(&minted)
+    .bind(task_id)
+    .bind(attempt_number)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query_scalar::<_, Option<String>>(READ)
+        .bind(task_id)
+        .bind(attempt_number)
+        .fetch_one(&mut *connection)
+        .await?
+        .ok_or_else(|| StoreError::RecordNotFound {
+            entity: "attempt",
+            id: format!("{task_id}/{attempt_number}"),
+        })
+}
+
 impl SqliteStore {
     /// Returns durable attempts ordered by attempt number. Unknown tasks return `NotFound`.
     pub fn attempts_for_task(&self, task_id: &str) -> Result<Vec<Attempt>, StoreError> {
@@ -64,6 +107,50 @@ impl SqliteStore {
             rows.iter()
                 .map(|row| attempt_from_row(&task_id, row))
                 .collect()
+        })
+    }
+
+    /// The attempt's audit correlation id, minted and stored the first time it is asked for (DPES-741).
+    /// A local candidate asks when it is created, so its commit trailers and its handoff receipt name
+    /// the one id that every later read returns unchanged.
+    pub fn ensure_attempt_correlation_id(
+        &self,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<String, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        self.call(move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            let attempt_number: i64 = sqlx::query_scalar(
+                "SELECT attempt_number FROM attempts WHERE task_id = ? AND id = ?",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| StoreError::RecordNotFound {
+                entity: "attempt",
+                id: format!("{task_id}/{attempt_id}"),
+            })?;
+            ensure_correlation_id(&mut connection, &task_id, attempt_number).await
+        })
+    }
+
+    /// The task whose attempt carries `correlation_id`, or `None` when no attempt does (DPES-741).
+    pub fn task_for_correlation_id(
+        &self,
+        correlation_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let correlation_id = correlation_id.to_owned();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, String>(
+                "SELECT task_id FROM attempts WHERE correlation_id = ?",
+            )
+            .bind(&correlation_id)
+            .fetch_optional(&pool)
+            .await?)
         })
     }
 

@@ -26,6 +26,8 @@ import { ARCHIVED_REPOSITORIES_REASON, RepositoriesPanel } from "./Repositories"
 import { taskLabelOf, taskListNotice, workstreamStatus, type WsGroup, type WsTask } from "./model";
 import { PlanEditing } from "./PlanEditing";
 import { KnowledgeSection } from "./KnowledgeSection";
+import { workstreamOwner } from "../../../sources/surfaces/knowledge";
+import { useServices } from "../../services";
 import { STATE_TONE } from "./tone";
 import { WsTabs } from "./WsTabs";
 
@@ -346,6 +348,7 @@ export function WorkstreamDetail({
   onBack: () => void;
 }) {
   const reasonId = useId();
+  const { router } = useServices();
   const unlink = useAction();
   const archiveTask = useLastingAction();
   const runUnlink = useGroupRunner(unlink);
@@ -529,7 +532,18 @@ export function WorkstreamDetail({
             ),
           },
           { id: "activity", label: "Activity", content: <ActivityPane group={group} waits={waits} /> },
-          { id: "knowledge", label: "Knowledge", content: <KnowledgeSection workstreamId={group.id} locked={locked} /> },
+          {
+            id: "knowledge",
+            label: "Knowledge",
+            content: (
+              <KnowledgeSection
+                owner={workstreamOwner(group.id)}
+                locked={locked}
+                declaredRepositories={group.repositories}
+                onOpenRepositoryKnowledge={(projectId) => router.navigate({ name: "knowledge", projectId })}
+              />
+            ),
+          },
         ]}
       />
       <TechnicalDetails group={group} fixture={fixture} stale={stale} taskList={taskList} />
