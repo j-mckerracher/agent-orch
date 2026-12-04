@@ -24,7 +24,7 @@ use crate::{SqliteStore, StoreError};
 
 /// Task states that count as open work a coordinator owns, as stored (JSON text). A failed task
 /// runs nothing until a retry, so it is not open.
-const OPEN_TASK_STATES: &str =
+pub(crate) const OPEN_TASK_STATES: &str =
     "('\"Created\"', '\"Queued\"', '\"Running\"', '\"Waiting\"', '\"Verifying\"')";
 
 /// Why the store refused a coordinator write. Carried inside a `StoreError::Io` of kind

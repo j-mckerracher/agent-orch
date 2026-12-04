@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use orchestrator_core::supervision::{admit, Admission, MonitoringMode};
+use orchestrator_core::supervision::{admit, Admission, MonitoringMode, DAY_MS};
 use orchestrator_store::{ConversationTarget, WakeOutcome, WakeRecord, WakeState, WAKE_PAGE_SIZE};
 
 use super::conversations::TargetParam;
@@ -153,6 +153,10 @@ impl DaemonApi {
             .map(|(scope, count)| json!({"target": target_wire(&scope), "count": count}))
             .collect();
         let away = self.store.away_windows().map_err(map_store_error)?;
+        let cap_hits = self
+            .store
+            .workstream_cap_hits_since(now.saturating_sub(7 * DAY_MS))
+            .map_err(|_| RpcError::Internal)?;
         let next_check_at = self.wake.as_ref().and_then(|wake| {
             let has_open = self
                 .store
@@ -192,6 +196,7 @@ impl DaemonApi {
             "epoch": self.store.store_epoch().map_err(map_store_error)?,
             "next_check_at": next_check_at,
             "composers": composers,
+            "cap_hits_7d": {"depth": cap_hits.depth, "breadth": cap_hits.breadth},
         }))
     }
 }

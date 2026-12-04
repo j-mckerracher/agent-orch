@@ -60,6 +60,8 @@ impl QuestionStance {
 pub enum QuestionRouting {
     /// Held for the dispatching project or workstream coordinator.
     DispatchingOrchestrator,
+    /// Held for the parent of a sub-workstream, when the sub-workstream's coordinator cannot act.
+    ParentWorkstream,
     /// Held for the global orchestrator (either dispatched by Global or escalated from a coordinator).
     GlobalOrchestrator,
     /// Surfaced on the user's Review & Decisions page.
@@ -71,6 +73,7 @@ impl QuestionRouting {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DispatchingOrchestrator => "dispatching_orchestrator",
+            Self::ParentWorkstream => "parent_workstream",
             Self::GlobalOrchestrator => "global_orchestrator",
             Self::User => "user",
         }
@@ -79,6 +82,7 @@ impl QuestionRouting {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "dispatching_orchestrator" => Some(Self::DispatchingOrchestrator),
+            "parent_workstream" => Some(Self::ParentWorkstream),
             "global_orchestrator" => Some(Self::GlobalOrchestrator),
             "user" => Some(Self::User),
             _ => None,
@@ -105,14 +109,29 @@ pub const fn initial_question_routing(
     }
 }
 
+/// The tier above `current`, whatever the stance. A dispatching tier sits under its parent
+/// workstream when it has one, else under Global; `User` is the top of the chain.
+pub const fn tier_above(current: QuestionRouting, has_parent: bool) -> QuestionRouting {
+    match current {
+        QuestionRouting::DispatchingOrchestrator if has_parent => QuestionRouting::ParentWorkstream,
+        QuestionRouting::DispatchingOrchestrator | QuestionRouting::ParentWorkstream => {
+            QuestionRouting::GlobalOrchestrator
+        }
+        QuestionRouting::GlobalOrchestrator | QuestionRouting::User => QuestionRouting::User,
+    }
+}
+
 /// Next routing tier when the current owner escalates a question.
 /// Under `AlwaysDecide`, the global orchestrator cannot escalate to the user.
 pub const fn escalate_question_routing(
     current: QuestionRouting,
     stance: QuestionStance,
+    has_parent: bool,
 ) -> Result<QuestionRouting, &'static str> {
     match current {
-        QuestionRouting::DispatchingOrchestrator => Ok(QuestionRouting::GlobalOrchestrator),
+        QuestionRouting::DispatchingOrchestrator | QuestionRouting::ParentWorkstream => {
+            Ok(tier_above(current, has_parent))
+        }
         QuestionRouting::GlobalOrchestrator => match stance {
             QuestionStance::AlwaysDecide => Err("always_decide_forbids_user_escalation"),
             QuestionStance::DecideWhenConfident
@@ -121,6 +140,21 @@ pub const fn escalate_question_routing(
         },
         QuestionRouting::User => Err("already_at_user"),
     }
+}
+
+/// The tier that holds an open question now: `stored` when `is_available` says it can act, else the
+/// first tier above it that can, skipping each unavailable one. The chain ends at `User`, which holds
+/// the question whatever the stance, so no question waits on tiers that cannot act.
+pub fn holding_tier(
+    stored: QuestionRouting,
+    has_parent: bool,
+    is_available: impl Fn(QuestionRouting) -> bool,
+) -> QuestionRouting {
+    let mut tier = stored;
+    while tier != QuestionRouting::User && !is_available(tier) {
+        tier = tier_above(tier, has_parent);
+    }
+    tier
 }
 
 /// Longest question, in bytes.
@@ -481,30 +515,101 @@ mod tests {
     }
 
     #[test]
-    fn escalation_walks_dispatching_to_global_to_user_unless_always_decide() {
+    fn escalation_climbs_child_parent_global_then_user_unless_always_decide() {
         assert_eq!(
             escalate_question_routing(
                 QuestionRouting::DispatchingOrchestrator,
-                QuestionStance::AlwaysDecide
+                QuestionStance::AlwaysDecide,
+                true
+            ),
+            Ok(QuestionRouting::ParentWorkstream)
+        );
+        assert_eq!(
+            escalate_question_routing(
+                QuestionRouting::ParentWorkstream,
+                QuestionStance::AlwaysDecide,
+                true
             ),
             Ok(QuestionRouting::GlobalOrchestrator)
         );
         assert!(escalate_question_routing(
             QuestionRouting::GlobalOrchestrator,
-            QuestionStance::AlwaysDecide
+            QuestionStance::AlwaysDecide,
+            true
         )
         .is_err());
         assert_eq!(
             escalate_question_routing(
                 QuestionRouting::GlobalOrchestrator,
-                QuestionStance::DecideWhenConfident
+                QuestionStance::DecideWhenConfident,
+                true
             ),
             Ok(QuestionRouting::User)
         );
         assert!(escalate_question_routing(
             QuestionRouting::User,
-            QuestionStance::DecideWhenConfident
+            QuestionStance::DecideWhenConfident,
+            false
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_top_level_dispatching_question_escalates_straight_to_global() {
+        assert_eq!(
+            escalate_question_routing(
+                QuestionRouting::DispatchingOrchestrator,
+                QuestionStance::DecideWhenConfident,
+                false
+            ),
+            Ok(QuestionRouting::GlobalOrchestrator)
+        );
+    }
+
+    #[test]
+    fn holding_tier_skips_each_unavailable_tier_to_the_first_that_can_act() {
+        let child_down = |tier| tier != QuestionRouting::DispatchingOrchestrator;
+        assert_eq!(
+            holding_tier(QuestionRouting::DispatchingOrchestrator, true, child_down),
+            QuestionRouting::ParentWorkstream
+        );
+        let parent_down = |tier| {
+            !matches!(
+                tier,
+                QuestionRouting::DispatchingOrchestrator | QuestionRouting::ParentWorkstream
+            )
+        };
+        assert_eq!(
+            holding_tier(QuestionRouting::DispatchingOrchestrator, true, parent_down),
+            QuestionRouting::GlobalOrchestrator
+        );
+        assert_eq!(
+            holding_tier(QuestionRouting::DispatchingOrchestrator, true, |_| true),
+            QuestionRouting::DispatchingOrchestrator
+        );
+    }
+
+    #[test]
+    fn holding_tier_reaches_the_user_when_every_orchestrator_tier_is_down() {
+        assert_eq!(
+            holding_tier(QuestionRouting::DispatchingOrchestrator, true, |_| false),
+            QuestionRouting::User
+        );
+        assert_eq!(
+            holding_tier(QuestionRouting::GlobalOrchestrator, false, |_| false),
+            QuestionRouting::User
+        );
+    }
+
+    #[test]
+    fn parent_workstream_is_stored_under_its_own_name() {
+        assert_eq!(
+            QuestionRouting::parse("parent_workstream"),
+            Some(QuestionRouting::ParentWorkstream)
+        );
+        assert_eq!(
+            QuestionRouting::ParentWorkstream.as_str(),
+            "parent_workstream"
+        );
     }
 }

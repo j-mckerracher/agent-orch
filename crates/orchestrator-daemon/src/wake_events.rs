@@ -267,7 +267,9 @@ fn wait(
             // A question a stance routes to an orchestrator is not waiting for the user.
             match facts.and_then(|facts| facts.question_routing) {
                 Some(
-                    QuestionRouting::DispatchingOrchestrator | QuestionRouting::GlobalOrchestrator,
+                    QuestionRouting::DispatchingOrchestrator
+                    | QuestionRouting::ParentWorkstream
+                    | QuestionRouting::GlobalOrchestrator,
                 ) => "has a question held for its orchestrator to answer or escalate",
                 _ => "is waiting for the user's decision",
             },
@@ -635,6 +637,7 @@ mod tests {
             wait_note: None,
             request_text: None,
             question_routing: None,
+            parent_workstream: None,
         }
     }
 
