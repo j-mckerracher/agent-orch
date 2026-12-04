@@ -1100,7 +1100,7 @@ fn work_is_routed_to_a_sub_workstream_only_by_its_parent() {
 #[test]
 fn an_active_child_listing_leaves_out_an_archived_child_and_its_repositories() {
     let f = fixture();
-    top(&f.store, "w1", &["p1"]);
+    top(&f.store, "w1", &["p1", "p2"]);
     child(&f.store, "c1", "w1", &["p1"]);
     child(&f.store, "c2", "w1", &["p2"]);
     state_of(&f.store, "c1", WorkstreamState::Archived);
