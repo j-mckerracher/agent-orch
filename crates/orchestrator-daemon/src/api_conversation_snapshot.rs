@@ -15,9 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use orchestrator_agents::{AgentCatalog, CatalogState, ModelOption};
 use orchestrator_core::approval::ApprovalActionKind;
-use orchestrator_core::knowledge::{
-    self, DocumentKind, KnowledgeOwner, REPOSITORY_BUDGET_BYTES, WORKSTREAM_BUDGET_BYTES,
-};
+use orchestrator_core::knowledge::{self, DocumentKind, KnowledgeOwner, WORKSTREAM_BUDGET_BYTES};
 use orchestrator_core::load_gate::{Reading, Unknown};
 use orchestrator_core::memory::{budget, is_stale, MemoryKind, MemoryScope, MAX_TEXT_BYTES};
 use orchestrator_core::orchestrator_action::{
@@ -1116,38 +1114,39 @@ fn workstream_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<B
     }]
 }
 
-/// The index of each repository the workstream declares, in declared order. A repository with no
-/// documents costs no snapshot bytes, and one that cannot be read is listed as unavailable.
+/// The index of each repository the workstream declares, in declared order, inside one ranked block
+/// so many declared repositories cannot exceed the snapshot budget with untrimmed headings. A
+/// repository with no documents costs no snapshot bytes.
 fn repository_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<Block> {
     let repositories = match store.get_workstream(workstream_id) {
         Ok(workstream) => workstream.repositories,
         Err(_) => return vec![Block::unavailable("Repository knowledge")],
     };
-    let mut blocks = Vec::new();
+    let mut items = Vec::new();
     for project_id in &repositories {
         let label = project_label(project_id);
         let Ok(index) = store.document_index(&KnowledgeOwner::Repository(project_id.clone()))
         else {
-            blocks.push(Block::unavailable(&format!(
-                "Repository knowledge for {label}"
-            )));
+            items.push(format!("- [{label}] unavailable"));
             continue;
         };
         if index.is_empty() {
             continue;
         }
-        let bytes: usize = index.iter().map(|entry| entry.bytes).sum();
-        let items = index_items(&index);
-        blocks.push(Block {
-            head: format!(
-                "Repository knowledge for {label} ({bytes} of {REPOSITORY_BUDGET_BYTES} bytes). {KNOWLEDGE_RULE}:"
-            ),
-            total: items.len(),
-            items,
-            rank: RANK_REPOSITORY_KNOWLEDGE,
-        });
+        for line in index_items(&index) {
+            let rest = line.strip_prefix("- ").unwrap_or(&line);
+            items.push(format!("- [{label}] {rest}"));
+        }
     }
-    blocks
+    if items.is_empty() {
+        return Vec::new();
+    }
+    vec![Block {
+        head: format!("Repository knowledge of declared repositories. {KNOWLEDGE_RULE}:"),
+        total: items.len(),
+        items,
+        rank: RANK_REPOSITORY_KNOWLEDGE,
+    }]
 }
 
 /// One line per document, in index order: its key, a marker for instructions and for staleness, then
@@ -3649,13 +3648,14 @@ mod tests {
         make_project(&store, alpha, alpha, json!({}));
         make_project(&store, gamma, gamma, json!({}));
         make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha]);
+        let now = crate::executor::unix_now_ms();
         put_document(
             &store,
             "ws-1",
             "plan",
             DocumentKind::Reference,
             ["Plan title", "Plan summary.", "Plan body."],
-            1,
+            now,
         );
         for project in [alpha, gamma] {
             store
@@ -3669,7 +3669,7 @@ mod tests {
                         body: "Repository body text.".into(),
                     },
                     DocumentWriter::User,
-                    1,
+                    now,
                 )
                 .unwrap();
         }
@@ -3681,23 +3681,20 @@ mod tests {
         );
         let workstream_at = snapshot.find("Workstream knowledge (").unwrap();
         let repository_at = snapshot
-            .find(&format!(
-                "Repository knowledge for {} (",
-                project_label(alpha)
-            ))
+            .find("Repository knowledge of declared repositories.")
             .unwrap_or_else(|| panic!("{snapshot}"));
         assert!(workstream_at < repository_at, "{snapshot}");
         assert!(
-            snapshot.contains("- pr-size: PR size. Under 400 lines."),
+            snapshot.contains(&format!(
+                "- [{}] pr-size: PR size. Under 400 lines.",
+                project_label(alpha)
+            )),
             "{snapshot}"
         );
         assert!(!snapshot.contains("Repository body text."), "{snapshot}");
         assert!(!snapshot.contains("/Users/someone"), "{snapshot}");
         assert!(
-            !snapshot.contains(&format!(
-                "Repository knowledge for {}",
-                project_label(gamma)
-            )),
+            !snapshot.contains(&format!("[{}]", project_label(gamma))),
             "{snapshot}"
         );
     }
@@ -3705,33 +3702,38 @@ mod tests {
     #[test]
     fn a_long_repository_index_is_cut_before_the_workstreams_index() {
         let (_directory, store) = store();
+        let now = crate::executor::unix_now_ms();
         let alpha = "/Users/someone/repo-1108-long/alpha";
+        let beta = "/Users/someone/repo-1108-long/beta";
         make_project(&store, alpha, alpha, json!({}));
-        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha]);
+        make_project(&store, beta, beta, json!({}));
+        make_workstream_declaring(&store, "ws-1", "Ship M7", &[alpha, beta]);
         put_document(
             &store,
             "ws-1",
             "plan",
             DocumentKind::Reference,
             ["Plan title", "Plan summary.", "Plan body."],
-            1,
+            now,
         );
         let summary = "Summary words repeat here, long enough to fill the line. ".repeat(3);
-        for index in 0..50 {
-            store
-                .set_document(
-                    &KnowledgeOwner::Repository(alpha.to_owned()),
-                    DocumentInput {
-                        key: format!("repo-{index}"),
-                        kind: DocumentKind::Reference,
-                        title: "Repository document title".into(),
-                        summary: summary.clone(),
-                        body: "Body.".into(),
-                    },
-                    DocumentWriter::User,
-                    1,
-                )
-                .unwrap();
+        for project in [alpha, beta] {
+            for index in 0..30 {
+                store
+                    .set_document(
+                        &KnowledgeOwner::Repository(project.to_owned()),
+                        DocumentInput {
+                            key: format!("repo-{index}"),
+                            kind: DocumentKind::Reference,
+                            title: "Repository document title".into(),
+                            summary: summary.clone(),
+                            body: "Body.".into(),
+                        },
+                        DocumentWriter::User,
+                        now,
+                    )
+                    .unwrap();
+            }
         }
         let snapshot = build_snapshot(
             &store,
@@ -3746,9 +3748,9 @@ mod tests {
         );
         let listed = snapshot
             .lines()
-            .filter(|line| line.starts_with("- repo-"))
+            .filter(|line| line.contains("] repo-"))
             .count();
-        assert!(listed < 50, "{snapshot}");
+        assert!(listed < 60, "{snapshot}");
     }
 
     #[test]

@@ -450,6 +450,7 @@ describe("repository knowledge (DPES-1108)", () => {
     expect(fake.callsTo("knowledge.remove")[0]!.params).toEqual({ project_id: REPO, key: "api-notes", idempotency_key: expect.any(String) });
 
     await user.click(await screen.findByText("Removed documents (2)"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore document old-build" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Restore document old-build" }));
     expect(await screen.findByText("Restored old-build.")).toBeInTheDocument();
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 9, project_id: REPO, idempotency_key: expect.any(String) });
