@@ -6690,6 +6690,7 @@ fn workstream_with(
                 state: WorkstreamState::Active,
                 revision: INITIAL_REVISION,
                 repositories: Vec::new(),
+                parent_id: None,
             },
             "test",
         )

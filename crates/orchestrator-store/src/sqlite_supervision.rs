@@ -731,6 +731,7 @@ mod tests {
                     state: WorkstreamState::Active,
                     revision: 1,
                     repositories: Vec::new(),
+                    parent_id: None,
                 },
                 "test",
             )

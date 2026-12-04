@@ -1345,7 +1345,7 @@ fn a_project_grant_covers_a_repository_that_no_workstream_declares() {
     assert_eq!(uses_used(&api, &grant), 1);
 }
 
-/// The release before migration 0133 left a linked task with nothing declared. The start of the
+/// The release before migration 0135 left a linked task with nothing declared. The start of the
 /// daemon backfills the declaration, and the grant that covered the task before still covers it.
 #[test]
 fn a_workstream_grant_that_matched_a_linked_repository_still_matches_after_the_backfill() {
