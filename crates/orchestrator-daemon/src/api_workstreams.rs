@@ -642,7 +642,7 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
 
 impl DaemonApi {
     /// Declares, once per store, the repositories each workstream's linked tasks already run in
-    /// (migration 0133). A workstream's grants and autonomous cards cover only its declared
+    /// (migration 0135). A workstream's grants and autonomous cards cover only its declared
     /// repositories, so this keeps what they covered before. Logs counts only, never a name or a
     /// path.
     pub(super) fn backfill_workstream_repositories(&self) {

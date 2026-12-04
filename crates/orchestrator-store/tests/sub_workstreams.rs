@@ -1,4 +1,4 @@
-//! Sub-workstreams, step I1 (migration 0135): the parent link, the depth and breadth caps, the
+//! Sub-workstreams, step I1 (migration 0137): the parent link, the depth and breadth caps, the
 //! repository subset, the archive and suspension rules, the cap-hit record, and `transfer_work`.
 //!
 //! The store's public API does the writes. A raw second connection tries the writes the

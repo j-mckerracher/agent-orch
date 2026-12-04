@@ -523,7 +523,7 @@ impl SqliteStore {
     }
 
     /// Declares, once per store, each repository that an unarchived workstream's linked tasks run in
-    /// and that it does not declare yet (migration 0133). Each declaration is a workstream change: a
+    /// and that it does not declare yet (migration 0135). Each declaration is a workstream change: a
     /// revision bump and a snapshot with `actor`. A repository past [`MAX_REPOSITORIES`] is skipped,
     /// not an error. The marker row commits with the changes, so a later run does nothing, even
     /// after the person removed a declaration.

@@ -1,4 +1,4 @@
-//! Migration 0135 adds `workstreams.parent_id` and its guards to a store that already holds
+//! Migration 0137 adds `workstreams.parent_id` and its guards to a store that already holds
 //! workstreams. Every workstream that exists before it must read as top-level, keep its
 //! repositories and old revision snapshots, and take a sub-workstream like a new one.
 
@@ -11,7 +11,7 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
 
-const SUB_WORKSTREAMS: i64 = 135;
+const SUB_WORKSTREAMS: i64 = 137;
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -20,7 +20,7 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// The database as the migration before 0135 left it, with one workstream that declares a
+/// The database as the migration before 0137 left it, with one workstream that declares a
 /// repository and carries a revision snapshot written before `parent_id` existed.
 fn database_before_sub_workstreams(directory: &Path) {
     let legacy_dir = directory.join("legacy-migrations");
