@@ -750,3 +750,67 @@ fn a_create_without_repositories_keeps_its_stored_request_fingerprint() {
         json!({"title": "Ship", "summary": "", "idempotency_key": "k"})
     );
 }
+
+#[test]
+fn get_and_list_show_the_parent_the_active_child_count_and_the_cap_hits() {
+    use orchestrator_core::workstream::{CapKind, Workstream, WorkstreamState};
+    use orchestrator_store::WorkstreamCapHit;
+
+    let (_dir, api) = new_api();
+    let top_id = workstream_id(&create_workstream(&api, "k1"));
+    for id in ["c1", "c2"] {
+        let child = Workstream::new(id, "Child", "")
+            .unwrap()
+            .with_parent(&top_id)
+            .unwrap();
+        api.store.create_workstream(&child, "test").unwrap();
+    }
+    api.store
+        .update_workstream("c2", 1, None, None, Some(WorkstreamState::Archived), "test")
+        .unwrap();
+    api.store
+        .record_workstream_cap_hit(&WorkstreamCapHit {
+            kind: CapKind::Breadth,
+            workstream_id: top_id.clone(),
+            observed: 8,
+            limit: 8,
+            turn_id: None,
+        })
+        .unwrap();
+
+    let listed = call(&api, "workstreams.list", json!({})).unwrap();
+    let row = |id: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&top_id)["active_children"], 1);
+    assert!(row(&top_id).get("parent_id").is_none());
+    assert_eq!(row("c1")["parent_id"], top_id.as_str());
+    assert_eq!(row("c1")["active_children"], 0);
+
+    let active = call(&api, "workstreams.list", json!({"state": "active"})).unwrap();
+    let ids: Vec<_> = active
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [top_id.as_str(), "c1"]);
+    assert_eq!(active[0]["active_children"], 1);
+
+    let got = call(&api, "workstreams.get", json!({"workstream_id": top_id})).unwrap();
+    assert_eq!(got["active_children"], 1);
+    assert_eq!(got["cap_hits"]["depth"], 0);
+    assert_eq!(got["cap_hits"]["breadth"], 1);
+    assert!(got["cap_hits"]["last_hit_at_ms"].as_i64().unwrap() > 0);
+
+    let child = call(&api, "workstreams.get", json!({"workstream_id": "c1"})).unwrap();
+    assert_eq!(child["workstream"]["parent_id"], top_id.as_str());
+    assert_eq!(child["active_children"], 0);
+    assert_eq!(child["cap_hits"]["last_hit_at_ms"], Value::Null);
+}
