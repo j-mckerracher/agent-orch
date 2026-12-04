@@ -664,7 +664,7 @@ fn cutover_01_workstream_and_project_coordinators_under_global() {
     // Unfinished workstream A cannot be archived while it owns open work or unanswered request.
     let archive_err = api
         .store
-        .update_workstream(ws_a, 1, None, None, Some(WorkstreamState::Archived), "user")
+        .update_workstream(ws_a, 2, None, None, Some(WorkstreamState::Archived), "user")
         .unwrap_err();
     assert!(matches!(
         &archive_err,

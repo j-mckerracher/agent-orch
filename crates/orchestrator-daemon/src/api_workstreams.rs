@@ -599,14 +599,17 @@ impl DaemonApi {
     /// path.
     pub(super) fn backfill_workstream_repositories(&self) {
         match self.store.backfill_workstream_repositories("migration") {
-            Ok(report) => self.config.diagnostics.info(
-                "workstreams",
-                "workstream_repositories_backfilled",
-                &[
-                    ("workstreams", &report.workstreams.to_string()),
-                    ("repositories", &report.repositories.to_string()),
-                ],
-            ),
+            Ok(report) if report.workstreams > 0 || report.repositories > 0 => {
+                self.config.diagnostics.info(
+                    "workstreams",
+                    "workstream_repositories_backfilled",
+                    &[
+                        ("workstreams", &report.workstreams.to_string()),
+                        ("repositories", &report.repositories.to_string()),
+                    ],
+                )
+            }
+            Ok(_) => {}
             Err(_) => self.config.diagnostics.warn(
                 "workstreams",
                 "workstream_repositories_backfill_failed",

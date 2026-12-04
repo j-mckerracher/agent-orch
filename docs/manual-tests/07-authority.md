@@ -313,9 +313,9 @@ Purpose: a standing approval for a workstream covers the repositories it declare
 11. Open **Workstreams**, then `Grant stream`. On the Overview tab, click **Remove** beside `manual-test-project`.
 12. Choose **Global orchestrator** and send this message:
 
-   ```text
-   Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Grant stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "GRANT-4: Read README.md and report its first line again. Change no file."
-   ```
+    ```text
+    Propose exactly one action and nothing else: task.propose for project manual-test-project in the workstream "Grant stream" (give its workstream_id), task_kind Investigate, delivery ReportOnly, objective "GRANT-4: Read README.md and report its first line again. Change no file."
+    ```
 
 13. Wait 30 seconds and read the card. Then open **Settings**, then **Agent Permissions**, and read the standing approval's row again.
 

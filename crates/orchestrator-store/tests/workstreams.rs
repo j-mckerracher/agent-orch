@@ -981,6 +981,7 @@ fn archived_workstreams_and_links_to_removed_projects_are_left_alone() {
         .create_workstream(&Workstream::new("w3", "Removed", "").unwrap(), "user")
         .unwrap();
     store.link_task("w3", "t3", None).unwrap();
+    store.transition("t3", TaskEvent::CancelRequested).unwrap();
     store.archive_project("p3").unwrap();
 
     let report = store.backfill_workstream_repositories("migration").unwrap();
