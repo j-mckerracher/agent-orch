@@ -56,7 +56,7 @@ use orchestrator_runtime::reconcile::{
     observe_process,
 };
 use orchestrator_store::{
-    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store,
+    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1191,20 +1191,31 @@ fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> Stri
     table
 }
 
-/// Prints the task a trailer value names (DPES-741). A `Correlation-Id` trailer resolves through the attempt
-/// that carries it; any other value must be a task id, which a commit's `Task` trailer names. A value that
-/// names no task is an error.
+/// Prints the task a value names (DPES-741). A `Correlation-Id` trailer names the task of the attempt that carries
+/// it, and a `Task` trailer names the task by its id. A value that names two different tasks is refused, and one
+/// that names none is an error.
 pub fn lookup_task(data_dir: &Path, value: &str) -> Result<(), String> {
     let store = open_store(data_dir)?;
-    let (task_id, trailer) = match store
+    let by_correlation = store
         .task_for_correlation_id(value)
-        .map_err(|error| format!("cannot look up {value}: {error}"))?
-    {
-        Some(task_id) => (task_id, "Correlation-Id"),
-        None => {
-            validate_task_id(value)?;
-            (value.to_owned(), "Task")
+        .map_err(|error| format!("cannot look up {value}: {error}"))?;
+    let by_task_id = match validate_task_id(value) {
+        Ok(()) => match store.get(value) {
+            Ok(task) => Some(task.contract.id),
+            Err(StoreError::NotFound(_)) => None,
+            Err(error) => return Err(format!("cannot look up {value}: {error}")),
+        },
+        Err(_) => None,
+    };
+    let (task_id, trailer) = match (by_correlation, by_task_id) {
+        (Some(correlated), Some(named)) if correlated != named => {
+            return Err(format!(
+                "{value} names two tasks, {correlated} by its Correlation-Id trailer and {named} by its Task trailer"
+            ));
         }
+        (Some(correlated), _) => (correlated, "Correlation-Id"),
+        (None, Some(named)) => (named, "Task"),
+        (None, None) => return Err(format!("no task is named by {value}")),
     };
     let task = store
         .get(&task_id)

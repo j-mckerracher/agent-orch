@@ -1,27 +1,29 @@
 //! Commit trailers that name the task a candidate delivers (DPES-741).
 //!
-//! The daemon writes three trailers on the commits of a local candidate when the candidate is created:
-//! `Task`, the task id; `Requester`, the account the work is for; and `Correlation-Id`, the attempt's
-//! audit id. A commit is rewritten only when it is the candidate's alone: reachable from HEAD, from
-//! neither `base` nor any ref other than the branch HEAD names, and not already carrying this task's
-//! complete trailer set. So a commit that was published, that came from upstream, or that another branch
-//! holds is never rewritten, and a later attempt keeps the commits an earlier attempt stamped. A commit
-//! that names another task, or carries a partial or duplicated set, is refused rather than completed.
-//! A rewritten commit keeps its tree, author and committer, takes its rewritten parents, and drops a
-//! signature header, which signed the old object. HEAD moves only after every new object is written.
+//! The daemon writes three trailers on each commit of a local candidate it stamps: `Task`, the task id;
+//! `Requester`, the account the work is for; and `Correlation-Id`, the attempt's audit id. It records every
+//! commit it wrote, with its requester and audit id, in the store, before the candidate's branch moves to
+//! it. Delivery accepts a commit only when that record exists. The trailers inside a commit are text the
+//! agent can write too, so they never show who asked for the work on their own.
 //!
-//! Delivery checks the commits a pull request would add: those reachable from the checked head and from
-//! neither the target's remote-tracking branch, or `base` when that branch is not known, nor their
-//! ancestors. Each must carry exactly one `Task` naming the task, one valid `Requester` and one valid
-//! `Correlation-Id`. The identity returned is the newest commit's, so the pull request body names what the
-//! commits carry.
+//! Stamping touches only the commits the candidate alone holds: reachable from the checked-out head, from
+//! neither `base` nor any ref other than the task's own branch, and not recorded already. A commit that
+//! carries one of the three trailer keys without a record was not written by MCAO, so the candidate is
+//! refused. The checked-out branch must be the task's own, and the move of the branch is conditional on the
+//! head that was prepared, so nothing else is rewritten. Every Git read and write here ignores replacement
+//! objects, so the history inspected is the history that will be pushed.
 //!
-//! Trailers are read only from a message's trailer block, its last paragraph, as Git reads them, and a
-//! trailer may be written `Key: value` or `Key:value`. The values are metadata only. A value with a line
-//! break, a control character or surrounding space, or one that is not a login, a pseudonym or a UUIDv7,
-//! is refused before any commit is written, and the error names the field, never the value.
+//! Delivery takes the commits a pull request would add: those reachable from the head the attempt verified
+//! and will push, and from neither the target's current tip, fetched through the pinned endpoint, nor its
+//! ancestors. The caller checks each against the store's records.
+//!
+//! A trailer is read from a message's trailer block, its last paragraph, as Git reads it: keys compare
+//! case-insensitively, and continuation lines belong to the trailer before them. The values are metadata
+//! only. A value with a line break, a control character or surrounding space, or one that is not a login,
+//! a pseudonym or a UUIDv7, is refused before any commit is written, and the error names the field, never
+//! the value.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
@@ -32,13 +34,15 @@ use thiserror::Error;
 const TASK: &str = "Task";
 const REQUESTER: &str = "Requester";
 const CORRELATION: &str = "Correlation-Id";
+/// The keys of the trailers MCAO writes, lower-cased for comparison as Git compares keys.
+const OUR_KEYS: [&str; 3] = ["task", "requester", "correlation-id"];
 /// Longest GitHub login a requester may be, in bytes.
 const MAX_LOGIN_BYTES: usize = 39;
 /// Prefix of the pseudonym the audit envelope records for a local account, then 64 hex digits.
 const PSEUDONYM_PREFIX: &str = "hmac-sha256:";
 const PSEUDONYM_HEX_DIGITS: usize = 64;
 
-/// The values every commit of a candidate is stamped with.
+/// The values every commit MCAO stamps for a candidate carries.
 #[derive(Debug, Clone, Copy)]
 pub struct CandidateTrailers<'a> {
     /// The task the candidate belongs to.
@@ -49,26 +53,49 @@ pub struct CandidateTrailers<'a> {
     pub correlation_id: &'a str,
 }
 
-/// The requester and audit id that a delivered candidate's commits carry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskIdentity {
-    pub requester: String,
-    pub correlation_id: String,
-}
-
-/// Why a stamp or a delivery check did not complete. No variant carries a trailer value.
+/// Why a stamp or a delivery read did not complete. No variant carries a trailer value.
 #[derive(Debug, Error)]
 pub enum TrailerError {
     #[error("the {field} trailer is not a value this record may carry, so it is refused")]
     InvalidValue { field: &'static str },
-    #[error("a commit this candidate would deliver does not carry exactly one valid trailer set for the task")]
-    Unstamped,
-    #[error("the candidate adds no commit of its own to deliver")]
-    NoCommits,
+    #[error("a commit this candidate adds already carries trailers that MCAO did not write, so it is refused")]
+    ForeignTrailers,
+    #[error("the worktree's HEAD is not the task's branch, so nothing is stamped or delivered")]
+    WrongBranch,
     #[error("git {step} failed: {detail}")]
     Git { step: String, detail: String },
     #[error("a commit object is not in the form git writes")]
     MalformedCommit,
+}
+
+/// A stamp computed but not applied: the new commits are written, and the branch moves from `head` to `tip`
+/// only when [`finish_stamp`] runs.
+#[derive(Debug)]
+pub struct Stamp {
+    head: String,
+    tip: String,
+    rewrites: Vec<Rewrite>,
+}
+
+impl Stamp {
+    /// The commits the stamp writes, each with the commit it replaces. Parents come before children.
+    pub fn rewrites(&self) -> &[Rewrite] {
+        &self.rewrites
+    }
+
+    /// The commit the branch names once the stamp is applied.
+    pub fn tip(&self) -> &str {
+        &self.tip
+    }
+}
+
+/// A commit a stamp writes in place of `previous`. `fresh` is true when MCAO writes its trailers now. It is
+/// false when MCAO already stamped `previous` and only re-points it at rewritten parents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewrite {
+    pub previous: String,
+    pub commit: String,
+    pub fresh: bool,
 }
 
 impl CandidateTrailers<'_> {
@@ -102,27 +129,36 @@ impl CandidateTrailers<'_> {
     }
 }
 
-/// Stamps the commits the candidate alone holds, then moves HEAD to the stamped tip and returns it. A
-/// commit that is already stamped for this task, or that another ref reaches, keeps its id.
-pub fn stamp_candidate(
+/// Computes the stamp for the candidate at HEAD and writes its new commit objects, without moving the
+/// branch. `known` holds the commits MCAO already stamped for this task: they keep their ids unless a parent
+/// moved. `branch` is the task's own branch, and HEAD must name it.
+pub fn prepare_stamp(
     slot: &Path,
     base: &str,
+    branch: &str,
     trailers: &CandidateTrailers<'_>,
-) -> Result<String, TrailerError> {
+    known: &HashSet<String>,
+) -> Result<Stamp, TrailerError> {
     trailers.check()?;
+    require_branch(slot, branch)?;
     let lines = trailers.lines();
+    let subject = format!("agent-orch candidate {}", trailers.task_id);
     let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let mut excluded = ref_tips(slot, symbolic_head(slot)?.as_deref())?;
+    let mut excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
     excluded.push(base.to_owned());
     let mut rewritten: HashMap<String, String> = HashMap::new();
+    let mut rewrites = Vec::new();
     for commit in commits_between(slot, &head, &excluded)? {
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
-        let needed = lines_still_needed(&object.trailer_block(), trailers.task_id, &lines)?;
+        let fresh = !known.contains(&commit);
+        if fresh && has_our_keys(&object.message) {
+            return Err(TrailerError::ForeignTrailers);
+        }
         let parent_moved = object
             .parents
             .iter()
             .any(|parent| rewritten.contains_key(parent));
-        if needed.is_empty() && !parent_moved {
+        if !fresh && !parent_moved {
             continue;
         }
         let parents: Vec<String> = object
@@ -130,111 +166,80 @@ pub fn stamp_candidate(
             .iter()
             .map(|parent| rewritten.get(parent).unwrap_or(parent).clone())
             .collect();
-        let message = if needed.is_empty() {
-            object.message.clone()
+        let message = if fresh {
+            with_trailers(&object.message, &subject, &lines)
         } else {
-            with_trailers(
-                &object.message,
-                &format!("agent-orch candidate {}", trailers.task_id),
-                &needed,
-            )
+            object.message.clone()
         };
-        let bytes = object.render(&parents, &message);
         let written = text_with_input(
             slot,
             &["hash-object", "-t", "commit", "-w", "--stdin"],
-            &bytes,
+            &object.render(&parents, &message),
         )?;
-        rewritten.insert(commit, written);
-    }
-    let tip = rewritten.get(&head).unwrap_or(&head).clone();
-    if tip != head {
-        run(
-            slot,
-            &[
-                "update-ref",
-                "-m",
-                "agent-orch: stamp candidate trailers",
-                "HEAD",
-                &tip,
-                &head,
-            ],
-            None,
-        )?;
-    }
-    Ok(tip)
-}
-
-/// The requester and audit id the commits `head` adds carry, once every one of them carries exactly one
-/// valid trailer set for `task_id`. Those commits are reachable from `head` and from neither `upstream`,
-/// the target's remote-tracking ref, nor `base` when that ref is not known.
-pub fn task_identity(
-    slot: &Path,
-    head: &str,
-    base: &str,
-    upstream: Option<&str>,
-    task_id: &str,
-) -> Result<TaskIdentity, TrailerError> {
-    let upstream_tip = match upstream {
-        Some(name) => optional(slot, &["rev-parse", "--verify", "--quiet", name])?,
-        None => None,
-    };
-    let excluded = vec![upstream_tip.unwrap_or_else(|| base.to_owned())];
-    let mut newest = None;
-    for commit in commits_between(slot, head, &excluded)? {
-        let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
-        let block = object.trailer_block();
-        let tasks = trailer_values(&block, TASK);
-        let requesters = trailer_values(&block, REQUESTER);
-        let correlations = trailer_values(&block, CORRELATION);
-        let complete = matches!(tasks.as_slice(), [task] if *task == task_id)
-            && matches!(requesters.as_slice(), [requester] if valid_requester(requester))
-            && matches!(correlations.as_slice(), [id] if valid_correlation(id));
-        if !complete {
-            return Err(TrailerError::Unstamped);
-        }
-        newest = Some(TaskIdentity {
-            requester: requesters[0].to_owned(),
-            correlation_id: correlations[0].to_owned(),
+        rewritten.insert(commit.clone(), written.clone());
+        rewrites.push(Rewrite {
+            previous: commit,
+            commit: written,
+            fresh,
         });
     }
-    newest.ok_or(TrailerError::NoCommits)
+    let tip = rewritten
+        .get(&head)
+        .cloned()
+        .unwrap_or_else(|| head.clone());
+    Ok(Stamp {
+        head,
+        tip,
+        rewrites,
+    })
 }
 
-/// The trailer lines a commit still needs, given the trailers its block already names. A commit naming
-/// another task, or holding a duplicated, partial or unpaired requester or audit id, is refused, because
-/// its values were not written for this candidate.
-fn lines_still_needed(
-    block: &[String],
-    task_id: &str,
-    lines: &[String; 3],
+/// Moves the branch from the stamp's head to its tip. The move names the head it expects, so a head the
+/// agent moved after the stamp was prepared is refused and nothing is rewritten.
+pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
+    if stamp.tip == stamp.head {
+        return Ok(());
+    }
+    run(
+        slot,
+        &[
+            "update-ref",
+            "-m",
+            "agent-orch: stamp candidate trailers",
+            "HEAD",
+            &stamp.tip,
+            &stamp.head,
+        ],
+        None,
+    )?;
+    Ok(())
+}
+
+/// The commits a pull request from `head` would add to the target: those `head` reaches and `upstream`, the
+/// target's tip fetched through the pinned endpoint, does not. Oldest first. The caller checks each against
+/// the stamped-commit records.
+pub fn delivered_commits(
+    slot: &Path,
+    head: &str,
+    upstream: &str,
 ) -> Result<Vec<String>, TrailerError> {
-    let tasks = trailer_values(block, TASK);
-    let requesters = trailer_values(block, REQUESTER);
-    let correlations = trailer_values(block, CORRELATION);
-    if tasks.iter().any(|task| *task != task_id) || tasks.len() > 1 {
-        return Err(TrailerError::Unstamped);
-    }
-    if requesters.len() > 1 || correlations.len() > 1 {
-        return Err(TrailerError::Unstamped);
-    }
-    let has_pair = !requesters.is_empty() || !correlations.is_empty();
-    if has_pair {
-        // The pair is complete only alongside this task's own trailer. A pair without it is not ours to keep.
-        return if requesters.len() == 1 && correlations.len() == 1 && tasks.len() == 1 {
-            Ok(Vec::new())
-        } else {
-            Err(TrailerError::Unstamped)
-        };
-    }
-    if tasks.is_empty() {
-        Ok(lines.to_vec())
-    } else {
-        Ok(lines[1..].to_vec())
+    commits_between(slot, head, &[upstream.to_owned()])
+}
+
+/// The branch HEAD names, as `refs/heads/<name>`, or `None` when HEAD is detached.
+pub fn checked_out_branch(slot: &Path) -> Result<Option<String>, TrailerError> {
+    optional(slot, &["symbolic-ref", "-q", "HEAD"])
+}
+
+fn require_branch(slot: &Path, branch: &str) -> Result<(), TrailerError> {
+    match checked_out_branch(slot)? {
+        Some(name) if name == format!("refs/heads/{branch}") => Ok(()),
+        _ => Err(TrailerError::WrongBranch),
     }
 }
 
-/// The commits `positive` reaches and no commit in `excluded` reaches, parents before children.
+/// The commits `positive` reaches and no commit in `excluded` reaches, oldest first with parents before
+/// children.
 fn commits_between(
     slot: &Path,
     positive: &str,
@@ -257,45 +262,40 @@ fn commits_between(
         .collect())
 }
 
-/// The commit each ref names, except the ref `skip` names. An annotated tag is peeled through every tag
-/// to its commit, and a tag of anything else is left out.
+/// The commit each ref names, except the ref `skip` names. An annotated tag is peeled to its commit with the
+/// peeled commit git reports, and a tag of a tag is peeled by git once more. A tag of anything but a commit is
+/// left out.
 fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError> {
     let listed = text(
         slot,
         &[
             "for-each-ref",
-            "--format=%(objecttype) %(objectname) %(refname)",
+            "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)",
         ],
     )?;
     let mut tips = Vec::new();
     for line in listed.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let [kind, sha, refname] = fields.as_slice() else {
-            continue;
-        };
-        if skip == Some(*refname) {
-            continue;
-        }
-        match *kind {
-            "commit" => tips.push((*sha).to_owned()),
-            "tag" => tips.extend(optional(
-                slot,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{sha}^{{commit}}"),
-                ],
-            )?),
+        match fields.as_slice() {
+            ["commit", sha, refname] if skip != Some(*refname) => tips.push((*sha).to_owned()),
+            ["tag", _, "commit", peeled, refname] if skip != Some(*refname) => {
+                tips.push((*peeled).to_owned());
+            }
+            ["tag", sha, "tag", _, refname] if skip != Some(*refname) => {
+                tips.extend(optional(
+                    slot,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("{sha}^{{commit}}"),
+                    ],
+                )?);
+            }
             _ => {}
         }
     }
     Ok(tips)
-}
-
-/// The ref HEAD names, or `None` when HEAD is detached.
-fn symbolic_head(slot: &Path) -> Result<Option<String>, TrailerError> {
-    optional(slot, &["symbolic-ref", "-q", "HEAD"])
 }
 
 /// A Git answer that may be absent: exit status 1 means no answer, not a failure.
@@ -303,6 +303,7 @@ fn optional(slot: &Path, args: &[&str]) -> Result<Option<String>, TrailerError> 
     let step = args.first().copied().unwrap_or("git").to_owned();
     let output = crate::slot_git_command(slot)
         .args(args)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null())
         .output()
         .map_err(|error| TrailerError::Git {
@@ -321,8 +322,8 @@ fn optional(slot: &Path, args: &[&str]) -> Result<Option<String>, TrailerError> 
     }
 }
 
-/// A requester as `pr_evidence` admits one: a GitHub login, or the `hmac-sha256:` pseudonym of an
-/// account, and never a token-shaped value.
+/// A requester as `pr_evidence` admits one: a GitHub login, or the `hmac-sha256:` pseudonym of an account,
+/// and never a token-shaped value.
 fn valid_requester(value: &str) -> bool {
     let login = (1..=MAX_LOGIN_BYTES).contains(&value.len())
         && !value.starts_with('-')
@@ -339,8 +340,8 @@ fn valid_requester(value: &str) -> bool {
     (login || pseudonym) && !starts_with_token_prefix(value)
 }
 
-/// A canonical UUIDv7: lower-case hexadecimal in 8-4-4-4-12 groups, version nibble 7 and variant nibble
-/// 8, 9, a or b, as migration 0133 stores it.
+/// A canonical UUIDv7: lower-case hexadecimal in 8-4-4-4-12 groups, version nibble 7 and variant nibble 8,
+/// 9, a or b, as migration 0133 stores it.
 fn valid_correlation(value: &str) -> bool {
     const DASHES: [usize; 4] = [8, 13, 18, 23];
     let bytes = value.as_bytes();
@@ -360,8 +361,8 @@ fn valid_correlation(value: &str) -> bool {
 struct CommitObject {
     tree: String,
     parents: Vec<String>,
-    /// Every other header, continuation lines included, in the order they were written. Signature
-    /// headers are not kept.
+    /// Every other header, continuation lines included, in the order they were written. Signature headers
+    /// are not kept.
     headers: Vec<Vec<u8>>,
     message: Vec<u8>,
 }
@@ -405,10 +406,6 @@ impl CommitObject {
         })
     }
 
-    fn trailer_block(&self) -> Vec<String> {
-        trailer_block(&String::from_utf8_lossy(&self.message))
-    }
-
     fn render(&self, parents: &[String], message: &[u8]) -> Vec<u8> {
         let mut out = format!("tree {}\n", self.tree).into_bytes();
         for parent in parents {
@@ -424,9 +421,8 @@ impl CommitObject {
     }
 }
 
-/// The trailer block of a message: its last paragraph, when a paragraph comes before it and every line
-/// of it is a trailer or continues one, with at least one trailer. The subject paragraph is never a
-/// trailer block, as in Git.
+/// The trailer block of a message, as Git reads it: its last paragraph, when a paragraph comes before it and
+/// every line of it is a trailer or continues one, with at least one trailer. The subject is never a block.
 fn trailer_block(message: &str) -> Vec<String> {
     let normalized = message.replace("\r\n", "\n");
     let text = normalized.trim_end();
@@ -435,10 +431,10 @@ fn trailer_block(message: &str) -> Vec<String> {
     };
     let lines: Vec<String> = last.lines().map(str::to_owned).collect();
     let is_block = !before.trim().is_empty()
-        && lines.iter().any(|line| is_trailer(line))
+        && lines.iter().any(|line| split_trailer(line).is_some())
         && lines
             .iter()
-            .all(|line| is_trailer(line) || line.starts_with([' ', '\t']));
+            .all(|line| split_trailer(line).is_some() || line.starts_with([' ', '\t']));
     if is_block {
         lines
     } else {
@@ -446,28 +442,29 @@ fn trailer_block(message: &str) -> Vec<String> {
     }
 }
 
-/// Whether a line is a trailer: a token key of letters, digits and hyphens, a colon, then a value.
-fn is_trailer(line: &str) -> bool {
-    line.split_once(':').is_some_and(|(key, _)| {
-        !key.is_empty()
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
+/// Splits a trailer line into its key and value: a token key of letters, digits and hyphens, a colon, then the
+/// value. Git reads `Key: value` and `Key:value` alike.
+fn split_trailer(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    (!key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some((key, value))
 }
 
-/// Every value of the trailer `key` in a trailer block, in order. Git reads `Key: value` and `Key:value`
-/// alike.
-fn trailer_values<'a>(block: &'a [String], key: &str) -> Vec<&'a str> {
-    block
+/// Whether the trailer block of a message names one of the keys MCAO writes, compared as Git compares keys.
+fn has_our_keys(message: &[u8]) -> bool {
+    trailer_block(&String::from_utf8_lossy(message))
         .iter()
-        .filter_map(|line| Some(line.strip_prefix(key)?.strip_prefix(':')?.trim()))
-        .collect()
+        .filter(|line| !line.starts_with([' ', '\t']))
+        .filter_map(|line| split_trailer(line))
+        .any(|(key, _)| OUR_KEYS.contains(&key.to_ascii_lowercase().as_str()))
 }
 
 /// The message with the trailer lines added. They join a trailer block at the end of the message, and
-/// otherwise start a new paragraph, so the existing trailers stay one block for Git's parser. A message
-/// with no subject gets `subject` first, because Git never reads trailers from the subject paragraph.
+/// otherwise start a new paragraph, so the existing trailers stay one block for Git's parser. A message with
+/// no subject gets `subject` first, because Git never reads trailers from the subject paragraph.
 fn with_trailers(message: &[u8], subject: &str, lines: &[String]) -> Vec<u8> {
     let end = message
         .iter()
@@ -499,8 +496,9 @@ fn text_with_input(slot: &Path, args: &[&str], input: &[u8]) -> Result<String, T
         .to_owned())
 }
 
-/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs. Returns
-/// stdout on success.
+/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs, and with
+/// replacement objects ignored, so the history read is the history that is published. Returns stdout on
+/// success.
 fn run(slot: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, TrailerError> {
     let step = args.first().copied().unwrap_or("git").to_owned();
     let failed = |detail: String| TrailerError::Git {
@@ -510,6 +508,7 @@ fn run(slot: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Trai
     let mut command = crate::slot_git_command(slot);
     command
         .args(args)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {

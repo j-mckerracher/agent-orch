@@ -85,17 +85,43 @@ pub fn remote_head(
     }))
 }
 
-/// Refreshes `refs/remotes/<remote>/<branch>` from the remote, so a delivery check reads the target's
-/// current history and not the one of the last fetch. A force-push that removed history is seen here.
-pub fn fetch_branch(repository: &Repository, remote: &str, branch: &str) -> Result<(), Error> {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+/// Fetches `branch` from `remote_url`, the endpoint the push is pinned to, into `refs/remotes/origin/<branch>`,
+/// and returns the commit that ref now names. The fetch runs with hooks, fsmonitor and submodule recursion off,
+/// because the repository's configuration is shared with the agent's worktrees.
+pub fn fetch_branch(
+    repository: &Repository,
+    remote_url: &str,
+    branch: &str,
+) -> Result<String, Error> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     git_bounded(
         "fetch_branch",
         repository.path(),
-        &["fetch", "--no-tags", "--quiet", remote, refspec.as_str()],
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--quiet",
+            remote_url,
+            refspec.as_str(),
+        ],
+        PUSH_TIMEOUT,
+    )?;
+    git_bounded(
+        "fetch_branch",
+        repository.path(),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/origin/{branch}^{{commit}}"),
+        ],
         READ_TIMEOUT,
     )
-    .map(|_| ())
 }
 
 /// The branch `remote` names as its default, such as `main`, or `None` when it names none.

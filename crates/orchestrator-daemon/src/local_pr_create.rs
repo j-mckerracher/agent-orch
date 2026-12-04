@@ -29,12 +29,12 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::commit_trailers::{task_identity, TrailerError};
+use orchestrator_git::commit_trailers::{checked_out_branch, delivered_commits};
 use orchestrator_git::github::{
     GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
 };
 use orchestrator_git::Repository;
-use orchestrator_store::{Store, StoreError, TaskRecord};
+use orchestrator_store::{StampedCommit, Store, StoreError, TaskRecord};
 
 use super::landing::{lock, Watched, BACKOFF_CAP_MS};
 use super::landing_api::is_own_upstream;
@@ -250,6 +250,12 @@ impl DaemonApi {
             Err(_) => return Err("worktree_unreadable"),
         }
         let head = branch_push::head_commit(slot).map_err(|_| "worktree_unreadable")?;
+        // The candidate is the task's branch only: a worktree that has checked out another branch is refused.
+        let branch_ref = format!("refs/heads/{}", workspace.branch);
+        let on_branch = checked_out_branch(slot).map_err(|_| "worktree_unreadable")?;
+        if on_branch.as_deref() != Some(branch_ref.as_str()) {
+            return Err("unexpected_branch");
+        }
         if head == workspace.base_commit {
             return Err("no_changes");
         }
@@ -277,25 +283,14 @@ impl DaemonApi {
         if let Some(number) = existing {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
-        // The target's history is read fresh, so a force-push that removed commits is seen. Every commit this pull
-        // request adds must name the task, and the check reads the head this attempt verified and will push, not the
-        // worktree's tip, so a commit that moved in after verification cannot pass. A candidate with a commit that
-        // does not name the task is refused before anything is pushed. The body takes its requester and audit id
-        // from those commits.
-        branch_push::fetch_branch(&repository, "origin", &target).map_err(|_| "remote_unreachable")?;
-        let upstream = format!("refs/remotes/origin/{target}");
-        let identity = match task_identity(
-            slot,
-            &head,
-            &workspace.base_commit,
-            Some(upstream.as_str()),
-            task_id,
-        ) {
-            Ok(identity) => identity,
-            Err(TrailerError::Unstamped) => return Err("unstamped_candidate"),
-            Err(TrailerError::NoCommits) => return Err("no_task_commits"),
-            Err(_) => return Err("worktree_unreadable"),
-        };
+        // The target's tip is fetched through the endpoint the push goes to, not the mutable remote name, so the
+        // history checked is the one the pull request is opened against. Every commit this pull request adds must
+        // be one MCAO recorded for this task. The check reads the head this attempt verified and will push, not the
+        // worktree's tip, so a commit that moved in after verification cannot pass. The body takes its requester and
+        // audit id from the newest of those commits.
+        let upstream = branch_push::fetch_branch(&repository, &endpoint, &target)
+            .map_err(|_| "remote_unreachable")?;
+        let identity = self.task_identity(task_id, slot, &head, &upstream)?;
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
@@ -404,6 +399,28 @@ impl DaemonApi {
         self.store_one(watched, remote, number, &view, now_ms)
             .map(|_| ())
             .map_err(|_| "record_failed")
+    }
+
+    /// The requester and audit id of the pull request for `head`: the record MCAO kept for its newest commit. Every
+    /// commit the pull request adds must have such a record for `task_id`, so a commit the agent wrote with trailers
+    /// of its own never names a requester (DPES-741).
+    fn task_identity(
+        &self,
+        task_id: &str,
+        slot: &Path,
+        head: &str,
+        upstream: &str,
+    ) -> Result<StampedCommit, Refusal> {
+        let commits = delivered_commits(slot, head, upstream).map_err(|_| "worktree_unreadable")?;
+        let newest = commits.last().ok_or("no_task_commits")?;
+        let recorded = self
+            .store
+            .stamped_commits(task_id)
+            .map_err(|_| "internal")?;
+        if commits.iter().any(|commit| !recorded.contains_key(commit)) {
+            return Err("unstamped_candidate");
+        }
+        Ok(recorded[newest].clone())
     }
 
     /// The refusal unless a passed run that the delivery rule admits checked `head`. Delivery cites such a run as

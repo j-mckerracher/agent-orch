@@ -1,14 +1,16 @@
-//! Candidate commit trailers (DPES-741): the commits a candidate alone holds are stamped, with trees,
-//! authors and committers kept; a merge keeps its parents; a later attempt keeps the commits an earlier one
-//! stamped; commits that are published, upstream, or held by another branch or a tag are never rewritten;
-//! partial, foreign or invalid trailer sets are refused; and delivery checks the head it is given, naming
-//! every commit a pull request would add. Temporary repositories only; no network.
+//! Candidate commit trailers (DPES-741). The commits a candidate alone holds are stamped, with trees, authors
+//! and committers kept; a merge keeps its parents; a later attempt keeps the commits an earlier one stamped;
+//! commits that are published, upstream, held by another branch or held by a tag are never rewritten; a
+//! commit the agent wrote with trailers MCAO did not write is refused; a worker on another branch stops the
+//! stamp; replacement objects are ignored; and delivery accepts only commits MCAO recorded, which the ledger
+//! below stands in for. Temporary repositories only; no network.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
 use orchestrator_git::commit_trailers::{
-    stamp_candidate, task_identity, CandidateTrailers, TaskIdentity, TrailerError,
+    delivered_commits, finish_stamp, prepare_stamp, CandidateTrailers, TrailerError,
 };
 
 const TASK: &str = "task-trailers";
@@ -66,10 +68,59 @@ fn trailers(requester: &str) -> CandidateTrailers<'_> {
     }
 }
 
-/// The identity HEAD's own commits carry, checked against `upstream` when given.
-fn identity(dir: &Path, base: &str, upstream: Option<&str>) -> Result<TaskIdentity, TrailerError> {
-    let head = git(dir, &["rev-parse", "HEAD"]);
-    task_identity(dir, &head, base, upstream, TASK)
+/// What the daemon's store holds for a task: each commit MCAO wrote, with the requester and audit id it
+/// recorded for it. Delivery accepts a commit only when it is here.
+#[derive(Default)]
+struct Ledger {
+    records: HashMap<String, Recorded>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Recorded {
+    requester: String,
+    correlation_id: String,
+}
+
+impl Ledger {
+    /// Stamps the candidate on `branch` the way the daemon does: prepare the stamp, record every commit it
+    /// writes, then move the branch.
+    fn stamp(
+        &mut self,
+        path: &Path,
+        base: &str,
+        branch: &str,
+        trailers: &CandidateTrailers<'_>,
+    ) -> Result<String, TrailerError> {
+        let known: HashSet<String> = self.records.keys().cloned().collect();
+        let stamp = prepare_stamp(path, base, branch, trailers, &known)?;
+        for rewrite in stamp.rewrites() {
+            let recorded = if rewrite.fresh {
+                Recorded {
+                    requester: trailers.requester.to_owned(),
+                    correlation_id: trailers.correlation_id.to_owned(),
+                }
+            } else {
+                self.records[&rewrite.previous].clone()
+            };
+            self.records.insert(rewrite.commit.clone(), recorded);
+        }
+        finish_stamp(path, &stamp)?;
+        Ok(stamp.tip().to_owned())
+    }
+
+    /// The record of the newest commit a pull request from HEAD would add, once every such commit is recorded.
+    fn deliver(&self, path: &Path, upstream: &str) -> Result<Recorded, &'static str> {
+        let head = git(path, &["rev-parse", "HEAD"]);
+        let commits = delivered_commits(path, &head, upstream).map_err(|_| "git")?;
+        let newest = commits.last().ok_or("no commits")?;
+        if commits
+            .iter()
+            .any(|commit| !self.records.contains_key(commit))
+        {
+            return Err("unstamped");
+        }
+        Ok(self.records[newest].clone())
+    }
 }
 
 /// Each commit in `base..HEAD` as its tree, author and committer, with dates in raw form.
@@ -106,8 +157,11 @@ fn messages(dir: &Path, base: &str) -> Vec<String> {
     .collect()
 }
 
-fn unstamped(result: Result<TaskIdentity, TrailerError>) -> bool {
-    matches!(result, Err(TrailerError::Unstamped))
+fn recorded(requester: &str) -> Recorded {
+    Recorded {
+        requester: requester.to_owned(),
+        correlation_id: CORRELATION.to_owned(),
+    }
 }
 
 #[test]
@@ -122,20 +176,17 @@ fn every_commit_of_a_candidate_names_the_task_and_keeps_its_tree_and_identities(
     );
     let before_tip = git(path, &["rev-parse", "HEAD"]);
     let identities_before = identities(path, &base);
-    assert!(unstamped(identity(path, &base, None)));
+    let mut ledger = Ledger::default();
+    assert_eq!(ledger.deliver(path, &base), Err("unstamped"));
 
-    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_ne!(tip, before_tip);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
     assert_eq!(identities(path, &base), identities_before);
-    assert_eq!(
-        identity(path, &base, None).unwrap(),
-        TaskIdentity {
-            requester: REQUESTER.to_owned(),
-            correlation_id: CORRELATION.to_owned(),
-        }
-    );
+    assert_eq!(ledger.deliver(path, &base), Ok(recorded(REQUESTER)));
     let stamped = messages(path, &base);
     assert_eq!(stamped.len(), 2);
     assert!(stamped[0].starts_with("agent one\n\nThe first body line."));
@@ -175,9 +226,14 @@ fn a_second_stamp_changes_nothing() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "agent one");
-    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let mut ledger = Ledger::default();
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
-    let again = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let again = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(again, tip);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
@@ -188,7 +244,10 @@ fn a_follow_up_stamps_only_its_new_commits_and_keeps_the_earlier_ones() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "first attempt");
-    let first = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let mut ledger = Ledger::default();
+    let first = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
     write_and_commit(path, "two.txt", "second attempt");
     let follow_up = CandidateTrailers {
         task_id: TASK,
@@ -196,7 +255,7 @@ fn a_follow_up_stamps_only_its_new_commits_and_keeps_the_earlier_ones() {
         correlation_id: OTHER_CORRELATION,
     };
 
-    let tip = stamp_candidate(path, &base, &follow_up).unwrap();
+    let tip = ledger.stamp(path, &base, "main", &follow_up).unwrap();
 
     assert_eq!(git(path, &["rev-parse", "HEAD~1"]), first);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
@@ -212,7 +271,7 @@ fn a_follow_up_stamps_only_its_new_commits_and_keeps_the_earlier_ones() {
         OTHER_CORRELATION
     );
     assert_eq!(
-        identity(path, &base, None).unwrap().correlation_id,
+        ledger.deliver(path, &base).unwrap().correlation_id,
         OTHER_CORRELATION
     );
 }
@@ -242,11 +301,14 @@ fn a_merge_keeps_both_parents_and_names_the_rewritten_side() {
     git(path, &["branch", "-q", "-D", "side"]);
     let identities_before = identities(path, &base);
     let original_main_parent = git(path, &["rev-parse", "HEAD^1"]);
+    let mut ledger = Ledger::default();
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(identities(path, &base), identities_before);
-    assert!(identity(path, &base, None).is_ok());
+    assert!(ledger.deliver(path, &base).is_ok());
     assert_eq!(
         git(path, &["rev-list", "--parents", "-n", "1", "HEAD"])
             .split_whitespace()
@@ -278,12 +340,15 @@ fn a_commit_another_branch_holds_is_neither_rewritten_nor_accepted() {
             "side",
         ],
     );
+    let mut ledger = Ledger::default();
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(git(path, &["rev-parse", "side"]), side_tip);
     assert_eq!(git(path, &["rev-parse", "HEAD^2"]), side_tip);
-    assert!(unstamped(identity(path, &base, None)));
+    assert_eq!(ledger.deliver(path, &base), Err("unstamped"));
 }
 
 #[test]
@@ -294,11 +359,11 @@ fn a_commit_held_only_by_a_nested_tag_is_not_rewritten() {
     let commit_id = git(path, &["rev-parse", "HEAD"]);
     git(path, &["tag", "-a", "inner", "-m", "inner"]);
     git(path, &["tag", "-a", "outer", "-m", "outer", "inner"]);
-    // The branch moves off the commit, and HEAD is detached on it, so only the tags hold it.
-    git(path, &["update-ref", "refs/heads/main", &base]);
-    git(path, &["checkout", "-q", "--detach", &commit_id]);
+    let mut ledger = Ledger::default();
 
-    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(tip, commit_id);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), commit_id);
@@ -311,12 +376,15 @@ fn a_commit_published_on_a_remote_tracking_ref_is_not_rewritten() {
     write_and_commit(path, "one.txt", "agent one");
     let head = git(path, &["rev-parse", "HEAD"]);
     git(path, &["update-ref", "refs/remotes/origin/main", &head]);
+    let mut ledger = Ledger::default();
 
-    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(tip, head);
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
-    assert!(unstamped(identity(path, &base, None)));
+    assert_eq!(ledger.deliver(path, &base), Err("unstamped"));
 }
 
 #[test]
@@ -342,20 +410,28 @@ fn upstream_history_the_candidate_merges_is_left_alone() {
             &upstream,
         ],
     );
+    let mut ledger = Ledger::default();
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    ledger
+        .stamp(path, &base, "task", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(git(path, &["rev-parse", "HEAD^2"]), upstream);
-    let identity = identity(path, &base, Some("refs/remotes/origin/main")).unwrap();
-    assert_eq!(identity.requester, REQUESTER);
+    assert_eq!(
+        ledger.deliver(path, &upstream).unwrap().requester,
+        REQUESTER
+    );
 }
 
 #[test]
-fn a_commit_with_an_empty_message_is_not_taken_for_a_stamped_one() {
+fn a_commit_with_an_empty_message_is_stamped_and_recorded_not_taken_for_a_stamped_one() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "agent one");
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let mut ledger = Ledger::default();
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
     git(
         path,
         &[
@@ -370,14 +446,16 @@ fn a_commit_with_an_empty_message_is_not_taken_for_a_stamped_one() {
         ],
     );
 
-    assert!(unstamped(identity(path, &base, None)));
+    assert_eq!(ledger.deliver(path, &base), Err("unstamped"));
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
-    assert!(identity(path, &base, None).is_ok());
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
+    assert_eq!(ledger.deliver(path, &base), Ok(recorded(REQUESTER)));
 }
 
 #[test]
-fn trailer_like_lines_above_the_last_paragraph_do_not_count() {
+fn trailer_like_lines_above_the_last_paragraph_are_not_a_trailer_block() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(
@@ -387,11 +465,14 @@ fn trailer_like_lines_above_the_last_paragraph_do_not_count() {
             "agent one\n\nTask: {TASK}\nRequester: {REQUESTER}\nCorrelation-Id: {CORRELATION}\n\nThe rest is prose."
         ),
     );
-    assert!(unstamped(identity(path, &base, None)));
+    let mut ledger = Ledger::default();
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    // Those lines are prose to Git, so the commit is the agent's and is stamped like any other.
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
-    assert!(identity(path, &base, None).is_ok());
+    assert_eq!(ledger.deliver(path, &base), Ok(recorded(REQUESTER)));
     assert!(messages(path, &base)[0].ends_with(&format!("Correlation-Id: {CORRELATION}")));
 }
 
@@ -404,10 +485,13 @@ fn a_key_written_without_a_space_after_its_colon_is_still_a_trailer() {
         "one.txt",
         "agent one\n\nSigned-off-by:Agent <agent@example.com>",
     );
+    let mut ledger = Ledger::default();
 
-    stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
-    assert!(identity(path, &base, None).is_ok());
+    assert!(ledger.deliver(path, &base).is_ok());
     assert_eq!(
         git(
             path,
@@ -429,7 +513,7 @@ fn a_key_written_without_a_space_after_its_colon_is_still_a_trailer() {
 }
 
 #[test]
-fn a_partial_trailer_set_is_refused_rather_than_completed() {
+fn a_partial_trailer_set_the_agent_wrote_is_refused_by_stamping() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(
@@ -437,10 +521,11 @@ fn a_partial_trailer_set_is_refused_rather_than_completed() {
         "one.txt",
         &format!("agent one\n\nRequester: {REQUESTER}"),
     );
+    let mut ledger = Ledger::default();
 
     assert!(matches!(
-        stamp_candidate(path, &base, &trailers(REQUESTER)),
-        Err(TrailerError::Unstamped)
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
     ));
 }
 
@@ -449,39 +534,130 @@ fn a_commit_naming_another_task_is_refused_by_stamping() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "agent one\n\nTask: some-other-task");
+    let mut ledger = Ledger::default();
 
     assert!(matches!(
-        stamp_candidate(path, &base, &trailers(REQUESTER)),
-        Err(TrailerError::Unstamped)
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
     ));
 }
 
 #[test]
-fn a_stamped_commit_whose_requester_is_not_a_valid_identity_is_refused_at_delivery() {
+fn a_complete_trailer_set_the_agent_wrote_is_not_trusted_as_ours() {
+    // The agent cannot attribute its work to another requester by writing the trailers itself.
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(
         path,
         "one.txt",
         &format!(
-            "agent one\n\nTask: {TASK}\nRequester: not a login!\nCorrelation-Id: {CORRELATION}"
+            "agent one\n\nTask: {TASK}\nRequester: someone-else\nCorrelation-Id: {OTHER_CORRELATION}"
         ),
     );
+    let mut ledger = Ledger::default();
 
-    assert!(unstamped(identity(path, &base, None)));
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
+    ));
+    assert_eq!(ledger.deliver(path, &base), Err("unstamped"));
 }
 
 #[test]
-fn the_checked_head_is_the_one_named_not_the_worktree_tip() {
+fn trailer_keys_match_as_git_matches_them_and_continuations_count() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one\n\ntask: some-other-task");
+    let mut ledger = Ledger::default();
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
+    ));
+
+    git(path, &["reset", "-q", "--hard", &base]);
+    write_and_commit(
+        path,
+        "two.txt",
+        "agent two\n\nRequester: login\n  continued",
+    );
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::ForeignTrailers)
+    ));
+}
+
+#[test]
+fn delivery_reads_the_head_it_is_given() {
     let (dir, base) = repository();
     let path = dir.path();
     write_and_commit(path, "one.txt", "agent one");
-    let stamped = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let mut ledger = Ledger::default();
+    let stamped = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
     write_and_commit(path, "two.txt", "moved after verification");
     let moved = git(path, &["rev-parse", "HEAD"]);
 
-    assert!(task_identity(path, &stamped, &base, None, TASK).is_ok());
-    assert!(unstamped(task_identity(path, &moved, &base, None, TASK)));
+    assert!(delivered_commits(path, &stamped, &base)
+        .unwrap()
+        .iter()
+        .all(|commit| ledger.records.contains_key(commit)));
+    assert!(delivered_commits(path, &moved, &base)
+        .unwrap()
+        .iter()
+        .any(|commit| !ledger.records.contains_key(commit)));
+}
+
+#[test]
+fn a_candidate_on_another_branch_is_refused_and_nothing_moves() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "side"]);
+    write_and_commit(path, "side.txt", "side work");
+    let side_tip = git(path, &["rev-parse", "HEAD"]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::WrongBranch)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), side_tip);
+}
+
+#[test]
+fn replacement_objects_do_not_change_what_is_stamped() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "real.txt", "real message");
+    let real = git(path, &["rev-parse", "HEAD"]);
+    let tree = git(path, &["rev-parse", &format!("{real}^{{tree}}")]);
+    let replacement = git(
+        path,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-m",
+            &format!("replacement\n\nTask: {TASK}\nRequester: {REQUESTER}\nCorrelation-Id: {CORRELATION}"),
+        ],
+    );
+    git(path, &["replace", &real, &replacement]);
+    let mut ledger = Ledger::default();
+
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
+
+    assert_ne!(tip, real);
+    let stamped_message = git(path, &["log", "-1", "--format=%B", &tip]);
+    assert!(
+        stamped_message.starts_with("real message"),
+        "{stamped_message}"
+    );
+    assert!(!stamped_message.starts_with("replacement"));
 }
 
 #[test]
@@ -495,8 +671,9 @@ fn a_value_with_a_line_break_is_refused_before_any_commit_is_written() {
         requester: "login\nTask: other",
         correlation_id: CORRELATION,
     };
+    let mut ledger = Ledger::default();
 
-    let error = stamp_candidate(path, &base, &hostile).unwrap_err();
+    let error = ledger.stamp(path, &base, "main", &hostile).unwrap_err();
 
     assert!(matches!(
         error,
@@ -510,13 +687,13 @@ fn a_value_with_a_line_break_is_refused_before_any_commit_is_written() {
 fn a_candidate_with_no_commits_is_left_as_it_is_and_delivers_nothing() {
     let (dir, base) = repository();
     let path = dir.path();
+    let mut ledger = Ledger::default();
 
-    let tip = stamp_candidate(path, &base, &trailers(REQUESTER)).unwrap();
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
 
     assert_eq!(tip, base);
     assert!(identities(path, &base).is_empty());
-    assert!(matches!(
-        identity(path, &base, None),
-        Err(TrailerError::NoCommits)
-    ));
+    assert_eq!(ledger.deliver(path, &base), Err("no commits"));
 }

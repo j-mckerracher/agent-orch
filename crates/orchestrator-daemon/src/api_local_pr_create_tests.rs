@@ -14,11 +14,13 @@ use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
-use orchestrator_git::commit_trailers::{stamp_candidate, CandidateTrailers};
+use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::github::{GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{FakeGitHub, Method};
 use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
 use serde_json::json;
+
+use crate::executor::stamp_candidate;
 
 use super::landing::BACKOFF_CAP_MS;
 use super::local_pr_create::{local_body, MAX_BODY_CHARS, PERMANENT_RETRY_MS};
@@ -83,17 +85,17 @@ fn local_at(stamped: bool) -> Local {
         ],
     );
     let head = commit(&workspace, "export.txt", "export");
-    let head = if stamped {
-        stamp(&workspace, &base_commit)
-    } else {
-        head
-    };
-
     let github = Arc::new(FakeGitHub::new());
     let repo = RepoRef::parse("acme", "widgets").unwrap();
     github.set_repo(repo.clone());
-    github.set_branch_head(&repo, BRANCH, &head);
     let api = DaemonApi::with_github(data.path(), github.clone() as Arc<dyn GitHub>).unwrap();
+    // The stamp is recorded in the store the daemon reads, as the executor records it (DPES-741).
+    let head = if stamped {
+        stamp(&api, &workspace, &base_commit)
+    } else {
+        head
+    };
+    github.set_branch_head(&repo, BRANCH, &head);
     let project_id = project.to_str().unwrap().to_owned();
     api.store
         .register_project(&Project {
@@ -234,14 +236,15 @@ fn succeeded_local_task(
         .unwrap();
 }
 
-/// Stamps the candidate's commits with the task's trailers, as the executor does before delivery (DPES-741).
-fn stamp(workspace: &Path, base: &str) -> String {
+/// Stamps the candidate's commits with the task's trailers and records them in the daemon's store, as the executor
+/// does before delivery (DPES-741).
+fn stamp(api: &DaemonApi, workspace: &Path, base: &str) -> String {
     let trailers = CandidateTrailers {
         task_id: TASK,
         requester: REQUESTER,
         correlation_id: CORRELATION,
     };
-    stamp_candidate(workspace, base, &trailers).unwrap()
+    stamp_candidate(&api.store, workspace, base, BRANCH, &trailers).unwrap()
 }
 
 fn switch_on(api: &DaemonApi) {

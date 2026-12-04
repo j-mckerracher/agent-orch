@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -79,7 +79,7 @@ use orchestrator_core::worker_status::{
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
-use orchestrator_git::commit_trailers::CandidateTrailers;
+use orchestrator_git::commit_trailers::{finish_stamp, prepare_stamp, CandidateTrailers};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -89,8 +89,8 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, ProcessIdentity,
 };
 use orchestrator_store::{
-    CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError, TaskRecord,
-    UsageReceipt, UsageSource, WorkerQuestion,
+    CancellationOwner, CancellationStatus, SqliteStore, StampedCommit, Store, StoreError,
+    TaskRecord, UsageReceipt, UsageSource, WorkerQuestion,
 };
 use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
@@ -4413,6 +4413,7 @@ fn finish(
                 candidate_stamp(inner, store, job).and_then(
                     |(requester, correlation_id)| match &job.slot {
                         Some(slot) => commit_candidate(
+                            store,
                             &job.worktree,
                             &job.task_id,
                             &job.base_commit,
@@ -4990,6 +4991,7 @@ fn candidate_stamp(
 /// from `base`, or `None` when it changes none. Every commit it leaves on the branch is stamped with the
 /// candidate's trailers first (DPES-741).
 fn commit_candidate(
+    store: &SqliteStore,
     worktree: &Path,
     task_id: &str,
     base: &str,
@@ -5018,8 +5020,12 @@ fn commit_candidate(
             )?;
         }
     }
-    orchestrator_git::commit_trailers::stamp_candidate(worktree, base, trailers)
-        .map_err(|error| format!("cannot stamp the candidate's commits: {error}"))?;
+    let branch = store
+        .latest_workspace_for_task(trailers.task_id)
+        .map_err(|error| format!("cannot read the task's workspace: {error}"))?
+        .ok_or("the task has no workspace to stamp")?
+        .branch;
+    stamp_candidate(store, worktree, base, &branch, trailers)?;
     // NUL-terminated names, so a file name that contains a newline still counts as one file.
     let changed = git_checked(
         worktree,
@@ -5039,6 +5045,49 @@ fn commit_candidate(
         .filter(|name| !name.is_empty())
         .count();
     Ok((files > 0).then_some(files))
+}
+
+/// Stamps the candidate's commits with the task's trailers and records each commit MCAO writes in the store
+/// before the branch moves to it (DPES-741). A commit only a rewritten parent moved takes the record of the
+/// commit it replaces. Returns the branch's new tip.
+pub(crate) fn stamp_candidate(
+    store: &SqliteStore,
+    worktree: &Path,
+    base: &str,
+    branch: &str,
+    trailers: &CandidateTrailers<'_>,
+) -> Result<String, String> {
+    let recorded = store
+        .stamped_commits(trailers.task_id)
+        .map_err(|error| format!("cannot read the stamped commits: {error}"))?;
+    let known: HashSet<String> = recorded.keys().cloned().collect();
+    let stamp = prepare_stamp(worktree, base, branch, trailers, &known)
+        .map_err(|error| format!("cannot stamp the candidate's commits: {error}"))?;
+    let mut records = Vec::with_capacity(stamp.rewrites().len());
+    for rewrite in stamp.rewrites() {
+        let (requester, correlation_id) = if rewrite.fresh {
+            (
+                trailers.requester.to_owned(),
+                trailers.correlation_id.to_owned(),
+            )
+        } else {
+            let previous = recorded
+                .get(&rewrite.previous)
+                .ok_or("a rewritten commit has no record of the commit it replaces")?;
+            (previous.requester.clone(), previous.correlation_id.clone())
+        };
+        records.push(StampedCommit {
+            commit: rewrite.commit.clone(),
+            requester,
+            correlation_id,
+        });
+    }
+    store
+        .record_stamped_commits(trailers.task_id, &records)
+        .map_err(|error| format!("cannot record the stamped commits: {error}"))?;
+    finish_stamp(worktree, &stamp)
+        .map_err(|error| format!("cannot move the candidate's branch: {error}"))?;
+    Ok(stamp.tip().to_owned())
 }
 
 /// Terminates the process trees of agents whose owner daemon is gone, then lets
