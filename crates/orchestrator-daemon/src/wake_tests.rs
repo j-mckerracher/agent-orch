@@ -4230,3 +4230,150 @@ fn cutover_05_detect_drift_and_recover_live_worker_without_discarding_changes() 
         "// in-progress worker edits\n"
     );
 }
+
+fn insert_failed_proposal(f: &Fixture, turn_id: &str, code: &str, detail: Option<&str>) -> String {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::{ActionOutcome, TurnBlock};
+    let block = parse_block(
+        r#"{"actions":[{"kind":"workstream.create","title":"Retry target"}]}"#,
+        BlockScope::Global,
+    )
+    .unwrap();
+    let proposals = f
+        .api
+        .store
+        .complete_conversation_turn(turn_id, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let id = proposals[0].clone();
+    f.api.store.approve_action_proposal(&id, "agent").unwrap();
+    f.api
+        .store
+        .record_action_outcome(
+            &id,
+            ActionOutcome::Failed {
+                error_code: code,
+                error_detail: detail,
+            },
+            "agent",
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn failed_action_proposal_wakes_orchestrator_in_session_and_marks_woken() {
+    let f = fixture();
+    assert_eq!(wake_route(WakeKind::ActionFailed), WakeRoute::Session);
+
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-1", "run it", "codex", "1")
+        .unwrap();
+    let proposal_id = insert_failed_proposal(
+        &f,
+        "u-1",
+        "forbidden",
+        Some("This conversation does not hold that question now."),
+    );
+
+    let first = tick(&f);
+    assert_eq!(first.recorded, 1);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, WakeState::Pending);
+    assert_eq!(records[0].subject, proposal_id);
+    assert!(records[0].notice.contains("forbidden"));
+    assert!(f.api.store.unwoken_failed_proposals(10).unwrap().is_empty());
+
+    // Debounce elapses -> starts one Session wake turn.
+    advance(&f, DEBOUNCE_MS);
+    let started = tick(&f);
+    assert_eq!(started.started, 1);
+    assert_eq!(f.probe.started(), 1);
+    let seen = f.probe.last();
+    assert!(seen.wake);
+    assert!(seen.actions);
+    assert!(seen.prompt.contains("Procedure, a failed action"));
+
+    // Subsequent ticks do not re-wake for the same failed proposal.
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).recorded, 0);
+}
+
+#[test]
+fn parent_failed_and_pause_refusals_do_not_wake_for_action_failure() {
+    let f = fixture();
+    for (idx, (code, detail)) in [
+        ("parent_failed", None),
+        (ALWAYS_DECIDE_REFUSED, Some(WORK_PAUSED_DETAIL)),
+        (ALWAYS_DECIDE_REFUSED, Some(AUTONOMOUS_OFF_DETAIL)),
+        (ALWAYS_DECIDE_REFUSED, Some(WEB_CONTENT_DETAIL)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let turn_id = format!("u-skip-{idx}");
+        f.api
+            .store
+            .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
+            .unwrap();
+        insert_failed_proposal(&f, &turn_id, code, detail);
+    }
+
+    assert_eq!(tick(&f).recorded, 0);
+    assert!(records_of(&f, WakeKind::ActionFailed).is_empty());
+    assert!(f.api.store.unwoken_failed_proposals(10).unwrap().is_empty());
+}
+
+#[test]
+fn action_failed_wakes_stop_after_consecutive_limit_and_reset_on_user_turn() {
+    let f = fixture();
+
+    // User turn 1 fails an action -> wake retry #1.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-1", "try", "codex", "1")
+        .unwrap();
+    insert_failed_proposal(&f, "u-1", "invalid", Some("missing target"));
+    tick(&f);
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    let retry_1 = records_of(&f, WakeKind::ActionFailed)[0]
+        .turn_id
+        .clone()
+        .unwrap();
+
+    // Wake retry #1 also fails an action -> wake retry #2.
+    insert_failed_proposal(&f, &retry_1, "invalid", Some("still wrong"));
+    tick(&f);
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    let retry_2 = records_of(&f, WakeKind::ActionFailed)[1]
+        .turn_id
+        .clone()
+        .unwrap();
+
+    // Wake retry #2 also fails an action -> limit reached, notice-only (no 3rd wake turn).
+    insert_failed_proposal(&f, &retry_2, "invalid", Some("third failure"));
+    tick(&f);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2].state, WakeState::Noticed);
+    assert!(!records[2].needs_model);
+    assert!(records[2].notice.contains("Automatic retry limit reached"));
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 0);
+
+    // A new user turn resets the consecutive retry counter.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-2", "again", "codex", "1")
+        .unwrap();
+    insert_failed_proposal(&f, "u-2", "invalid", Some("new error"));
+    tick(&f);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[3].state, WakeState::Pending);
+    assert!(records[3].needs_model);
+}

@@ -51,10 +51,12 @@ impl Clock for SystemClock {
             })
     }
 }
+use super::actions::ALWAYS_DECIDE_REFUSED;
+use super::authority::{AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL, WORK_PAUSED_DETAIL};
 use super::wake_events::{
-    classify, coordinator_report_notice, open_item_line, open_work_notice, proposal_notice,
-    report_relay_failed_notice, routed_request_notice, stall_candidate, wait_digest_of,
-    wait_note_digest, Candidate,
+    action_failed_notice, classify, coordinator_report_notice, open_item_line, open_work_notice,
+    proposal_notice, report_relay_failed_notice, routed_request_notice, safe_id, stall_candidate,
+    wait_digest_of, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -65,6 +67,10 @@ const WORKSTREAM_PREFIX: &str = "conversation:workstream:";
 const PROJECT_PREFIX: &str = "conversation:project:";
 /// Routed requests and coordinator reports turned into wake records per pass.
 const COORDINATOR_PAGE: usize = 64;
+/// Failed action proposals turned into wake records per pass.
+const ACTION_FAILURE_PAGE: usize = 64;
+/// Consecutive `ActionFailed` wake turns allowed per scope before stopping automatic retries.
+const MAX_ACTION_FAILURE_WAKES: u32 = 2;
 /// Most open items a global check lists, oldest first. Its brief and its notice both count them.
 const GLOBAL_OPEN_ITEMS: usize = 16;
 /// How often the loop thread runs a pass.
@@ -134,7 +140,8 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
         | WakeKind::SignInNeeded
         | WakeKind::AgentFailing
         | WakeKind::RoutedRequest
-        | WakeKind::CoordinatorReport => WakeRoute::Session,
+        | WakeKind::CoordinatorReport
+        | WakeKind::ActionFailed => WakeRoute::Session,
         WakeKind::DeliveryWaiting
         | WakeKind::ScoutReportReady
         | WakeKind::CandidateReady
@@ -464,6 +471,7 @@ impl WakeService {
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
         report.recorded += self.proposal_scan(&settings, now)?;
+        report.recorded += self.action_failure_scan(&settings, now)?;
         self.start_ready(now, &mut report)?;
         // Drain due batches before arming the next check. At the one-minute floor the
         // interval equals the debounce: checking first would skip every other wake.
@@ -1290,6 +1298,69 @@ impl WakeService {
         self.record(settings, &records, now)
     }
 
+    /// Wakes an orchestrator when an action proposal it issued failed, so it can fix and retry
+    /// without waiting for the user. Caps consecutive `ActionFailed` wake turns per scope at
+    /// `MAX_ACTION_FAILURE_WAKES` to prevent retry loops.
+    fn action_failure_scan(
+        &self,
+        settings: &OrchestratorSettings,
+        now: u64,
+    ) -> Result<usize, String> {
+        let failed = self
+            .store
+            .unwoken_failed_proposals(ACTION_FAILURE_PAGE)
+            .map_err(|_| "cannot read failed proposals".to_owned())?;
+        if failed.is_empty() {
+            return Ok(0);
+        }
+        let mut consecutive_by_scope: HashMap<String, u32> = HashMap::new();
+        let mut records = Vec::new();
+        let mut proposal_ids = Vec::with_capacity(failed.len());
+        for proposal in failed {
+            proposal_ids.push(proposal.id.clone());
+            if !should_wake_for_failed_action(&proposal) {
+                continue;
+            }
+            let consecutive = if let Some(&count) = consecutive_by_scope.get(&proposal.scope) {
+                count
+            } else {
+                let count = self
+                    .store
+                    .consecutive_action_failed_wakes(&proposal.scope, MAX_ACTION_FAILURE_WAKES)
+                    .map_err(|_| "cannot read action failure wake count".to_owned())?;
+                consecutive_by_scope.insert(proposal.scope.clone(), count);
+                count
+            };
+            let exhausted = consecutive >= MAX_ACTION_FAILURE_WAKES;
+            let id = safe_id(&proposal.id);
+            records.push(NewWakeRecord {
+                scope: proposal.scope,
+                kind: WakeKind::ActionFailed,
+                subject: id.clone(),
+                dedupe_key: format!("action_failed:{id}"),
+                notice: action_failed_notice(
+                    &proposal.kind,
+                    &proposal.error_code,
+                    proposal.denial.as_deref(),
+                    proposal.error_detail.as_deref(),
+                    exhausted,
+                ),
+                needs_model: !exhausted,
+                stalled_task_id: None,
+                task_id: None,
+            });
+        }
+        let recorded = if records.is_empty() {
+            0
+        } else {
+            self.record(settings, &records, now)?
+        };
+        self.store
+            .mark_action_failure_wakes_written(&proposal_ids)
+            .map_err(|_| "cannot mark action failure wakes".to_owned())?;
+        Ok(recorded)
+    }
+
     /// The summary block of the batch's first candidate, when no record holds the text slot. A
     /// candidate's notice always goes in; its summary is the turn's text only when nothing else is.
     fn candidate_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
@@ -1821,6 +1892,24 @@ fn batches(running: &[WakeRecord]) -> Vec<Batch> {
         }
     }
     out
+}
+
+/// Whether a failed action proposal should wake its orchestrator. Cascade failures (`parent_failed`)
+/// ride on their parent's wake, and `always_decide_refused` cards blocked by user-level pause,
+/// autonomy-off, or web-content guards cannot be fixed by an unattended retry.
+fn should_wake_for_failed_action(proposal: &orchestrator_store::FailedProposalWake) -> bool {
+    if proposal.error_code == "parent_failed" {
+        return false;
+    }
+    if proposal.error_code == ALWAYS_DECIDE_REFUSED
+        && matches!(
+            proposal.error_detail.as_deref(),
+            Some(WORK_PAUSED_DETAIL | AUTONOMOUS_OFF_DETAIL | WEB_CONTENT_DETAIL)
+        )
+    {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
