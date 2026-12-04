@@ -65,6 +65,17 @@ These definitions are provisional defaults for DPES-748. A metrics owner may rev
 - **Unknown time.** A merged or closed pull request with no usable time shows on the `unknown_time` row and in no period. Pull requests that settled before the times were stored (migration 0101) are in this row.
 - **Late data.** Counts are computed on each read, with no snapshot. A late state change lands in the period of its own event time, so earlier periods can change between reads.
 
+## Daily activity rollups
+
+```sh
+agent-orch daily-rollups         # Markdown table, one row per UTC day with activity
+agent-orch daily-rollups --json  # the same rows as a JSON array
+```
+
+The command reads this home's journal and writes nothing to it. Each row covers one UTC day that has journal events: `event_count`, `task_count`, the count of each event kind in `kinds`, and `pr_event_count` for pull request events. A day with activity but no pull request still has a row. A day with no events has none.
+
+Each row names its home (`home_id`, one per data directory) and its human (`human`, the GitHub login that `gh` is signed in to, lowercased). The pair of `human` and `day` (UTC `YYYY-MM-DD`) is the key for joining gh-aw activity. This command does not read gh-aw data. It needs `gh` signed in and fails rather than write a row without a login. Rollups hold counts and event kind names only: no prompts, command text, or payloads.
+
 ## Cancel a task
 
 ```sh
