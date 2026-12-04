@@ -788,3 +788,68 @@ fn a_repository_whose_git_does_not_read_the_trailers_is_refused_and_nothing_move
     ));
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
 }
+
+#[test]
+fn a_candidate_whose_range_passes_a_shallow_boundary_is_refused_and_nothing_moves() {
+    // The clone's shallow file marks one of the candidate's own commits as a boundary, so the walk cannot see beneath it.
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    let boundary = git(path, &["rev-parse", "HEAD"]);
+    write_and_commit(path, "two.txt", "agent two");
+    std::fs::write(path.join(".git").join("shallow"), format!("{boundary}\n")).unwrap();
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::TruncatedHistory)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn a_delivery_whose_range_passes_a_shallow_boundary_is_refused() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    let boundary = git(path, &["rev-parse", "HEAD"]);
+    write_and_commit(path, "two.txt", "agent two");
+    std::fs::write(path.join(".git").join("shallow"), format!("{boundary}\n")).unwrap();
+    let head = git(path, &["rev-parse", "HEAD"]);
+
+    assert!(matches!(
+        delivered_commits(path, &head, &base),
+        Err(TrailerError::TruncatedHistory)
+    ));
+}
+
+#[test]
+fn a_commit_over_the_size_limit_is_refused_and_nothing_moves() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    // Two mebibytes of message: more than MCAO reads from one commit, so the stamp refuses it before loading it.
+    let message = format!("agent one\n\n{}", "x".repeat(2 << 20));
+    std::fs::write(path.join("message.txt"), message).unwrap();
+    std::fs::write(path.join("big.txt"), "big\n").unwrap();
+    git(path, &["add", "big.txt"]);
+    git(
+        path,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-F",
+            "message.txt",
+        ],
+    );
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "main", &trailers(REQUESTER)),
+        Err(TrailerError::Oversized)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}

@@ -40,6 +40,8 @@ const MAX_LOGIN_BYTES: usize = 39;
 /// Prefix of the pseudonym the audit envelope records for a local account, then 64 hex digits.
 const PSEUDONYM_PREFIX: &str = "hmac-sha256:";
 const PSEUDONYM_HEX_DIGITS: usize = 64;
+/// The largest commit object MCAO reads. A commit that needs more is refused before its message is loaded.
+const MAX_COMMIT_BYTES: u64 = 1 << 20;
 
 /// The values every commit MCAO stamps for a candidate carries.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +69,12 @@ pub enum TrailerError {
     MalformedCommit,
     #[error("this repository's Git configuration does not read the trailers MCAO writes, so the candidate is refused")]
     Unreadable,
+    #[error("this repository's history passes a shallow or grafted commit, so MCAO cannot see every commit the candidate adds, and refuses it")]
+    TruncatedHistory,
+    #[error(
+        "a commit on the task's branch is larger than MCAO reads, so the candidate is refused"
+    )]
+    Oversized,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -150,7 +158,15 @@ pub fn prepare_stamp(
     excluded.push(base.to_owned());
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
-    for commit in commits_between(slot, &head, &excluded)? {
+    let range = commits_between(slot, &head, &excluded)?;
+    refuse_truncated(slot, &range)?;
+    for commit in range {
+        let size: u64 = text(slot, &["cat-file", "-s", &commit])?
+            .parse()
+            .map_err(|_| TrailerError::MalformedCommit)?;
+        if size > MAX_COMMIT_BYTES {
+            return Err(TrailerError::Oversized);
+        }
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
         let fresh = !known.contains(&commit);
         if fresh && has_our_keys(slot, &object.message)? {
@@ -231,7 +247,44 @@ pub fn delivered_commits(
     head: &str,
     upstream: &str,
 ) -> Result<Vec<String>, TrailerError> {
-    commits_between(slot, head, &[upstream.to_owned()])
+    let range = commits_between(slot, head, &[upstream.to_owned()])?;
+    refuse_truncated(slot, &range)?;
+    Ok(range)
+}
+
+/// Refuses a range that reaches a shallow boundary or a graft. The history beneath such a commit is not visible to the
+/// walk, so a commit there could carry trailers or a parent that MCAO never checks.
+fn refuse_truncated(slot: &Path, range: &[String]) -> Result<(), TrailerError> {
+    let points = truncation_points(slot)?;
+    if range.iter().any(|commit| points.contains(commit)) {
+        return Err(TrailerError::TruncatedHistory);
+    }
+    Ok(())
+}
+
+/// The commits that the repository's shallow file and grafts name, each as the commit whose parents they change.
+fn truncation_points(slot: &Path) -> Result<HashSet<String>, TrailerError> {
+    let mut points = HashSet::new();
+    for name in ["shallow", "info/grafts"] {
+        let location = text(slot, &["rev-parse", "--git-path", name])?;
+        let content = match std::fs::read_to_string(slot.join(location)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(TrailerError::Git {
+                    step: "rev-parse".to_owned(),
+                    detail: error.to_string(),
+                })
+            }
+        };
+        points.extend(
+            content
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .map(str::to_owned),
+        );
+    }
+    Ok(points)
 }
 
 /// The branch HEAD names, as `refs/heads/<name>`, or `None` when HEAD is detached.
