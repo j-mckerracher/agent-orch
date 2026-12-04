@@ -407,6 +407,11 @@ impl DaemonApi {
             };
         }
         for grant in candidates {
+            // Re-check under the gate so a repository removal between selection and claim cannot
+            // spend a grant use outside the narrowed scope.
+            if !self.in_scope(grant, &touched)? {
+                continue;
+            }
             match self.store.approve_action_proposal_by_grant(
                 &proposal.id,
                 &proposal.digest,
@@ -567,6 +572,21 @@ impl DaemonApi {
                     .all(|project| declared.contains(project)))
             }
         }
+    }
+    /// Whether `grant` still covers `proposal`'s current scope under the gate, used before running
+    /// a deferred grant approval.
+    pub(super) fn grant_covers_current_scope(
+        &self,
+        grant: &StandingGrant,
+        proposal: &ActionProposal,
+    ) -> Result<bool, ()> {
+        let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+            return Ok(false);
+        };
+        let Some(touched) = self.touched(&action)? else {
+            return Ok(false);
+        };
+        self.in_scope(grant, &touched)
     }
 }
 

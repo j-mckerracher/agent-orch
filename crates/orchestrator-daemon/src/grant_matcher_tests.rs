@@ -1390,3 +1390,49 @@ fn a_workstream_grant_that_matched_a_linked_repository_still_matches_after_the_b
     assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
     assert_eq!(uses_used(&api, &grant), 1);
 }
+
+/// A deferred grant approval (left `approved` while work was paused or after a crash) fails with
+/// `undeclared_repository` if the workstream stopped declaring that repository before execution.
+#[test]
+fn a_deferred_grant_approval_fails_when_the_repository_is_undeclared_before_execution() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship M7", "w-1");
+    api.store
+        .add_workstream_repository(&workstream, 1, ALPHA, "user")
+        .unwrap();
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["task.propose"]),
+        "g-1",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "t1",
+        &workstream_task(&workstream, ALPHA, "Deferred task."),
+    );
+    let digest = api
+        .store
+        .action_proposal(&ids[0])
+        .unwrap()
+        .unwrap()
+        .digest;
+    api.store
+        .approve_action_proposal_by_grant(&ids[0], &digest, &grant, 1_000)
+        .unwrap();
+    api.store
+        .remove_workstream_repository(&workstream, 2, ALPHA, "user")
+        .unwrap();
+
+    let report = api.grant_matcher_tick(1_001);
+    assert_eq!(report.reconciled, 1);
+    let stored = api.store.action_proposal(&ids[0]).unwrap().unwrap();
+    assert_eq!(stored.state, ProposalState::Failed, "{stored:?}");
+    assert_eq!(
+        stored.error_code.as_deref(),
+        Some("undeclared_repository"),
+        "{stored:?}"
+    );
+}

@@ -187,6 +187,19 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
+            // The person decides a repository the workstream does not declare, so the card stays
+            // pending even under "always decide and log" and regardless of its position past the
+            // turn cap: it is never refused back.
+            match self.undeclared_repository_bound(&proposal, &action) {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(()) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_bounds_unread", &[]);
+                    continue;
+                }
+            }
             if let Err(refusal) = autonomy_check_with(&action, authority.from_user, ran, policy) {
                 let detail = match refusal {
                     // A full request outlasts the reply, so it is the cause named.
@@ -199,18 +212,6 @@ impl DaemonApi {
                     leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
-            }
-            // The person decides a repository the workstream does not declare, so the card stays
-            // pending even under "always decide and log": it is never refused back.
-            match self.undeclared_repository_bound(&proposal, &action) {
-                Ok(None) => {}
-                Ok(Some(_)) => continue,
-                Err(()) => {
-                    self.config
-                        .diagnostics
-                        .warn(LOG, "autonomy_bounds_unread", &[]);
-                    continue;
-                }
             }
             let outside = match (self.request_full(&action), self.inside_bounds(&action)) {
                 (Ok(true), _) => Some(REQUEST_FULL_DETAIL),

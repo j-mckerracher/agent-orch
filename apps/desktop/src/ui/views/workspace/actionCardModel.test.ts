@@ -1251,4 +1251,13 @@ describe("undeclared repository", () => {
       { label: "Workstream", value: "Alpha stream" },
     ]);
   });
+
+  it("uses the undeclared workstream title on task.propose when the caller has no workstream name map", () => {
+    const fields = fieldsOf(
+      waiting("task.propose", { project: "p-3fa9c1d2", workstream_id: "ws-1", objective: "Fix the parser." }),
+      new Map(),
+      null,
+    );
+    expect(fields.find((f) => f.label === "Workstream")).toEqual({ label: "Workstream", value: "Alpha stream" });
+  });
 });

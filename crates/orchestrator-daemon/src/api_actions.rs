@@ -1824,7 +1824,10 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal, self.unattended_policy()?),
+                None => match self.grant_scope_stop_code(id, proposal)? {
+                    Some(code) => Some(code),
+                    None => card_only_code(proposal, self.unattended_policy()?),
+                },
             },
             None => None,
         };
@@ -2001,6 +2004,28 @@ impl DaemonApi {
             // A grant row that does not exist fails closed, as a revoked one.
             Ok(None) => Ok(Some(GRANT_REVOKED)),
             Err(error) => Err(internal("grants", &error)),
+        }
+    }
+
+    /// Stops a deferred grant approval whose workstream no longer declares a repository the action
+    /// touches. A store read error returns `Err` so the next reconcile pass checks again.
+    fn grant_scope_stop_code(
+        &self,
+        grant_id: &str,
+        proposal: &ActionProposal,
+    ) -> Result<Option<&'static str>, RpcError> {
+        let grant = match self.store.standing_grant(grant_id) {
+            Ok(Some(grant)) => grant,
+            Ok(None) => return Ok(Some(GRANT_REVOKED)),
+            Err(error) => return Err(internal("grants", &error)),
+        };
+        match self.grant_covers_current_scope(&grant, proposal) {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(
+                orchestrator_core::orchestrator_action::AutonomyRefusal::UndeclaredRepository
+                    .code(),
+            )),
+            Err(()) => Err(RpcError::Internal),
         }
     }
 

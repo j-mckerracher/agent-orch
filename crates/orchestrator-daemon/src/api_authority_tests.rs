@@ -1660,3 +1660,75 @@ fn an_approved_card_whose_repository_was_undeclared_before_the_restart_fails_ins
         "{stored:?}"
     );
 }
+
+/// A workstream conversation cannot add an undeclared repository and run a task there in the same
+/// block: `workstream.add_repository` requires the user's approval, so both stay pending cards.
+#[test]
+fn a_workstream_cannot_add_an_undeclared_repository_and_run_a_task_in_the_same_block() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-widen",
+        TurnTrigger::User,
+    );
+    let add = json!({
+        "kind": "workstream.add_repository",
+        "workstream_id": workstream,
+        "project": project_code(ALPHA),
+        "expected_revision": 2,
+    })
+    .to_string();
+    let task = workstream_task(&workstream, ALPHA, "Run after self-declared repo.");
+    let ids = complete_workstream_turn(&api, &workstream, "ws-widen", &format!("{add}, {task}"));
+
+    assert_eq!(api.run_autonomous("ws-widen", &ids, 1_000), 0);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Pending);
+    assert_eq!(
+        api.store.get_workstream(&workstream).unwrap().repositories,
+        [BETA]
+    );
+    let card = pending_card(&api, &ids[1]);
+    assert_eq!(card["card_reason_code"], "undeclared_repository");
+}
+
+/// Under "always decide and log", an undeclared-repository proposal past the 5-action turn cap
+/// still stays pending as a card instead of being refused as `always_decide_refused`.
+#[test]
+fn an_undeclared_repository_card_after_the_turn_cap_stays_pending_under_always_decide() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-cap",
+        TurnTrigger::User,
+    );
+    let mut actions: Vec<String> = (1..=5)
+        .map(|i| workstream_task(&workstream, BETA, &format!("In-bounds task {i}.")))
+        .collect();
+    actions.push(workstream_task(&workstream, ALPHA, "Out-of-bounds sixth task."));
+    let ids = complete_workstream_turn(&api, &workstream, "ws-cap", &actions.join(", "));
+
+    assert_eq!(api.run_autonomous("ws-cap", &ids, 1_000), 5);
+    for id in &ids[..5] {
+        assert_eq!(state(&api, id), ProposalState::Executed);
+    }
+    let sixth = proposal(&api, &ids[5]);
+    assert_eq!(sixth.state, ProposalState::Pending, "{sixth:?}");
+    assert_eq!(sixth.denial, None, "{sixth:?}");
+}

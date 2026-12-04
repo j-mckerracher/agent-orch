@@ -212,7 +212,7 @@ export function ActionCard({
               variant="quiet"
               aria-label={`Declare repository ${undeclaredRepositoryName(undeclared)} on ${undeclared.workstreamTitle}`}
               pending={declaring}
-              disabled={deciding || declaring || !canDecide || !connected}
+              disabled={deciding || !canDecide || !connected}
               onClick={() => void declareRepository(undeclared, repoFolder)}
             >
               Declare repository

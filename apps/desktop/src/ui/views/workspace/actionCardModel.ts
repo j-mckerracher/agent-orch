@@ -581,8 +581,14 @@ export function questionDraft(q: QuestionItem): string {
  * `parent` names the workstream an objective or a task goes into when it does not name one yet.
  */
 export function fieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionProposal | null): Field[] {
-  const fields = kindFieldsOf(p, names, parent);
   const undeclared = p.undeclaredRepository;
+  let effectiveNames = names;
+  if (undeclared && undeclared.workstreamTitle !== "" && !names.has(undeclared.workstreamId)) {
+    const merged = new Map(names);
+    merged.set(undeclared.workstreamId, undeclared.workstreamTitle);
+    effectiveNames = merged;
+  }
+  const fields = kindFieldsOf(p, effectiveNames, parent);
   if (!undeclared) return fields;
   // A card that waits on an undeclared repository names it and its workstream, unless the kind's own fields already do.
   const labels = fields.map((f) => f.label);

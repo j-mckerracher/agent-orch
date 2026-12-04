@@ -217,7 +217,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
                 variant="quiet"
                 aria-label={`Declare repository ${undeclaredRepositoryName(undeclared)} on ${undeclared.workstreamTitle}`}
                 pending={declaring}
-                disabled={deciding || declaring || !env.canDecide || !env.connected}
+                disabled={deciding || !env.canDecide || !env.connected}
                 onClick={() => void declareRepository(undeclared, repoFolder)}
               >
                 Declare repository

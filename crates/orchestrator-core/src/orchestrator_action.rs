@@ -380,11 +380,16 @@ impl ActionKind {
     /// `knowledge.set` is autonomous for a reference document; [`Action::authority`] makes an
     /// instructions document the user's word, because every worker reads it. `knowledge.remove`
     /// is the user's word, as `memory.remove` is.
+    ///
+    /// `workstream.add_repository` is the user's word, like `project.register`: declaring a
+    /// repository widens a workstream's autonomous authority, so an agent must not expand its own
+    /// bounds without approval. `workstream.remove_repository` narrows bounds and stays autonomous;
+    /// `workstream.create` with initial `repositories` stays autonomous for Global's create-and-route
+    /// flow.
     pub const fn authority(self) -> ActionAuthority {
         match self {
             Self::WorkstreamCreate
             | Self::WorkstreamUpdate
-            | Self::WorkstreamAddRepository
             | Self::WorkstreamRemoveRepository
             | Self::ObjectiveAdd
             | Self::ObjectiveRevise
@@ -407,6 +412,7 @@ impl ActionKind {
             | Self::DeliveryMerge
             | Self::ProjectRemove
             | Self::ProjectRegister
+            | Self::WorkstreamAddRepository
             | Self::TaskDiscard
             | Self::MemoryRemove
             | Self::KnowledgeRemove
@@ -2560,7 +2566,6 @@ mod tests {
                 | "task.cancel"
                 | "task.retry"
                 | "workstream.link_task"
-                | "workstream.add_repository"
                 | "workstream.remove_repository"
                 | "decision.ask"
                 | "decision.answer"
@@ -2576,8 +2581,8 @@ mod tests {
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.revise" | "delivery.merge" | "project.remove"
-                | "decision.hold" | "project.register" | "task.discard" | "memory.remove"
-                | "knowledge.remove" => UserWord,
+                | "decision.hold" | "project.register" | "workstream.add_repository"
+                | "task.discard" | "memory.remove" | "knowledge.remove" => UserWord,
                 other => panic!("{other} is not classified in this test"),
             };
             assert_eq!(kind.authority(), expected, "{}", kind.as_str());
@@ -5592,16 +5597,18 @@ mod tests {
 
     #[test]
     fn a_repository_change_runs_on_its_own_only_from_a_user_turn() {
-        for kind in ["workstream.add_repository", "workstream.remove_repository"] {
-            let change = action(&repository_change(kind, "ws-1"));
-            assert_eq!(change.authority(), ActionAuthority::Autonomous, "{kind}");
-            assert_eq!(autonomy_check(&change, true, 0), Ok(()), "{kind}");
-            assert_eq!(
-                autonomy_check(&change, false, 0),
-                Err(AutonomyRefusal::NoUserOrigin),
-                "{kind}"
-            );
-        }
+        let add = action(&repository_change("workstream.add_repository", "ws-1"));
+        assert_eq!(add.authority(), ActionAuthority::UserWord);
+        assert_eq!(autonomy_check(&add, true, 0), Err(AutonomyRefusal::UserWord));
+        assert_eq!(autonomy_check(&add, false, 0), Err(AutonomyRefusal::UserWord));
+
+        let remove = action(&repository_change("workstream.remove_repository", "ws-1"));
+        assert_eq!(remove.authority(), ActionAuthority::Autonomous);
+        assert_eq!(autonomy_check(&remove, true, 0), Ok(()));
+        assert_eq!(
+            autonomy_check(&remove, false, 0),
+            Err(AutonomyRefusal::NoUserOrigin)
+        );
     }
 }
 

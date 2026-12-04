@@ -2041,7 +2041,6 @@ mod tests {
         ));
         for kind in [
             "workstream.create",
-            "workstream.add_repository",
             "workstream.remove_repository",
             "task.propose",
             "task.cancel",
@@ -2055,6 +2054,7 @@ mod tests {
             "task.revise",
             "delivery.merge",
             "project.remove",
+            "workstream.add_repository",
             "decision.hold",
         ] {
             assert!(!user.contains(&format!("{kind},")), "{user}");
@@ -2093,7 +2093,7 @@ mod tests {
             &[],
             None,
         ));
-        assert!(own.contains("workstream.add_repository"), "{own}");
+        assert!(!own.contains("workstream.add_repository"), "{own}");
         assert!(own.contains("workstream.remove_repository"), "{own}");
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
