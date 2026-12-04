@@ -8,7 +8,7 @@ if: github.ref == 'refs/heads/main' && github.event.inputs.aw_context == ''
 concurrency:
   group: daemon-reliability
   cancel-in-progress: false
-timeout-minutes: 35
+timeout-minutes: 120
 checkout:
   ref: ${{ github.sha }}
   fetch-depth: 30
