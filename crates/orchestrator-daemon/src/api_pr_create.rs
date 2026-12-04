@@ -77,16 +77,23 @@ const PAGE: usize = 100;
 const NO_GATE_REASON: &str = "no verification gate configured";
 /// How long a task waits after a refusal that came from a remote or store read, before it is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long a task waits after a draft pull request for its candidate commit is seen. A draft that stays a draft is
+/// read at this interval, not on every pass.
+const DRAFT_RETRY_AFTER: Duration = Duration::from_secs(600);
+/// The wait for a draft pull request for the candidate commit. The receipt stays `adopted`, and the draft is recorded
+/// for the landing observer, so a later read adopts it once it is ready, or creates a new pull request once it is closed.
+const DRAFT_WAIT: Refusal = "draft_pending";
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
-/// Refusals that come from a read or write that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 6] = [
+/// Refusals that may succeed on a later pass. They never end a receipt.
+const RETRYABLE: [&str; 7] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
     "internal",
     "host_unavailable",
     "audit_sink_unavailable",
+    DRAFT_WAIT,
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -264,9 +271,14 @@ impl DaemonApi {
                 }
                 Err(reason) => {
                     if RETRYABLE.contains(&reason) {
+                        let wait = if reason == DRAFT_WAIT {
+                            DRAFT_RETRY_AFTER
+                        } else {
+                            RETRY_AFTER
+                        };
                         state
                             .retry_at
-                            .insert(task_id.to_owned(), Instant::now() + RETRY_AFTER);
+                            .insert(task_id.to_owned(), Instant::now() + wait);
                     }
                     if QUIET.contains(&reason) || state.reported.get(task_id) == Some(&reason) {
                         None
@@ -856,11 +868,19 @@ impl DaemonApi {
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
-                // A draft is refused at once as `pr_draft`, so the receipt does not read the host on every pass. A
-                // ready pull request for the commit is preferred by the lookup.
+                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. It is
+                // recorded for the landing observer, as an adopted pull request is, so its CI and review are seen.
                 if view.draft {
-                    self.require_audit_sink_commit()?;
-                    return Err(fail("pr_draft"));
+                    let watched = Watched {
+                        task_id: task_id.to_owned(),
+                        project_id: task.contract.project_id.clone(),
+                        branch: view.head_branch.clone(),
+                        number: Some(number),
+                    };
+                    let now_ms = crate::executor::unix_now_ms();
+                    self.store_one(&watched, remote, number, &view, now_ms)
+                        .map_err(|_| "record_failed")?;
+                    return Err(DRAFT_WAIT);
                 }
                 if !head_branch_ok(&view.head_branch)
                     || !readback_matches(&view, remote, &view.head_branch, candidate)

@@ -852,7 +852,7 @@ fn a_draft_pull_request_on_the_branch_fails_the_receipt_as_draft() {
 }
 
 #[test]
-fn a_draft_pull_request_for_the_candidate_commit_fails_the_receipt_as_draft_and_creates_nothing() {
+fn a_draft_pull_request_for_the_candidate_commit_waits_as_adopted_and_opens_once_ready() {
     let pr = ready();
     let approval = pr.request_and_grant();
     let request = NewPullRequest {
@@ -864,14 +864,27 @@ fn a_draft_pull_request_for_the_candidate_commit_fails_the_receipt_as_draft_and_
     pr.github.create_pull_request(&repo(), &request).unwrap();
     let mut view = pr.github.pull_request(&repo(), 1).unwrap();
     view.draft = true;
-    pr.github.set_pull_request(&repo(), view);
+    pr.github.set_pull_request(&repo(), view.clone());
     let created = pr.created().len();
 
-    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("pr_draft"));
-
+    // A draft is a wait: the receipt stays adopted with no reason, and nothing is pushed or created.
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("draft_pending")
+    );
     let receipt = pr.receipt().unwrap();
-    assert_eq!(receipt.state, HandoffState::Failed);
-    assert_eq!(receipt.reason.as_deref(), Some("pr_draft"));
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(receipt.reason, None);
+    assert_eq!(pr.created().len(), created);
+
+    // Once the same pull request is ready, the same receipt adopts it.
+    view.draft = false;
+    pr.github.set_pull_request(&repo(), view);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Ok(()));
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
     assert_eq!(pr.created().len(), created);
 }
 
