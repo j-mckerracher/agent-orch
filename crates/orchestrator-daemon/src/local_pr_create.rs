@@ -29,7 +29,7 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
 use orchestrator_core::verification_selection::run_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
-use orchestrator_git::commit_trailers::{checked_out_branch, delivered_commits};
+use orchestrator_git::commit_trailers::{checked_out_branch, delivered_commits, TrailerError};
 use orchestrator_git::github::{
     GitHubError, NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS,
 };
@@ -411,7 +411,10 @@ impl DaemonApi {
         head: &str,
         upstream: &str,
     ) -> Result<StampedCommit, Refusal> {
-        let commits = delivered_commits(slot, head, upstream).map_err(|_| "worktree_unreadable")?;
+        let commits = delivered_commits(slot, head, upstream).map_err(|error| match error {
+            TrailerError::TruncatedHistory => "truncated_history",
+            _ => "worktree_unreadable",
+        })?;
         let newest = commits.last().ok_or("no_task_commits")?;
         let recorded = self
             .store

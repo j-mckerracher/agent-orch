@@ -5016,6 +5016,8 @@ const BRANCH_REASON: &str = "The worktree's HEAD is not on the task's branch, so
 const FOREIGN_TRAILERS_REASON: &str = "A commit on the task's branch names trailers MCAO did not write, so MCAO refused to stamp the candidate. Remove those trailers from that commit, then retry the task.";
 const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the candidate's commits. Check the home account's export identity, then retry the task.";
 const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does not read the trailers MCAO writes, so MCAO refused to stamp the candidate. Check the trailer.separators setting, then retry the task.";
+const TRUNCATED_HISTORY_REASON: &str = "This worktree's history passes a shallow or grafted commit, so MCAO cannot see every commit the candidate adds, and refused it. Fetch the complete history of the repository, then retry the task.";
+const OVERSIZED_REASON: &str = "A commit on the task's branch is larger than MCAO reads, so MCAO refused the candidate. Shorten that commit's message, then retry the task.";
 
 impl From<String> for CandidateFailure {
     fn from(detail: String) -> Self {
@@ -5033,6 +5035,8 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
         TrailerError::ForeignTrailers => FOREIGN_TRAILERS_REASON,
         TrailerError::InvalidValue { .. } => TRAILER_VALUE_REASON,
         TrailerError::Unreadable => TRAILER_CONFIG_REASON,
+        TrailerError::TruncatedHistory => TRUNCATED_HISTORY_REASON,
+        TrailerError::Oversized => OVERSIZED_REASON,
         TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
     };
     CandidateFailure { reason, detail }
