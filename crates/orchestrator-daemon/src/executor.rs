@@ -2219,6 +2219,7 @@ impl Inner {
                 let workstream = worker_environment::workstream_context(
                     store,
                     &task_id,
+                    &task.contract.project_id,
                     &job.status_dir,
                     unix_now_ms(),
                 )

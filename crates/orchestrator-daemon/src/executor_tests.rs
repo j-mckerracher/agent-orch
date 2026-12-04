@@ -6812,6 +6812,94 @@ fn tasks_outside_a_workstream_or_in_an_empty_one_launch_with_an_unchanged_brief(
     api.shutdown();
 }
 
+/// Stores one reference document in `project`, the repository every task the fixture submits names.
+fn repository_document(store: &SqliteStore, project: &str) {
+    use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
+    use orchestrator_store::{DocumentInput, DocumentWriter};
+    store
+        .set_document(
+            &KnowledgeOwner::Repository(project.to_owned()),
+            DocumentInput {
+                key: "pr-size".into(),
+                kind: DocumentKind::Reference,
+                title: "PR size".into(),
+                summary: "Under 400 lines.".into(),
+                body: "Keep changes reviewable.\n".into(),
+            },
+            DocumentWriter::User,
+            unix_now_ms(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_task_in_a_workstream_is_briefed_with_its_repositorys_documents_staged_outside_the_worktree() {
+    let (fixture, api, task_id, first, _resumed) = launch_waiting_with(|store, task_id| {
+        workstream_with(store, task_id, Some("Prefer small commits."), &[]);
+        let project = store.list_projects().unwrap().remove(0).id;
+        repository_document(store, &project);
+    });
+    let first_argv = fs::read_to_string(&first).unwrap();
+    let staged = worker_status::status_dir(&fixture.data(), &task_id, 1)
+        .join("knowledge")
+        .join("repository")
+        .join("pr-size.md");
+    assert!(first_argv.contains("## Knowledge"), "{first_argv}");
+    assert!(
+        first_argv.contains(&format!(
+            "- [repository] {}: \"PR size\", \"Under 400 lines.\"",
+            staged.display()
+        )),
+        "{first_argv}"
+    );
+    assert!(
+        !first_argv.contains("Keep changes reviewable."),
+        "{first_argv}"
+    );
+    assert_eq!(
+        fs::read_to_string(&staged).unwrap(),
+        "Keep changes reviewable.\n"
+    );
+    let added = task(&api, &task_id)["attempts"][0]["workstream_context_bytes"]
+        .as_u64()
+        .unwrap() as usize;
+    assert!(added > 0 && added < first_argv.len(), "{first_argv}");
+    api.shutdown();
+}
+
+#[test]
+fn a_task_outside_any_workstream_is_briefed_with_its_repositorys_documents() {
+    let (fixture, api, task_id, first, _resumed) = launch_waiting_with(|store, _| {
+        let project = store.list_projects().unwrap().remove(0).id;
+        repository_document(store, &project);
+    });
+    let first_argv = fs::read_to_string(&first).unwrap();
+    let staged = worker_status::status_dir(&fixture.data(), &task_id, 1)
+        .join("knowledge")
+        .join("repository")
+        .join("pr-size.md");
+    assert!(
+        first_argv.contains("## Repository knowledge"),
+        "{first_argv}"
+    );
+    assert!(
+        first_argv.contains(&format!(
+            "- [repository] {}: \"PR size\", \"Under 400 lines.\"",
+            staged.display()
+        )),
+        "{first_argv}"
+    );
+    assert_eq!(
+        fs::read_to_string(&staged).unwrap(),
+        "Keep changes reviewable.\n"
+    );
+    let added = task(&api, &task_id)["attempts"][0]["workstream_context_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(added > 0, "{first_argv}");
+    api.shutdown();
+}
+
 #[test]
 fn workstream_instructions_to_skip_the_tests_cannot_weaken_the_verification_gate() {
     let fixture = Fixture::new();

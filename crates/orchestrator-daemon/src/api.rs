@@ -514,6 +514,30 @@ impl DaemonApi {
             copilot_detected: Mutex::new(None),
             omp_detected: Mutex::new(None),
         };
+        // Project memory the repository rules accept becomes repository documents (DPES-1108).
+        let migration = api
+            .store
+            .migrate_project_memory_to_repository_knowledge(crate::executor::unix_now_ms())
+            .map_err(|_| "cannot migrate project memory to repository knowledge".to_owned())?;
+        if migration.moved > 0 {
+            api.config.diagnostics.info(
+                "knowledge",
+                "project_memory_moved",
+                &[("moved", &migration.moved.to_string())],
+            );
+        }
+        for skipped in &migration.skipped {
+            api.config.diagnostics.warn(
+                "knowledge",
+                "project_memory_kept",
+                &[
+                    ("project_id", &skipped.project_id),
+                    ("key", &skipped.key),
+                    ("kind", skipped.kind.as_str()),
+                    ("reason", &skipped.reason),
+                ],
+            );
+        }
         api.reconcile_actions();
         api.reroute_orchestrator_questions();
         Ok(api)
