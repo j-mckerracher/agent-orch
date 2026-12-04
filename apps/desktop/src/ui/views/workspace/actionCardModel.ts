@@ -628,9 +628,12 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
   switch (p.kind) {
     case "workstream.create": {
       const repositories = repositoriesOf(x.repositories, p.target?.repositoryNames);
+      const parentId = text(x.parent_workstream_id);
       return [
         field("Title", text(x.title)),
         field("Summary", text(x.summary)),
+        // A workstream's own split: the card says whose sub-workstream it makes.
+        ...(parentId !== "" ? [field("Sub-workstream of", names.get(parentId) ?? parentId)] : []),
         ...(repositories !== "" ? [field("Repositories", repositories)] : []),
       ];
     }

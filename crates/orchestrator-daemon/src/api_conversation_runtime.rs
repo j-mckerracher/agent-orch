@@ -526,15 +526,35 @@ impl Shared {
     /// Complete a running turn and record its action block in the same store
     /// transaction. A store error rolls that back, so the block is retried as
     /// rejected; if that also fails the turn fails, and is never left running.
-    fn complete(&self, turn_id: &str, target: &ConversationTarget, block: TurnBlock) {
-        let stored = match self.store.complete_conversation_turn(turn_id, block) {
-            Err(_) => self
-                .store
-                .complete_conversation_turn(turn_id, TurnBlock::Rejected),
-            stored => stored,
+    ///
+    /// `hits` are the cap hits of the actions the block was refused for. They are written only when
+    /// the block itself is stored: a reply that is discarded, or stored as rejected, refused nothing.
+    fn complete(
+        &self,
+        turn_id: &str,
+        target: &ConversationTarget,
+        block: TurnBlock,
+        hits: Vec<orchestrator_store::WorkstreamCapHit>,
+    ) {
+        let (stored, block_stored) = match self.store.complete_conversation_turn(turn_id, block) {
+            Err(_) => (
+                self.store
+                    .complete_conversation_turn(turn_id, TurnBlock::Rejected),
+                false,
+            ),
+            stored => (stored, true),
         };
         match stored {
             Ok(Some(proposals)) => {
+                if block_stored {
+                    for hit in &hits {
+                        if let Err(error) = self.store.record_workstream_cap_hit(hit) {
+                            eprintln!(
+                                "orchestrator-daemon: cannot record a depth cap hit: {error}"
+                            );
+                        }
+                    }
+                }
                 self.controls().remove(turn_id);
                 if !proposals.is_empty() {
                     self.queue_completed(turn_id, proposals);
@@ -884,14 +904,24 @@ impl ReplySink {
         if !end.tail.is_empty() {
             let _ = self.append(&end.tail);
         }
-        let block = self.block(end.block);
-        self.shared.complete(&self.turn_id, &self.target, block);
+        let mut hits = Vec::new();
+        let block = self.block(end.block, &mut hits);
+        self.shared
+            .complete(&self.turn_id, &self.target, block, hits);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
     /// has each `task.propose` checked against the chat envelope: a refused task
     /// is stored as a failed card, never a pending one.
-    fn block(&self, held: Option<HeldBlock>) -> TurnBlock {
+    ///
+    /// `hits` gets the depth cap hit of each action a sub-workstream's reply was refused for. They
+    /// are recorded only if the reply is stored (`Shared::complete`), so a cancelled turn's
+    /// discarded reply leaves none.
+    fn block(
+        &self,
+        held: Option<HeldBlock>,
+        hits: &mut Vec<orchestrator_store::WorkstreamCapHit>,
+    ) -> TurnBlock {
         let text = match held {
             None => return TurnBlock::None,
             Some(_) if !self.actions => return TurnBlock::Stripped,
@@ -921,15 +951,16 @@ impl ReplySink {
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
             Ok(block) => {
                 // A sub-workstream's create, route or transfer is refused at parse time as the
-                // depth cap. Each refused action is one cap hit, recorded here and nowhere else.
+                // depth cap. Each refused action is one cap hit, and this is the only place one is
+                // made for it.
                 if let Some(level) = workstream.filter(|level| level.is_sub) {
-                    for _ in block
-                        .rejections()
-                        .iter()
-                        .filter(|rejection| rejection.error == BlockError::DepthCapReached)
-                    {
-                        self.record_depth_hit(&level);
-                    }
+                    hits.extend(
+                        block
+                            .rejections()
+                            .iter()
+                            .filter(|rejection| rejection.error == BlockError::DepthCapReached)
+                            .map(|_| self.depth_hit(&level)),
+                    );
                 }
                 // A workstream's create hangs under that workstream, so the card shows, and its
                 // digest binds, the parent.
@@ -1005,17 +1036,14 @@ impl ReplySink {
         }
     }
 
-    /// Records that this sub-workstream asked for a level below the deepest one.
-    fn record_depth_hit(&self, level: &WorkstreamLevel) {
-        let hit = orchestrator_store::WorkstreamCapHit {
+    /// The cap hit of this sub-workstream asking for a level below the deepest one.
+    fn depth_hit(&self, level: &WorkstreamLevel) -> orchestrator_store::WorkstreamCapHit {
+        orchestrator_store::WorkstreamCapHit {
             kind: orchestrator_core::workstream::CapKind::Depth,
             workstream_id: level.id.clone(),
             observed: level.next_level,
             limit: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH,
             turn_id: Some(self.turn_id.clone()),
-        };
-        if let Err(error) = self.shared.store.record_workstream_cap_hit(&hit) {
-            eprintln!("orchestrator-daemon: cannot record a depth cap hit: {error}");
         }
     }
 

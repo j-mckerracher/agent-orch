@@ -74,14 +74,6 @@ impl From<CoordinatorError> for StoreError {
 }
 
 impl CoordinatorError {
-    /// Stable code of a refusal that has one of its own. The others share the generic codes.
-    pub const fn code(self) -> Option<&'static str> {
-        match self {
-            Self::SubWorkstreamDirectRoute => Some("sub_workstream_direct_route_refused"),
-            _ => None,
-        }
-    }
-
     /// The refusal inside `error`, if it is one.
     pub fn of(error: &StoreError) -> Option<Self> {
         match error {

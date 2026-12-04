@@ -45,7 +45,7 @@ use orchestrator_store::{
     ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger, WorkstreamStoreError,
 };
 
-use super::actions::{project_name, ALWAYS_DECIDE_REFUSED};
+use super::actions::{project_name, ALWAYS_DECIDE_REFUSED, SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL};
 use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
@@ -89,7 +89,6 @@ const PARENT_UNAVAILABLE_DETAIL: &str = "The workstream this create hangs under 
 const REPOSITORY_NOT_IN_PARENT_DETAIL: &str = "A sub-workstream may declare only repositories its parent workstream declares, so this create is refused, whatever approval it gets. Name only repositories your workstream declares.";
 const ROUTE_NOT_DIRECT_CHILD_DETAIL: &str = "A workstream routes work only to its own sub-workstreams, so this route is refused. Report the work to Global in chat, or create a sub-workstream for it in the same block.";
 const TRANSFER_NOT_DIRECT_CHILD_DETAIL: &str = "A workstream moves work only into its own sub-workstreams, so this move is refused. Name one of your sub-workstreams, or create one in the same block.";
-const SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL: &str = "Global routes only to a top-level workstream, so this route to a sub-workstream is refused. Route the work to its parent workstream, whose coordinator routes it down.";
 const UNDECLARED_REPOSITORY_DETAIL: &str = "Always decide and log: this workstream does not declare that repository, so this card cannot run on its own and is refused instead of sent to Review. Report the missing repository in chat so the user can declare it.";
 
 /// A card the pass will refuse back under "always decide and log" once no standing grant took it:
@@ -325,19 +324,7 @@ impl DaemonApi {
             match self.hierarchy_bound(&proposal, &action, Some(turn_id)) {
                 Ok(None) => {}
                 Ok(Some(bound)) => {
-                    self.record_cap_hit(&bound);
-                    let _held = self
-                        .idempotency_gate
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    self.deny_leftovers(
-                        vec![(
-                            proposal,
-                            bound.refusal.code(),
-                            Some(bound.refusal.detail().to_owned()),
-                        )],
-                        authority.actor,
-                    );
+                    self.deny_for_hierarchy(&proposal, &bound, authority.actor);
                     continue;
                 }
                 Err(()) => {
@@ -706,8 +693,41 @@ impl DaemonApi {
         }))
     }
 
-    /// Writes the cap hit of a depth or breadth refusal. The caller records each refused action
-    /// once: a failed card is never looked at again.
+    /// Fails a card that breaks the tree's bounds, then writes its cap hit. It holds the gate and
+    /// writes the hit only after the denial took, so a person's approval that raced it either wins
+    /// (the card is no longer pending and nothing is recorded) or finds the card failed. A card is
+    /// counted at most once, because it is counted only by the one denial that happened.
+    fn deny_for_hierarchy(&self, proposal: &ActionProposal, bound: &HierarchyBound, actor: &str) {
+        let _held = self
+            .idempotency_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (code, detail) = (bound.refusal.code(), bound.refusal.detail());
+        if let Ok(denied) = self
+            .store
+            .deny_action_proposal(&proposal.id, code, Some(detail), actor)
+        {
+            self.log_action_failed(&denied, code, Some(detail));
+            self.record_decision(&denied, "denied", actor, Some(code));
+            self.record_cap_hit(bound);
+        }
+    }
+
+    /// Writes the cap hit of an approved card that failed with `code` because the bounds refused it
+    /// only now, after a restart, when `code` is the bounds' own code. The caller holds the gate
+    /// and has just failed the card, which is its one refusal.
+    pub(super) fn record_cap_hit_after_failure(&self, proposal: &ActionProposal, code: &str) {
+        let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+            return;
+        };
+        if let Ok(Some(bound)) = self.hierarchy_bound(proposal, &action, Some(&proposal.turn_id)) {
+            if bound.refusal.code() == code {
+                self.record_cap_hit(&bound);
+            }
+        }
+    }
+
+    /// Writes the cap hit of a depth or breadth refusal.
     fn record_cap_hit(&self, bound: &HierarchyBound) {
         let Some(hit) = &bound.cap_hit else {
             return;
@@ -874,13 +894,8 @@ impl DaemonApi {
         {
             return Ok(Some(refusal.code()));
         }
-        // An approved card the bounds now refuse is the one refusal of that action: it fails here
-        // and never reaches the store, so the cap hit is recorded here.
-        match self.hierarchy_bound(proposal, &action, Some(&proposal.turn_id)) {
-            Ok(Some(bound)) => {
-                self.record_cap_hit(&bound);
-                return Ok(Some(bound.refusal.code()));
-            }
+        match self.hierarchy_bound(proposal, &action, None) {
+            Ok(Some(bound)) => return Ok(Some(bound.refusal.code())),
             Ok(None) => {}
             Err(()) => return Err(RpcError::Internal),
         }

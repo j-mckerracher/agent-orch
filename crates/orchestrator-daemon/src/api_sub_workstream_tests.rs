@@ -386,6 +386,13 @@ fn a_refused_transfer_fails_with_the_stores_own_code_and_moves_nothing() {
         Some("objective_not_in_source"),
         "{card:?}"
     );
+    // The detail names what blocked it.
+    assert!(
+        card.error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("obj-ghost")),
+        "{card:?}"
+    );
     // Nothing moved: the store refuses a whole transfer or none of it.
     let link = api.store.workstream_task_link(&task).unwrap().unwrap();
     assert_eq!(link.workstream_id, "ws-top");
@@ -420,6 +427,14 @@ fn global_routes_to_a_top_level_workstream_but_never_directly_to_a_sub_workstrea
     );
     let direct = super::actions_tests::resolve(&api, &approved[0], "approve", "k-direct").unwrap();
     assert_failed(&direct, "sub_workstream_direct_route_refused");
+    // The card says how to proceed, not only the code.
+    assert!(
+        proposal(&api, &approved[0])
+            .error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Route the work to its parent workstream")),
+        "{direct}"
+    );
     assert!(api
         .store
         .routed_requests_for_target(&CoordinatorTarget::Workstream("kid".into()), 10)
