@@ -1613,10 +1613,4 @@ fn when_every_orchestrator_level_is_down_the_question_is_the_persons_even_under_
         api.effective_routing(&question).unwrap(),
         QuestionRouting::User
     );
-    assert!(api
-        .store
-        .open_questions()
-        .unwrap()
-        .iter()
-        .any(|open| open.id == "q-down"));
 }

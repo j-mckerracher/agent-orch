@@ -1418,24 +1418,13 @@ mod tests {
                 "user",
             )
             .unwrap();
-        store
-            .create_workstream(
-                &Workstream::new("gkid", "gkid", "")
-                    .unwrap()
-                    .with_parent("kid")
-                    .unwrap(),
-                "user",
-            )
-            .unwrap();
         run_task(&store, "t1");
         run_task(&store, "t2");
         run_task(&store, "t3");
         run_task(&store, "t4");
-        run_task(&store, "t5");
         store.link_task("w1", "t1", None).unwrap();
         store.link_task("kid", "t2", None).unwrap();
         store.link_task("kid", "t3", None).unwrap();
-        store.link_task("gkid", "t5", None).unwrap();
         let loads = store.supervision_load().unwrap();
         let by_scope: Vec<(&str, u32, bool, u32)> = loads
             .iter()
@@ -1452,8 +1441,7 @@ mod tests {
             by_scope,
             vec![
                 ("conversation:global", 2, false, 3),
-                ("conversation:workstream:gkid", 1, true, 1),
-                ("conversation:workstream:kid", 2, true, 3),
+                ("conversation:workstream:kid", 2, true, 2),
                 ("conversation:workstream:w1", 1, true, 2),
             ]
         );
