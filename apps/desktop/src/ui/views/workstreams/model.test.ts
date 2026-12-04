@@ -47,6 +47,10 @@ const stream = (id: string, tasks: WorkstreamTask[], extra: Partial<Workstream> 
   tasks,
   counts: measured(countStates(tasks.map((task) => task.state)), { observedAt: "2026-01-01T00:00:00.000Z", ageMs: 0 }),
   objectives: { status: "ok", value: [], observedAt: "2026-01-01T00:00:00.000Z", ageMs: 0 },
+  parentId: null,
+  activeChildren: 0,
+  capHits: { status: "unsupported", reason: "Not under test." },
+  coordination: null,
   ...extra,
 });
 

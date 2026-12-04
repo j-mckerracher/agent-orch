@@ -218,6 +218,40 @@ fn a_top_level_wake_turn_splits_moves_work_and_routes_in_one_block_with_no_appro
 }
 
 #[test]
+fn workstreams_get_gives_a_sub_workstream_its_routed_requests_and_a_top_level_one_none() {
+    let (_directory, api) = new_api();
+    top_declaring_alpha(&api, "ws-top");
+    let code = project_code(ALPHA);
+    let actions = format!(
+        r#"{create}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}}"#,
+        create = create_in(&code, r#", "ref": "a""#),
+    );
+    begin_turn(
+        &api,
+        &ConversationTarget::Workstream("ws-top".into()),
+        "wake-1",
+        TurnTrigger::Wake,
+    );
+    let ids = complete_workstream_turn(&api, "ws-top", "wake-1", &actions);
+    assert_eq!(run(&api, "wake-1", &ids), 2);
+    let child = proposal(&api, &ids[0]).result_ref.unwrap();
+
+    let sub = call(&api, "workstreams.get", json!({"workstream_id": child})).unwrap();
+    assert_eq!(sub["workstream"]["parent_id"], "ws-top");
+    assert_eq!(sub["coordinator"]["open_requests"], 1);
+    assert_eq!(
+        sub["coordinator"]["routed_requests"][0]["work"],
+        "Fix the nightly export."
+    );
+    assert_eq!(sub["coordinator"]["routed_requests"][0]["answered"], false);
+    assert_eq!(sub["coordinator"]["reports"], json!([]));
+
+    let top = call(&api, "workstreams.get", json!({"workstream_id": "ws-top"})).unwrap();
+    assert_eq!(top["active_children"], 1);
+    assert!(top.get("coordinator").is_none(), "{top}");
+}
+
+#[test]
 fn a_ninth_sub_workstream_is_refused_for_good_and_writes_one_breadth_cap_hit() {
     let (_directory, api) = new_api();
     top_declaring_alpha(&api, "ws-top");

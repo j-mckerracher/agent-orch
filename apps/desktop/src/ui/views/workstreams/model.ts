@@ -16,6 +16,8 @@ import type { Loadable } from "../../../daemon/appData";
 import { presentError } from "../../../daemon/errors";
 import { taskDisplayTitle, type Approval, type ProjectRow, type SessionEntry, type TaskContract, type TaskRecord, type TaskState } from "../../../daemon/types";
 import type {
+  CapHits,
+  CoordinatorState,
   Measured,
   PermissionLevel,
   Workstream,
@@ -77,6 +79,13 @@ export interface WsGroup {
   objectives: Measured<WorkstreamObjective[]>;
   /** Set when this workstream's detail read failed; its tasks, counts and objectives are unknown. */
   unreadReason: string | null;
+  /** The parent workstream of a sub-workstream; null for a top-level workstream. */
+  parentId: string | null;
+  /** Sub-workstreams that are not archived; null when the daemon does not say. */
+  activeChildren: number | null;
+  capHits: Measured<CapHits>;
+  /** Sub-workstreams only: open requests and the newest reports to the parent. Null for a top-level workstream. */
+  coordination: Measured<CoordinatorState> | null;
 }
 
 export type WsModel =
@@ -247,6 +256,10 @@ export function deriveLiveGroups(
       counts: ws.counts,
       objectives: ws.objectives,
       unreadReason: ws.unreadReason ?? null,
+      parentId: ws.parentId,
+      activeChildren: ws.activeChildren,
+      capHits: ws.capHits,
+      coordination: ws.coordination,
     };
   });
 
@@ -305,6 +318,10 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
     counts: ws.counts,
     objectives: ws.objectives,
     unreadReason: null,
+    parentId: ws.parentId,
+    activeChildren: ws.activeChildren,
+    capHits: ws.capHits,
+    coordination: ws.coordination,
   }));
 }
 

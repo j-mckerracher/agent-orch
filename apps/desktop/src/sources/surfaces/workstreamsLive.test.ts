@@ -312,6 +312,87 @@ describe("live workstreams adapter", () => {
     expect(unread!.unreadReason).toMatch(/could not be read.*not-found/);
   });
 
+  it("carries the parent, the sub-workstream count, the cap hits and a sub-workstream's requests and reports", async () => {
+    const fake = populate(new FakeDaemon());
+    const state = WORKSTREAM_STATE.get(fake)!;
+    state.workstreams.push({ id: "ws-sub", title: "Export fixes", summary: "", state: "active", revision: 1, repositories: [], parent_id: "ws-1" });
+    state.coordination["ws-sub"] = {
+      scope_sentence: null,
+      open_tasks: 0,
+      open_requests: 2,
+      routed_requests: [{ id: "r-0123456789abcdef", work: "Fix the export.", answered: false, created_at: "2026-12-04T10:00:00Z" }],
+      reports: [{ id: "rep-1", author: "coordinator", verb: "caveat", request_id: null, task_id: null, key: null, note: "Slow", created_at: "2026-12-04T11:00:00Z" }],
+    };
+    state.capHits["ws-1"] = { depth: 1, breadth: 3, last_hit_at_ms: 1_700_000_000_000 };
+    const result = await (await live(fake)).workstreams();
+    if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
+    const byId = new Map(result.data.map((item) => [item.id, item]));
+    expect(byId.get("ws-1")).toMatchObject({
+      parentId: null,
+      activeChildren: 1,
+      coordination: null,
+      capHits: { status: "ok", value: { depth: 1, breadth: 3, lastHitAtMs: 1_700_000_000_000 } },
+    });
+    expect(byId.get("ws-sub")).toMatchObject({
+      parentId: "ws-1",
+      activeChildren: 0,
+      coordination: {
+        status: "ok",
+        value: {
+          openRequests: 2,
+          routedRequests: [{ id: "r-0123456789abcdef", work: "Fix the export.", answered: false, createdAt: "2026-12-04T10:00:00Z" }],
+          reports: [{ id: "rep-1", verb: "caveat", note: "Slow", createdAt: "2026-12-04T11:00:00Z" }],
+        },
+      },
+    });
+  });
+
+  it("counts only sub-workstreams that are not archived", async () => {
+    const fake = populate(new FakeDaemon());
+    const state = WORKSTREAM_STATE.get(fake)!;
+    state.workstreams.push(
+      { id: "ws-live", title: "Live", summary: "", state: "active", revision: 1, repositories: [], parent_id: "ws-1" },
+      { id: "ws-done", title: "Done", summary: "", state: "archived", revision: 1, repositories: [], parent_id: "ws-1" },
+    );
+    const result = await (await live(fake)).workstreams();
+    if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
+    expect(result.data.find((item) => item.id === "ws-1")).toMatchObject({ activeChildren: 1 });
+  });
+
+  it("reads fields an older daemon does not send as unsupported, never as zero", async () => {
+    const fake = populate(new FakeDaemon());
+    const old = { id: "ws-sub", title: "Export fixes", summary: "", state: "active", revision: 1, repositories: [], parent_id: "ws-1" };
+    fake.stub("workstreams.list", () => [old]);
+    fake.stub("workstreams.get", () => ({ workstream: old, objectives: [], tasks: [], project_ids: [] }));
+    const result = await (await live(fake)).workstreams();
+    if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
+    const [sub] = result.data;
+    expect(sub).toMatchObject({
+      parentId: "ws-1",
+      activeChildren: null,
+      capHits: { status: "unsupported" },
+      coordination: { status: "unsupported" },
+    });
+    expect(sub!.capHits).not.toHaveProperty("value");
+    expect(sub!.coordination).not.toHaveProperty("value");
+  });
+
+  it("keeps the parent from the list and reads cap hits and coordination as unknown when a sub-workstream's detail failed", async () => {
+    const fake = populate(new FakeDaemon());
+    const state = WORKSTREAM_STATE.get(fake)!;
+    const ghost = { id: "ws-ghost", title: "Unreadable", summary: "", state: "active" as const, revision: 7, repositories: [], parent_id: "ws-1", active_children: 0 };
+    fake.stub("workstreams.list", () => [...state.workstreams, ghost]);
+    const result = await (await live(fake)).workstreams();
+    if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
+    const unread = result.data.find((item) => item.id === "ws-ghost");
+    expect(unread).toMatchObject({
+      parentId: "ws-1",
+      activeChildren: 0,
+      capHits: { status: "unknown" },
+      coordination: { status: "unknown" },
+    });
+  });
+
   it("fails the read when every detail read fails or the failure is not about one record", async () => {
     const fake = populate(new FakeDaemon());
     fake.stub("workstreams.list", () => [{ id: "ws-ghost", title: "x", summary: "", state: "active", revision: 1 }]);

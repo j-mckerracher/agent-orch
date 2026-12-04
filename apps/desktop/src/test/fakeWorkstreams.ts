@@ -5,6 +5,8 @@
  * idempotency key returns the first result. It is test-only and never imported by app code.
  */
 import type {
+  CapHitsWire,
+  ConversationCoordinatorWire,
   ObjectiveWire,
   TaskContract,
   TaskRecord,
@@ -35,6 +37,10 @@ export interface FakeWorkstreams {
   workstreams: WorkstreamWire[];
   objectives: ObjectiveWire[];
   links: Array<{ task_id: string; workstream_id: string; objective_id: string | null }>;
+  /** The `coordinator` block of a sub-workstream's `workstreams.get`, by workstream id. A sub-workstream with none reads as idle. */
+  coordination: Record<string, ConversationCoordinatorWire>;
+  /** Cap hits by workstream id; absent reads as none. */
+  capHits: Record<string, CapHitsWire>;
   /** Mutation requests applied (replays excluded), in order. */
   applied: Array<{ method: string; params: Record<string, unknown> }>;
 }
@@ -43,12 +49,14 @@ type Params = Record<string, unknown>;
 
 export function installFakeWorkstreams(
   fake: FakeDaemon,
-  seed: Partial<Pick<FakeWorkstreams, "workstreams" | "objectives" | "links">> = {},
+  seed: Partial<Pick<FakeWorkstreams, "workstreams" | "objectives" | "links" | "coordination" | "capHits">> = {},
 ): FakeWorkstreams {
   const state: FakeWorkstreams = {
     workstreams: seed.workstreams ?? [],
     objectives: seed.objectives ?? [],
     links: seed.links ?? [],
+    coordination: seed.coordination ?? {},
+    capHits: seed.capHits ?? {},
     applied: [],
   };
   const seen = new Map<string, { fingerprint: string; result: unknown }>();
@@ -105,7 +113,12 @@ export function installFakeWorkstreams(
   };
 
   fake.stub("workstreams.list", (params: Params) =>
-    state.workstreams.filter((item) => params.state === undefined || item.state === params.state),
+    state.workstreams
+      .filter((item) => params.state === undefined || item.state === params.state)
+      .map((item) => ({
+        ...item,
+        active_children: state.workstreams.filter((child) => child.parent_id === item.id && child.state !== "archived").length,
+      })),
   );
 
   fake.stub("workstreams.get", (params: Params) => {
@@ -120,11 +133,18 @@ export function installFakeWorkstreams(
           task_state: record?.state ?? "Created",
         };
       });
+    const children = state.workstreams.filter((item) => item.parent_id === ws.id && item.state !== "archived");
     return {
       workstream: ws,
       objectives: state.objectives.filter((item) => item.workstream_id === ws.id),
       tasks,
       project_ids: [...new Set(tasks.map((task) => task.project_id))].sort(),
+      active_children: children.length,
+      cap_hits: state.capHits[ws.id] ?? { depth: 0, breadth: 0, last_hit_at_ms: null },
+      // As the daemon does, only a sub-workstream carries its coordinator block.
+      ...(ws.parent_id
+        ? { coordinator: state.coordination[ws.id] ?? { scope_sentence: null, open_tasks: 0, open_requests: 0, routed_requests: [], reports: [] } }
+        : {}),
     };
   });
 
