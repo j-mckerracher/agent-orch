@@ -45,13 +45,16 @@ A task in a suspended workstream does not start. A queued task stays queued and 
 
 A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
 
+Declaring a repository lets the workstream act inside it without asking you. Its orchestrator starts and retries tasks there on its own, and a workstream standing approval covers actions there. Work in a repository the workstream does not declare waits for you as an approval card. The card names the repository and the workstream, and says "This workstream does not declare `<repo>`. Approve to run it once, or declare the repository first." It has a separate **Declare repository** button. **Approve** runs that one action and does not declare the repository. Declaring is a separate action.
+
 - **Add.** Choose a registered repository under **Repository to add**, then click **Add repository**. The choice lists only registered repositories that the workstream does not declare yet. The **New workstream** dialog offers the same choice under **Repositories (optional)**.
-- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed.
-- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Click **Add to declared repositories** to declare it.
+- **Remove.** Click **Remove** beside a repository. Its folder and its tasks are not changed. The workstream stops acting on its own there, and its standing approvals stop covering it, at once.
+- **Touched but not declared.** A repository where the workstream's tasks run, but that the workstream does not declare, is listed under **Touched by tasks but not declared**. Work in those repositories needs your approval until you declare it. Click **Add to declared repositories** to declare it.
 - **Removed from this computer.** When you remove a repository from your registered repositories, each workstream that declared it keeps it listed, marked "(removed from this computer)". You can still remove it from the workstream.
 - **Archived workstreams.** An archived workstream cannot change its repositories. Its controls stay disabled with the reason "This workstream is archived, so its repositories cannot change."
-- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards.
+- **Orchestrator.** The global orchestrator can propose the same changes, and a new workstream with repositories, as action cards. When it creates a workstream to route work to it, the new workstream declares the repository that work belongs to.
 - **Limit.** A workstream declares at most 50 repositories.
+- **Upgrade.** When MCAO first starts after an upgrade, each active workstream declares the repositories its linked tasks already ran in, so work there keeps running without a card. Archived workstreams are not changed.
 
 ## What a worker gets from its workstream
 

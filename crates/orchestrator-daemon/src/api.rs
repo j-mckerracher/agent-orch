@@ -514,6 +514,8 @@ impl DaemonApi {
             copilot_detected: Mutex::new(None),
             omp_detected: Mutex::new(None),
         };
+        // Before the reconcile: an approved autonomous card it runs must see its declarations.
+        api.backfill_workstream_repositories();
         // Project memory the repository rules accept becomes repository documents (DPES-1108).
         let migration = api
             .store

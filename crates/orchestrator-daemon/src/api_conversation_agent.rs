@@ -1874,8 +1874,9 @@ workstream_id in task.propose only if the user names that workstream; otherwise 
 task joins Global tasks. With no clear project, use the one marked home. When the user asks for \
 a sub-orchestrator, propose workstream.create now; it needs no registered project. In the global \
 conversation, route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref and coordinator.route with that \
-workstream_ref in the same block.",
+workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
+the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
+that workstream_ref in the same block.",
     r#"
 
 Action block: end the reply with one fenced block. Kinds the app state lists under Run at once happen right away; the rest wait for the user's approval.
@@ -1891,7 +1892,7 @@ Action block: end the reply with one fenced block. Kinds the app state lists und
 Every action takes "why": one plain sentence for the user, at most 280 characters, saying what it does and why, with no ids, branch names, paths or commands.
 Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its project allows cloud tasks.
 memory.set also takes document brief (where this conversation stands: goals, constraints and the current plan; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once it is kept).
-knowledge.set (workstream_id, workstream_ref or project: a repository's p-xxxxxxxx code; key, title, summary, body; document reference, the default, or instructions) and knowledge.remove (the same owner; key) edit a workstream's or a repository's documents. A repository takes reference only, and a workstream only one it declares. An instructions set and a remove wait for the user's approval; knowledge never changes a gate, a bound, a grant or a setting.
+knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, summary, body; document reference or instructions) and knowledge.remove (same owner; key) edit knowledge. Repositories allow reference only, and a workstream only declared repositories. Instructions set and remove wait for approval; knowledge never changes gates, bounds, grants or settings.
 Kinds: workstream.create (title, summary, repositories: p-xxxxxxxx codes, ref); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path, the absolute folder of a git repository; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global only); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with concrete options (and recommended if you have one) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Projects list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default) or PullRequest (only in a pull-request project with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
@@ -4947,8 +4948,9 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(
             "route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref and coordinator.route with that \
-workstream_ref in the same block."
+workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
+the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
+that workstream_ref in the same block."
         ));
         assert!(INSTRUCTIONS_WITH_ACTIONS
             .contains("coordinator.route (workstream_id or workstream_ref, work; global only)"));

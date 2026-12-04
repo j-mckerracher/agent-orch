@@ -102,6 +102,9 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Automatic turns act only on existing work; 5 per reply | same | TC-A-06, TC-A-07 |
 | One-task override | Phase 5 items 14, 15 | TC-A-08 |
 | Unlanded work and Discard changes | Phase 5 items 16 to 18 | TC-A-09 |
+| Workstream actions run on their own in declared repositories and wait as a card outside them | `docs/tasks.md` "Workstream repositories"; `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" | TC-A-10 |
+| A workstream standing approval covers declared repositories only | `docs/settings.md` "Standing approvals"; `docs/design/orchestrator-actions.md` "Standing approvals" | TC-A-11 |
+| Global creates a workstream and declares its repositories for routed work | `docs/design/orchestrator-actions.md` "Authority model (DPES-1108 phase 5)" | TC-A-12 |
 | Preferences: keyed entries, archive, refusals, budgets | `docs/settings.md` "Preferences and learnings" | TC-P-01, TC-P-02, TC-P-03 |
 | Learning on its own, preference proposed; shared read-only outside Global | same; Integration I2, I8 | TC-P-04, TC-P-05 |
 | Wake turns read preferences; staleness; history clear keeps them | Phase 6 items 5, 7, 14 | TC-P-06, TC-P-07, TC-P-08 |

@@ -6,14 +6,16 @@
 use orchestrator_core::orchestrator_action::{parse_block, BlockScope, MAX_AUTONOMOUS_PER_TURN};
 use orchestrator_core::question::MAX_REPLY_BYTES;
 use orchestrator_core::task::{Session, SessionState, WaitReason};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
-    ConversationTarget, OriginKind, ProposalState, QuestionRaiser, ReplyKind, TurnBlock,
+    ConversationTarget, OriginKind, ProposalState, QuestionRaiser, ReplyKind, Store, TurnBlock,
     TurnPermission, TurnTrigger,
 };
 
 use super::actions::project_code;
 use super::actions_task_tests::{
-    proposed_task_id, register_project, running_task, submit_queued, ALPHA,
+    chat_contract, failed_task, proposed_task_id, register_project, running_task, submit_queued,
+    ALPHA,
 };
 use super::actions_tests::{call, new_api, proposal};
 use super::authority::{AUTONOMOUS_ACTOR, WAKE_AUTONOMOUS_ACTOR};
@@ -813,6 +815,9 @@ fn cutover_06_keep_assigning_work_inside_a_durable_user_goal() {
             "user",
         )
         .unwrap();
+    api.store
+        .add_workstream_repository(ws, 1, ALPHA, "user")
+        .unwrap();
 
     // 1. User gives Global a durable goal; Global routes it to the workstream coordinator.
     let route_ids = turn(
@@ -1206,17 +1211,30 @@ fn assert_refused_back(api: &DaemonApi, id: &str, why: &str) {
     );
 }
 
-/// Under "always decide and log" a card the orchestrator could decide itself is refused back to it
-/// with the reason instead of waiting for the user: one past the turn cap, and a revise, which it
-/// can do as a message or a cancel and a new task. A card that needs the user's word, a merge
-/// question past the turn cap or a pull-request task, still waits for the user.
+/// Under "always decide and log" every card the autonomy pass does not run is refused back to its
+/// orchestrator with a reason instead of waiting in Review: capped actions, `task.revise`,
+/// `workstream.update` archiving a workstream, pull-request tasks, and cards from a web-reading
+/// turn. None of them run automatically, and none stay pending for the user.
 #[test]
-fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_users_word() {
+fn always_decide_refuses_back_every_unrun_card_and_leaves_nothing_in_review() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
     always_decide(&api);
     let task = submit_queued(&api, "queued-1", "Queued work.");
+    let ws_id = api
+        .store
+        .create_workstream(
+            &orchestrator_core::workstream::Workstream::new(
+                "ws-retire",
+                "Retire me",
+                "Stale stream",
+            )
+            .unwrap(),
+            "user",
+        )
+        .unwrap()
+        .id;
     let cards = (0..=MAX_AUTONOMOUS_PER_TURN)
         .map(|n| workstream(&format!("Work {n}")))
         .chain(std::iter::once(format!(
@@ -1227,29 +1245,36 @@ fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_use
     let capped = turn(&api, "user-1", Opened::User, &cards);
     assert_eq!(run(&api, "user-1", &capped), MAX_AUTONOMOUS_PER_TURN);
     assert_refused_back(&api, &capped[MAX_AUTONOMOUS_PER_TURN], "later reply");
+    assert_refused_back(&api, capped.last().unwrap(), "later reply");
 
     let ids = turn(
         &api,
         "wake-1",
         Opened::Wake,
         &format!(
-            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "Also cover the edge cases."}}, {}"#,
+            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "Also cover the edge cases."}}, {}, {{"kind": "workstream.update", "workstream_id": "{ws_id}", "expected_revision": 1, "state": "archived"}}"#,
             propose_task(&code, "Open a pull request.", "PullRequest")
         ),
     );
     assert_eq!(run(&api, "wake-1", &ids), 0);
     assert_refused_back(&api, &ids[0], "task.message");
-    let mut pending: Vec<String> = api
-        .store
-        .pending_action_proposals(10)
-        .unwrap()
-        .into_iter()
-        .map(|card| card.id)
-        .collect();
-    pending.sort();
-    let mut waiting = vec![capped.last().unwrap().clone(), ids[1].clone()];
-    waiting.sort();
-    assert_eq!(pending, waiting);
+    assert_refused_back(&api, &ids[1], "pull-request");
+    assert_refused_back(&api, &ids[2], "user's word");
+    // Archiving was refused, not executed.
+    assert_eq!(
+        api.store.get_workstream(&ws_id).unwrap().state,
+        orchestrator_core::workstream::WorkstreamState::Active
+    );
+
+    let web_ids = turn(&api, "web-1", Opened::User, &workstream("After web"));
+    api.store.mark_turn_read_web("web-1").unwrap();
+    assert_eq!(run(&api, "web-1", &web_ids), 0);
+    assert_refused_back(&api, &web_ids[0], "web content");
+
+    assert!(
+        api.store.pending_action_proposals(10).unwrap().is_empty(),
+        "Always decide and log must leave no pending cards in Review"
+    );
 }
 
 /// Under "always decide and log" a standing grant still gets its try at a card the pass leaves,
@@ -1293,10 +1318,10 @@ fn always_decide_lets_a_standing_grant_take_a_card_before_refusing_it() {
     );
 }
 
-/// Under "always decide and log" an orchestrator's `decision.ask` for an ordinary choice is refused
-/// with its code and reason, and one that asks for the user's word goes through (DPES-1108 G).
+/// Under "always decide and log" every orchestrator `decision.ask` is refused with its code and
+/// reason, so no question reaches the user's review queue (DPES-1108 G).
 #[test]
-fn always_decide_refuses_an_ordinary_question_and_passes_one_for_the_users_word() {
+fn always_decide_refuses_every_orchestrator_question() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     api.store
@@ -1315,57 +1340,63 @@ fn always_decide_refuses_an_ordinary_question_and_passes_one_for_the_users_word(
         ),
     );
     assert_eq!(run(&api, "user-1", &ids), 2);
-    let refused = proposal(&api, &ids[0]);
-    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
-    assert_eq!(refused.error_code.as_deref(), Some("always_decide_refused"));
-    assert!(
-        refused
-            .error_detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Always decide and log"),
-        "{refused:?}"
-    );
-    assert_eq!(state(&api, &ids[1]), ProposalState::Executed);
-    // The refused question never reached the user's review; the one the user must decide did.
+    for id in &ids {
+        let refused = proposal(&api, id);
+        assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+        assert_eq!(refused.error_code.as_deref(), Some("always_decide_refused"));
+        assert!(
+            refused
+                .error_detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Always decide and log"),
+            "{refused:?}"
+        );
+    }
     let review = api
         .store
         .open_questions_for_routing(orchestrator_core::question::QuestionRouting::User)
         .unwrap();
-    assert_eq!(review.len(), 1, "{review:?}");
-    assert_eq!(review[0].question, "Merge the finished branch into main?");
-    assert_eq!(
-        review[0].stance,
-        orchestrator_core::question::QuestionStance::AlwaysDecide
-    );
+    assert!(review.is_empty(), "{review:?}");
 }
 
-/// Which questions pass under "always decide and log": only one that names an action needing the
-/// user's word, a sign-in or credential, or spend or publishing (DPES-1108 Section G).
+/// Under "always decide and log", turning autonomous actions off or pausing work still refuses new
+/// proposals back instead of leaving them pending in Review, and saving always_decide sweeps
+/// pre-existing pending proposals without executing them.
 #[test]
-fn always_decide_passes_only_a_question_that_names_the_users_word() {
-    use orchestrator_core::question::QuestionOption;
-    assert!(!super::decisions::ask_needs_user_word(
-        "Which cache layer should it use?",
-        &[]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Merge the finished branch?",
-        &[]
-    ));
-    // A cancel is the orchestrator's own call, so a question about one is refused.
-    assert!(!super::decisions::ask_needs_user_word(
-        "Which is right?",
-        &[QuestionOption::simple("Cancel the run")]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Sign in to the registry first?",
-        &[]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Which host should it deploy to?",
-        &[]
-    ));
+fn always_decide_refuses_when_autonomous_off_paused_or_preexisting_pending() {
+    for (autonomous_actions, work_paused) in [(false, false), (true, true)] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                autonomous_actions: Some(autonomous_actions),
+                work_paused: Some(work_paused),
+                question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let ids = turn(&api, "user-1", Opened::User, &workstream("Blocked"));
+        assert_eq!(run(&api, "user-1", &ids), 0);
+        assert_refused_back(&api, &ids[0], "Always decide and log");
+        assert!(api.store.pending_action_proposals(50).unwrap().is_empty());
+    }
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let ids = turn(&api, "user-old", Opened::User, &workstream("Preexisting"));
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+    call(
+        &api,
+        "settings.set",
+        json!({
+            "idempotency_key": "sweep-always-decide",
+            "question_stance": "always_decide",
+        }),
+    )
+    .unwrap();
+    assert_refused_back(&api, &ids[0], "Always decide and log");
+    assert!(api.store.pending_action_proposals(50).unwrap().is_empty());
 }
 
 /// The orchestrator cancels a task on its own, from a wake and at Full alike: a cancel only stops
@@ -1412,4 +1443,316 @@ fn a_wake_that_read_a_report_still_acts_on_its_own() {
     );
     assert_eq!(run(&api, "wake-1", &ids), 1);
     assert_eq!(state(&api, &ids[0]), ProposalState::Executed);
+}
+
+/// A second repository, which the workstream declares in the tests that need one.
+const BETA: &str = "/private/canary-root/beta";
+
+/// A workstream that declares BETA. Work in ALPHA, which it does not declare, is for the person.
+fn workstream_declaring_beta(api: &DaemonApi) -> String {
+    register_project(api, ALPHA);
+    register_project(api, BETA);
+    api.store
+        .create_workstream(&Workstream::new("ws-docs", "Docs", "").unwrap(), "user")
+        .unwrap();
+    api.store
+        .add_workstream_repository("ws-docs", 1, BETA, "user")
+        .unwrap();
+    "ws-docs".to_owned()
+}
+
+/// A task proposal in workstream `workstream`, for the project at `root`.
+fn workstream_task(workstream: &str, root: &str, objective: &str) -> String {
+    format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "workstream_id": "{workstream}", "objective": "{objective}", "agent": "codex"}}"#,
+        project_code(root)
+    )
+}
+
+/// The actions of a block that workstream `workstream`'s turn `turn` completes with, in block order.
+/// The turn is begun by [`begin_conversation_turn_in`]. Returns the proposal ids.
+fn complete_workstream_turn(
+    api: &DaemonApi,
+    workstream: &str,
+    turn: &str,
+    actions: &str,
+) -> Vec<String> {
+    let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{actions}]}}\n```");
+    let block = parse_block(&held, BlockScope::Workstream(workstream)).unwrap();
+    api.store
+        .complete_conversation_turn(turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .expect("the turn is open")
+}
+
+/// The card `id` as the app reads it in its pending list.
+fn pending_card(api: &DaemonApi, id: &str) -> Value {
+    let page = call(api, "actions.pending", json!({})).unwrap();
+    page["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("{id} is not pending: {page}"))
+}
+
+/// A queued task in `project`, stored as the chat envelope fixes it.
+fn queued_task_in(api: &DaemonApi, project: &str, id: &str) -> String {
+    let mut contract = chat_contract(id, "Work in another repository.");
+    contract.project_id = project.to_owned();
+    api.store
+        .create(&contract, &crate::base_resolver::test_assignment(&contract))
+        .unwrap();
+    id.to_owned()
+}
+
+/// A workstream conversation's task in a repository the workstream does not declare stays a card
+/// with the reason the person needs. The same task in a declared repository runs on its own.
+#[test]
+fn a_workstream_task_outside_its_declared_repositories_stays_a_card() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-1",
+        TurnTrigger::User,
+    );
+    let ids = complete_workstream_turn(
+        &api,
+        &workstream,
+        "ws-1",
+        &format!(
+            "{}, {}",
+            workstream_task(&workstream, ALPHA, "Outside the declared repositories."),
+            workstream_task(&workstream, BETA, "Inside the declared repository."),
+        ),
+    );
+
+    assert_eq!(run(&api, "ws-1", &ids), 1);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Executed);
+    assert_eq!(
+        pending_card(&api, &ids[0])["card_reason_code"],
+        "undeclared_repository"
+    );
+    assert_eq!(
+        pending_card(&api, &ids[0])["undeclared_repository"],
+        json!({
+            "workstream_id": workstream,
+            "workstream_title": "Docs",
+            "workstream_revision": 2,
+            "project_code": project_code(ALPHA),
+            "project_name": "alpha",
+        })
+    );
+}
+
+/// A workstream conversation's retry of a task in an undeclared repository, and its link of such a
+/// task into the workstream, stay cards. The link of a task in a declared repository runs on its
+/// own.
+#[test]
+fn a_retry_or_link_outside_the_declared_repositories_stays_a_card_and_a_declared_link_runs() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    let failed = failed_task(&api, "k-failed");
+    let loose = submit_queued(&api, "k-loose", "Not linked yet.");
+    let in_beta = queued_task_in(&api, BETA, "t-beta");
+    api.store.link_task(&workstream, &failed, None).unwrap();
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-2",
+        TurnTrigger::User,
+    );
+    let ids = complete_workstream_turn(
+        &api,
+        &workstream,
+        "ws-2",
+        &format!(
+            r#"{{"kind": "task.retry", "task_id": "{failed}"}}, {{"kind": "workstream.link_task", "workstream_id": "{workstream}", "task_id": "{loose}"}}, {{"kind": "workstream.link_task", "workstream_id": "{workstream}", "task_id": "{in_beta}"}}"#
+        ),
+    );
+
+    assert_eq!(run(&api, "ws-2", &ids), 1);
+    for card in &ids[..2] {
+        assert_eq!(state(&api, card), ProposalState::Pending);
+        assert_eq!(
+            pending_card(&api, card)["card_reason_code"],
+            "undeclared_repository"
+        );
+    }
+    assert_eq!(state(&api, &ids[2]), ProposalState::Executed);
+}
+
+/// A global task that names a workstream follows that workstream's declarations, as its own card
+/// would. A global task that names none runs as it always did.
+#[test]
+fn a_global_task_naming_a_workstream_follows_its_declarations_and_one_naming_none_runs() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    let ids = turn(
+        &api,
+        "g-1",
+        Opened::User,
+        &format!(
+            "{}, {}, {}",
+            workstream_task(&workstream, ALPHA, "Outside the declared repositories."),
+            workstream_task(&workstream, BETA, "Inside the declared repository."),
+            propose_task(
+                &project_code(ALPHA),
+                "Named by no workstream.",
+                "LocalReview"
+            ),
+        ),
+    );
+
+    assert_eq!(run(&api, "g-1", &ids), 2);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(
+        pending_card(&api, &ids[0])["card_reason_code"],
+        "undeclared_repository"
+    );
+    assert_eq!(state(&api, &ids[1]), ProposalState::Executed);
+    assert_eq!(state(&api, &ids[2]), ProposalState::Executed);
+}
+
+/// A global task whose `workstream_ref` names a create in the same block follows the declarations
+/// that create made, once it has run.
+#[test]
+fn a_global_task_by_ref_follows_the_declarations_of_the_create_it_depends_on() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    register_project(&api, BETA);
+    let (code_alpha, code_beta) = (project_code(ALPHA), project_code(BETA));
+    let ids = turn(
+        &api,
+        "g-2",
+        Opened::User,
+        &format!(
+            r#"{{"kind": "workstream.create", "ref": "a", "title": "Beta docs", "repositories": ["{code_beta}"]}}, {{"kind": "task.propose", "execution_target": "local", "project": "{code_alpha}", "workstream_ref": "a", "objective": "Outside the declared repositories.", "agent": "codex"}}, {{"kind": "workstream.create", "ref": "b", "title": "Alpha docs", "repositories": ["{code_alpha}"]}}, {{"kind": "task.propose", "execution_target": "local", "project": "{code_alpha}", "workstream_ref": "b", "objective": "Inside the declared repository.", "agent": "codex"}}"#
+        ),
+    );
+
+    assert_eq!(run(&api, "g-2", &ids), 3);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Pending);
+    assert_eq!(state(&api, &ids[2]), ProposalState::Executed);
+    assert_eq!(state(&api, &ids[3]), ProposalState::Executed);
+    let card = pending_card(&api, &ids[1]);
+    assert_eq!(card["card_reason_code"], "undeclared_repository");
+    assert_eq!(
+        card["undeclared_repository"]["workstream_id"],
+        proposal(&api, &ids[0]).result_ref.unwrap()
+    );
+}
+
+/// An autonomous card approved before a restart, whose repository its workstream stopped declaring
+/// before the restart ran it, fails with the reason instead of running.
+#[test]
+fn an_approved_card_whose_repository_was_undeclared_before_the_restart_fails_instead_of_running() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-3",
+        TurnTrigger::User,
+    );
+    let ids = complete_workstream_turn(
+        &api,
+        &workstream,
+        "ws-3",
+        &workstream_task(&workstream, BETA, "Approved, then undeclared."),
+    );
+    api.store
+        .approve_action_proposal(&ids[0], AUTONOMOUS_ACTOR)
+        .unwrap();
+    api.store
+        .remove_workstream_repository(&workstream, 2, BETA, "user")
+        .unwrap();
+
+    api.reconcile_actions();
+
+    let stored = proposal(&api, &ids[0]);
+    assert_eq!(stored.state, ProposalState::Failed, "{stored:?}");
+    assert_eq!(
+        stored.error_code.as_deref(),
+        Some("undeclared_repository"),
+        "{stored:?}"
+    );
+}
+
+/// A workstream conversation cannot add an undeclared repository and run a task there in the same
+/// block: `workstream.add_repository` requires the user's approval, so both stay pending cards.
+#[test]
+fn a_workstream_cannot_add_an_undeclared_repository_and_run_a_task_in_the_same_block() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-widen",
+        TurnTrigger::User,
+    );
+    let add = json!({
+        "kind": "workstream.add_repository",
+        "workstream_id": workstream,
+        "project": project_code(ALPHA),
+        "expected_revision": 2,
+    })
+    .to_string();
+    let task = workstream_task(&workstream, ALPHA, "Run after self-declared repo.");
+    let ids = complete_workstream_turn(&api, &workstream, "ws-widen", &format!("{add}, {task}"));
+
+    assert_eq!(api.run_autonomous("ws-widen", &ids, 1_000), 0);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Pending);
+    assert_eq!(
+        api.store.get_workstream(&workstream).unwrap().repositories,
+        [BETA]
+    );
+    let card = pending_card(&api, &ids[1]);
+    assert_eq!(card["card_reason_code"], "undeclared_repository");
+}
+
+/// Under "always decide and log", an undeclared-repository proposal past the 5-action turn cap is
+/// refused back with the undeclared-repository detail rather than the turn-cap detail.
+#[test]
+fn an_undeclared_repository_card_after_the_turn_cap_reports_undeclared_under_always_decide() {
+    let (_directory, api) = new_api();
+    let workstream = workstream_declaring_beta(&api);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    begin_conversation_turn_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "ws-cap",
+        TurnTrigger::User,
+    );
+    let mut actions: Vec<String> = (1..=5)
+        .map(|i| workstream_task(&workstream, BETA, &format!("In-bounds task {i}.")))
+        .collect();
+    actions.push(workstream_task(&workstream, ALPHA, "Out-of-bounds sixth task."));
+    let ids = complete_workstream_turn(&api, &workstream, "ws-cap", &actions.join(", "));
+
+    assert_eq!(api.run_autonomous("ws-cap", &ids, 1_000), 5);
+    for id in &ids[..5] {
+        assert_eq!(state(&api, id), ProposalState::Executed);
+    }
+    let sixth = proposal(&api, &ids[5]);
+    assert_eq!(sixth.state, ProposalState::Failed, "{sixth:?}");
+    assert_eq!(sixth.denial.as_deref(), Some("always_decide_refused"), "{sixth:?}");
+    assert!(
+        sixth
+            .error_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("does not declare that repository")),
+        "{sixth:?}"
+    );
 }

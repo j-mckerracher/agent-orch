@@ -1272,3 +1272,46 @@ describe("repository knowledge cards", () => {
     );
   });
 });
+
+describe("undeclared repository", () => {
+  const UNDECLARED = { workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamRevision: 2, projectCode: "p-3fa9c1d2", projectName: "alpha" };
+  const REASON = "This workstream does not declare alpha. Approve to run it once, or declare the repository first.";
+  const waiting = (kind: string, params: Record<string, unknown>) =>
+    proposal({ kind, params, cardReasonCode: "undeclared_repository", undeclaredRepository: UNDECLARED });
+
+  it("says the workstream does not declare the repository, and still lets the user approve the card once", () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["task.propose", { project: "p-3fa9c1d2", objective: "Fix the parser." }],
+      ["task.retry", { task_id: "task-1" }],
+      ["workstream.link_task", { workstream_id: "ws-1", task_id: "task-1" }],
+    ];
+    for (const [kind, params] of cases) {
+      const view = viewOf(waiting(kind, params), null, LIVE);
+      expect(view.state).toBe("pending");
+      expect(view.message).toEqual({ tone: "warn", text: REASON });
+      expect(view.approve.enabled).toBe(true);
+    }
+  });
+
+  it("keeps a card that names no undeclared repository resting, with Approve on", () => {
+    const view = viewOf(proposal({ kind: "task.retry", params: { task_id: "task-1" } }), null, LIVE);
+    expect(view.message.tone).toBe("info");
+    expect(view.approve.enabled).toBe(true);
+  });
+
+  it("shows the repository and the workstream first on a retry that names neither", () => {
+    expect(fieldsOf(waiting("task.retry", { task_id: "task-1" }), NAMES, null).slice(0, 2)).toEqual([
+      { label: "Repository", value: "alpha" },
+      { label: "Workstream", value: "Alpha stream" },
+    ]);
+  });
+
+  it("uses the undeclared workstream title on task.propose when the caller has no workstream name map", () => {
+    const fields = fieldsOf(
+      waiting("task.propose", { project: "p-3fa9c1d2", workstream_id: "ws-1", objective: "Fix the parser." }),
+      new Map(),
+      null,
+    );
+    expect(fields.find((f) => f.label === "Workstream")).toEqual({ label: "Workstream", value: "Alpha stream" });
+  });
+});

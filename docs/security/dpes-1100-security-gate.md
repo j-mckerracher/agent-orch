@@ -19,6 +19,7 @@ node --test scripts/security/gate.test.mjs
 
 | Tool | Version | Platform | Archive | SHA-256 |
 |---|---|---|---|---|
+| Trivy | 0.76.2 | linux-x64 | trivy_0.76.2_Linux-64bit.tar.gz | bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf |
 | Trivy | 0.76.2 | darwin-arm64 | trivy_0.76.2_macOS-ARM64.tar.gz | ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8 |
 | Trivy | 0.76.2 | win32-x64 | trivy_0.76.2_windows-64bit.zip | 691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6 |
 | TruffleHog | 3.99.9 | darwin-arm64 | trufflehog_3.99.9_darwin_arm64.tar.gz | 1d85e5c9c7eddbf12ae2714eb89317ba2cbbbf59be4e161e4b2ff396adbaa3a8 |

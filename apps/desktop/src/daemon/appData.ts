@@ -254,6 +254,12 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
+  /** Reads the pending task approvals again. While disconnected nothing is sent; the next connect reads them. */
+  async refreshApprovals(): Promise<void> {
+    if (this.connection.getSnapshot().status !== "connected") return;
+    await this.load("approvals", (api) => api.approvalsList());
+  }
+
   /** Reads the pending proposed actions again. While disconnected nothing is sent; the next connect reads them. */
   async refreshProposals(): Promise<void> {
     if (this.connection.getSnapshot().status !== "connected") return;

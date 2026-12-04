@@ -313,12 +313,17 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// Where the global orchestrator sends work (DPES-1108 E0): workstreams only, made on the spot
 /// when none fits, so no repository gets a coordinator of its own.
-const ROUTING_RULE: &str = "Routing: coordinator.route goes only to a workstream, never to a repository. Route work that fits a listed workstream to it with workstream_id. When none fits, create one with workstream.create and a ref, and route to it with workstream_ref in the same block.";
-/// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
-/// ordinary choice itself, and `decision.ask` is refused for one.
-const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
+const ROUTING_RULE: &str =
+    "Routing: coordinator.route goes only to a workstream, never to a repository. \
+    Route work that fits a listed workstream to it with workstream_id. When none fits, create one \
+    with workstream.create, a ref and repositories (the p-xxxxxxxx codes the work needs, so its \
+    coordinator can act in them without approval cards), and route to it with workstream_ref in \
+    the same block.";
+/// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides
+/// choices itself and logs them instead of calling `decision.ask`.
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide choices yourself and log them in the decision log instead of calling decision.ask. Every decision.ask is refused and nothing escalates to Review & Decisions.";
 /// What the autonomy pass does with a card it will not run under that stance (DPES-1105).
-const ALWAYS_DECIDE_REFUSAL_RULE: &str = "A card that would wait for the user's approval is refused back to you with its reason instead, unless it needs the user's word: a merge, a project remove or register, a discard, a workstream archive, a memory.remove, a knowledge.remove, an instructions knowledge.set, a preference memory.set, a pull-request task, a task above Auto, a task with a work item, a question only the user can answer, or any card from a reply that read web content. task.revise and decision.hold are refused too. Read the reason and decide another way.";
+const ALWAYS_DECIDE_REFUSAL_RULE: &str = "Any card that cannot run on its own is refused back to you with its reason instead of waiting in Review. Read the reason, decide another way, or report what blocks it in chat.";
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
 /// model decide, never the model. A turn has the user's authority until it fetches web content,
@@ -1653,7 +1658,7 @@ fn load_workstreams(
 
 /// A workstream's repository labels in two groups. `declared` are the repositories it declares, in
 /// stored order. `undeclared` are the projects of its live linked tasks that it does not declare,
-/// marked `not declared`.
+/// each marked `not declared`: work there needs the user's approval.
 struct RepositoryLabels {
     declared: Vec<String>,
     undeclared: Vec<String>,
@@ -1670,7 +1675,12 @@ fn repository_labels(workstream: &Workstream, linked: &[String]) -> RepositoryLa
         undeclared: linked
             .iter()
             .filter(|id| !workstream.repositories.contains(id))
-            .map(|id| format!("{} not declared", project_label(id)))
+            .map(|id| {
+                format!(
+                    "{} not declared (work here needs the user's approval)",
+                    project_label(id)
+                )
+            })
             .collect(),
     }
 }
@@ -2093,7 +2103,6 @@ mod tests {
         ));
         for kind in [
             "workstream.create",
-            "workstream.add_repository",
             "workstream.remove_repository",
             "task.propose",
             "task.cancel",
@@ -2107,6 +2116,7 @@ mod tests {
             "task.revise",
             "delivery.merge",
             "project.remove",
+            "workstream.add_repository",
             "decision.hold",
         ] {
             assert!(!user.contains(&format!("{kind},")), "{user}");
@@ -2145,7 +2155,7 @@ mod tests {
             &[],
             None,
         ));
-        assert!(own.contains("workstream.add_repository"), "{own}");
+        assert!(!own.contains("workstream.add_repository"), "{own}");
         assert!(own.contains("workstream.remove_repository"), "{own}");
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
@@ -2280,8 +2290,9 @@ mod tests {
             global.lines().any(|line| line
                 == "Routing: coordinator.route goes only to a workstream, never to a repository. \
                     Route work that fits a listed workstream to it with workstream_id. When none \
-                    fits, create one with workstream.create and a ref, and route to it with \
-                    workstream_ref in the same block."),
+                    fits, create one with workstream.create, a ref and repositories (the p-xxxxxxxx \
+                    codes the work needs, so its coordinator can act in them without approval \
+                    cards), and route to it with workstream_ref in the same block."),
             "{global}"
         );
         for line in [
@@ -3034,7 +3045,7 @@ mod tests {
         );
         let global = snapshot_for_global(&store);
 
-        let marked = format!("{gamma_label} not declared");
+        let marked = format!("{gamma_label} not declared (work here needs the user's approval)");
         assert!(
             target.contains(&format!(
                 "Repositories of this workstream (declared):\n- {alpha_label}\n\
@@ -3225,7 +3236,7 @@ mod tests {
         section.push_str(&format!(
             "- and 2 more\n\
              Repositories of this workstream with a linked task, not declared:\n\
-             - {} not declared\n",
+             - {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(target.contains(&section), "{target}");
@@ -3237,7 +3248,7 @@ mod tests {
         }
         lines.push_str("  - and 2 more repositories\n");
         lines.push_str(&format!(
-            "  - repository {} not declared\n",
+            "  - repository {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(global.contains(&lines), "{global}");
@@ -3272,7 +3283,10 @@ mod tests {
         }
         section.push_str("Repositories of this workstream with a linked task, not declared:\n");
         for id in &undeclared {
-            section.push_str(&format!("- {} not declared\n", project_label(id)));
+            section.push_str(&format!(
+                "- {} not declared (work here needs the user's approval)\n",
+                project_label(id)
+            ));
         }
         assert!(target.contains(&section), "{target}");
 
@@ -3282,7 +3296,7 @@ mod tests {
         }
         for id in &undeclared {
             lines.push_str(&format!(
-                "  - repository {} not declared\n",
+                "  - repository {} not declared (work here needs the user's approval)\n",
                 project_label(id)
             ));
         }

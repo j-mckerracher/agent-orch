@@ -1,4 +1,4 @@
-//! Knowledge documents (DPES-1108, migrations 0132 and 0133): a workstream's or a repository's
+//! Knowledge documents (DPES-1108, migrations 0130 and 0134): a workstream's or a repository's
 //! documents, a workstream's one instructions document, and the archive of every version that left
 //! them.
 //!
@@ -1079,7 +1079,7 @@ impl SqliteStore {
     }
 
     /// Moves each project's learnings and preferences into the project's repository documents
-    /// (DPES-1108, migration 0133). An entry moves when the repository rules accept it as a
+    /// (DPES-1108, migration 0134). An entry moves when the repository rules accept it as a
     /// reference document and its key is free: the document keeps its writer and times, and the
     /// memory row is archived as replaced, in one transaction. Any other entry stays in memory and
     /// is reported with its reason. Brief and commitment entries are never touched, and a second

@@ -34,6 +34,8 @@ export interface QuestionsModel {
   /** Sends `text` exactly as given. Resolves true when the daemon confirmed it. */
   answer: (question: QuestionItem, text: string) => Promise<boolean>;
   defer: (question: QuestionItem, until: string) => Promise<boolean>;
+  /** Reloads the questions list immediately. */
+  refresh?: () => void;
 }
 
 /** Plain words for a refused answer or deferral. Each says nothing was changed, except when the outcome is unknown. */
@@ -129,6 +131,7 @@ export function useQuestions(enabled = true): QuestionsModel {
       ),
     [change, source],
   );
+  const refresh = useCallback(() => setNonce((value) => value + 1), []);
 
   return {
     supported,
@@ -142,5 +145,6 @@ export function useQuestions(enabled = true): QuestionsModel {
     announcement: action.state.phase === "done" ? action.state.outcome.text : "",
     answer,
     defer,
+    refresh,
   };
 }

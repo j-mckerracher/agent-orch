@@ -57,7 +57,7 @@ const REPOSITORY_ROUTE_DETAIL: &str = "Work is routed only to workstreams now. T
 /// pass would leave to the user, under "always decide and log" (DPES-1108 Section G).
 pub(super) const ALWAYS_DECIDE_REFUSED: &str = "always_decide_refused";
 /// What that refusal tells the orchestrator and the user.
-const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide ordinary choices yourself and record them in the decision log. Use decision.ask only for actions that need the user's word (discard, merge, remove), sign-in or credentials, or uncovered spend/publishing.";
+const ALWAYS_DECIDE_DETAIL: &str = "Question stance is Always decide and log: decide choices yourself and record them in the decision log instead of calling decision.ask. Nothing escalates to Review & Decisions.";
 /// A `memory.set` that would grow its document past the budget (DPES-1108 phase 6).
 const OVER_BUDGET: &str = "over_budget";
 /// The refusal of a workstream's write to a repository that it does not declare.
@@ -1844,7 +1844,10 @@ impl DaemonApi {
         let stop = match grant_id {
             Some(id) => match self.grant_stop_code(id, now_ms)? {
                 Some(code) => Some(code),
-                None => card_only_code(proposal, self.unattended_policy()?),
+                None => match self.grant_scope_stop_code(id, proposal)? {
+                    Some(code) => Some(code),
+                    None => card_only_code(proposal, self.unattended_policy()?),
+                },
             },
             None => None,
         };
@@ -2021,6 +2024,28 @@ impl DaemonApi {
             // A grant row that does not exist fails closed, as a revoked one.
             Ok(None) => Ok(Some(GRANT_REVOKED)),
             Err(error) => Err(internal("grants", &error)),
+        }
+    }
+
+    /// Stops a deferred grant approval whose workstream no longer declares a repository the action
+    /// touches. A store read error returns `Err` so the next reconcile pass checks again.
+    fn grant_scope_stop_code(
+        &self,
+        grant_id: &str,
+        proposal: &ActionProposal,
+    ) -> Result<Option<&'static str>, RpcError> {
+        let grant = match self.store.standing_grant(grant_id) {
+            Ok(Some(grant)) => grant,
+            Ok(None) => return Ok(Some(GRANT_REVOKED)),
+            Err(error) => return Err(internal("grants", &error)),
+        };
+        match self.grant_covers_current_scope(&grant, proposal) {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(
+                orchestrator_core::orchestrator_action::AutonomyRefusal::UndeclaredRepository
+                    .code(),
+            )),
+            Err(()) => Err(RpcError::Internal),
         }
     }
 
@@ -2493,17 +2518,14 @@ impl DaemonApi {
                 idempotency_key: key,
             }),
             Action::DecisionAsk(ask) => {
-                // Under "always decide and log" an ordinary choice is the orchestrator's to make;
-                // only a question that needs the user's word, a sign-in or uncovered spend gets
-                // through (DPES-1108 Section G).
+                // Under "always decide and log", orchestrators never escalate questions to Review
+                // & Decisions (DPES-1108 Section G).
                 let stance = self
                     .store
                     .orchestrator_settings()
                     .map_err(|_| "internal")?
                     .question_stance;
-                if stance == orchestrator_core::question::QuestionStance::AlwaysDecide
-                    && !super::decisions::ask_needs_user_word(&ask.question, &ask.options)
-                {
+                if stance == orchestrator_core::question::QuestionStance::AlwaysDecide {
                     return Err(ActionError::Refused(
                         ALWAYS_DECIDE_REFUSED,
                         ALWAYS_DECIDE_DETAIL,
@@ -2941,6 +2963,25 @@ impl DaemonApi {
     /// `target` holds what a card needs to name the project or task, read now.
     fn proposal_wire(&self, proposal: &ActionProposal) -> Value {
         let approved_by = self.proposal_approved_by(proposal);
+        let undeclared = match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(action) if proposal.state == ProposalState::Pending => self
+                .undeclared_repository_bound(proposal, &action)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let card_reason_code = undeclared
+            .as_ref()
+            .map(|_| AutonomyRefusal::UndeclaredRepository.code());
+        let undeclared_repository = undeclared.map(|found| {
+            json!({
+                "workstream_id": found.workstream_id,
+                "workstream_title": found.workstream_title,
+                "workstream_revision": found.workstream_revision,
+                "project_code": found.project_code,
+                "project_name": found.project_name,
+            })
+        });
         json!({
             "id": proposal.id,
             "turn_id": proposal.turn_id,
@@ -2965,6 +3006,9 @@ impl DaemonApi {
             "autonomous": approved_by.as_deref().is_some_and(is_autonomous_actor),
             "overrides": self.proposal_overrides(proposal),
             "target": self.proposal_target(proposal),
+            // Why the card waits for the user: its workstream does not declare the repository.
+            "card_reason_code": card_reason_code,
+            "undeclared_repository": undeclared_repository,
             // Whether the turn that made the proposal was handed a scout report.
             "after_report": self.store.turn_read_report(&proposal.turn_id).unwrap_or(false),
             // Whether the turn started a web fetch or search, so it cannot act on its own (part 3b).

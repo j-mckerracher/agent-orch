@@ -1,4 +1,4 @@
-//! Repository knowledge (DPES-1108, migration 0133): a repository's documents, their archive and
+//! Repository knowledge (DPES-1108, migration 0134): a repository's documents, their archive and
 //! restores, the refusal of an instructions document, the archive's own refusals, an archived
 //! project, and the migration of project memory into repository documents.
 //!

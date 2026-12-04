@@ -1060,7 +1060,7 @@ revokes a grant.
   user-only. `grants.list` is open. A grant is never edited: to change its terms,
   revoke it and create another.
 - **Scope.** One project or one workstream, never all projects. A workstream grant
-  covers a task on any of its member projects, even one not linked to the workstream.
+  covers actions only when every repository they touch is declared on that workstream; linked-task membership does not widen a grant.
 - **Grantable kinds.** The code's `GRANTABLE_KINDS` list has nine kinds:
   `workstream.update` (title and summary only, never a change of `state`),
   `objective.add`, `objective.revise`, `task.propose`, `task.retry`,

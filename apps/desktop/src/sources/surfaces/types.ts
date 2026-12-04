@@ -305,6 +305,10 @@ export interface ActionProposal {
   autonomous?: boolean;
   /** Set only when the turn that made the card started a web fetch or search, so the card says why it waits. Absent reads as false. */
   afterWeb?: boolean;
+  /** The daemon's reason a pending card waits on, when one applies: `undeclared_repository` for a repository its workstream does not declare. Absent from older daemons; null when none applies. */
+  cardReasonCode?: string | null;
+  /** Set when a pending card touches a repository its workstream does not declare: the card offers to declare it. Absent when none does. */
+  undeclaredRepository?: UndeclaredRepository | null;
   /** Set only when the task departs from its project's default for this one task. Absent reads as none. */
   overrides?: ProposalOverride[];
   /** Display facts the daemon read live; null for kinds that need none. No paths. */
@@ -343,6 +347,15 @@ export interface ProposalTarget {
   requestAnswered?: boolean;
   /** Only on a `workstream.create` card that declares repositories: each one's folder name, in the order of the card's codes. */
   repositoryNames?: string[] | null;
+}
+
+/** A repository a pending proposal touches that its workstream does not declare. The card offers to declare it. */
+export interface UndeclaredRepository {
+  workstreamId: string;
+  workstreamTitle: string;
+  workstreamRevision: number;
+  projectCode: string;
+  projectName: string;
 }
 
 /** A pending proposal and the conversation that holds its card (DPES-1105). */
