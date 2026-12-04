@@ -308,7 +308,7 @@ fn a_child_may_declare_only_repositories_its_parent_declares() {
         &api,
         &ids[0],
         "repository_not_in_parent",
-        "only repositories your",
+        "only repositories its parent",
     );
     assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Executed);
     // A subset is no cap hit, and only the second create made a child.
@@ -345,13 +345,13 @@ fn a_workstream_routes_and_moves_work_only_to_its_own_sub_workstreams() {
         &api,
         &ids[0],
         "route_target_not_direct_child",
-        "only to your own",
+        "only to its own",
     );
     assert_denied(
         &api,
         &ids[1],
         "transfer_target_not_direct_child",
-        "only into your own",
+        "only into its own",
     );
     assert_eq!(proposal(&api, &ids[2]).state, ProposalState::Executed);
 }
@@ -457,19 +457,19 @@ fn under_always_decide_every_refused_split_is_refused_back_with_its_own_reason_a
         &api,
         &ids[0],
         "repository_not_in_parent",
-        "only repositories your",
+        "only repositories its parent",
     );
     assert_denied(
         &api,
         &ids[1],
         "route_target_not_direct_child",
-        "only to your own",
+        "only to its own",
     );
     assert_denied(
         &api,
         &ids[2],
         "transfer_target_not_direct_child",
-        "only into your own",
+        "only into its own",
     );
 
     // The breadth cap too, and Global's route to a sub-workstream.

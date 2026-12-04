@@ -3465,7 +3465,8 @@ mod tests {
 
     #[test]
     fn global_never_creates_a_sub_workstream_or_moves_work() {
-        for action in [SPLIT_CREATE, SPLIT_TRANSFER] {
+        let transfer = r#"{"kind":"workstream.transfer_work","target_workstream_id":"ws-2","task_ids":["task-1"]}"#;
+        for action in [SPLIT_CREATE, transfer] {
             assert_eq!(
                 sole_refusal(&block(action), BlockScope::Global),
                 Err(BlockError::OutOfScope),
@@ -4339,9 +4340,11 @@ mod tests {
                 "{action}"
             );
         }
+        // A create under another workstream is refused, and the task that names it goes with it.
+        let foreign_create = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","parent_workstream_id":"ws-2"}"#;
         let cascade = parse_block(
             &block(&format!(
-                "{CREATE},{}",
+                "{foreign_create},{}",
                 propose(&[("workstream_ref", json!("a"))])
             )),
             scope,

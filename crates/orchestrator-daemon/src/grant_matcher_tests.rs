@@ -1355,6 +1355,7 @@ fn a_parents_grant_never_covers_its_sub_workstream() {
     assert_eq!(state_of(&api, &ids[0]), ProposalState::Pending);
     assert_eq!(uses_used(&api, &parents_grant), 0);
 
+    // The matcher tries a card once, so the child's own grant meets a new card.
     let childs_grant = grant_with(
         &api,
         json!({"kind": "workstream", "id": "kid"}),
@@ -1362,8 +1363,14 @@ fn a_parents_grant_never_covers_its_sub_workstream() {
         "g-child",
         json!({}),
     );
+    let next = propose(
+        &api,
+        "t2",
+        &workstream_task("kid", ALPHA, "More work in the sub-workstream."),
+    );
     assert_eq!(tick(&api).approved, 1);
-    assert_eq!(state_of(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(state_of(&api, &next[0]), ProposalState::Executed);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Pending);
     assert_eq!(uses_used(&api, &childs_grant), 1);
     assert_eq!(uses_used(&api, &parents_grant), 0);
 }
