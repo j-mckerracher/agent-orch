@@ -868,11 +868,11 @@ fn a_closed_pull_request_is_recorded_only_once_the_required_sink_can_take_it() {
         Some(HandoffState::PrPending)
     );
 
-    // Once the exporter has armed the spool, the same refusal is recorded. The held pass cooled the receipt down until
-    // NOW + 60 s, so the settle pass runs at that time.
+    // Once the exporter has armed the spool, the same refusal is recorded. The held pass cooled the receipt down for
+    // 60 s on its own pass clock, which reads a little past NOW, so the settle pass runs well after that.
     let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
     let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
-    pr.api.settle_pull_request_receipts(NOW + 60_000);
+    pr.api.settle_pull_request_receipts(NOW + 120_000);
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
     assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
