@@ -334,9 +334,10 @@ impl DaemonApi {
         if !is_ancestor(slot, &upstream, &current).map_err(|_| "worktree_unreadable")? {
             return Err("target_rewritten");
         }
-        let pushed = branch_push::fetch_branch(&repository, &endpoint, &workspace.branch)
+        // Only the advertised commit is compared; a fetch would download a moved branch's history on this thread.
+        let pushed = branch_push::remote_head(&repository, &endpoint, &workspace.branch)
             .map_err(|_| "remote_unreachable")?;
-        if pushed != head {
+        if pushed.as_deref() != Some(head.as_str()) {
             return Err("branch_moved");
         }
         self.still_wanted(task_id, project)?;
