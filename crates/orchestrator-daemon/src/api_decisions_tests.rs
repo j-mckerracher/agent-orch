@@ -1368,25 +1368,27 @@ fn startup_hands_open_orchestrator_questions_back_under_always_decide() {
 fn legacy_always_decide_conversation_question_reroutes_and_can_be_answered() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
-    let ids = propose(
-        &api,
-        "t-legacy",
-        r#"{"kind": "decision.ask", "question": "Merge the finished branch into main?"}"#,
-    );
-    resolve(&api, &ids[0], "approve", "approve-legacy").unwrap();
     let q = api
         .store
-        .open_questions_for_routing(QuestionRouting::User)
-        .unwrap()
-        .pop()
+        .raise_question_detailed(
+            "q-legacy-always-decide",
+            None,
+            Some("conversation:global"),
+            None,
+            "Merge the finished branch into main?",
+            &[],
+            None,
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysDecide,
+        )
         .unwrap();
-    // Simulate a legacy row created under always_decide by the old keyword bypass: stance is
-    // already always_decide while routing stayed user.
-    api.store
+    let moved = api
+        .store
         .reroute_open_orchestrator_questions_for_always_decide(&[])
         .unwrap();
-    // Flip routing back to user in a fresh row by re-proposing after setting stance, or directly
-    // verify reroute + conversation-scoped decision.answer on the rerouted question.
+    assert_eq!(moved, 1);
     assert!(api
         .store
         .open_questions_for_routing(QuestionRouting::User)
