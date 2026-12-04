@@ -5,6 +5,30 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.103](https://github.com/mc-innersource/motif-mcao/compare/v0.1.102...v0.1.103) (2026-12-04)
+
+
+### Bug Fixes
+
+* **store:** DPES-1106 - Order workspaces by insertion and use latest in scheduler validation ([26f5eb5](https://github.com/mc-innersource/motif-mcao/commit/26f5eb5571867776ee85276368f4cdcd71aa8430))
+* **store:** DPES-1106 - Order workspaces by insertion and use latest in scheduler validation ([d678f3a](https://github.com/mc-innersource/motif-mcao/commit/d678f3a65711c3c59fad0c521d4149467c0b1967))
+
+
+### Tests
+
+* **store:** DPES-1106 - Add regression tests for workspace ordering and latest selection ([bae02dd](https://github.com/mc-innersource/motif-mcao/commit/bae02dddb982bcf1b1981fec946c27fc56dd868a))
+
+
+### CI
+
+* **daemon:** Add a manual bug-fix workflow ([7a86a50](https://github.com/mc-innersource/motif-mcao/commit/7a86a50699bb6ece5904d39e9d49c22cd60f34e5))
+* **daemon:** Add a manual speed and memory optimizer ([91df752](https://github.com/mc-innersource/motif-mcao/commit/91df752cc909b3c1bea38b502fbd7c9bd19cc2b6))
+* **daemon:** Fix multiple bugs per workflow run ([c60cda2](https://github.com/mc-innersource/motif-mcao/commit/c60cda275162b5ff41ce54011fafddf028b1da97))
+* **daemon:** Optimize measured speed and memory opportunities ([f090aa8](https://github.com/mc-innersource/motif-mcao/commit/f090aa8f076b1c1d054b5fed940484f7d25359ee))
+* **daemon:** Pin audit checkout and stage report artifacts ([d07223d](https://github.com/mc-innersource/motif-mcao/commit/d07223daeeb9d8db5954e704cc3322ac08f34d8b))
+* **daemon:** Reconcile optimizer with the shared candidate scanner ([2386830](https://github.com/mc-innersource/motif-mcao/commit/2386830c65cd9679d3df45dcc9db055c08729110))
+* **workflows:** Generalize the MCAO bug hunter ([feac251](https://github.com/mc-innersource/motif-mcao/commit/feac25173d06f84f949734a84e4eadd371ee0075))
+
 ## [0.1.102](https://github.com/mc-innersource/motif-mcao/compare/v0.1.101...v0.1.102) (2026-12-03)
 
 
