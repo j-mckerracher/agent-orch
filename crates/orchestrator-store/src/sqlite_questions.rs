@@ -523,25 +523,33 @@ impl SqliteStore {
         let keep = keep.to_vec();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let ids = sqlx::query_scalar::<_, String>(
-                "SELECT id FROM decision_holds WHERE subject_kind = 'question' AND state = 'active' \
-                 AND set_by = 'orchestrator' AND routing = 'user' AND stance <> 'always_decide' \
+            let rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, stance FROM decision_holds WHERE subject_kind = 'question' \
+                 AND state = 'active' AND set_by = 'orchestrator' AND routing = 'user' \
                  ORDER BY rowid",
             )
             .fetch_all(&mut *transaction)
             .await?;
             let mut moved = 0;
-            for id in ids.iter().filter(|id| !keep.contains(*id)) {
-                moved += sqlx::query(
+            for (id, stance) in rows.iter().filter(|(id, _)| !keep.contains(id)) {
+                // Migration 0116 rejects updating `stance` when it is already `always_decide`,
+                // so legacy user-routed rows created under always_decide update `routing` only.
+                let sql = if stance == "always_decide" {
+                    "UPDATE decision_holds SET routing = CASE \
+                     WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
+                     THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
+                     WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"
+                } else {
                     "UPDATE decision_holds SET stance = 'always_decide', routing = CASE \
                      WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
                      THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
-                     WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'",
-                )
-                .bind(id)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
+                     WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"
+                };
+                moved += sqlx::query(sql)
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?
+                    .rows_affected();
             }
             transaction.commit().await?;
             Ok(moved)

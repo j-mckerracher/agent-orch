@@ -211,6 +211,7 @@ impl DaemonApi {
                 .diagnostics
                 .warn("decisions", "reroute_failed", &[]);
         }
+        self.refuse_pending_proposals_for_always_decide();
     }
 
     /// For a conversation-scoped question (`task_id` is `None`), posts the user's decision back
@@ -509,9 +510,21 @@ impl DaemonApi {
         question: &DecisionQuestion,
         target: &ConversationTarget,
     ) -> Result<(), super::actions::ActionError> {
-        // Only a worker's question is routed to an orchestrator, and a worker's question names its task.
         let Some(task_id) = question.task_id.as_deref() else {
-            return Err(RpcError::Forbidden.into());
+            let owner = question
+                .scope
+                .as_deref()
+                .and_then(super::wake::target_of)
+                .unwrap_or(ConversationTarget::Global);
+            return match (self.effective_routing(question)?, target) {
+                (QuestionRouting::GlobalOrchestrator, ConversationTarget::Global)
+                    if owner == ConversationTarget::Global =>
+                {
+                    Ok(())
+                }
+                (QuestionRouting::DispatchingOrchestrator, target) if *target == owner => Ok(()),
+                _ => Err(RpcError::Forbidden.into()),
+            };
         };
         match (self.effective_routing(question)?, target) {
             (QuestionRouting::GlobalOrchestrator, ConversationTarget::Global) => Ok(()),

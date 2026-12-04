@@ -68,8 +68,11 @@ const HOLD_DETAIL: &str = "Always decide and log: decision.hold hides the user's
 const USER_WORD_DETAIL: &str = "Always decide and log: this action needs the user's word and cannot run on its own, so it is refused instead of sent to Review. Decide another way, or report what needs the user in chat.";
 const PULL_REQUEST_DETAIL: &str = "Always decide and log: this pull-request task cannot start unattended under current settings, so it is refused instead of sent to Review. Choose a local delivery mode or report what blocks it in chat.";
 const ELEVATED_PERMISSION_DETAIL: &str = "Always decide and log: this task's permission level cannot start unattended under current settings, so it is refused instead of sent to Review. Choose an allowed permission level or report what blocks it in chat.";
-const WORK_ITEM_DETAIL: &str = "Always decide and log: a task with a work item cannot start unattended, so it is refused instead of sent to Review. Propose the task without a work item or report what blocks it in chat.";
-const WEB_CONTENT_DETAIL: &str = "Always decide and log: this reply read web content and cannot run actions on its own, so this card is refused instead of sent to Review. Propose any needed action in a turn that does not read web content.";
+const WORK_ITEM_DETAIL: &str = "Always decide and log: a task with a work item cannot start unattended, so it is refused instead of sent to Review. Report what blocks it in chat instead of dropping the work item.";
+const WEB_CONTENT_DETAIL: &str = "Always decide and log: this reply read web content or an attached file and cannot run actions on its own, so this card is refused instead of sent to Review. Report the blocker in chat; do not retry the action unattended.";
+const AUTONOMOUS_OFF_DETAIL: &str = "Always decide and log: autonomous actions are turned off, so this card cannot run on its own and is refused instead of sent to Review. Report what you want done in chat.";
+const WORK_PAUSED_DETAIL: &str = "Always decide and log: work is paused, so this card cannot run on its own and is refused instead of sent to Review. Wait for work to resume, or report what is ready in chat.";
+const PENDING_SWEEP_DETAIL: &str = "Always decide and log: pending proposals cannot wait in Review while always decide and log is active, so this card is refused back to its orchestrator. Decide another way or report what blocks it in chat.";
 
 /// A card the pass will refuse back under "always decide and log" once no standing grant took it:
 /// the card, its denial key and the words that say why.
@@ -116,19 +119,46 @@ impl DaemonApi {
     /// under "always decide and log", where every unrun card that no standing grant takes is
     /// refused back to its orchestrator with the reason so nothing waits in Review.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
-        let (policy, always_decide) = match self.store.orchestrator_settings() {
-            Ok(settings) if settings.autonomous_actions && !settings.work_paused => (
-                settings.unattended_task_policy(),
-                settings.question_stance == QuestionStance::AlwaysDecide,
-            ),
-            Ok(_) => return 0,
-            Err(_) => {
-                self.config
-                    .diagnostics
-                    .warn(LOG, "autonomy_settings_unread", &[]);
-                return 0;
+        let (policy, always_decide, may_execute, work_paused) =
+            match self.store.orchestrator_settings() {
+                Ok(settings) => (
+                    settings.unattended_task_policy(),
+                    settings.question_stance == QuestionStance::AlwaysDecide,
+                    settings.autonomous_actions && !settings.work_paused,
+                    settings.work_paused,
+                ),
+                Err(_) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_settings_unread", &[]);
+                    return 0;
+                }
+            };
+        if !may_execute {
+            if always_decide {
+                let actor = match self.turn_authority(turn_id) {
+                    Ok(Some(authority)) => authority.actor,
+                    _ => AUTONOMOUS_ACTOR,
+                };
+                let detail = if work_paused {
+                    WORK_PAUSED_DETAIL
+                } else {
+                    AUTONOMOUS_OFF_DETAIL
+                };
+                let leftovers: Vec<Leftover> = proposals
+                    .iter()
+                    .filter_map(|id| self.store.action_proposal(id).ok().flatten())
+                    .filter(|proposal| {
+                        proposal.turn_id == turn_id
+                            && proposal.state == ProposalState::Pending
+                            && proposal.denial.is_none()
+                    })
+                    .map(|proposal| (proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())))
+                    .collect();
+                self.refuse_back(leftovers, actor, now_ms, false);
             }
-        };
+            return 0;
+        }
         let authority = match self.turn_authority(turn_id) {
             Ok(Some(authority)) => authority,
             Ok(None) => return 0,
@@ -140,7 +170,7 @@ impl DaemonApi {
             }
         };
         // A turn that fetched web content acts on nothing on its own (DPES-1105 part 3b). Under
-        // "always decide and log", its pending cards are refused back instead of left in Review.
+        // "always decide and log", its pending cards are refused back without running standing grants.
         if !authority.from_user {
             if always_decide {
                 let leftovers: Vec<Leftover> = proposals
@@ -159,7 +189,7 @@ impl DaemonApi {
                         )
                     })
                     .collect();
-                self.refuse_back(leftovers, authority.actor, now_ms);
+                self.refuse_back(leftovers, authority.actor, now_ms, false);
             }
             return 0;
         }
@@ -263,32 +293,67 @@ impl DaemonApi {
                     .warn(LOG, "autonomy_execute_failed", &[]);
             }
         }
-        self.refuse_back(leftovers, authority.actor, now_ms);
+        self.refuse_back(leftovers, authority.actor, now_ms, true);
         ran
     }
 
+    /// Under "always decide and log", refuses every pre-existing pending proposal back to its
+    /// orchestrator without executing it so nothing stays in Review on startup or stance change.
+    /// Callers either run before IPC starts or already hold `idempotency_gate` (`settings.set`).
+    pub(super) fn refuse_pending_proposals_for_always_decide(&self) {
+        let Ok(settings) = self.store.orchestrator_settings() else {
+            return;
+        };
+        if settings.question_stance != QuestionStance::AlwaysDecide {
+            return;
+        }
+        let Ok(pending) = self.store.pending_action_proposals(usize::MAX) else {
+            self.config
+                .diagnostics
+                .warn(LOG, "always_decide_pending_sweep_unread", &[]);
+            return;
+        };
+        let leftovers: Vec<Leftover> = pending
+            .into_iter()
+            .filter(|proposal| proposal.denial.is_none())
+            .map(|proposal| {
+                (
+                    proposal,
+                    ALWAYS_DECIDE_REFUSED,
+                    Some(PENDING_SWEEP_DETAIL.to_owned()),
+                )
+            })
+            .collect();
+        self.deny_leftovers(leftovers, AUTONOMOUS_ACTOR);
+    }
+
     /// Fails each leftover card back to its orchestrator with its denial and the words that say
-    /// why, and logs the decision, so the card never waits in the user's review. The standing
-    /// grants try the cards first, so a card a grant covers still runs. The stance is read again
-    /// under the gate: a setting changed since the pass began, a user who decided first, or a
-    /// history clear leaves a card as it is.
-    fn refuse_back(&self, leftovers: Vec<Leftover>, actor: &str, now_ms: u64) {
+    /// why, and logs the decision, so the card never waits in the user's review. When `try_grants`
+    /// is true, standing grants try the cards first so a grant-covered card still runs. The stance
+    /// is read again under the gate: a setting changed since the pass began, a user who decided
+    /// first, or a history clear leaves a card as it is.
+    fn refuse_back(&self, leftovers: Vec<Leftover>, actor: &str, now_ms: u64, try_grants: bool) {
         if leftovers.is_empty() {
             return;
         }
-        self.grant_matcher_tick(now_ms);
+        if try_grants {
+            self.grant_matcher_tick(now_ms);
+        }
         let _held = self
             .idempotency_gate
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let still_decides = self.store.orchestrator_settings().is_ok_and(|settings| {
-            settings.autonomous_actions
-                && !settings.work_paused
-                && settings.question_stance == QuestionStance::AlwaysDecide
-        });
+        let still_decides = self
+            .store
+            .orchestrator_settings()
+            .is_ok_and(|settings| settings.question_stance == QuestionStance::AlwaysDecide);
         if !still_decides {
             return;
         }
+        self.deny_leftovers(leftovers, actor);
+    }
+
+    fn deny_leftovers(&self, leftovers: Vec<Leftover>, actor: &str) {
         for (proposal, denial, detail) in leftovers {
             if let Ok(denied) =
                 self.store
@@ -395,7 +460,7 @@ impl DaemonApi {
                     return Ok(false);
                 };
                 let Some(task_id) = question.task_id.as_deref() else {
-                    return Ok(false);
+                    return Ok(true);
                 };
                 match self.task_project(task_id)? {
                     Some(project) => project,

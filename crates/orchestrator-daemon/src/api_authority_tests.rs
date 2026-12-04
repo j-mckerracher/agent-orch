@@ -1355,6 +1355,45 @@ fn always_decide_refuses_every_orchestrator_question() {
     assert!(review.is_empty(), "{review:?}");
 }
 
+/// Under "always decide and log", turning autonomous actions off or pausing work still refuses new
+/// proposals back instead of leaving them pending in Review, and saving always_decide sweeps
+/// pre-existing pending proposals without executing them.
+#[test]
+fn always_decide_refuses_when_autonomous_off_paused_or_preexisting_pending() {
+    for (autonomous_actions, work_paused) in [(false, false), (true, true)] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                autonomous_actions: Some(autonomous_actions),
+                work_paused: Some(work_paused),
+                question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let ids = turn(&api, "user-1", Opened::User, &workstream("Blocked"));
+        assert_eq!(run(&api, "user-1", &ids), 0);
+        assert_refused_back(&api, &ids[0], "Always decide and log");
+        assert!(api.store.pending_action_proposals(50).unwrap().is_empty());
+    }
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let ids = turn(&api, "user-old", Opened::User, &workstream("Preexisting"));
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
+    call(
+        &api,
+        "settings.set",
+        json!({
+            "idempotency_key": "sweep-always-decide",
+            "question_stance": "always_decide",
+        }),
+    )
+    .unwrap();
+    assert_refused_back(&api, &ids[0], "Always decide and log");
+    assert!(api.store.pending_action_proposals(50).unwrap().is_empty());
+}
+
 /// The orchestrator cancels a task on its own, from a wake and at Full alike: a cancel only stops
 /// work, which a retry restarts.
 #[test]
