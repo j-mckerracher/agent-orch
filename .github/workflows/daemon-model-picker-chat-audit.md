@@ -4,7 +4,7 @@ description: Measure how model catalog discovery affects daemon chat progress an
 strict: true
 on:
   workflow_dispatch:
-if: github.ref == 'refs/heads/main'
+if: github.ref == 'refs/heads/main' && inputs.aw_context == ''
 concurrency:
   group: daemon-model-picker-chat-audit
   cancel-in-progress: false
@@ -30,7 +30,7 @@ safe-outputs:
     retention-days: 14
     max-size-bytes: 5242880
     allowed-paths:
-      - "audit-evidence/**"
+      - "daemon-model-picker-chat-audit/**"
 ---
 
 # Daemon Model Picker and Chat Audit
@@ -67,14 +67,16 @@ both. Use existing fake-provider fixtures and catalog tests where applicable.
 
 ## Publish evidence
 
-Write `audit-evidence/report.md` with the revision, runner and toolchain, exact commands, scenarios, and findings.
+Write `report.md` in the directory
+`$RUNNER_TEMP/gh-aw/safeoutputs/upload-artifacts/daemon-model-picker-chat-audit/` with the revision, runner and
+toolchain, exact commands, scenarios, and findings. This staging directory is carried to the safe-outputs job.
 For each finding give the triggering condition, user-visible impact, code location, and supporting trace or measurement.
 Recommend the smallest supported correction and quantify its tradeoffs where measured. Include a CI regression check
 design that holds discovery and asserts receipt of the first chat response before releasing the barrier. Document which
 scenarios passed and which historical claims or runtime behaviors remain unknown.
 
 Put the reproduction fixture and sanitized raw event, memory, and process records alongside the report. Include only
-files needed to reproduce or verify the audit. Use `upload_artifact` with name `daemon-model-picker-chat-audit` and
-path `audit-evidence` even when no defect is found. If the build or harness prevents a measurement, include the exact
+files needed to reproduce or verify the audit. Call `upload_artifact` with the staging-relative path
+`daemon-model-picker-chat-audit` even when no defect is found. If the build or harness prevents a measurement, include the exact
 blocker and available evidence in the artifact and call `report_incomplete`. Use `noop` with the reason if an audit
 cannot apply because the model discovery or chat entry point has been removed.
