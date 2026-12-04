@@ -697,3 +697,53 @@ fn a_candidate_with_no_commits_is_left_as_it_is_and_delivers_nothing() {
     assert!(identities(path, &base).is_empty());
     assert_eq!(ledger.deliver(path, &base), Err("no commits"));
 }
+
+fn assert_the_trailers_git_reads_survive_stamping(message: &str) {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", message);
+    let before = git(path, &["log", "-1", "--format=%(trailers)", "HEAD"]);
+    let mut ledger = Ledger::default();
+
+    let tip = ledger
+        .stamp(path, &base, "main", &trailers(REQUESTER))
+        .unwrap();
+
+    let after = git(path, &["log", "-1", "--format=%(trailers)", &tip]);
+    for line in before.lines() {
+        assert!(
+            after.lines().any(|kept| kept == line),
+            "{line} was lost by the stamp"
+        );
+    }
+    assert!(after.contains(&format!("Task: {TASK}")));
+}
+
+#[test]
+fn a_sign_off_in_a_mixed_paragraph_is_still_a_trailer_after_stamping() {
+    assert_the_trailers_git_reads_survive_stamping(
+        "agent one\n\nSigned-off-by: Agent <agent@example.com>\nA note for the reviewer.",
+    );
+}
+
+#[test]
+fn a_sign_off_after_a_whitespace_only_separator_is_still_a_trailer_after_stamping() {
+    assert_the_trailers_git_reads_survive_stamping(
+        "agent one\n \nSigned-off-by: Agent <agent@example.com>",
+    );
+}
+
+#[test]
+fn a_checkout_moved_after_preparation_is_refused_and_the_branch_stays_where_it_was() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "agent one");
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let stamp = prepare_stamp(path, &base, "main", &trailers(REQUESTER), &HashSet::new()).unwrap();
+    git(path, &["checkout", "-q", "-b", "other", &head]);
+
+    let error = finish_stamp(path, &stamp).unwrap_err();
+
+    assert!(matches!(error, TrailerError::WrongBranch));
+    assert_eq!(git(path, &["rev-parse", "refs/heads/main"]), head);
+}

@@ -1,27 +1,26 @@
 //! Commit trailers that name the task a candidate delivers (DPES-741).
 //!
-//! The daemon writes three trailers on each commit of a local candidate it stamps: `Task`, the task id;
-//! `Requester`, the account the work is for; and `Correlation-Id`, the attempt's audit id. It records every
-//! commit it wrote, with its requester and audit id, in the store, before the candidate's branch moves to
-//! it. Delivery accepts a commit only when that record exists. The trailers inside a commit are text the
-//! agent can write too, so they never show who asked for the work on their own.
+//! The daemon writes three trailers on each commit of a local candidate it stamps: `Task`, the task id; `Requester`,
+//! the account the work is for; and `Correlation-Id`, the attempt's audit id. It records every commit it wrote, with its
+//! requester and audit id, in the store, before the candidate's branch moves to it. Delivery accepts a commit only when
+//! that record exists. The trailers inside a commit are text the agent can write too, so they never show who asked for
+//! the work on their own.
 //!
-//! Stamping touches only the commits the candidate alone holds: reachable from the checked-out head, from
-//! neither `base` nor any ref other than the task's own branch, and not recorded already. A commit that
-//! carries one of the three trailer keys without a record was not written by MCAO, so the candidate is
-//! refused. The checked-out branch must be the task's own, and the move of the branch is conditional on the
-//! head that was prepared, so nothing else is rewritten. Every Git read and write here ignores replacement
-//! objects, so the history inspected is the history that will be pushed.
+//! Stamping touches only the commits the candidate alone holds: reachable from the task's branch, from neither `base`
+//! nor any other ref, and not recorded already. A commit that carries one of the three trailer keys without a record was
+//! not written by MCAO, so the candidate is refused. Which lines form a trailer block is decided by Git's own parser
+//! (`git interpret-trailers --parse`), so every trailer Git reads before a stamp is still read after it. The checked-out
+//! branch must be the task's own, and the branch moves only from the head the stamp prepared, by compare-and-swap on that
+//! branch's ref, so nothing else is rewritten. Every Git read and write here ignores replacement objects, so the history
+//! inspected is the history that will be pushed.
 //!
-//! Delivery takes the commits a pull request would add: those reachable from the head the attempt verified
-//! and will push, and from neither the target's current tip, fetched through the pinned endpoint, nor its
-//! ancestors. The caller checks each against the store's records.
+//! Delivery takes the commits a pull request would add: those reachable from the head the attempt verified and will
+//! push, and not from the target's current tip, fetched through the pinned endpoint. The caller checks each against the
+//! stamped-commit records.
 //!
-//! A trailer is read from a message's trailer block, its last paragraph, as Git reads it: keys compare
-//! case-insensitively, and continuation lines belong to the trailer before them. The values are metadata
-//! only. A value with a line break, a control character or surrounding space, or one that is not a login,
-//! a pseudonym or a UUIDv7, is refused before any commit is written, and the error names the field, never
-//! the value.
+//! A requester and an audit id are checked before any commit is written: a value with a line break, a control character
+//! or surrounding space, or one that is not a login, a pseudonym or a UUIDv7, is refused, and the error names the field,
+//! never the value.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -68,10 +67,11 @@ pub enum TrailerError {
     MalformedCommit,
 }
 
-/// A stamp computed but not applied: the new commits are written, and the branch moves from `head` to `tip`
-/// only when [`finish_stamp`] runs.
+/// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
+/// when [`finish_stamp`] runs.
 #[derive(Debug)]
 pub struct Stamp {
+    branch: String,
     head: String,
     tip: String,
     rewrites: Vec<Rewrite>,
@@ -89,8 +89,8 @@ impl Stamp {
     }
 }
 
-/// A commit a stamp writes in place of `previous`. `fresh` is true when MCAO writes its trailers now. It is
-/// false when MCAO already stamped `previous` and only re-points it at rewritten parents.
+/// A commit a stamp writes in place of `previous`. `fresh` is true when MCAO writes its trailers now. It is false when
+/// MCAO already stamped `previous` and only re-points it at rewritten parents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewrite {
     pub previous: String,
@@ -129,9 +129,9 @@ impl CandidateTrailers<'_> {
     }
 }
 
-/// Computes the stamp for the candidate at HEAD and writes its new commit objects, without moving the
-/// branch. `known` holds the commits MCAO already stamped for this task: they keep their ids unless a parent
-/// moved. `branch` is the task's own branch, and HEAD must name it.
+/// Computes the stamp for the candidate at HEAD and writes its new commit objects, without moving the branch. `known`
+/// holds the commits MCAO already stamped for this task: they keep their ids unless a parent moved. `branch` is the
+/// task's own branch, and HEAD must name it.
 pub fn prepare_stamp(
     slot: &Path,
     base: &str,
@@ -151,7 +151,7 @@ pub fn prepare_stamp(
     for commit in commits_between(slot, &head, &excluded)? {
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
         let fresh = !known.contains(&commit);
-        if fresh && has_our_keys(&object.message) {
+        if fresh && has_our_keys(slot, &object.message)? {
             return Err(TrailerError::ForeignTrailers);
         }
         let parent_moved = object
@@ -167,7 +167,7 @@ pub fn prepare_stamp(
             .map(|parent| rewritten.get(parent).unwrap_or(parent).clone())
             .collect();
         let message = if fresh {
-            with_trailers(&object.message, &subject, &lines)
+            with_trailers(slot, &object.message, &subject, &lines)?
         } else {
             object.message.clone()
         };
@@ -188,25 +188,29 @@ pub fn prepare_stamp(
         .cloned()
         .unwrap_or_else(|| head.clone());
     Ok(Stamp {
+        branch: branch.to_owned(),
         head,
         tip,
         rewrites,
     })
 }
 
-/// Moves the branch from the stamp's head to its tip. The move names the head it expects, so a head the
-/// agent moved after the stamp was prepared is refused and nothing is rewritten.
+/// Moves the task's branch from the stamp's head to its tip. The move is a compare-and-swap on that branch's ref from the
+/// head the stamp read, so a branch the worker moved since is refused, and nothing is rewritten. A checkout that has moved
+/// away from the branch is refused too: the stamp moves only the branch it was prepared for.
 pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
     if stamp.tip == stamp.head {
         return Ok(());
     }
+    require_branch(slot, &stamp.branch)?;
+    let branch_ref = format!("refs/heads/{}", stamp.branch);
     run(
         slot,
         &[
             "update-ref",
             "-m",
             "agent-orch: stamp candidate trailers",
-            "HEAD",
+            &branch_ref,
             &stamp.tip,
             &stamp.head,
         ],
@@ -215,9 +219,8 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
     Ok(())
 }
 
-/// The commits a pull request from `head` would add to the target: those `head` reaches and `upstream`, the
-/// target's tip fetched through the pinned endpoint, does not. Oldest first. The caller checks each against
-/// the stamped-commit records.
+/// The commits a pull request from `head` would add to the target: those `head` reaches and `upstream`, the target's tip
+/// fetched through the pinned endpoint, does not. Oldest first. The caller checks each against the stamped-commit records.
 pub fn delivered_commits(
     slot: &Path,
     head: &str,
@@ -231,15 +234,16 @@ pub fn checked_out_branch(slot: &Path) -> Result<Option<String>, TrailerError> {
     optional(slot, &["symbolic-ref", "-q", "HEAD"])
 }
 
-fn require_branch(slot: &Path, branch: &str) -> Result<(), TrailerError> {
+/// Refuses unless HEAD names `refs/heads/<branch>`, the task's own branch. Nothing is staged, committed or stamped on any
+/// other branch.
+pub fn require_branch(slot: &Path, branch: &str) -> Result<(), TrailerError> {
     match checked_out_branch(slot)? {
         Some(name) if name == format!("refs/heads/{branch}") => Ok(()),
         _ => Err(TrailerError::WrongBranch),
     }
 }
 
-/// The commits `positive` reaches and no commit in `excluded` reaches, oldest first with parents before
-/// children.
+/// The commits `positive` reaches and no commit in `excluded` reaches, oldest first with parents before children.
 fn commits_between(
     slot: &Path,
     positive: &str,
@@ -262,9 +266,8 @@ fn commits_between(
         .collect())
 }
 
-/// The commit each ref names, except the ref `skip` names. An annotated tag is peeled to its commit with the
-/// peeled commit git reports, and a tag of a tag is peeled by git once more. A tag of anything but a commit is
-/// left out.
+/// The commit each ref names, except the ref `skip` names. An annotated tag is peeled to its commit with the peeled
+/// commit git reports, and a tag of a tag is peeled by git once more. A tag of anything but a commit is left out.
 fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError> {
     let listed = text(
         slot,
@@ -322,8 +325,8 @@ fn optional(slot: &Path, args: &[&str]) -> Result<Option<String>, TrailerError> 
     }
 }
 
-/// A requester as `pr_evidence` admits one: a GitHub login, or the `hmac-sha256:` pseudonym of an account,
-/// and never a token-shaped value.
+/// A requester as `pr_evidence` admits one: a GitHub login, or the `hmac-sha256:` pseudonym of an account, and never a
+/// token-shaped value.
 fn valid_requester(value: &str) -> bool {
     let login = (1..=MAX_LOGIN_BYTES).contains(&value.len())
         && !value.starts_with('-')
@@ -340,8 +343,8 @@ fn valid_requester(value: &str) -> bool {
     (login || pseudonym) && !starts_with_token_prefix(value)
 }
 
-/// A canonical UUIDv7: lower-case hexadecimal in 8-4-4-4-12 groups, version nibble 7 and variant nibble 8,
-/// 9, a or b, as migration 0133 stores it.
+/// A canonical UUIDv7: lower-case hexadecimal in 8-4-4-4-12 groups, version nibble 7 and variant nibble 8, 9, a or b, as
+/// migration 0133 stores it.
 fn valid_correlation(value: &str) -> bool {
     const DASHES: [usize; 4] = [8, 13, 18, 23];
     let bytes = value.as_bytes();
@@ -361,8 +364,7 @@ fn valid_correlation(value: &str) -> bool {
 struct CommitObject {
     tree: String,
     parents: Vec<String>,
-    /// Every other header, continuation lines included, in the order they were written. Signature headers
-    /// are not kept.
+    /// Every other header, continuation lines included, in the order they were written. Signature headers are not kept.
     headers: Vec<Vec<u8>>,
     message: Vec<u8>,
 }
@@ -421,51 +423,35 @@ impl CommitObject {
     }
 }
 
-/// The trailer block of a message, as Git reads it: its last paragraph, when a paragraph comes before it and
-/// every line of it is a trailer or continues one, with at least one trailer. The subject is never a block.
-fn trailer_block(message: &str) -> Vec<String> {
-    let normalized = message.replace("\r\n", "\n");
-    let text = normalized.trim_end();
-    let Some((before, last)) = text.rsplit_once("\n\n") else {
-        return Vec::new();
-    };
-    let lines: Vec<String> = last.lines().map(str::to_owned).collect();
-    let is_block = !before.trim().is_empty()
-        && lines.iter().any(|line| split_trailer(line).is_some())
-        && lines
-            .iter()
-            .all(|line| split_trailer(line).is_some() || line.starts_with([' ', '\t']));
-    if is_block {
-        lines
-    } else {
-        Vec::new()
-    }
+/// The trailer lines Git's own parser reads from a message, unfolded to one `Key: value` line each. Git decides which
+/// lines form the block, so this is the view any reader of the commit gets from `%(trailers)`.
+fn git_trailers(slot: &Path, message: &[u8]) -> Result<Vec<String>, TrailerError> {
+    let parsed = run(slot, &["interpret-trailers", "--parse"], Some(message))?;
+    Ok(String::from_utf8_lossy(&parsed)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
-/// Splits a trailer line into its key and value: a token key of letters, digits and hyphens, a colon, then the
-/// value. Git reads `Key: value` and `Key:value` alike.
-fn split_trailer(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.split_once(':')?;
-    (!key.is_empty()
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-    .then_some((key, value))
+/// Whether Git's parser reads one of MCAO's trailer keys in the message, compared as Git compares keys.
+fn has_our_keys(slot: &Path, message: &[u8]) -> Result<bool, TrailerError> {
+    Ok(git_trailers(slot, message)?.iter().any(|line| {
+        line.split_once(':').is_some_and(|(key, _)| {
+            let key = key.to_ascii_lowercase();
+            OUR_KEYS.contains(&key.as_str())
+        })
+    }))
 }
 
-/// Whether the trailer block of a message names one of the keys MCAO writes, compared as Git compares keys.
-fn has_our_keys(message: &[u8]) -> bool {
-    trailer_block(&String::from_utf8_lossy(message))
-        .iter()
-        .filter(|line| !line.starts_with([' ', '\t']))
-        .filter_map(|line| split_trailer(line))
-        .any(|(key, _)| OUR_KEYS.contains(&key.to_ascii_lowercase().as_str()))
-}
-
-/// The message with the trailer lines added. They join a trailer block at the end of the message, and
-/// otherwise start a new paragraph, so the existing trailers stay one block for Git's parser. A message with
-/// no subject gets `subject` first, because Git never reads trailers from the subject paragraph.
-fn with_trailers(message: &[u8], subject: &str, lines: &[String]) -> Vec<u8> {
+/// The message with the trailer lines added. Git's parser decides where they go: when the message already ends in a
+/// trailer block, they join it, so every trailer Git reads before the stamp still reads after it. Otherwise they start a
+/// new paragraph. A message with no body gets `subject` first, since Git never reads trailers from the subject.
+fn with_trailers(
+    slot: &Path,
+    message: &[u8],
+    subject: &str,
+    lines: &[String],
+) -> Result<Vec<u8>, TrailerError> {
     let end = message
         .iter()
         .rposition(|byte| !byte.is_ascii_whitespace())
@@ -476,12 +462,13 @@ fn with_trailers(message: &[u8], subject: &str, lines: &[String]) -> Vec<u8> {
         out.extend_from_slice(subject.as_bytes());
         out.extend_from_slice(b"\n\n");
     } else {
-        let in_block = !trailer_block(&String::from_utf8_lossy(body)).is_empty();
-        out.extend_from_slice(if in_block { b"\n" } else { b"\n\n" });
+        let joins_block = !git_trailers(slot, body)?.is_empty();
+        let separator: &[u8] = if joins_block { b"\n" } else { b"\n\n" };
+        out.extend_from_slice(separator);
     }
     out.extend_from_slice(lines.join("\n").as_bytes());
     out.push(b'\n');
-    out
+    Ok(out)
 }
 
 fn text(slot: &Path, args: &[&str]) -> Result<String, TrailerError> {
@@ -496,9 +483,8 @@ fn text_with_input(slot: &Path, args: &[&str], input: &[u8]) -> Result<String, T
         .to_owned())
 }
 
-/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs, and with
-/// replacement objects ignored, so the history read is the history that is published. Returns stdout on
-/// success.
+/// Runs Git in the slot with the slot guard, so no hook or fsmonitor the agent wrote runs, and with replacement objects
+/// ignored, so the history read is the history that is published. Returns stdout on success.
 fn run(slot: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, TrailerError> {
     let step = args.first().copied().unwrap_or("git").to_owned();
     let failed = |detail: String| TrailerError::Git {

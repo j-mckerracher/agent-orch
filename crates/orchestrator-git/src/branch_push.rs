@@ -85,15 +85,23 @@ pub fn remote_head(
     }))
 }
 
-/// Fetches `branch` from `remote_url`, the endpoint the push is pinned to, into `refs/remotes/origin/<branch>`,
-/// and returns the commit that ref now names. The fetch runs with hooks, fsmonitor and submodule recursion off,
-/// because the repository's configuration is shared with the agent's worktrees.
+/// Fetches `branch` from `remote_url`, the endpoint the push is pinned to, and returns the commit that fetch read. The
+/// commit is taken from a scratch ref that only this fetch writes, so a concurrent fetch or worker ref update cannot change
+/// it. The fetch also refreshes `refs/remotes/origin/<branch>`. Hooks, fsmonitor and submodule recursion are off, because
+/// the repository's configuration is shared with the agent's worktrees.
 pub fn fetch_branch(
     repository: &Repository,
     remote_url: &str,
     branch: &str,
 ) -> Result<String, Error> {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    static FETCH_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let scratch = format!(
+        "refs/mcao/fetch/{}-{}",
+        std::process::id(),
+        FETCH_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let tracking = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    let captured = format!("+refs/heads/{branch}:{scratch}");
     git_bounded(
         "fetch_branch",
         repository.path(),
@@ -107,21 +115,30 @@ pub fn fetch_branch(
             "--no-recurse-submodules",
             "--quiet",
             remote_url,
-            refspec.as_str(),
+            tracking.as_str(),
+            captured.as_str(),
         ],
         PUSH_TIMEOUT,
     )?;
-    git_bounded(
+    let commit = git_bounded(
         "fetch_branch",
         repository.path(),
         &[
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("refs/remotes/origin/{branch}^{{commit}}"),
+            &format!("{scratch}^{{commit}}"),
         ],
         READ_TIMEOUT,
-    )
+    );
+    // The scratch ref is removed whether or not the commit resolved.
+    git_bounded(
+        "fetch_branch",
+        repository.path(),
+        &["update-ref", "-d", &scratch],
+        READ_TIMEOUT,
+    )?;
+    commit
 }
 
 /// The branch `remote` names as its default, such as `main`, or `None` when it names none.
