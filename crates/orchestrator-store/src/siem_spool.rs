@@ -1,4 +1,4 @@
-//! Per-home SIEM spool: projects session-scoped journal rows into `mcao.siem.event/v1` records,
+//! Per-home SIEM spool: projects activity journal rows into released `mcao.siem.event` records,
 //! gives each record the next contiguous `seq`, chains it to the previous record's canonical
 //! bytes, and holds it until the receiver acknowledges it. Each record carries the signing key ID
 //! configured when it was written, so the exporter can refuse to sign it under a different key.
@@ -25,8 +25,7 @@ use sqlx::Row;
 
 use crate::audit_batch::canonical_activity;
 use crate::audit_envelope::{
-    is_activity_row, project_session_activity, ActorType, ProjectionError, TrustedContext,
-    WriterFields,
+    is_activity_row, project_activity, ActorType, ProjectionError, TrustedContext, WriterFields,
 };
 use crate::sqlite_events::{journal_rows_after, JournalRow};
 use crate::{SqliteStore, StoreError};
@@ -671,7 +670,7 @@ async fn project_row(
     };
     let contract = load_contract(transaction, &journal.event.task_id).await?;
     let activity =
-        project_session_activity(&journal.event, &contract, context, &writer).map_err(|error| {
+        project_activity(&journal.event, &contract, context, &writer).map_err(|error| {
             match error {
                 // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
                 ProjectionError::InvalidPrevHash(_) => RowFailure::Store(refused(sequence, error)),
@@ -766,7 +765,11 @@ fn decode_spooled(row: SqliteRow) -> Result<SpooledEvent, StoreError> {
 mod tests {
     use std::path::Path;
 
+    use orchestrator_core::approval::{
+        Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+    };
     use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::authorization::ActionKind;
     use orchestrator_core::contract::{
         AutonomyPolicy, DeliveryPolicy, TaskKind, VerificationPolicy,
     };
@@ -1415,5 +1418,55 @@ mod tests {
         assert_eq!(read(1000, 3 * MIB - 1), vec![0, 1]);
         assert_eq!(read(1000, 0), vec![0]);
         assert_eq!(read(2, usize::MAX), vec![0, 1]);
+    }
+
+    #[test]
+    fn approval_decisions_spool_as_task_scoped_events_under_the_requester_identity() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let action = ApprovalAction::new(
+            ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
+            ParameterDigest::from_sha256([7; 32]),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "task-a",
+        )
+        .expect("valid delivery action");
+        let allowlist =
+            ApproverAllowlist::new("user-1", ["reviewer-1"]).expect("approver allowlist");
+        store
+            .request_approval(
+                "approval-1",
+                &action,
+                &Actor::Agent("agent-1".into()),
+                &allowlist,
+            )
+            .expect("request approval");
+        store
+            .approve_approval("approval-1", &Actor::User("user-1".into()), &allowlist)
+            .expect("approve");
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the approval rows");
+        let decisions: Vec<Value> = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool")
+            .iter()
+            .map(stored_json)
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        assert_eq!(decisions.len(), 2);
+        for decision in &decisions {
+            assert_eq!(decision["schema"], "mcao.siem.event/v2");
+            assert_eq!(decision["data"]["scope"], "task");
+            assert_eq!(decision["data"]["task_id"], "task-a");
+            assert!(decision["data"].get("session_id").is_none());
+            assert_eq!(decision["data"]["user"]["id"], USER_ID);
+        }
     }
 }
