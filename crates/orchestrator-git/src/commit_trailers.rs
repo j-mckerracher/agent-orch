@@ -79,6 +79,8 @@ pub enum TrailerError {
     ConcurrentRef,
     #[error("the task's branch moved after MCAO read it, so the stamp is refused and the branch is left as it was")]
     BranchMoved,
+    #[error("a merge on the task's branch embeds a signed tag over a commit the stamp would rewrite, so MCAO refused the stamp and left the branch as it was")]
+    MergeTagNamesRewrite,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -183,6 +185,13 @@ pub fn prepare_stamp(
             .parents
             .iter()
             .any(|parent| rewritten.contains_key(parent));
+        if object
+            .tagged_commits()
+            .iter()
+            .any(|tagged| rewritten.contains_key(tagged))
+        {
+            return Err(TrailerError::MergeTagNamesRewrite);
+        }
         if !fresh && !parent_moved {
             continue;
         }
@@ -199,10 +208,14 @@ pub fn prepare_stamp(
         } else {
             object.message.clone()
         };
+        let rendered = object.render(&parents, &message);
+        if rendered.len() as u64 > MAX_COMMIT_BYTES {
+            return Err(TrailerError::Oversized);
+        }
         let written = text_with_input(
             slot,
             &["hash-object", "-t", "commit", "-w", "--stdin"],
-            &object.render(&parents, &message),
+            &rendered,
         )?;
         if fresh && !trailers_read_back(slot, &written, &lines)? {
             return Err(TrailerError::Unreadable);
@@ -535,6 +548,19 @@ impl CommitObject {
         out.push(b'\n');
         out.extend_from_slice(message);
         out
+    }
+
+    /// The commits the embedded signed tags of this commit name: the `object` line of each `mergetag` header.
+    fn tagged_commits(&self) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter_map(|header| {
+                let tag = header.strip_prefix(b"mergetag ")?;
+                let first_line = tag.split(|byte| *byte == b'\n').next()?;
+                let named = first_line.strip_prefix(b"object ")?;
+                Some(String::from_utf8_lossy(named).into_owned())
+            })
+            .collect()
     }
 }
 

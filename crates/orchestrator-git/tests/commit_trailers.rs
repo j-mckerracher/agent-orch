@@ -1010,3 +1010,116 @@ fn a_target_rewritten_past_the_commit_read_first_is_not_an_ancestor_of_its_repla
     assert!(is_ancestor(path, &read_first, &forward).unwrap());
     assert!(!is_ancestor(path, &read_first, &rewritten).unwrap());
 }
+
+/// Writes `input` to `git <args>` run in `dir` and returns what it prints, trimmed. For objects git does not build itself,
+/// such as a commit with a `mergetag` header.
+fn git_with_input(dir: &Path, args: &[&str], input: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Agent")
+        .env("GIT_AUTHOR_EMAIL", "agent@example.com")
+        .env("GIT_COMMITTER_NAME", "Agent")
+        .env("GIT_COMMITTER_EMAIL", "agent@example.com")
+        .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+        .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// The size in bytes of the object `object` names.
+fn object_size(dir: &Path, object: &str) -> usize {
+    git(dir, &["cat-file", "-s", object]).parse().unwrap()
+}
+
+#[test]
+fn a_merge_whose_embedded_tag_names_a_commit_the_stamp_would_rewrite_is_refused_and_nothing_moves()
+{
+    // A merge's `mergetag` header copies a signed tag that names one of its parents. Rewriting that parent would leave
+    // the copied tag naming a commit the merge no longer has, so the stamp refuses the merge.
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    let tree = git(path, &["rev-parse", "HEAD^{tree}"]);
+    let tagged = git_with_input(
+        path,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        format!("tree {tree}\nparent {base}\nauthor Agent <agent@example.com> 1700000000 +0000\ncommitter Agent <agent@example.com> 1700000000 +0000\n\ntagged\n").as_bytes(),
+    );
+    let tag = git_with_input(
+        path,
+        &["mktag"],
+        format!("object {tagged}\ntype commit\ntag signed-tag\ntagger Agent <agent@example.com> 1700000000 +0000\n\nrelease\n").as_bytes(),
+    );
+    let mut mergetag = String::new();
+    let raw_tag = Command::new("git")
+        .current_dir(path)
+        .args(["cat-file", "tag", &tag])
+        .output()
+        .unwrap()
+        .stdout;
+    for (index, line) in String::from_utf8_lossy(&raw_tag).lines().enumerate() {
+        mergetag.push_str(if index == 0 { "mergetag " } else { " " });
+        mergetag.push_str(line);
+        mergetag.push('\n');
+    }
+    let merge = git_with_input(
+        path,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        format!("tree {tree}\nparent {base}\nparent {tagged}\nauthor Agent <agent@example.com> 1700000000 +0000\ncommitter Agent <agent@example.com> 1700000000 +0000\n{mergetag}\nmerge with a signed tag\n").as_bytes(),
+    );
+    git(path, &["update-ref", "refs/heads/task", &merge]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "task", &trailers(REQUESTER)),
+        Err(TrailerError::MergeTagNamesRewrite)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), merge);
+}
+
+#[test]
+fn a_commit_under_the_size_limit_whose_trailers_would_push_it_over_is_refused_and_nothing_moves() {
+    // Stamping adds trailer lines, so a commit a few bytes under the limit would be over it once written. MCAO refuses
+    // it before writing anything, so no later stamp meets an object it cannot read.
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    let tree = git(path, &["rev-parse", "HEAD^{tree}"]);
+    let limit: usize = 1 << 20;
+    let commit_with = |len: usize| {
+        git_with_input(
+            path,
+            &["commit-tree", &tree, "-p", &base],
+            "x".repeat(len).as_bytes(),
+        )
+    };
+    let probe = commit_with(1000);
+    let overhead = object_size(path, &probe) - 1000;
+    let head = commit_with(limit - 50 - overhead);
+    assert_eq!(object_size(path, &head), limit - 50);
+    git(path, &["update-ref", "refs/heads/task", &head]);
+    let mut ledger = Ledger::default();
+
+    assert!(matches!(
+        ledger.stamp(path, &base, "task", &trailers(REQUESTER)),
+        Err(TrailerError::Oversized)
+    ));
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}
