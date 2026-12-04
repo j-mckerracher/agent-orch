@@ -16,6 +16,7 @@
 
 pub mod branch_prefix;
 pub mod branch_push;
+pub mod commit_trailers;
 pub mod delivery;
 pub mod delivery_reconcile;
 pub mod env_policy;
