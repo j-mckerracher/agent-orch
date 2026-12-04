@@ -13,10 +13,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use orchestrator_core::landing::{CheckState, MergeMethod, PrState};
 use orchestrator_core::pr_feedback::{Feedback, FeedbackFault};
 
-use crate::github::{CheckDetail, CheckRun, GitHub, GitHubError, PullRequestView, RepoRef};
+use crate::github::{
+    CheckDetail, CheckRun, GitHub, GitHubError, PullRequestView, RepoRef, RevertScan,
+};
 use crate::Repository;
 
-/// The five methods that fail with a `GitHubError`, for scripting a failure. A feedback read
+/// The methods that fail with a `GitHubError`, for scripting a failure. A feedback read
 /// answers through [`FakeGitHub::set_feedback`] instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -25,6 +27,7 @@ pub enum Method {
     View,
     Merge,
     CreatePullRequest,
+    RecentReverts,
 }
 
 /// One recorded call.
@@ -50,6 +53,11 @@ pub enum Call {
         head: String,
         base: String,
     },
+    RecentReverts {
+        repo: RepoRef,
+        base: String,
+        since: String,
+    },
 }
 
 impl Call {
@@ -60,6 +68,7 @@ impl Call {
             Self::View { .. } => Method::View,
             Self::Merge { .. } => Method::Merge,
             Self::CreatePullRequest { .. } => Method::CreatePullRequest,
+            Self::RecentReverts { .. } => Method::RecentReverts,
         }
     }
 }
@@ -114,6 +123,8 @@ struct FakeState {
     /// The commit each remote branch points at, read by `create_pull_request`.
     branch_heads: BTreeMap<(RepoRef, String), String>,
     created: Vec<CreatedPullRequest>,
+    /// What each base branch's revert scan answers. Unset, a scan finds no reverts and is complete.
+    reverts: BTreeMap<(RepoRef, String), RevertScan>,
 }
 
 impl FakeState {
@@ -207,6 +218,13 @@ impl FakeGitHub {
     /// The login `viewer_login` answers from now on.
     pub fn set_viewer(&self, login: &str) {
         self.lock().viewer = Some(login.to_owned());
+    }
+
+    /// What `recent_reverts` answers for `base` from now on, until replaced.
+    pub fn set_reverts(&self, repo: &RepoRef, base: &str, scan: RevertScan) {
+        self.lock()
+            .reverts
+            .insert((repo.clone(), base.to_owned()), scan);
     }
 
     /// Every feedback read so far, in order: the filtered and the unfiltered ones alike.
@@ -314,6 +332,28 @@ impl GitHub for FakeGitHub {
     fn endpoint_repo(&self, _endpoint: &str) -> Option<RepoRef> {
         // The fake host has one repository, and every endpoint a test pins belongs to it.
         self.lock().repo.clone()
+    }
+
+    fn recent_reverts(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        since: &str,
+    ) -> Result<RevertScan, GitHubError> {
+        let mut state = self.lock();
+        state.calls.push(Call::RecentReverts {
+            repo: repo.clone(),
+            base: base.to_owned(),
+            since: since.to_owned(),
+        });
+        if let Some(error) = state.take_failure(Method::RecentReverts) {
+            return Err(error);
+        }
+        let scan = state.reverts.get(&(repo.clone(), base.to_owned())).cloned();
+        Ok(scan.unwrap_or(RevertScan {
+            facts: Vec::new(),
+            complete: true,
+        }))
     }
 
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {
