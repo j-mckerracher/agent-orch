@@ -1184,7 +1184,7 @@ pub fn show_daily_rollups(data_dir: &Path, json: bool) -> Result<(), String> {
 /// The rollups as a Markdown table, one row per day, oldest first.
 fn daily_rollups_table(rollups: &[HomeDailyRollup]) -> String {
     let mut table = String::from(
-        "| day | human | events | tasks | pr_events | kinds |\n| --- | --- | --- | --- | --- | --- |\n",
+        "| day | home_id | human | events | tasks | pr_events | kinds |\n| --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for entry in rollups {
         let rollup = &entry.rollup;
@@ -1194,8 +1194,9 @@ fn daily_rollups_table(rollups: &[HomeDailyRollup]) -> String {
             .map(|(kind, count)| format!("{kind}={count}"))
             .collect();
         table.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
             rollup.day,
+            entry.home_id,
             entry.human,
             rollup.event_count,
             rollup.task_count,
