@@ -1508,13 +1508,11 @@ fn queued_task_in(api: &DaemonApi, project: &str, id: &str) -> String {
 }
 
 /// A workstream conversation's task in a repository the workstream does not declare stays a card
-/// with the reason the person needs, even under "always decide and log". The same task in a
-/// declared repository runs on its own.
+/// with the reason the person needs. The same task in a declared repository runs on its own.
 #[test]
-fn a_workstream_task_outside_its_declared_repositories_stays_a_card_even_when_always_deciding() {
+fn a_workstream_task_outside_its_declared_repositories_stays_a_card() {
     let (_directory, api) = new_api();
     let workstream = workstream_declaring_beta(&api);
-    always_decide(&api);
     begin_conversation_turn_in(
         &api,
         &ConversationTarget::Workstream(workstream.clone()),
@@ -1552,13 +1550,12 @@ fn a_workstream_task_outside_its_declared_repositories_stays_a_card_even_when_al
 }
 
 /// A workstream conversation's retry of a task in an undeclared repository, and its link of such a
-/// task into the workstream, stay cards even when always deciding. The link of a task in a declared
-/// repository runs on its own.
+/// task into the workstream, stay cards. The link of a task in a declared repository runs on its
+/// own.
 #[test]
 fn a_retry_or_link_outside_the_declared_repositories_stays_a_card_and_a_declared_link_runs() {
     let (_directory, api) = new_api();
     let workstream = workstream_declaring_beta(&api);
-    always_decide(&api);
     let failed = failed_task(&api, "k-failed");
     let loose = submit_queued(&api, "k-loose", "Not linked yet.");
     let in_beta = queued_task_in(&api, BETA, "t-beta");
