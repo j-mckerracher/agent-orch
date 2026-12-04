@@ -856,23 +856,53 @@ impl DaemonApi {
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
-        // A pull request already open for this commit targeting the candidate's base is adopted,
-        // whatever its head branch, so a second one is never opened (DPES-1108). A cloud worker
-        // cannot push, so this covers only a pull request opened for the commit outside MCAO.
-        let existing_for_commit = match self
+        // A pull request for this candidate is adopted, whatever its head branch, so a second one is never opened
+        // (DPES-1108). The commit search can lag behind a new pull request, so a fresh receipt also looks at the
+        // branch. A pull request is this candidate's when its head is the candidate commit and its base the candidate's
+        // target; it is handled by its state. Any other pull request on the branch is refused as `pr_exists`, whatever
+        // its state. A cloud worker cannot push, so this covers only a pull request opened for the candidate outside MCAO.
+        let by_commit = self
             .github
             .find_by_head_commit(remote, &candidate.commit, &candidate.target)
-        {
-            Ok(Some(number)) => {
+            .map_err(|_| "lookup_failed")?;
+        // A returned receipt was looked up before the settings were read (see `reconcile_returned`), so only a fresh
+        // receipt looks at the branch. A pull request that appears after that look is left to the next pass.
+        let found = match by_commit {
+            Some(number) => Some(number),
+            None if receipt.version <= 2 => self
+                .github
+                .find_by_branch(remote, &candidate.branch)
+                .map_err(|_| "lookup_failed")?,
+            None => None,
+        };
+        let existing_for_commit = match found {
+            None => None,
+            Some(number) => {
                 let view = self
                     .github
                     .view(remote, number)
                     .map_err(|_| "lookup_failed")?;
-                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. Nothing is
-                // bound to the task while it waits, because a landing binding is permanent; the pull request is bound once
-                // it is adopted.
+                if view.head_sha != candidate.commit || view.base_branch != candidate.target {
+                    // Another pull request on the branch: this candidate may not open a second one.
+                    self.require_audit_sink_commit()?;
+                    return Err(fail("pr_exists"));
+                }
+                // A draft is a wait, not a refusal: the host may show it ready, or retargeted, on a later read. Nothing
+                // is bound to the task while it waits, because a landing binding is permanent; the pull request is bound
+                // once it is adopted.
                 if view.draft {
                     return Err(DRAFT_WAIT);
+                }
+                match view.state {
+                    PrState::Open => {}
+                    PrState::Merged => {
+                        self.require_audit_sink_commit()?;
+                        return Err(fail("pr_merged"));
+                    }
+                    PrState::Closed => {
+                        self.require_audit_sink_commit()?;
+                        return Err(fail("pr_closed"));
+                    }
                 }
                 if !head_branch_ok(&view.head_branch)
                     || !readback_matches(&view, remote, &view.head_branch, candidate)
@@ -881,34 +911,8 @@ impl DaemonApi {
                 }
                 Some((number, view))
             }
-            Ok(None) => None,
-            Err(_) => return Err("lookup_failed"),
         };
         if existing_for_commit.is_none() {
-            // A returned receipt was looked up before the settings were read (see `reconcile_returned`). A pull
-            // request that appears after that look is left to the next pass, not refused here.
-            if receipt.version <= 2 {
-                match self.github.find_by_branch(remote, &candidate.branch) {
-                    Ok(None) => {}
-                    // A pull request already on the branch is refused, and its state says why: open, closed or merged.
-                    // The refusal waits while a required audit sink cannot take it, as the other refusals of an observed
-                    // pull request do.
-                    Ok(Some(number)) => {
-                        let view = self
-                            .github
-                            .view(remote, number)
-                            .map_err(|_| "lookup_failed")?;
-                        let reason = match view.state {
-                            PrState::Open => "pr_exists",
-                            PrState::Merged => "pr_merged",
-                            PrState::Closed => "pr_closed",
-                        };
-                        self.require_audit_sink_commit()?;
-                        return Err(fail(reason));
-                    }
-                    Err(_) => return Err("lookup_failed"),
-                }
-            }
             // The branch is read while the receipt can still be retried. A branch at another commit is a
             // refusal; a branch at this commit is a push the create-only lease will not repeat.
             match branch_push::remote_head(repository, &endpoint, &candidate.branch) {

@@ -924,6 +924,35 @@ fn a_draft_closed_on_the_candidate_branch_ends_the_receipt_as_closed() {
 }
 
 #[test]
+fn a_closed_pull_request_on_the_branch_for_another_commit_is_refused_as_exists() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // Its head is another commit, so it is not this candidate's pull request, even though it is closed.
+    pr.github.set_head(&repo(), 1, OTHER_COMMIT);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-12-03T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("pr_exists")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_exists"));
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
 fn a_replayed_settle_and_executor_pass_creates_no_second_pull_request() {
     let pr = ready();
     let approval = lost_reply_after_the_pull_request_opened(&pr);
