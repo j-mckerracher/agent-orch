@@ -671,3 +671,102 @@ fn queue_snapshot_succeeds_with_concurrent_running_in_place_tasks() {
     assert_eq!(ids(&result["queued"]), ["home-3"]);
     assert_eq!(entry(&result, "home-3")["position"], 1);
 }
+
+#[test]
+fn queue_snapshot_uses_tenth_workspace_after_nine_retries() {
+    let (_directory, api) = new_api();
+    register(&api, "p");
+    run(&api, "retry", "p");
+    for attempt in 1..=9 {
+        api.store
+            .add_workspace(&orchestrator_core::Workspace {
+                id: format!("retry-workspace-{attempt}"),
+                task_id: "retry".into(),
+                path: format!("/work/slot-{attempt}"),
+                branch: format!("branch-{attempt}"),
+                base_commit: "a".repeat(40),
+            })
+            .unwrap();
+    }
+    api.store
+        .add_workspace(&orchestrator_core::Workspace {
+            id: "retry-workspace-10".into(),
+            task_id: "retry".into(),
+            path: "/work/slot-10".into(),
+            branch: "branch-10".into(),
+            base_commit: "a".repeat(40),
+        })
+        .unwrap();
+    // Another running task now occupies the slot that attempt 9 previously used.
+    run(&api, "other", "p");
+    api.store
+        .add_workspace(&orchestrator_core::Workspace {
+            id: "other-workspace-1".into(),
+            task_id: "other".into(),
+            path: "/work/slot-9".into(),
+            branch: "branch-other".into(),
+            base_commit: "b".repeat(40),
+        })
+        .unwrap();
+
+    let result = snapshot(&api);
+
+    assert_eq!(ids(&result["running"]), ["other", "retry"]);
+}
+
+#[test]
+fn validate_scheduler_uses_latest_workspace_for_retried_running_dependency() {
+    let (_directory, api) = new_api();
+    register(&api, "p");
+    run(&api, "dep-a", "p");
+    api.store
+        .add_workspace(&orchestrator_core::Workspace {
+            id: "dep-a-workspace-1".into(),
+            task_id: "dep-a".into(),
+            path: "/work/slot-1".into(),
+            branch: "branch-a1".into(),
+            base_commit: "a".repeat(40),
+        })
+        .unwrap();
+    api.store
+        .add_workspace(&orchestrator_core::Workspace {
+            id: "dep-a-workspace-2".into(),
+            task_id: "dep-a".into(),
+            path: "/work/slot-2".into(),
+            branch: "branch-a2".into(),
+            base_commit: "a".repeat(40),
+        })
+        .unwrap();
+    run(&api, "dep-b", "p");
+    api.store
+        .add_workspace(&orchestrator_core::Workspace {
+            id: "dep-b-workspace-1".into(),
+            task_id: "dep-b".into(),
+            path: "/work/slot-1".into(),
+            branch: "branch-b1".into(),
+            base_commit: "b".repeat(40),
+        })
+        .unwrap();
+
+    let candidate = TaskContract {
+        id: "child".into(),
+        project_id: "p".into(),
+        parent_id: None,
+        objective: "Depend on both running tasks".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: vec!["dep-a".into(), "dep-b".into()],
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(ExecutionTarget::Local),
+        title: None,
+    };
+
+    assert!(api.validate_scheduler(&candidate).is_ok());
+}

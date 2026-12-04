@@ -149,6 +149,35 @@ fn list_workspaces_returns_all_rows_in_stable_order() {
 }
 
 #[test]
+fn workspaces_for_task_and_list_workspaces_order_by_insertion_past_nine() {
+    let directory = tempfile::tempdir().expect("unique SQLite directory");
+    let store = open_store(&directory);
+    let mut expected = Vec::new();
+    for attempt in 1..=10 {
+        let workspace = Workspace {
+            id: format!("task-1-workspace-{attempt}"),
+            task_id: "task-1".into(),
+            path: format!("/worktrees/slot-{attempt}"),
+            branch: format!("task/attempt-{attempt}"),
+            base_commit: "a".repeat(40),
+        };
+        store.add_workspace(&workspace).expect("write workspace");
+        expected.push(workspace);
+    }
+
+    assert_eq!(
+        store
+            .workspaces_for_task("task-1")
+            .expect("workspaces for task"),
+        expected
+    );
+    assert_eq!(
+        store.list_workspaces().expect("list workspaces"),
+        expected
+    );
+}
+
+#[test]
 fn session_identity_round_trips_after_reopen() {
     let directory = tempfile::tempdir().expect("unique SQLite directory");
     let path = directory.path().join("store.sqlite");
