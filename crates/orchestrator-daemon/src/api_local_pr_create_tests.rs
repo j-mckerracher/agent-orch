@@ -325,30 +325,29 @@ fn a_worktree_on_another_branch_is_refused_before_any_push() {
 }
 
 #[test]
-fn a_candidate_that_adds_no_commit_is_refused_before_any_push() {
+fn a_worktree_back_at_its_base_is_refused_as_having_no_changes() {
     let local = local();
     switch_on(&local.api);
-    // The worktree is back at the base, which the verifier has passed for this attempt.
     git(
         &local.workspace,
         &["reset", "-q", "--hard", &local.base_commit],
     );
-    local
-        .api
-        .store
-        .record_verification_result(
-            &VerificationRun {
-                id: format!("{TASK}-verification-base"),
-                task_id: TASK.to_owned(),
-                commit: local.base_commit.clone(),
-                status: "passed".to_owned(),
-                log_path: None,
-            },
-            1,
-            2,
-            &json!({"commands": [{"argv": ["true"], "status": "passed"}]}),
-        )
-        .unwrap();
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("no_changes"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_candidate_the_target_already_holds_is_refused_as_adding_no_commit() {
+    let local = local();
+    switch_on(&local.api);
+    // The target fast-forwards to the candidate, so the pull request would add nothing the candidate holds.
+    let refspec = format!("{}:refs/heads/{BASE}", local.head);
+    git(&local.workspace, &["push", "-q", "origin", &refspec]);
 
     local.api.local_pr_create_pending(NOW);
 
