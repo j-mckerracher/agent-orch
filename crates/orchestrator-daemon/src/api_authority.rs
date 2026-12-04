@@ -60,41 +60,36 @@ const LOG: &str = "autonomy";
 
 /// What a card refused back under "always decide and log" tells its orchestrator, by the reason the
 /// pass would have left it to the user. The orchestrator reads it in its next turn's app state.
-const TURN_CAP_DETAIL: &str = "Always decide and log: this reply already ran the most actions one reply may run on its own, so this one is refused instead of sent to the user. Propose it again in a later reply if it is still needed.";
-const REQUEST_FULL_DETAIL: &str = "Always decide and log: this routed request already started the most tasks one request may start on its own, so this task is refused instead of sent to the user. Do not propose more for it: follow up on the tasks it started, or answer it with coordinator.report.";
-const OUT_OF_BOUNDS_DETAIL: &str = "Always decide and log: the daemon will not run this on its own, because its project is not registered or is removed or archived, or the task, question or workstream it names is gone or not yours to act on. It is refused instead of sent to the user. Decide another way, or report what blocks it.";
-const REVISE_DETAIL: &str = "Always decide and log: task.revise is refused instead of sent to the user. Decide yourself: if the task's worker is running or waiting, send the new instruction with task.message; if the task has not started and a replacement may start, cancel it and propose the revised task; otherwise leave the task as it is and report what it misses.";
+const TURN_CAP_DETAIL: &str = "Always decide and log: this reply already ran the most actions one reply may run on its own, so this one is refused instead of sent to Review. Propose it again in a later reply if it is still needed.";
+const REQUEST_FULL_DETAIL: &str = "Always decide and log: this routed request already started the most tasks one request may start on its own, so this task is refused instead of sent to Review. Do not propose more for it: follow up on the tasks it started, or answer it with coordinator.report.";
+const OUT_OF_BOUNDS_DETAIL: &str = "Always decide and log: the daemon will not run this on its own, because its project is not registered or is removed or archived, or the task, question or workstream it names is gone or not yours to act on. It is refused instead of sent to Review. Decide another way, or report what blocks it.";
+const REVISE_DETAIL: &str = "Always decide and log: task.revise is refused instead of sent to Review. Decide yourself: if the task's worker is running or waiting, send the new instruction with task.message; if the task has not started and a replacement may start, cancel it and propose the revised task; otherwise leave the task as it is and report what it misses.";
 const HOLD_DETAIL: &str = "Always decide and log: decision.hold hides the user's cards, so it is refused. Decide the item yourself.";
+const USER_WORD_DETAIL: &str = "Always decide and log: this action needs the user's word and cannot run on its own, so it is refused instead of sent to Review. Decide another way, or report what needs the user in chat.";
+const PULL_REQUEST_DETAIL: &str = "Always decide and log: this pull-request task cannot start unattended under current settings, so it is refused instead of sent to Review. Choose a local delivery mode or report what blocks it in chat.";
+const ELEVATED_PERMISSION_DETAIL: &str = "Always decide and log: this task's permission level cannot start unattended under current settings, so it is refused instead of sent to Review. Choose an allowed permission level or report what blocks it in chat.";
+const WORK_ITEM_DETAIL: &str = "Always decide and log: a task with a work item cannot start unattended, so it is refused instead of sent to Review. Propose the task without a work item or report what blocks it in chat.";
+const WEB_CONTENT_DETAIL: &str = "Always decide and log: this reply read web content and cannot run actions on its own, so this card is refused instead of sent to Review. Propose any needed action in a turn that does not read web content.";
 
 /// A card the pass will refuse back under "always decide and log" once no standing grant took it:
 /// the card, its denial key and the words that say why.
 type Leftover = (ActionProposal, &'static str, Option<String>);
 
-/// Why the orchestrator must decide a card itself under "always decide and log" instead of leaving
-/// it to the user, or `None` when the card needs the user's word and stays: merging, removing,
-/// discarding, archiving, registering a project or setting a preference, publishing a pull request,
-/// a level above Auto, a work item's criteria, a question only the user can answer, or an origin
-/// the turn cannot cite.
-fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> Option<&'static str> {
+/// Why a card the pass did not run is refused back to its orchestrator under "always decide and
+/// log" instead of waiting in Review. Total over `AutonomyRefusal`, so no unrun card leaks into
+/// the Review queue.
+fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> &'static str {
     match refusal {
-        AutonomyRefusal::TurnCap => match action {
-            Action::DecisionAsk(ask)
-                if super::decisions::ask_needs_user_word(&ask.question, &ask.options) =>
-            {
-                None
-            }
-            _ => Some(TURN_CAP_DETAIL),
-        },
+        AutonomyRefusal::TurnCap => TURN_CAP_DETAIL,
         AutonomyRefusal::UserWord => match action {
-            Action::TaskRevise(_) => Some(REVISE_DETAIL),
-            Action::DecisionHold(_) => Some(HOLD_DETAIL),
-            _ => None,
+            Action::TaskRevise(_) => REVISE_DETAIL,
+            Action::DecisionHold(_) => HOLD_DETAIL,
+            _ => USER_WORD_DETAIL,
         },
-        AutonomyRefusal::NoUserOrigin
-        | AutonomyRefusal::PullRequest
-        | AutonomyRefusal::ElevatedPermission
-        | AutonomyRefusal::WorkItem
-        | AutonomyRefusal::WebContentRead => None,
+        AutonomyRefusal::PullRequest => PULL_REQUEST_DETAIL,
+        AutonomyRefusal::ElevatedPermission => ELEVATED_PERMISSION_DETAIL,
+        AutonomyRefusal::WorkItem => WORK_ITEM_DETAIL,
+        AutonomyRefusal::NoUserOrigin | AutonomyRefusal::WebContentRead => WEB_CONTENT_DETAIL,
     }
 }
 
@@ -118,9 +113,8 @@ impl DaemonApi {
 
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
     /// returns how many it approved. A card it does not run stays pending for the user, except
-    /// under "always decide and log", where a card that does not need the user's word and that no
-    /// standing grant takes is refused back to its orchestrator with the reason, so it decides
-    /// another way.
+    /// under "always decide and log", where every unrun card that no standing grant takes is
+    /// refused back to its orchestrator with the reason so nothing waits in Review.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
         let (policy, always_decide) = match self.store.orchestrator_settings() {
             Ok(settings) if settings.autonomous_actions && !settings.work_paused => (
@@ -145,8 +139,28 @@ impl DaemonApi {
                 return 0;
             }
         };
-        // A turn that fetched web content acts on nothing on its own (DPES-1105 part 3b).
+        // A turn that fetched web content acts on nothing on its own (DPES-1105 part 3b). Under
+        // "always decide and log", its pending cards are refused back instead of left in Review.
         if !authority.from_user {
+            if always_decide {
+                let leftovers: Vec<Leftover> = proposals
+                    .iter()
+                    .filter_map(|id| self.store.action_proposal(id).ok().flatten())
+                    .filter(|proposal| {
+                        proposal.turn_id == turn_id
+                            && proposal.state == ProposalState::Pending
+                            && proposal.denial.is_none()
+                    })
+                    .map(|proposal| {
+                        (
+                            proposal,
+                            ALWAYS_DECIDE_REFUSED,
+                            Some(WEB_CONTENT_DETAIL.to_owned()),
+                        )
+                    })
+                    .collect();
+                self.refuse_back(leftovers, authority.actor, now_ms);
+            }
             return 0;
         }
         let mut ran = 0;
@@ -176,11 +190,11 @@ impl DaemonApi {
                 let detail = match refusal {
                     // A full request outlasts the reply, so it is the cause named.
                     AutonomyRefusal::TurnCap if matches!(self.request_full(&action), Ok(true)) => {
-                        Some(REQUEST_FULL_DETAIL)
+                        REQUEST_FULL_DETAIL
                     }
                     _ => decide_it_yourself(&action, refusal),
                 };
-                if let Some(detail) = detail.filter(|_| always_decide) {
+                if always_decide {
                     leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
