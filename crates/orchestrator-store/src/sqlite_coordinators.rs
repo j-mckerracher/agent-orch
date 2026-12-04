@@ -351,7 +351,8 @@ pub(crate) async fn coordinator_has_open_work(
     Ok(open == 1)
 }
 
-/// Whether `workstream_id` owns unfinished tasks or an unanswered routed request.
+/// Whether `workstream_id` owns unfinished tasks, an unanswered routed request, or a
+/// sub-workstream that is not archived. The same test as the archive trigger.
 pub(crate) async fn workstream_has_open_work(
     connection: &mut SqliteConnection,
     workstream_id: &str,
@@ -366,7 +367,9 @@ pub(crate) async fn workstream_has_open_work(
              OR EXISTS (SELECT 1 FROM routed_requests r \
                           WHERE r.target_kind = 'workstream' AND r.target_id = ?1 \
                           AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
-                                          WHERE c.request_id = r.id AND c.verb = 'answer'))"
+                                          WHERE c.request_id = r.id AND c.verb = 'answer')) \
+             OR EXISTS (SELECT 1 FROM workstreams c \
+                          WHERE c.parent_id = ?1 AND c.state <> 'archived')"
     );
     let open: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(workstream_id)
