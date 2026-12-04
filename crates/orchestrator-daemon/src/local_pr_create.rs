@@ -61,6 +61,9 @@ const TRANSIENT: [&str; 6] = [
 /// The most characters of the objective a pull request body carries.
 pub(super) const MAX_BODY_CHARS: usize = 4_000;
 
+/// The approval the pull request body names: the standing setting, which has no per-task record.
+const STANDING_APPROVAL: &str = "Approval: `auto_create_pull_requests` is the standing setting; no per-task approval record exists.";
+
 /// When a local task may be tried again, and the refusal it last met (`None` once it is parked as not eligible).
 pub(super) struct LocalAttempt {
     pub(super) retry_at_ms: u64,
@@ -273,6 +276,31 @@ impl DaemonApi {
         if let Some(number) = existing {
             return self.record_local(&watched, &remote, number, &target, &head, now_ms);
         }
+        // Every commit this pull request delivers must name the task, so a candidate made before the trailers
+        // existed is refused rather than pushed unstamped. The refusal is permanent: that candidate never gains them.
+        match orchestrator_git::commit_trailers::names_task_on_every_commit(
+            slot,
+            &workspace.base_commit,
+            task_id,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return Err("unstamped_candidate"),
+            Err(_) => return Err("worktree_unreadable"),
+        }
+        let newest = task
+            .attempts
+            .iter()
+            .max_by_key(|attempt| attempt.attempt_number)
+            .ok_or("no_workspace")?;
+        let correlation_id = self
+            .store
+            .ensure_attempt_correlation_id(task_id, &newest.id)
+            .map_err(|_| "internal")?;
+        let requester = crate::api::home_requester(
+            &self.config.data_dir,
+            self.config.export_user_id.as_deref(),
+        )
+        .map_err(|_| "internal")?;
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
@@ -293,7 +321,12 @@ impl DaemonApi {
         }
 
         let title = local_title(&task);
-        let body = local_body(task_id, &task.contract.objective);
+        let body = local_body(
+            task_id,
+            &task.contract.objective,
+            &requester,
+            &correlation_id,
+        );
         let request = NewPullRequest {
             base: &target,
             head: &workspace.branch,
@@ -505,11 +538,22 @@ fn local_title(task: &TaskRecord) -> String {
         .to_owned()
 }
 
-/// The pull request body: the objective as plain text unless it looks sensitive, then a line naming the task.
+/// The pull request body: the objective as plain text unless it looks sensitive, then the footer: the task,
+/// the requester, the standing approval and the audit correlation id.
 /// The report is left out: it is untrusted agent output. The complete objective and its plain text are both
 /// screened before the length bound applies, so a credential cut at the bound cannot pass.
-pub(super) fn local_body(task_id: &str, objective: &str) -> String {
-    let footer = format!("Opened by MCAO for task {task_id}.");
+pub(super) fn local_body(
+    task_id: &str,
+    objective: &str,
+    requester: &str,
+    correlation_id: &str,
+) -> String {
+    let footer = format!(
+        "Opened by MCAO for task {task_id}.\n\n\
+         Requester: `{requester}`\n\n\
+         {STANDING_APPROVAL}\n\n\
+         Correlation-Id: `{correlation_id}`"
+    );
     let plain: String = objective
         .chars()
         .filter(|character| *character == '\n' || !character.is_control())

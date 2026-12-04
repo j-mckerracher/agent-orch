@@ -794,6 +794,70 @@ fn a_commit_the_agent_made_is_the_candidate_when_its_tree_is_clean() {
 }
 
 #[test]
+fn every_commit_of_a_local_candidate_names_its_task_requester_and_correlation_id() {
+    let fixture = Fixture::new();
+    let agent = fixture.script(
+        "two-commit-agent",
+        &format!(
+            "{THREAD_STARTED}echo one > one.txt\ngit add one.txt\n\
+             git -c user.name=Agent -c user.email=agent@example.com commit -q -m agent-one\n\
+             echo two > two.txt\ngit add two.txt\n\
+             git -c user.name=Agent -c user.email=agent@example.com commit -q -m agent-two\n\
+             {TURN_COMPLETED}"
+        ),
+    );
+    let api = fixture.api(&agent);
+    let task_id = fixture.submit(&api, "stamped-candidate-1", 0);
+
+    wait_state(&api, &task_id, "Succeeded");
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    let workspace = store
+        .latest_workspace_for_task(&task_id)
+        .unwrap()
+        .expect("the candidate keeps its workspace");
+    let log = Command::new("git")
+        .current_dir(&workspace.path)
+        .args(["log", "--reverse", "--format=%B%x00"])
+        .arg(format!("{}..HEAD", workspace.base_commit))
+        .output()
+        .unwrap();
+    let messages: Vec<String> = String::from_utf8_lossy(&log.stdout)
+        .split('\0')
+        .map(|message| message.trim().to_owned())
+        .filter(|message| !message.is_empty())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    let correlation = messages[0]
+        .lines()
+        .find_map(|line| line.strip_prefix("Correlation-Id: "))
+        .expect("the candidate's commits carry a correlation id")
+        .to_owned();
+    for message in &messages {
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Task: {task_id}")),
+            "{message}"
+        );
+        assert!(
+            message.lines().any(|line| line.starts_with("Requester: ")),
+            "{message}"
+        );
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Correlation-Id: {correlation}")),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        store.task_for_correlation_id(&correlation).unwrap(),
+        Some(task_id.clone())
+    );
+    api.shutdown();
+}
+
+#[test]
 fn the_daemons_git_calls_in_a_slot_run_no_hook_the_agent_wrote() {
     let fixture = Fixture::new();
     let marker = fixture.marker("hook-ran");

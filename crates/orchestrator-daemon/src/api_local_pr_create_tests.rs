@@ -14,6 +14,7 @@ use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, VerificationRun, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+use orchestrator_git::commit_trailers::{stamp_candidate, CandidateTrailers};
 use orchestrator_git::github::{GitHub, GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::github_fake::{FakeGitHub, Method};
 use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, Store};
@@ -28,6 +29,8 @@ const NOW: u64 = 1_800_000_000_000;
 const TASK: &str = "task-local-pr";
 const BRANCH: &str = "moa/local-export";
 const BASE: &str = "main";
+const REQUESTER: &str = "requester-login";
+const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000001";
 
 /// A project with a bare origin, and a succeeded local task whose worktree is one commit past `BASE`.
 struct Local {
@@ -44,6 +47,12 @@ struct Local {
 }
 
 fn local() -> Local {
+    local_at(true)
+}
+
+/// `local`, with its candidate stamped with the task's trailers the way the executor stamps it, or left
+/// as the test made it.
+fn local_at(stamped: bool) -> Local {
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
@@ -74,6 +83,11 @@ fn local() -> Local {
         ],
     );
     let head = commit(&workspace, "export.txt", "export");
+    let head = if stamped {
+        stamp(&workspace, &base_commit)
+    } else {
+        head
+    };
 
     let github = Arc::new(FakeGitHub::new());
     let repo = RepoRef::parse("acme", "widgets").unwrap();
@@ -220,6 +234,16 @@ fn succeeded_local_task(
         .unwrap();
 }
 
+/// Stamps the candidate's commits with the task's trailers, as the executor does before delivery (DPES-741).
+fn stamp(workspace: &Path, base: &str) -> String {
+    let trailers = CandidateTrailers {
+        task_id: TASK,
+        requester: REQUESTER,
+        correlation_id: CORRELATION,
+    };
+    stamp_candidate(workspace, base, &trailers).unwrap()
+}
+
 fn switch_on(api: &DaemonApi) {
     api.store
         .update_orchestrator_settings(&SettingsPatch {
@@ -261,6 +285,27 @@ fn nothing_is_pushed_or_opened_while_the_switch_is_off() {
     assert!(local.github.calls().is_empty());
     assert_eq!(origin_head(&local.origin), None);
     assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn a_candidate_whose_commits_name_no_task_is_refused_before_any_push() {
+    let local = local_at(false);
+    switch_on(&local.api);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("unstamped_candidate"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}
+
+#[test]
+fn the_local_pull_request_body_names_its_requester_and_correlation_id() {
+    let body = local_body(TASK, "Add the export.", REQUESTER, CORRELATION);
+    assert!(body.starts_with("Add the export."));
+    assert!(body.contains(&format!("Requester: `{REQUESTER}`")));
+    assert!(body.contains(&format!("Correlation-Id: `{CORRELATION}`")));
+    assert!(body.contains("no per-task approval record"));
 }
 
 #[test]
@@ -599,8 +644,8 @@ fn a_credential_cut_by_the_body_bound_is_not_published() {
         .take(MAX_BODY_CHARS - "https://user:".len() - cred.len())
         .collect();
     assert_eq!(
-        local_body(TASK, &format!("{filler}{url}")),
-        format!("Opened by MCAO for task {TASK}.")
+        local_body(TASK, &format!("{filler}{url}"), REQUESTER, CORRELATION),
+        local_body(TASK, "", REQUESTER, CORRELATION)
     );
 }
 

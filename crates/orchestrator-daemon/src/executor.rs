@@ -79,6 +79,7 @@ use orchestrator_core::worker_status::{
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
+use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -4409,15 +4410,22 @@ fn finish(
             let committed = if job.in_place {
                 Ok(None)
             } else {
-                match &job.slot {
-                    Some(slot) => commit_candidate(
-                        &job.worktree,
-                        &job.task_id,
-                        &job.base_commit,
-                        &slot.common,
-                    ),
-                    None => Err("the worktree's Git directories were never read".to_owned()),
-                }
+                candidate_stamp(inner, store, job).and_then(
+                    |(requester, correlation_id)| match &job.slot {
+                        Some(slot) => commit_candidate(
+                            &job.worktree,
+                            &job.task_id,
+                            &job.base_commit,
+                            &slot.common,
+                            &CandidateTrailers {
+                                task_id: &job.task_id,
+                                requester: &requester,
+                                correlation_id: &correlation_id,
+                            },
+                        ),
+                        None => Err("the worktree's Git directories were never read".to_owned()),
+                    },
+                )
             };
             let changed = match committed {
                 Ok(changed) => changed,
@@ -4957,15 +4965,36 @@ fn git_checked(cwd: &Path, args: &[&str]) -> Result<std::process::Output, String
     }
 }
 
+/// The requester and the audit correlation id the candidate's commits are stamped with (DPES-741). The
+/// requester is the home's own account, as the pull request body names it. The correlation id is the
+/// attempt's: minted the first time it is asked for, and read back unchanged after that.
+fn candidate_stamp(
+    inner: &Inner,
+    store: &SqliteStore,
+    job: &Job,
+) -> Result<(String, String), String> {
+    let requester = crate::api::home_requester(
+        &inner.config.data_dir,
+        inner.config.export_user_id.as_deref(),
+    )
+    .map_err(|error| format!("cannot name the requester of the candidate: {error}"))?;
+    let correlation_id = store
+        .ensure_attempt_correlation_id(&job.task_id, &job.attempt_id)
+        .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
+    Ok((requester, correlation_id))
+}
+
 /// Makes the candidate a stable commit on the task branch, never touching the primary checkout.
 /// The agent may have committed on the branch already: those commits are the candidate, and any
 /// files it left uncommitted are committed on top. Returns how many files the candidate changes
-/// from `base`, or `None` when it changes none.
+/// from `base`, or `None` when it changes none. Every commit it leaves on the branch is stamped with the
+/// candidate's trailers first (DPES-741).
 fn commit_candidate(
     worktree: &Path,
     task_id: &str,
     base: &str,
     common: &Path,
+    trailers: &CandidateTrailers<'_>,
 ) -> Result<Option<usize>, String> {
     if !slot_attached_to(worktree, common) {
         return Err("worktree is attached to a different Git repository".to_owned());
@@ -4989,6 +5018,8 @@ fn commit_candidate(
             )?;
         }
     }
+    orchestrator_git::commit_trailers::stamp_candidate(worktree, base, trailers)
+        .map_err(|error| format!("cannot stamp the candidate's commits: {error}"))?;
     // NUL-terminated names, so a file name that contains a newline still counts as one file.
     let changed = git_checked(
         worktree,
