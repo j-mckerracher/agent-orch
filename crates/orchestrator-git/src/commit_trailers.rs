@@ -77,6 +77,8 @@ pub enum TrailerError {
     Oversized,
     #[error("a ref outside this task took a commit the stamp would rewrite while the stamp was prepared, so MCAO refused the stamp and left the branch as it was")]
     ConcurrentRef,
+    #[error("the task's branch moved after MCAO read it, so the stamp is refused and the branch is left as it was")]
+    BranchMoved,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -225,22 +227,30 @@ pub fn prepare_stamp(
     })
 }
 
-/// Moves the task's branch from the stamp's head to its tip. The move is a compare-and-swap on that branch's ref from the
-/// head the stamp read, so a branch the worker moved since is refused, and nothing is rewritten. A checkout that has moved
-/// away from the branch is refused too: the stamp moves only the branch it was prepared for. A ref outside the branch that
-/// holds a commit the stamp rewrites is refused as well, because the rewrite would share it.
+/// Moves the task's branch from the stamp's head to its tip. The branch must still name the head the stamp read, whether or
+/// not the stamp rewrites anything, and the move is a compare-and-swap on that ref from that head, so a branch moved since
+/// is refused and nothing is rewritten. A checkout that has moved away from the branch is refused too: the stamp moves only
+/// the branch it was prepared for. A ref outside the branch that holds a commit the stamp rewrites is refused as well.
 pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
+    require_branch(slot, &stamp.branch)?;
+    let branch_ref = format!("refs/heads/{}", stamp.branch);
+    // A stamp that rewrites nothing still needs the branch to name the head it read: a branch moved since then holds commits the stamp never saw.
+    if text(
+        slot,
+        &["rev-parse", "--verify", &format!("{branch_ref}^{{commit}}")],
+    )? != stamp.head
+    {
+        return Err(TrailerError::BranchMoved);
+    }
     if stamp.tip == stamp.head {
         return Ok(());
     }
-    require_branch(slot, &stamp.branch)?;
     // A ref created or moved after the exclusions were read may hold a commit the stamp rewrites, and the rewrite would share it.
     for root in &stamp.roots {
         if held_elsewhere(slot, &stamp.branch, root)? {
             return Err(TrailerError::ConcurrentRef);
         }
     }
-    let branch_ref = format!("refs/heads/{}", stamp.branch);
     run(
         slot,
         &[

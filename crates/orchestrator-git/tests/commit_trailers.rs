@@ -955,3 +955,28 @@ fn a_ref_at_a_kept_stamped_commit_does_not_refuse_a_follow_up_stamp() {
     finish_stamp(path, &stamp).unwrap();
     assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), stamp.tip());
 }
+
+#[test]
+fn a_stamp_that_rewrites_nothing_is_refused_once_the_branch_has_moved() {
+    // A stamp with nothing to rewrite moves nothing, so the check that the branch still names the head it read is the only
+    // guard against accepting a candidate that moved after the read.
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    write_and_commit(path, "one.txt", "agent one");
+    let mut ledger = Ledger::default();
+    let stamped = ledger
+        .stamp(path, &base, "task", &trailers(REQUESTER))
+        .unwrap();
+    let known: HashSet<String> = ledger.records.keys().cloned().collect();
+    let stamp = prepare_stamp(path, &base, "task", &trailers(REQUESTER), &known).unwrap();
+    assert_eq!(stamp.tip(), stamped);
+    write_and_commit(path, "two.txt", "agent two");
+    let moved = git(path, &["rev-parse", "HEAD"]);
+
+    assert!(matches!(
+        finish_stamp(path, &stamp),
+        Err(TrailerError::BranchMoved)
+    ));
+    assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), moved);
+}
