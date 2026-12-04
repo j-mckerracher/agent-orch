@@ -236,6 +236,12 @@ Exporter impact of v2.0.0:
   states.
 - **Producer mapping and adoption (DPES-739).** The release leaves the category of `approval.*`,
   `policy.changed` and `task.stalled` to the producer. This repository uses `supervision`, with
-  outcome `rejected` for a rejected or refused approval. Under the reader-first adoption sequence,
-  producers must not emit v2 events until a deployed receiver accepts `mcao.siem.event/v2`; a
-  receiver that rejects them pauses the exporter for an operator (see `docs/siem-export.md`).
+  outcome `rejected` for a rejected or refused approval. Under the reader-first adoption sequence, a
+  receiver must accept `mcao.siem.event/v2` before a home runs this build. The spool is one ordered,
+  hash-chained stream per home, and the exporter resends stored bytes unchanged. A receiver that
+  answers a v2 record with `rejected` or `quarantined`, or refuses the batch, leaves the cursor in
+  place, so every later record, including v1 session events, waits behind it. Reverting this release
+  does not remove the stored record. Recovery requires a receiver that accepts the queued
+  `mcao.siem.event/v2` records. `siem-disarm` does not help, since it leaves the spool and cursor
+  untouched, and `quarantine_poison_rows` covers only rows MCAO refuses itself (see
+  `docs/siem-export.md`).
