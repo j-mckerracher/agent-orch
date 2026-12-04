@@ -3754,6 +3754,8 @@ mod landing;
 pub(crate) mod landing_api;
 #[path = "landing_feedback.rs"]
 mod landing_feedback;
+#[path = "landing_reverts.rs"]
+mod landing_reverts;
 #[path = "api_load.rs"]
 pub(crate) mod load;
 #[path = "local_pr_create.rs"]
@@ -3894,6 +3896,9 @@ mod landing_feedback_tests;
 #[cfg(test)]
 #[path = "api_landing_merge_tests.rs"]
 mod landing_merge_tests;
+#[cfg(test)]
+#[path = "landing_reverts_tests.rs"]
+mod landing_reverts_tests;
 #[cfg(test)]
 #[path = "api_landing_tests.rs"]
 mod landing_tests;
