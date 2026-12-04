@@ -933,3 +933,25 @@ fn a_ref_created_while_the_stamp_is_prepared_refuses_it_and_the_branch_stays() {
     ));
     assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), head);
 }
+
+#[test]
+fn a_ref_at_a_kept_stamped_commit_does_not_refuse_a_follow_up_stamp() {
+    // A follow-up keeps the commits an earlier stamp wrote unless a parent moved. A ref at one of those kept commits
+    // holds nothing the follow-up rewrites, so the stamp goes through.
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    write_and_commit(path, "one.txt", "agent one");
+    let mut ledger = Ledger::default();
+    ledger
+        .stamp(path, &base, "task", &trailers(REQUESTER))
+        .unwrap();
+    let kept = git(path, &["rev-parse", "HEAD"]);
+    write_and_commit(path, "two.txt", "agent two");
+    let known: HashSet<String> = ledger.records.keys().cloned().collect();
+    let stamp = prepare_stamp(path, &base, "task", &trailers(REQUESTER), &known).unwrap();
+    git(path, &["tag", "kept", &kept]);
+
+    finish_stamp(path, &stamp).unwrap();
+    assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), stamp.tip());
+}

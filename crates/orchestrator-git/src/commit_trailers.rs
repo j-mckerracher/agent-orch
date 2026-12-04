@@ -87,7 +87,7 @@ pub struct Stamp {
     head: String,
     tip: String,
     rewrites: Vec<Rewrite>,
-    /// The commits of the range whose parents all lie outside it. A ref holding any part of the range holds one of these.
+    /// The rewritten commits none of whose parents is rewritten. A ref holding any rewritten commit holds one of these.
     roots: Vec<String>,
 }
 
@@ -164,7 +164,6 @@ pub fn prepare_stamp(
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
     let range = commits_between(slot, &head, &excluded)?;
-    let in_range: HashSet<String> = range.iter().cloned().collect();
     let mut roots = Vec::new();
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
@@ -174,13 +173,6 @@ pub fn prepare_stamp(
             return Err(TrailerError::Oversized);
         }
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
-        if object
-            .parents
-            .iter()
-            .all(|parent| !in_range.contains(parent))
-        {
-            roots.push(commit.clone());
-        }
         let fresh = !known.contains(&commit);
         if fresh && has_our_keys(slot, &object.message)? {
             return Err(TrailerError::ForeignTrailers);
@@ -191,6 +183,9 @@ pub fn prepare_stamp(
             .any(|parent| rewritten.contains_key(parent));
         if !fresh && !parent_moved {
             continue;
+        }
+        if !parent_moved {
+            roots.push(commit.clone());
         }
         let parents: Vec<String> = object
             .parents
@@ -233,13 +228,13 @@ pub fn prepare_stamp(
 /// Moves the task's branch from the stamp's head to its tip. The move is a compare-and-swap on that branch's ref from the
 /// head the stamp read, so a branch the worker moved since is refused, and nothing is rewritten. A checkout that has moved
 /// away from the branch is refused too: the stamp moves only the branch it was prepared for. A ref outside the branch that
-/// holds part of the range is refused as well, because the stamp would rewrite a commit that ref shares.
+/// holds a commit the stamp rewrites is refused as well, because the rewrite would share it.
 pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
     if stamp.tip == stamp.head {
         return Ok(());
     }
     require_branch(slot, &stamp.branch)?;
-    // A ref created or moved after the exclusions were read may hold part of the range, and the rewrite would share it.
+    // A ref created or moved after the exclusions were read may hold a commit the stamp rewrites, and the rewrite would share it.
     for root in &stamp.roots {
         if held_elsewhere(slot, &stamp.branch, root)? {
             return Err(TrailerError::ConcurrentRef);
