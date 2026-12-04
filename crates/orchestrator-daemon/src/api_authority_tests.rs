@@ -1206,17 +1206,30 @@ fn assert_refused_back(api: &DaemonApi, id: &str, why: &str) {
     );
 }
 
-/// Under "always decide and log" a card the orchestrator could decide itself is refused back to it
-/// with the reason instead of waiting for the user: one past the turn cap, and a revise, which it
-/// can do as a message or a cancel and a new task. A card that needs the user's word, a merge
-/// question past the turn cap or a pull-request task, still waits for the user.
+/// Under "always decide and log" every card the autonomy pass does not run is refused back to its
+/// orchestrator with a reason instead of waiting in Review: capped actions, `task.revise`,
+/// `workstream.update` archiving a workstream, pull-request tasks, and cards from a web-reading
+/// turn. None of them run automatically, and none stay pending for the user.
 #[test]
-fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_users_word() {
+fn always_decide_refuses_back_every_unrun_card_and_leaves_nothing_in_review() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
     always_decide(&api);
     let task = submit_queued(&api, "queued-1", "Queued work.");
+    let ws_id = api
+        .store
+        .create_workstream(
+            &orchestrator_core::workstream::Workstream::new(
+                "ws-retire",
+                "Retire me",
+                "Stale stream",
+            )
+            .unwrap(),
+            "user",
+        )
+        .unwrap()
+        .id;
     let cards = (0..=MAX_AUTONOMOUS_PER_TURN)
         .map(|n| workstream(&format!("Work {n}")))
         .chain(std::iter::once(format!(
@@ -1227,29 +1240,36 @@ fn always_decide_refuses_back_what_the_orchestrator_can_decide_and_keeps_the_use
     let capped = turn(&api, "user-1", Opened::User, &cards);
     assert_eq!(run(&api, "user-1", &capped), MAX_AUTONOMOUS_PER_TURN);
     assert_refused_back(&api, &capped[MAX_AUTONOMOUS_PER_TURN], "later reply");
+    assert_refused_back(&api, capped.last().unwrap(), "later reply");
 
     let ids = turn(
         &api,
         "wake-1",
         Opened::Wake,
         &format!(
-            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "Also cover the edge cases."}}, {}"#,
+            r#"{{"kind": "task.revise", "task_id": "{task}", "added_intent": "Also cover the edge cases."}}, {}, {{"kind": "workstream.update", "workstream_id": "{ws_id}", "expected_revision": 1, "state": "archived"}}"#,
             propose_task(&code, "Open a pull request.", "PullRequest")
         ),
     );
     assert_eq!(run(&api, "wake-1", &ids), 0);
     assert_refused_back(&api, &ids[0], "task.message");
-    let mut pending: Vec<String> = api
-        .store
-        .pending_action_proposals(10)
-        .unwrap()
-        .into_iter()
-        .map(|card| card.id)
-        .collect();
-    pending.sort();
-    let mut waiting = vec![capped.last().unwrap().clone(), ids[1].clone()];
-    waiting.sort();
-    assert_eq!(pending, waiting);
+    assert_refused_back(&api, &ids[1], "pull-request");
+    assert_refused_back(&api, &ids[2], "user's word");
+    // Archiving was refused, not executed.
+    assert_eq!(
+        api.store.get_workstream(&ws_id).unwrap().state,
+        orchestrator_core::workstream::WorkstreamState::Active
+    );
+
+    let web_ids = turn(&api, "web-1", Opened::User, &workstream("After web"));
+    api.store.mark_turn_read_web("web-1").unwrap();
+    assert_eq!(run(&api, "web-1", &web_ids), 0);
+    assert_refused_back(&api, &web_ids[0], "web content");
+
+    assert!(
+        api.store.pending_action_proposals(10).unwrap().is_empty(),
+        "Always decide and log must leave no pending cards in Review"
+    );
 }
 
 /// Under "always decide and log" a standing grant still gets its try at a card the pass leaves,
@@ -1293,10 +1313,10 @@ fn always_decide_lets_a_standing_grant_take_a_card_before_refusing_it() {
     );
 }
 
-/// Under "always decide and log" an orchestrator's `decision.ask` for an ordinary choice is refused
-/// with its code and reason, and one that asks for the user's word goes through (DPES-1108 G).
+/// Under "always decide and log" every orchestrator `decision.ask` is refused with its code and
+/// reason, so no question reaches the user's review queue (DPES-1108 G).
 #[test]
-fn always_decide_refuses_an_ordinary_question_and_passes_one_for_the_users_word() {
+fn always_decide_refuses_every_orchestrator_question() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     api.store
@@ -1315,57 +1335,24 @@ fn always_decide_refuses_an_ordinary_question_and_passes_one_for_the_users_word(
         ),
     );
     assert_eq!(run(&api, "user-1", &ids), 2);
-    let refused = proposal(&api, &ids[0]);
-    assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
-    assert_eq!(refused.error_code.as_deref(), Some("always_decide_refused"));
-    assert!(
-        refused
-            .error_detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Always decide and log"),
-        "{refused:?}"
-    );
-    assert_eq!(state(&api, &ids[1]), ProposalState::Executed);
-    // The refused question never reached the user's review; the one the user must decide did.
+    for id in &ids {
+        let refused = proposal(&api, id);
+        assert_eq!(refused.state, ProposalState::Failed, "{refused:?}");
+        assert_eq!(refused.error_code.as_deref(), Some("always_decide_refused"));
+        assert!(
+            refused
+                .error_detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Always decide and log"),
+            "{refused:?}"
+        );
+    }
     let review = api
         .store
         .open_questions_for_routing(orchestrator_core::question::QuestionRouting::User)
         .unwrap();
-    assert_eq!(review.len(), 1, "{review:?}");
-    assert_eq!(review[0].question, "Merge the finished branch into main?");
-    assert_eq!(
-        review[0].stance,
-        orchestrator_core::question::QuestionStance::AlwaysDecide
-    );
-}
-
-/// Which questions pass under "always decide and log": only one that names an action needing the
-/// user's word, a sign-in or credential, or spend or publishing (DPES-1108 Section G).
-#[test]
-fn always_decide_passes_only_a_question_that_names_the_users_word() {
-    use orchestrator_core::question::QuestionOption;
-    assert!(!super::decisions::ask_needs_user_word(
-        "Which cache layer should it use?",
-        &[]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Merge the finished branch?",
-        &[]
-    ));
-    // A cancel is the orchestrator's own call, so a question about one is refused.
-    assert!(!super::decisions::ask_needs_user_word(
-        "Which is right?",
-        &[QuestionOption::simple("Cancel the run")]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Sign in to the registry first?",
-        &[]
-    ));
-    assert!(super::decisions::ask_needs_user_word(
-        "Which host should it deploy to?",
-        &[]
-    ));
+    assert!(review.is_empty(), "{review:?}");
 }
 
 /// The orchestrator cancels a task on its own, from a wake and at Full alike: a cancel only stops

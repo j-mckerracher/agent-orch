@@ -1286,9 +1286,8 @@ fn a_worker_question_goes_to_the_user_when_monitoring_is_off() {
     assert_eq!(listed_len(&api), 1);
 }
 
-/// Switching the setting to always_decide hands the open orchestrator questions that are not the
-/// user's word back to the orchestrator that raised them. A question that needs the user's word
-/// stays in the user's review (DPES-1108 Section G).
+/// Switching the setting to always_decide hands every open orchestrator question back to the
+/// orchestrator that raised it, leaving none in the user's review (DPES-1108 Section G).
 #[test]
 fn switching_to_always_decide_hands_open_orchestrator_questions_back() {
     let (_directory, api) = new_api();
@@ -1318,15 +1317,15 @@ fn switching_to_always_decide_hands_open_orchestrator_questions_back() {
         .store
         .open_questions_for_routing(QuestionRouting::User)
         .unwrap();
-    assert_eq!(review.len(), 1, "{review:?}");
-    assert_eq!(review[0].question, "Merge the finished branch into main?");
+    assert!(review.is_empty(), "{review:?}");
     let handed_back = api
         .store
         .open_questions_for_routing(QuestionRouting::GlobalOrchestrator)
         .unwrap();
-    assert_eq!(handed_back.len(), 1, "{handed_back:?}");
-    assert_eq!(handed_back[0].question, "Which cache layer should it use?");
-    assert_eq!(handed_back[0].stance, QuestionStance::AlwaysDecide);
+    assert_eq!(handed_back.len(), 2, "{handed_back:?}");
+    assert!(handed_back
+        .iter()
+        .all(|q| q.stance == QuestionStance::AlwaysDecide));
 }
 
 /// The daemon's startup runs the same hand-back, so an open question left in the review by an earlier
