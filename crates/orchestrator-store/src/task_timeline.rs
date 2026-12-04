@@ -2,9 +2,11 @@
 //!
 //! Auditors reconstruct one task's execution step by step without re-running anything and
 //! without exporting prompts, command text, or tool output. Only allowlisted metadata keys
-//! appear in [`TimelineEntry::detail`], and only as scalar values. `reason` survives only as a
-//! closed code for its kind (see `closed_reason_codes`). Unknown event kinds are preserved with an
-//! empty `detail` map rather than refused.
+//! appear in [`TimelineEntry::detail`], and only as scalars. A string must be an identifier
+//! (see `is_identifier`): the journal keeps `tool_name` as text, redacted only for credentials,
+//! so prose must not reach the timeline through it. `reason` survives only as a closed code for
+//! its kind (see `closed_reason_codes`). Unknown event kinds are preserved with an empty `detail`
+//! map rather than refused.
 
 use orchestrator_core::execution_guard;
 use serde_json::{Map, Value};
@@ -15,6 +17,15 @@ use crate::{SqliteStore, StoreError};
 
 /// Largest page of journal rows read per query. Matches `MAX_EVENT_PAGE` in `sqlite_events.rs`.
 const MAX_PAGE_SIZE: usize = 1024;
+
+/// Longest tool name a detail value may hold. The daemon bounds tool names to this length
+/// (`NAME_CHARS` in `activity.rs`).
+const MAX_NAME_CHARS: usize = 64;
+
+/// Longest id a detail value may hold. An approval id is `review-approval-` and 64 hex digits, 80
+/// characters. A verification run id is `{attempt_id}-verification-{ms}`, and an attempt id starts
+/// with its task id, so a 128-character task id (the MCP limit) gives 165 characters.
+const MAX_ID_CHARS: usize = 256;
 
 /// Allowlisted metadata keys copied from `durable_events.payload` for known event kinds.
 /// Every key here is also in `audit_sanitize::KEPT_KEYS`. `command_summary` is intentionally
@@ -129,7 +140,7 @@ fn is_known_kind(kind: &str) -> bool {
             | "approval.approved"
             | "approval.rejected"
             | "approval.superseded"
-            // Written by DPES-742. No row has this kind until that change lands.
+            // Written by DPES-742 in sqlite_approvals.rs.
             | "approval.refused"
             | "delivery.reported"
             | "delivery.review_ref_created"
@@ -175,18 +186,44 @@ fn closed_reason_codes(kind: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether `text` is an identifier of one to `max_chars` ASCII letters, digits, or `._:-`.
+/// Whitespace and any other character never match, so a sentence in a text field such as
+/// `tool_name` cannot reach the timeline.
+fn is_identifier(text: &str, max_chars: usize) -> bool {
+    (1..=max_chars).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+/// The longest string a detail key may hold. A tool name is short by construction; the other
+/// allowlisted strings are ids and labels.
+fn string_bound(key: &str) -> usize {
+    if key == "tool_name" {
+        MAX_NAME_CHARS
+    } else {
+        MAX_ID_CHARS
+    }
+}
+
 /// Keeps a payload value in the detail. Scalars only, so a nested object or array cannot carry an
-/// excluded key into the detail. `reason` also has to be one of its kind's closed codes.
+/// excluded key into the detail. A string must be an identifier, and `reason` must also be one of
+/// its kind's closed codes.
 fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
     if key == "reason" {
         return value
             .as_str()
             .is_some_and(|code| closed_reason_codes(kind).contains(&code));
     }
-    matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
+    match value {
+        Value::String(text) => is_identifier(text, string_bound(key)),
+        Value::Number(_) | Value::Bool(_) => true,
+        Value::Null | Value::Array(_) | Value::Object(_) => false,
+    }
 }
 
-/// Adds the approval and candidate of the delivery step that a row names, when it names one.
+/// Adds the approval, candidate, and verification run of the delivery step that a row names, when
+/// it names one. Each value must be an identifier, as in [`keeps_value`].
 fn insert_delivery_lineage(
     detail: &mut Map<String, Value>,
     row: &SqliteRow,
@@ -194,19 +231,19 @@ fn insert_delivery_lineage(
     let Some(approval_id) = row.try_get::<Option<String>, _>("approval_id")? else {
         return Ok(());
     };
-    if !approval_id.is_empty() && !detail.contains_key("approval_id") {
-        detail.insert("approval_id".to_owned(), Value::String(approval_id));
-    }
-    let candidate_sha: String = row.try_get("candidate_sha")?;
-    if !candidate_sha.is_empty() {
-        detail.insert("candidate_sha".to_owned(), Value::String(candidate_sha));
-    }
-    let verification_run_id: String = row.try_get("verification_run_id")?;
-    if !verification_run_id.is_empty() {
-        detail.insert(
-            "verification_run_id".to_owned(),
-            Value::String(verification_run_id),
-        );
-    }
+    insert_identifier(detail, "approval_id", approval_id);
+    insert_identifier(detail, "candidate_sha", row.try_get("candidate_sha")?);
+    insert_identifier(
+        detail,
+        "verification_run_id",
+        row.try_get("verification_run_id")?,
+    );
     Ok(())
+}
+
+/// Inserts `text` under `key` if it is an identifier and `key` is not set yet.
+fn insert_identifier(detail: &mut Map<String, Value>, key: &str, text: String) {
+    if is_identifier(&text, string_bound(key)) && !detail.contains_key(key) {
+        detail.insert(key.to_owned(), Value::String(text));
+    }
 }
