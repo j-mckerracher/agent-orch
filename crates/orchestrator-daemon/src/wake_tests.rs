@@ -4235,7 +4235,7 @@ fn insert_failed_proposal(f: &Fixture, turn_id: &str, code: &str, detail: Option
     use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
     use orchestrator_store::{ActionOutcome, TurnBlock};
     let block = parse_block(
-        r#"{"actions":[{"kind":"workstream.create","title":"Retry target"}]}"#,
+        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Retry target\"}]}\n```",
         BlockScope::Global,
     )
     .unwrap();

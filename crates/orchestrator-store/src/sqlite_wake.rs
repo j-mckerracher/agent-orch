@@ -999,7 +999,7 @@ impl SqliteStore {
         let limit = i64::from(limit);
         self.call(move |pool| async move {
             let rows: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT t.trigger, \
+                "SELECT t.trigger_kind, \
                         EXISTS ( \
                             SELECT 1 FROM wake_records w \
                             WHERE w.turn_id = t.id AND w.event_kind = 'action_failed' \
