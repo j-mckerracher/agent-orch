@@ -798,3 +798,19 @@ fn local_pr_create_holds_while_required_audit_sink_is_unavailable_and_recovers()
     local.api.local_pr_create_pending(NOW + 30_000);
     assert_eq!(local.github.created_pull_requests().len(), 1);
 }
+
+#[test]
+fn a_target_the_remote_does_not_advertise_is_refused_as_missing_before_any_push() {
+    let local = local();
+    switch_on(&local.api);
+    // The origin loses its base branch, so there is no target to open the pull request against.
+    let branch = format!("refs/heads/{BASE}");
+    git(&local.origin, &["update-ref", "-d", &branch]);
+
+    local.api.local_pr_create_pending(NOW);
+
+    assert_eq!(refusal(&local.api), Some("target_missing"));
+    assert_eq!(origin_head(&local.origin), None);
+    assert!(!a_pull_request_was_asked_for(&local.github));
+    assert!(local.api.store.pull_request(TASK).unwrap().is_none());
+}

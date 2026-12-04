@@ -62,6 +62,16 @@ const TRANSIENT: [&str; 7] = [
     "audit_sink_unavailable",
     "target_rewritten",
 ];
+
+/// The refusal for a failed read of the target. A target the remote does not advertise stays missing until someone
+/// restores it, so it is permanent; any other failure may clear.
+fn target_read_refusal(error: &orchestrator_git::Error) -> Refusal {
+    match error {
+        orchestrator_git::Error::RemoteBranchMissing { .. } => "target_missing",
+        _ => "remote_unreachable",
+    }
+}
+
 /// The most characters of the objective a pull request body carries.
 pub(super) const MAX_BODY_CHARS: usize = 4_000;
 
@@ -292,7 +302,7 @@ impl DaemonApi {
         // worktree's tip, so a commit that moved in after verification cannot pass. The body takes its requester and
         // audit id from the newest of those commits.
         let upstream = branch_push::fetch_branch(&repository, &endpoint, &target)
-            .map_err(|_| "remote_unreachable")?;
+            .map_err(|error| target_read_refusal(&error))?;
         let identity = self.task_identity(task_id, slot, &head, &upstream)?;
         self.still_wanted(task_id, project)?;
         self.require_audit_sink_commit()?;
@@ -330,7 +340,7 @@ impl DaemonApi {
         // that no longer holds the commit read first was rewritten, and a branch that no longer names the checked head
         // would put commits this check never saw into the pull request.
         let current = branch_push::fetch_branch(&repository, &endpoint, &target)
-            .map_err(|_| "remote_unreachable")?;
+            .map_err(|error| target_read_refusal(&error))?;
         if !is_ancestor(slot, &upstream, &current).map_err(|_| "worktree_unreadable")? {
             return Err("target_rewritten");
         }
