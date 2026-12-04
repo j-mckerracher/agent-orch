@@ -15,6 +15,7 @@ export const PINS = {
     base: "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/",
     bin: "trivy",
     archives: {
+      "linux-x64": { file: "trivy_0.76.2_Linux-64bit.tar.gz", sha256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf" },
       "darwin-arm64": { file: "trivy_0.76.2_macOS-ARM64.tar.gz", sha256: "ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8" },
       "win32-x64": { file: "trivy_0.76.2_windows-64bit.zip", sha256: "691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6" },
     },
@@ -274,7 +275,7 @@ export const scanTruffleHog = (run) => {
   return { status: code === 0 ? "PASS" : "FAIL", findings };
 };
 
-const runTool = (exe, commandArgs, cwd, timeoutMs, workDir, name) =>
+export const runTool = (exe, commandArgs, cwd, timeoutMs, workDir, name) =>
   runBounded({
     exe, commandArgs, cwd, env: minimalEnv(), timeoutMs, echo: false,
     stdoutFile: join(workDir, `${name}.out`), stderrFile: join(workDir, `${name}.err`),

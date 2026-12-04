@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
   GateError, checkTrivyData, checkVersion, provenance, refusalsFor, scanTrivy, scanTruffleHog,
 } from "./gate.mjs";
+import { materializeCandidates } from "./scan-agent-candidate.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
@@ -43,6 +44,35 @@ const makeRepo = (name, files) => {
   commitAll(repo, "init");
   return repo;
 };
+
+test("agent candidate scan materializes independent fixes from the same dispatched revision", () => {
+  const repo = makeRepo("agent-candidates", { "daemon.rs": "before\n" });
+  const base = git(repo, "rev-parse", "HEAD");
+  const trusted = join(dir, "trusted-agent-checkout");
+  git(repo, "clone", "--no-local", "--quiet", ".", trusted);
+  const artifacts = join(dir, "agent-artifacts");
+  mkdirSync(artifacts);
+
+  const fixes = new Map();
+  for (const name of ["first", "second"]) {
+    git(repo, "switch", "--detach", base);
+    writeFileSync(join(repo, "daemon.rs"), `${name} fix\n`);
+    fixes.set(commitAll(repo, name), `${name} fix\n`);
+    const artifact = join(artifacts, `aw-${name}`);
+    git(repo, "bundle", "create", `${artifact}.bundle`, `${base}..HEAD`);
+    writeFileSync(`${artifact}.patch`, git(repo, "format-patch", "--stdout", "-1"));
+  }
+
+  const work = mkdtempSync(join(dir, "agent-scan-"));
+  const candidates = materializeCandidates(trusted, work, artifacts, base);
+  const snapshots = new Map(candidates.map(({ sha, path }) => [sha, readFileSync(join(path, "daemon.rs"), "utf8")]));
+  assert.deepEqual(snapshots, fixes);
+  assert.equal(readFileSync(join(trusted, "daemon.rs"), "utf8"), "before\n");
+
+  assert.throws(() => materializeCandidates(trusted, work, artifacts, [...fixes.keys()][0]), /dispatched main revision/);
+  writeFileSync(join(artifacts, "aw-orphan.patch"), "unexpected patch");
+  assert.throws(() => materializeCandidates(trusted, work, artifacts, base), /matching bundle and patch/);
+});
 
 test("trivy: exit 0 with an empty report passes", () => {
   assert.deepEqual(scanTrivy(run(0), reportFile({ ...header, Results: [] })), { status: "PASS", findings: [] });
