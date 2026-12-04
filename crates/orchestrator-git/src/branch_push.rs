@@ -464,6 +464,56 @@ mod tests {
         );
     }
 
+    /// Whether `dir` holds `commit` as a complete commit object, as Git itself reads it.
+    fn has_commit(dir: &Path, commit: &str) -> bool {
+        std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+            .status()
+            .expect("run git")
+            .success()
+    }
+
+    #[test]
+    fn fetch_branch_returns_the_advertised_commit_and_writes_no_ref_or_fetch_head() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        // Another clone advances the remote, so the commit is new to `repo`.
+        let other = root.path().join("other");
+        run_git(root.path(), &["clone", origin_url, other.to_str().unwrap()]);
+        let advanced = commit(&other, "advance.txt", "two");
+        run_git(&other, &["push", "origin", "main"]);
+        assert!(!has_commit(repo.path(), &advanced));
+        let fetch_head = repo.path().join(".git").join("FETCH_HEAD");
+        let fetch_head_before = fs::read(&fetch_head).ok();
+        let refs_before = git_out(repo.path(), &["for-each-ref"]);
+
+        let fetched = fetch_branch(&repo, origin_url, "main").unwrap();
+
+        // The SHA returned is the one the remote advertised, and its object is now local.
+        assert_eq!(fetched, advanced);
+        assert!(has_commit(repo.path(), &fetched));
+        // Nothing the clone shares was written: no ref moved, and FETCH_HEAD is as it was.
+        assert_eq!(git_out(repo.path(), &["for-each-ref"]), refs_before);
+        assert_eq!(fs::read(&fetch_head).ok(), fetch_head_before);
+    }
+
+    #[test]
+    fn fetch_branch_refuses_a_branch_the_remote_does_not_advertise_and_writes_no_ref() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = clone_of_origin(root.path());
+        let origin = root.path().join("origin.git");
+        let refs_before = git_out(repo.path(), &["for-each-ref"]);
+
+        assert!(matches!(
+            fetch_branch(&repo, origin.to_str().unwrap(), "no-such-branch"),
+            Err(Error::RemoteBranchMissing { branch }) if branch == "no-such-branch"
+        ));
+        assert_eq!(git_out(repo.path(), &["for-each-ref"]), refs_before);
+    }
+
     #[test]
     fn an_endpoint_a_rewrite_rule_applies_to_is_not_pinned() {
         let root = tempfile::tempdir().unwrap();
