@@ -67,12 +67,10 @@ fn open_tasks(api: &DaemonApi, workstream: &str, prefix: &str, count: usize) -> 
         .collect()
 }
 
-/// A caveat `coordinator.report` from the sub-workstream `child`, proposed in its own turn and run
-/// at once by the autonomy pass, as a report is.
-fn caveat_from(api: &DaemonApi, child: &str, turn: &str, note: &str) {
-    let target = ConversationTarget::Workstream(child.to_owned());
+/// Begins a user turn named `turn` in `target`, at the permission a turn carries.
+fn begin(api: &DaemonApi, target: &ConversationTarget, turn: &str) {
     api.store
-        .begin_conversation_turn(&target, turn, WORDS, "test-runtime", "1.0.0")
+        .begin_conversation_turn(target, turn, WORDS, "test-runtime", "1.0.0")
         .unwrap();
     api.store
         .record_conversation_turn_permission(
@@ -83,6 +81,12 @@ fn caveat_from(api: &DaemonApi, child: &str, turn: &str, note: &str) {
             },
         )
         .unwrap();
+}
+
+/// A caveat `coordinator.report` from the sub-workstream `child`, proposed in its own turn and run
+/// at once by the autonomy pass, as a report is.
+fn caveat_from(api: &DaemonApi, child: &str, turn: &str, note: &str) {
+    begin(api, &ConversationTarget::Workstream(child.to_owned()), turn);
     let action = format!(r#"{{"kind": "coordinator.report", "verb": "caveat", "note": "{note}"}}"#);
     let block = parse_block(&held(&action), BlockScope::Workstream(child)).unwrap();
     let ids = api
@@ -345,4 +349,58 @@ fn a_sub_workstream_reads_its_index_within_its_own_budget_when_the_parent_has_do
         text.contains("Parent workstream knowledge. Reference only"),
         "{text}"
     );
+}
+
+#[test]
+fn a_sub_workstreams_open_requests_count_every_unanswered_request_not_only_the_newest_fifty() {
+    let (_directory, api) = new_api();
+    top(&api, "parent");
+    child(&api, "child", "Child", "parent");
+    let parent = ConversationTarget::Workstream("parent".into());
+    let now = crate::executor::unix_now_ms();
+    for batch in 0..11 {
+        let turn = format!("turn-route-{batch}");
+        begin(&api, &parent, &turn);
+        let routes: Vec<String> = (0..5)
+            .map(|index| {
+                format!(
+                    r#"{{"kind": "coordinator.route", "workstream_id": "child", "work": "Request {batch} {index}."}}"#
+                )
+            })
+            .collect();
+        let block =
+            parse_block(&held(&routes.join(", ")), BlockScope::Workstream("parent")).unwrap();
+        let ids = api
+            .store
+            .complete_conversation_turn(&turn, TurnBlock::Accepted(block))
+            .unwrap()
+            .expect("the turn is open");
+        assert_eq!(api.run_autonomous(&turn, &ids, now), 5);
+    }
+
+    let text = snapshot(&api, &parent);
+
+    assert!(text.contains("open requests 55;"), "{text}");
+}
+
+#[test]
+fn a_report_written_last_leads_the_sub_workstream_reports_even_within_the_same_second() {
+    let (_directory, api) = new_api();
+    top(&api, "parent");
+    child(&api, "older", "Older", "parent");
+    child(&api, "newer", "Newer", "parent");
+    caveat_from(&api, "older", "turn-older-1", "Older first.");
+    caveat_from(&api, "older", "turn-older-2", "Older second.");
+    caveat_from(&api, "newer", "turn-newer", "Newer, written last.");
+
+    let text = snapshot(&api, &ConversationTarget::Workstream("parent".into()));
+
+    let reports: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("Sub-workstream reports"))
+        .skip(1)
+        .take_while(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(reports.len(), 3, "{text}");
+    assert!(reports[0].ends_with("Newer, written last."), "{text}");
 }
