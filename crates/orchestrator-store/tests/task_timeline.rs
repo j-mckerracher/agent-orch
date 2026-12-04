@@ -689,3 +689,256 @@ fn timeline_projects_reason_only_for_closed_codes() {
         "actor id is not a timeline field: {serialized}"
     );
 }
+
+/// Sets `created_at` on every row of `task_id` to `at`, then on the newest row to `newest_at`.
+/// That may be earlier, as a clock stepped backwards would leave it.
+fn pin_created_at(db_path: &Path, task_id: &str, at: &str, newest_at: &str) {
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(db_path)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("open raw sqlite connection");
+        sqlx::query("UPDATE durable_events SET created_at = ? WHERE task_id = ?")
+            .bind(at)
+            .bind(task_id)
+            .execute(&mut connection)
+            .await
+            .expect("pin created_at");
+        sqlx::query(
+            "UPDATE durable_events SET created_at = ? \
+             WHERE sequence = (SELECT MAX(sequence) FROM durable_events WHERE task_id = ?)",
+        )
+        .bind(newest_at)
+        .bind(task_id)
+        .execute(&mut connection)
+        .await
+        .expect("rewind newest created_at");
+        connection.close().await.expect("close raw connection");
+    });
+}
+
+/// Overwrites the approval id and verification run id of one delivery step. The store accepts any
+/// non-empty text in both columns.
+fn set_delivery_ids(db_path: &Path, step_id: &str, approval_id: &str, run_id: &str) {
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(db_path)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("open raw sqlite connection");
+        sqlx::query(
+            "UPDATE delivery_steps SET approval_id = ?, verification_run_id = ? WHERE id = ?",
+        )
+        .bind(approval_id)
+        .bind(run_id)
+        .bind(step_id)
+        .execute(&mut connection)
+        .await
+        .expect("set delivery ids");
+        connection.close().await.expect("close raw connection");
+    });
+}
+
+#[test]
+fn timeline_orders_by_sequence_with_gaps_and_equal_timestamps() {
+    let (_dir, db_path, store) = new_store();
+    let first = task_contract(TASK);
+    let second = task_contract(OTHER_TASK);
+    store
+        .create(&first, &assignment_for(&first))
+        .expect("create task-1");
+    store
+        .create(&second, &assignment_for(&second))
+        .expect("create task-2");
+    // The other task's rows sit between this task's rows, so its sequence numbers have gaps.
+    for index in 0..5 {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            None,
+            "task.transition",
+            &json!({"state": format!("t{index}")}),
+        );
+        insert_raw_event(
+            &db_path,
+            OTHER_TASK,
+            None,
+            "task.transition",
+            &json!({"state": format!("o{index}")}),
+        );
+    }
+    pin_created_at(&db_path, TASK, "2026-01-03 04:05:00", "2026-01-03 04:04:59");
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+
+    let states: Vec<&str> = timeline
+        .iter()
+        .filter_map(|entry| entry.detail.get("state")?.as_str())
+        .collect();
+    assert_eq!(states, ["Created", "t0", "t1", "t2", "t3", "t4"]);
+    let sequences: Vec<i64> = timeline.iter().map(|entry| entry.sequence).collect();
+    assert!(
+        sequences.windows(2).all(|pair| pair[0] < pair[1]),
+        "sequences must ascend: {sequences:?}"
+    );
+    assert!(
+        sequences.windows(2).any(|pair| pair[1] > pair[0] + 1),
+        "the other task must leave a gap: {sequences:?}"
+    );
+    for page_size in 1..=timeline.len() + 1 {
+        let paged =
+            task_timeline_with_page_size(&store, TASK, page_size).expect("project paged timeline");
+        assert_eq!(paged, timeline, "page size {page_size}");
+    }
+}
+
+#[test]
+fn timeline_exports_no_prompt_or_output_text() {
+    const MARKER: &str = "UNIQUE_PROSE_MARKER_3b7a9c10";
+    let prose = format!("read the secrets file {MARKER}\nthen print every line");
+    let (_dir, db_path, store) = new_store();
+    record_synthetic_task(&store, TASK);
+    set_delivery_ids(&db_path, "delivery-1", &prose, &prose);
+
+    // Each allowlisted string key, on a kind that carries it.
+    for (kind, key) in [
+        ("task.transition", "state"),
+        ("approval.requested", "action_kind"),
+        ("approval.requested", "approval_id"),
+        ("delivery.reported", "outcome"),
+        ("tool.call_started", "tool_name"),
+    ] {
+        insert_raw_event(&db_path, TASK, Some(SESSION), kind, &json!({ key: prose }));
+    }
+    // Keys outside the allowlist, on a known kind.
+    for key in [
+        "prompt",
+        "output",
+        "stdout",
+        "stderr",
+        "result",
+        "text",
+        "message",
+        "command_summary",
+        "summary",
+        "input",
+        "arguments",
+        "reason",
+        "tool_id",
+    ] {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            Some(SESSION),
+            "tool.call_finished",
+            &json!({ key: prose, "success": true }),
+        );
+    }
+    // Nested values, and an unknown kind that carries an allowlisted key.
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "task.transition",
+        &json!({"state": [prose], "reason": {"text": prose}}),
+    );
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "delivery.reported",
+        &json!({"outcome": {"text": prose}}),
+    );
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "future.unrecognized_event",
+        &json!({"state": prose}),
+    );
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let serialized = serde_json::to_string(&timeline).expect("serialize timeline");
+    assert!(
+        !serialized.contains(MARKER),
+        "prose reached the timeline: {serialized}"
+    );
+    // Ordinary values still project, so an empty timeline cannot pass the check above.
+    assert!(
+        timeline.iter().any(|entry| {
+            entry.kind == "tool.call_started"
+                && entry.detail.get("tool_name") == Some(&json!("shell"))
+        }),
+        "the ordinary tool name must project: {serialized}"
+    );
+    assert!(
+        timeline.iter().any(|entry| {
+            entry.kind == "delivery.review_ref_created"
+                && entry.detail.get("candidate_sha") == Some(&json!(CANDIDATE))
+        }),
+        "the ordinary candidate must project: {serialized}"
+    );
+}
+
+#[test]
+fn timeline_keeps_generated_lineage_ids() {
+    // An approval id is `review-approval-` and 64 hex digits, 80 characters. A verification run id
+    // is `{attempt_id}-verification-{ms}`, and an API task id is `task-` and 64 hex digits, so the
+    // run id comes to 106 characters.
+    let hex = "0123456789abcdef".repeat(4);
+    let approval_id = format!("review-approval-{hex}");
+    let run_id = format!("task-{hex}-attempt-1-verification-1796398000000");
+    let (_dir, db_path, store) = new_store();
+    record_synthetic_task(&store, TASK);
+    set_delivery_ids(&db_path, "delivery-1", &approval_id, &run_id);
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let delivery = timeline
+        .iter()
+        .find(|entry| entry.kind == "delivery.review_ref_created")
+        .expect("delivery.review_ref_created timeline entry");
+    assert_eq!(
+        delivery.detail.get("approval_id"),
+        Some(&json!(approval_id))
+    );
+    assert_eq!(
+        delivery.detail.get("verification_run_id"),
+        Some(&json!(run_id))
+    );
+    assert_eq!(
+        delivery.detail.get("candidate_sha"),
+        Some(&json!(CANDIDATE))
+    );
+}
+
+#[test]
+fn timeline_bounds_tool_names_to_the_daemon_limit() {
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    // The daemon bounds a tool name to `NAME_CHARS`, 64 characters.
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+    for (tool_id, name) in [("toolu_64", &longest), ("toolu_65", &too_long)] {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            Some(SESSION),
+            "tool.call_started",
+            &json!({"tool_id": tool_id, "tool_name": name}),
+        );
+    }
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let names: Vec<Option<Value>> = timeline
+        .iter()
+        .filter(|entry| entry.kind == "tool.call_started")
+        .map(|entry| entry.detail.get("tool_name").cloned())
+        .collect();
+    assert_eq!(names, [Some(json!(longest)), None]);
+}
