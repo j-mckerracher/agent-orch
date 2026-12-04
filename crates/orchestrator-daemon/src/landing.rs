@@ -109,6 +109,10 @@ pub(super) struct Schedule {
     pub(super) pr_watch_due: BTreeMap<String, u64>,
     /// The login the worker posts as and when the cache entry expires (`pr_watch`).
     pub(super) viewer: Option<(String, u64)>,
+    /// No revert pass before this time (see `landing_reverts`).
+    pub(super) reverts_next_ms: u64,
+    /// When each (project, base branch) pair's next revert scan may run (see `landing_reverts`).
+    pub(super) reverts_due: BTreeMap<(String, String), u64>,
 }
 
 /// The landing thread's handle, signal and schedule, kept by the API.
@@ -176,6 +180,7 @@ impl DaemonApi {
                         api.adopt_pull_requests(now_ms);
                         api.landing_tick(now_ms);
                         api.feedback_tick(now_ms);
+                        api.revert_tick(now_ms);
                         api.pr_watch_tick(now_ms);
                     }));
                     if passed.is_err() {
@@ -508,6 +513,13 @@ impl DaemonApi {
                     return Err(GitHubError::Failed("remote_mismatch"));
                 }
             }
+        }
+        if let (PrState::Merged, Some(merge_sha)) = (view.state, view.merge_sha.as_deref()) {
+            // Stored before the merge: a failed write fails this read, so the pull request stays
+            // open and the next read sees the merge again.
+            self.store
+                .record_pull_request_merge_sha(&task.project_id, number, merge_sha)
+                .map_err(|_| GitHubError::Failed("store"))?;
         }
         let change = self
             .store

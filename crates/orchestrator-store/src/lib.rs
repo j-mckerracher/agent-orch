@@ -190,7 +190,7 @@ pub mod audit_envelope;
 pub mod audit_identity;
 mod audit_sanitize;
 mod daily_rollup;
-pub use daily_rollup::{daily_rollups, DailyRollup, JournalRow, RollupError};
+pub use daily_rollup::{daily_rollups, DailyRollup, HomeDailyRollup, JournalRow, RollupError};
 pub mod siem_export;
 mod siem_spool;
 pub use siem_spool::AssumedKeyRows;
@@ -200,7 +200,8 @@ mod sqlite_events;
 pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
 mod pr_outcomes;
 pub use pr_outcomes::{
-    count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes,
+    count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes, RevertCoverage,
+    RevertCoverageState,
 };
 mod task_timeline;
 pub use task_timeline::{task_timeline, task_timeline_with_page_size, TimelineEntry};
@@ -393,6 +394,9 @@ pub enum StoreError {
     /// An embedded SQLite migration failed while opening the store.
     #[error("database migration: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
+    /// The journal cannot be folded into daily rollups: a malformed login or a bad timestamp.
+    #[error("daily rollup: {0}")]
+    Rollup(#[from] RollupError),
     /// Event cursor must be nonnegative.
     #[error("event cursor must be nonnegative")]
     InvalidEventCursor,

@@ -150,6 +150,15 @@ impl GitHub for QueueingHost {
         self.inner.repo_of(repository)
     }
 
+    fn recent_reverts(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        since: &str,
+    ) -> Result<orchestrator_git::github::RevertScan, GitHubError> {
+        self.inner.recent_reverts(repo, base, since)
+    }
+
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {
         self.inner.find_by_branch(repo, branch)
     }
@@ -217,6 +226,15 @@ struct RevokingHost {
 impl GitHub for RevokingHost {
     fn repo_of(&self, repository: &orchestrator_git::Repository) -> Result<RepoRef, GitHubError> {
         self.inner.repo_of(repository)
+    }
+
+    fn recent_reverts(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        since: &str,
+    ) -> Result<orchestrator_git::github::RevertScan, GitHubError> {
+        self.inner.recent_reverts(repo, base, since)
     }
 
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {

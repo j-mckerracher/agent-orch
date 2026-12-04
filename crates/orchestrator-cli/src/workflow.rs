@@ -45,6 +45,7 @@ use orchestrator_engine::reconcile::delivery_blocks;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::reconcile::{reconcile_before_scheduling, reconcile_cancellation_owners};
 use orchestrator_engine::verify::{verify_attempt, Verified};
+use orchestrator_git::github::{GhCli, GitHub};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
 };
@@ -55,8 +56,10 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, observe_owner_process,
     observe_process,
 };
+use orchestrator_store::audit_identity::resolve_rollup_home_id;
 use orchestrator_store::{
-    task_timeline, CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError,
+    task_timeline, CancellationOwner, CancellationStatus, HomeDailyRollup, SqliteStore, Store,
+    StoreError,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1135,8 +1138,8 @@ pub fn show_timeline(data_dir: &Path, task_id: &str, json: bool) -> Result<(), S
     Ok(())
 }
 
-/// Prints merged and closed-unmerged pull request counts by UTC day and week (DPES-748). The
-/// definitions are in the `orchestrator_store` module docs for `pr_outcomes`. Writes nothing.
+/// Prints merged, closed-unmerged and reverted pull request counts by UTC day and week (DPES-748).
+/// The definitions are in the `orchestrator_store` module docs for `pr_outcomes`. Writes nothing.
 pub fn show_pr_outcomes(data_dir: &Path, project: Option<&str>, json: bool) -> Result<(), String> {
     let store = open_store(data_dir)?;
     let outcomes = store
@@ -1150,6 +1153,59 @@ pub fn show_pr_outcomes(data_dir: &Path, project: Option<&str>, json: bool) -> R
         print!("{}", pr_outcomes_table(&outcomes));
     }
     Ok(())
+}
+
+/// Prints this home's daily activity rollups (DPES-745). The human is the GitHub login `gh` is
+/// signed in to, so each row joins gh-aw activity on (login, UTC day). Writes nothing to the
+/// journal.
+pub fn show_daily_rollups(data_dir: &Path, json: bool) -> Result<(), String> {
+    let store = open_store(data_dir)?;
+    let human = GhCli::from_env()
+        .viewer_login()
+        .map_err(|error| format!("cannot read the signed-in GitHub login: {error}"))?;
+    let home_id = resolve_rollup_home_id(data_dir).map_err(|error| {
+        format!(
+            "cannot read the rollup home id in {}: {error}",
+            data_dir.display()
+        )
+    })?;
+    let rollups = store
+        .journal_daily_rollups(&home_id, &human)
+        .map_err(|error| format!("cannot compute daily rollups: {error}"))?;
+    if json {
+        let text = serde_json::to_string_pretty(&rollups)
+            .map_err(|error| format!("cannot encode daily rollups: {error}"))?;
+        println!("{text}");
+    } else {
+        print!("{}", daily_rollups_table(&rollups));
+    }
+    Ok(())
+}
+
+/// The rollups as a Markdown table, one row per day, oldest first.
+fn daily_rollups_table(rollups: &[HomeDailyRollup]) -> String {
+    let mut table = String::from(
+        "| day | home_id | human | events | tasks | pr_events | kinds |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for entry in rollups {
+        let rollup = &entry.rollup;
+        let kinds: Vec<String> = rollup
+            .kinds
+            .iter()
+            .map(|(kind, count)| format!("{kind}={count}"))
+            .collect();
+        table.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            rollup.day,
+            entry.home_id,
+            entry.human,
+            rollup.event_count,
+            rollup.task_count,
+            rollup.pr_event_count,
+            kinds.join(", ")
+        ));
+    }
+    table
 }
 
 /// One Markdown table cell: `key=value` pairs, with `|` and line breaks kept out of the table.
@@ -1173,22 +1229,49 @@ fn timeline_detail_cell(detail: &serde_json::Map<String, serde_json::Value>) -> 
 /// The counts as a Markdown table: every day, every week, then the settled pull requests with
 /// no usable outcome time.
 fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> String {
-    let mut table =
-        String::from("| span | period | merged | closed_unmerged |\n| --- | --- | --- | --- |\n");
+    let mut table = String::from(
+        "| span | period | merged | closed_unmerged | reverted |\n| --- | --- | --- | --- | --- |\n",
+    );
     let spans = [("day", &outcomes.days), ("week", &outcomes.weeks)];
     for (span, periods) in spans {
         for entry in periods {
             table.push_str(&format!(
-                "| {span} | {} | {} | {} |\n",
-                entry.period, entry.counts.merged, entry.counts.closed_unmerged
+                "| {span} | {} | {} | {} | {} |\n",
+                entry.period,
+                entry.counts.merged,
+                entry.counts.closed_unmerged,
+                entry.counts.reverted
             ));
         }
     }
     table.push_str(&format!(
-        "| unknown_time | - | {} | {} |\n",
-        outcomes.unknown_time.merged, outcomes.unknown_time.closed_unmerged
+        "| unknown_time | - | {} | {} | {} |\n",
+        outcomes.unknown_time.merged,
+        outcomes.unknown_time.closed_unmerged,
+        outcomes.unknown_time.reverted
     ));
+    if !outcomes.revert_coverage.is_empty() {
+        table.push_str("\n| project | base | reverts | scanned_at |\n| --- | --- | --- | --- |\n");
+        for entry in &outcomes.revert_coverage {
+            table.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                entry.project_id.replace('|', "\\|"),
+                entry.base_branch,
+                revert_state_text(entry.state),
+                entry.scanned_at.as_deref().unwrap_or("-"),
+            ));
+        }
+    }
     table
+}
+
+/// The spelling of a revert scan's coverage state, as the table and the JSON both show it.
+fn revert_state_text(state: orchestrator_store::RevertCoverageState) -> &'static str {
+    match state {
+        orchestrator_store::RevertCoverageState::NotScanned => "not_scanned",
+        orchestrator_store::RevertCoverageState::Incomplete => "incomplete",
+        orchestrator_store::RevertCoverageState::Complete => "complete",
+    }
 }
 
 /// Prints the task a value names (DPES-741). A `Correlation-Id` trailer names the task of the attempt that carries
@@ -2394,27 +2477,64 @@ mod tests {
 
     #[test]
     fn the_pr_outcomes_table_lists_days_then_weeks_then_unknown_time() {
-        let counts = |merged, closed_unmerged| orchestrator_store::OutcomeCounts {
+        let counts = |merged, closed_unmerged, reverted| orchestrator_store::OutcomeCounts {
             merged,
             closed_unmerged,
+            reverted,
         };
-        let period = |period: &str, merged, closed_unmerged| orchestrator_store::PeriodOutcomes {
-            period: period.to_owned(),
-            counts: counts(merged, closed_unmerged),
-        };
+        let period =
+            |period: &str, merged, closed_unmerged, reverted| orchestrator_store::PeriodOutcomes {
+                period: period.to_owned(),
+                counts: counts(merged, closed_unmerged, reverted),
+            };
         let outcomes = orchestrator_store::PullRequestOutcomes {
-            days: vec![period("2026-11-28", 2, 1)],
-            weeks: vec![period("2026-11-23", 2, 1)],
-            unknown_time: counts(1, 0),
+            days: vec![period("2026-11-28", 2, 1, 1)],
+            weeks: vec![period("2026-11-23", 2, 1, 1)],
+            unknown_time: counts(1, 0, 0),
+            revert_coverage: Vec::new(),
         };
         assert_eq!(
             pr_outcomes_table(&outcomes),
             "\
-| span | period | merged | closed_unmerged |
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| day | 2026-11-28 | 2 | 1 | 1 |
+| week | 2026-11-23 | 2 | 1 | 1 |
+| unknown_time | - | 1 | 0 | 0 |
+"
+        );
+    }
+
+    #[test]
+    fn the_pr_outcomes_table_lists_the_revert_scan_coverage_after_the_counts() {
+        let outcomes = orchestrator_store::PullRequestOutcomes {
+            revert_coverage: vec![
+                orchestrator_store::RevertCoverage {
+                    project_id: "p1|a".to_owned(),
+                    base_branch: "main".to_owned(),
+                    state: orchestrator_store::RevertCoverageState::Complete,
+                    scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
+                },
+                orchestrator_store::RevertCoverage {
+                    project_id: "p2".to_owned(),
+                    base_branch: "main".to_owned(),
+                    state: orchestrator_store::RevertCoverageState::NotScanned,
+                    scanned_at: None,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            pr_outcomes_table(&outcomes),
+            "\
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| unknown_time | - | 0 | 0 | 0 |
+
+| project | base | reverts | scanned_at |
 | --- | --- | --- | --- |
-| day | 2026-11-28 | 2 | 1 |
-| week | 2026-11-23 | 2 | 1 |
-| unknown_time | - | 1 | 0 |
+| p1\\|a | main | complete | 2026-11-30T12:00:00Z |
+| p2 | main | not_scanned | - |
 "
         );
     }

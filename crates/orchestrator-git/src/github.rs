@@ -37,6 +37,8 @@ use crate::process::{run_bounded, RunError};
 use crate::Repository;
 
 mod feedback;
+mod revert_scan;
+pub use revert_scan::RevertScan;
 
 /// Variable that names a different `gh` program (tests and unusual installs).
 pub const GH_PROGRAM_VARIABLE: &str = "AGENT_ORCH_GH_PROGRAM";
@@ -379,6 +381,15 @@ pub trait GitHub: Send + Sync {
         repo: &RepoRef,
         request: &NewPullRequest<'_>,
     ) -> Result<(), GitHubError>;
+
+    /// The reverts that `base` received at or after `since` (RFC 3339 UTC, to the second). See
+    /// [`RevertScan`] for what is read and what bounds the read. A failed call fails the scan.
+    fn recent_reverts(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        since: &str,
+    ) -> Result<RevertScan, GitHubError>;
 }
 
 fn is_head_sha(value: &str) -> bool {
@@ -1080,6 +1091,15 @@ impl GitHub for GhCli {
             return Err(wire::classify(&done.stderr));
         }
         parse_viewer(&done.stdout)
+    }
+
+    fn recent_reverts(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        since: &str,
+    ) -> Result<RevertScan, GitHubError> {
+        revert_scan::read(self, repo, base, since)
     }
 
     fn merge(
