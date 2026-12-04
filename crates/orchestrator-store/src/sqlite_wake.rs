@@ -56,6 +56,8 @@ pub enum WakeKind {
     /// A coordinator's report for the global orchestrator: a fact the daemon wrote or the
     /// coordinator's own judgment. Its record is in the global scope.
     CoordinatorReport,
+    /// An action proposal failed; a wake turn gives the orchestrator a chance to fix and retry it.
+    ActionFailed,
 }
 
 impl WakeKind {
@@ -75,6 +77,7 @@ impl WakeKind {
             Self::WorkerBlocked => "worker_blocked",
             Self::RoutedRequest => "routed_request",
             Self::CoordinatorReport => "coordinator_report",
+            Self::ActionFailed => "action_failed",
         }
     }
 
@@ -94,6 +97,7 @@ impl WakeKind {
             "worker_blocked" => Some(Self::WorkerBlocked),
             "routed_request" => Some(Self::RoutedRequest),
             "coordinator_report" => Some(Self::CoordinatorReport),
+            "action_failed" => Some(Self::ActionFailed),
             _ => None,
         }
     }
@@ -113,6 +117,7 @@ impl WakeKind {
                 | Self::WorkerBlocked
                 | Self::RoutedRequest
                 | Self::CoordinatorReport
+                | Self::ActionFailed
         )
     }
 }
@@ -283,6 +288,18 @@ pub struct StaleProposal {
     /// The proposal kind label, for example `workstream.create`.
     pub kind: String,
     pub created_ms: u64,
+}
+
+/// A failed action proposal that has not yet woken its orchestrator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedProposalWake {
+    pub id: String,
+    pub scope: String,
+    pub turn_id: String,
+    pub kind: String,
+    pub error_code: String,
+    pub denial: Option<String>,
+    pub error_detail: Option<String>,
 }
 
 macro_rules! wake_columns {
@@ -901,6 +918,109 @@ impl SqliteStore {
                     created_ms: u64::try_from(created_ms).unwrap_or(0),
                 })
                 .collect())
+        })
+    }
+
+    /// Failed action proposals that have not yet produced an action-failure wake, oldest first.
+    pub fn unwoken_failed_proposals(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<FailedProposalWake>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            type FailedProposalRow = (
+                String,
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            );
+            let rows: Vec<FailedProposalRow> = sqlx::query_as(
+                "SELECT id, scope, turn_id, kind, error_code, denial, error_detail \
+                 FROM action_proposals \
+                 WHERE state = 'failed' AND failure_woken = 0 \
+                 ORDER BY rowid ASC LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(
+                    |(id, scope, turn_id, kind, error_code, denial, error_detail)| {
+                        FailedProposalWake {
+                            id,
+                            scope,
+                            turn_id,
+                            kind,
+                            error_code,
+                            denial,
+                            error_detail,
+                        }
+                    },
+                )
+                .collect())
+        })
+    }
+
+    /// Marks failed proposals as woken so a later pass does not wake for them again.
+    pub fn mark_action_failure_wakes_written(
+        &self,
+        proposal_ids: &[String],
+    ) -> Result<(), StoreError> {
+        if proposal_ids.is_empty() {
+            return Ok(());
+        }
+        let ids = proposal_ids.to_vec();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for id in &ids {
+                sqlx::query("UPDATE action_proposals SET failure_woken = 1 WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// Consecutive newest completed turns in `scope` that were `action_failed` wake turns, capped
+    /// at `limit`. Stops at the first user turn or non-action-failed wake turn so a new user turn
+    /// or normal wake resets the retry budget.
+    pub fn consecutive_action_failed_wakes(
+        &self,
+        scope: &str,
+        limit: u32,
+    ) -> Result<u32, StoreError> {
+        let scope = scope.to_owned();
+        let limit = i64::from(limit);
+        self.call(move |pool| async move {
+            let rows: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT t.trigger, \
+                        EXISTS ( \
+                            SELECT 1 FROM wake_records w \
+                            WHERE w.turn_id = t.id AND w.event_kind = 'action_failed' \
+                        ) \
+                 FROM conversation_turns t \
+                 WHERE t.conversation_id = ? AND t.state = 'completed' \
+                 ORDER BY t.rowid DESC LIMIT ?",
+            )
+            .bind(&scope)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            let mut count = 0u32;
+            for (trigger, is_action_failed) in rows {
+                if trigger == "wake" && is_action_failed != 0 {
+                    count = count.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
+            Ok(count)
         })
     }
 }
@@ -1949,5 +2069,81 @@ mod tests {
             .collect();
         assert_eq!(keys, vec!["failed:t1:2", "failed:t1:3", "failed:t1:4"]);
         assert!(!store.wake_records_page(GLOBAL, 5).unwrap().1);
+    }
+
+    #[test]
+    fn action_failed_wake_kind_round_trips_and_needs_model() {
+        assert_eq!(WakeKind::ActionFailed.as_str(), "action_failed");
+        assert_eq!(WakeKind::parse("action_failed"), Some(WakeKind::ActionFailed));
+        assert!(WakeKind::ActionFailed.needs_model());
+    }
+
+    #[test]
+    fn consecutive_action_failed_wakes_counts_only_leading_action_failed_turns() {
+        let (_directory, store) = open();
+        let target = ConversationTarget::Global;
+
+        let complete_turn = |turn_id: &str, trigger: TurnTrigger, wake_kind: Option<WakeKind>| {
+            match trigger {
+                TurnTrigger::User => {
+                    store
+                        .begin_conversation_turn(&target, turn_id, "hi", "codex", "1")
+                        .unwrap();
+                }
+                TurnTrigger::Wake => {
+                    store
+                        .begin_conversation_turn_as(
+                            &target,
+                            turn_id,
+                            "wake",
+                            "codex",
+                            "1",
+                            TurnTrigger::Wake,
+                            Vec::new(),
+                        )
+                        .unwrap();
+                }
+            }
+            if let Some(kind) = wake_kind {
+                let inserted = store
+                    .record_wake_events(
+                        &[new_record(GLOBAL, kind, &format!("dedupe:{turn_id}"))],
+                        MonitoringMode::On,
+                        1,
+                    )
+                    .unwrap();
+                store
+                    .claim_wake_batch(
+                        GLOBAL,
+                        &[inserted[0].id.clone()],
+                        &format!("batch-{turn_id}"),
+                        turn_id,
+                        false,
+                        1_000,
+                    )
+                    .unwrap();
+            }
+            store
+                .finish_conversation_turn(turn_id, &TurnOutcome::Completed)
+                .unwrap();
+        };
+
+        complete_turn("t-user-1", TurnTrigger::User, None);
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 0);
+
+        complete_turn("t-af-1", TurnTrigger::Wake, Some(WakeKind::ActionFailed));
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 1);
+
+        complete_turn("t-af-2", TurnTrigger::Wake, Some(WakeKind::ActionFailed));
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 2);
+
+        complete_turn("t-other-wake", TurnTrigger::Wake, Some(WakeKind::TaskFailed));
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 0);
+
+        complete_turn("t-af-3", TurnTrigger::Wake, Some(WakeKind::ActionFailed));
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 1);
+
+        complete_turn("t-user-2", TurnTrigger::User, None);
+        assert_eq!(store.consecutive_action_failed_wakes(GLOBAL, 5).unwrap(), 0);
     }
 }
