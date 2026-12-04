@@ -869,7 +869,9 @@ describe("coordinator route and report card copy", () => {
     expect(cardTitle("coordinator.route", route.params)).toBe("Proposed: Route work to a workstream");
     expect(cardTitle("coordinator.report", report.params)).toBe("Proposed: Report to the orchestrator");
     expect(actionPhrase(route, NAMES)).toBe("route work to a workstream Alpha stream");
-    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to a workstream ws-1");
+    // With no display facts from the daemon, the title comes from the names; an id nobody names is shown as it is.
+    expect(actionPhrase({ ...route, target: null }, NAMES)).toBe("route work to a workstream Alpha stream");
+    expect(actionPhrase({ ...route, target: null }, new Map())).toBe("route work to a workstream ws-1");
     expect(actionPhrase(report, NAMES)).toBe("report to the orchestrator r-0123456789abcdef");
     const done = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text;
     expect([done(route), done(report)]).toEqual(["Routed", "Reported"]);
