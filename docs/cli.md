@@ -47,7 +47,7 @@ agent-orch timeline <task-id>    # metadata-only event timeline; --json for JSON
 agent-orch diff <task-id>        # changes since the base commit
 ```
 
-`timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. A field value appears only when it is an identifier of up to 64 letters, digits, `.`, `_`, `:` or `-`, so a value that reads like prose is dropped. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
+`timeline <task-id>` lists one row per journal event, in sequence order. Each row carries only metadata: the sequence number, the write time, the event kind, and allowlisted fields such as `state` or `tool_name`. A field value appears only when it is an identifier made of letters, digits, `.`, `_`, `:` or `-`: a tool name of up to 64 characters and any other id of up to 256. A value that reads like prose is dropped. Prompts, command text, and tool output never appear. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
 
 ## Count pull request outcomes
 

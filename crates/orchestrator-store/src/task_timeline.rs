@@ -18,8 +18,14 @@ use crate::{SqliteStore, StoreError};
 /// Largest page of journal rows read per query. Matches `MAX_EVENT_PAGE` in `sqlite_events.rs`.
 const MAX_PAGE_SIZE: usize = 1024;
 
-/// Longest identifier a detail value may hold. Matches the daemon's bound on tool names.
-const MAX_IDENTIFIER_CHARS: usize = 64;
+/// Longest tool name a detail value may hold. The daemon bounds tool names to this length
+/// (`NAME_CHARS` in `activity.rs`).
+const MAX_NAME_CHARS: usize = 64;
+
+/// Longest id a detail value may hold. An approval id is `review-approval-` and 64 hex digits, 80
+/// characters. A verification run id is `{attempt_id}-verification-{ms}`, and an attempt id starts
+/// with its task id, so a 128-character task id (the MCP limit) gives 165 characters.
+const MAX_ID_CHARS: usize = 256;
 
 /// Allowlisted metadata keys copied from `durable_events.payload` for known event kinds.
 /// Every key here is also in `audit_sanitize::KEPT_KEYS`. `command_summary` is intentionally
@@ -180,14 +186,24 @@ fn closed_reason_codes(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// Whether `text` is an identifier: one to [`MAX_IDENTIFIER_CHARS`] ASCII letters, digits, or
-/// `._:-`. Whitespace and any other character never match, so a sentence in a text field such as
+/// Whether `text` is an identifier of one to `max_chars` ASCII letters, digits, or `._:-`.
+/// Whitespace and any other character never match, so a sentence in a text field such as
 /// `tool_name` cannot reach the timeline.
-fn is_identifier(text: &str) -> bool {
-    (1..=MAX_IDENTIFIER_CHARS).contains(&text.len())
+fn is_identifier(text: &str, max_chars: usize) -> bool {
+    (1..=max_chars).contains(&text.len())
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+/// The longest string a detail key may hold. A tool name is short by construction; the other
+/// allowlisted strings are ids and labels.
+fn string_bound(key: &str) -> usize {
+    if key == "tool_name" {
+        MAX_NAME_CHARS
+    } else {
+        MAX_ID_CHARS
+    }
 }
 
 /// Keeps a payload value in the detail. Scalars only, so a nested object or array cannot carry an
@@ -200,7 +216,7 @@ fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
             .is_some_and(|code| closed_reason_codes(kind).contains(&code));
     }
     match value {
-        Value::String(text) => is_identifier(text),
+        Value::String(text) => is_identifier(text, string_bound(key)),
         Value::Number(_) | Value::Bool(_) => true,
         Value::Null | Value::Array(_) | Value::Object(_) => false,
     }
@@ -227,7 +243,7 @@ fn insert_delivery_lineage(
 
 /// Inserts `text` under `key` if it is an identifier and `key` is not set yet.
 fn insert_identifier(detail: &mut Map<String, Value>, key: &str, text: String) {
-    if is_identifier(&text) && !detail.contains_key(key) {
+    if is_identifier(&text, string_bound(key)) && !detail.contains_key(key) {
         detail.insert(key.to_owned(), Value::String(text));
     }
 }

@@ -719,8 +719,9 @@ fn pin_created_at(db_path: &Path, task_id: &str, at: &str, newest_at: &str) {
     });
 }
 
-/// Overwrites the verification run id of one delivery step. The store accepts any non-empty text.
-fn set_verification_run_id(db_path: &Path, step_id: &str, run_id: &str) {
+/// Overwrites the approval id and verification run id of one delivery step. The store accepts any
+/// non-empty text in both columns.
+fn set_delivery_ids(db_path: &Path, step_id: &str, approval_id: &str, run_id: &str) {
     runtime().block_on(async {
         let options = SqliteConnectOptions::new()
             .filename(db_path)
@@ -728,12 +729,15 @@ fn set_verification_run_id(db_path: &Path, step_id: &str, run_id: &str) {
         let mut connection = sqlx::SqliteConnection::connect_with(&options)
             .await
             .expect("open raw sqlite connection");
-        sqlx::query("UPDATE delivery_steps SET verification_run_id = ? WHERE id = ?")
-            .bind(run_id)
-            .bind(step_id)
-            .execute(&mut connection)
-            .await
-            .expect("set verification_run_id");
+        sqlx::query(
+            "UPDATE delivery_steps SET approval_id = ?, verification_run_id = ? WHERE id = ?",
+        )
+        .bind(approval_id)
+        .bind(run_id)
+        .bind(step_id)
+        .execute(&mut connection)
+        .await
+        .expect("set delivery ids");
         connection.close().await.expect("close raw connection");
     });
 }
@@ -797,7 +801,7 @@ fn timeline_exports_no_prompt_or_output_text() {
     let prose = format!("read the secrets file {MARKER}\nthen print every line");
     let (_dir, db_path, store) = new_store();
     record_synthetic_task(&store, TASK);
-    set_verification_run_id(&db_path, "delivery-1", &prose);
+    set_delivery_ids(&db_path, "delivery-1", &prose, &prose);
 
     // Each allowlisted string key, on a kind that carries it.
     for (kind, key) in [
@@ -877,4 +881,64 @@ fn timeline_exports_no_prompt_or_output_text() {
         }),
         "the ordinary candidate must project: {serialized}"
     );
+}
+
+#[test]
+fn timeline_keeps_generated_lineage_ids() {
+    // An approval id is `review-approval-` and 64 hex digits, 80 characters. A verification run id
+    // is `{attempt_id}-verification-{ms}`, and an API task id is `task-` and 64 hex digits, so the
+    // run id comes to 106 characters.
+    let hex = "0123456789abcdef".repeat(4);
+    let approval_id = format!("review-approval-{hex}");
+    let run_id = format!("task-{hex}-attempt-1-verification-1796398000000");
+    let (_dir, db_path, store) = new_store();
+    record_synthetic_task(&store, TASK);
+    set_delivery_ids(&db_path, "delivery-1", &approval_id, &run_id);
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let delivery = timeline
+        .iter()
+        .find(|entry| entry.kind == "delivery.review_ref_created")
+        .expect("delivery.review_ref_created timeline entry");
+    assert_eq!(
+        delivery.detail.get("approval_id"),
+        Some(&json!(approval_id))
+    );
+    assert_eq!(
+        delivery.detail.get("verification_run_id"),
+        Some(&json!(run_id))
+    );
+    assert_eq!(
+        delivery.detail.get("candidate_sha"),
+        Some(&json!(CANDIDATE))
+    );
+}
+
+#[test]
+fn timeline_bounds_tool_names_to_the_daemon_limit() {
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    // The daemon bounds a tool name to `NAME_CHARS`, 64 characters.
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+    for (tool_id, name) in [("toolu_64", &longest), ("toolu_65", &too_long)] {
+        insert_raw_event(
+            &db_path,
+            TASK,
+            Some(SESSION),
+            "tool.call_started",
+            &json!({"tool_id": tool_id, "tool_name": name}),
+        );
+    }
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let names: Vec<Option<Value>> = timeline
+        .iter()
+        .filter(|entry| entry.kind == "tool.call_started")
+        .map(|entry| entry.detail.get("tool_name").cloned())
+        .collect();
+    assert_eq!(names, [Some(json!(longest)), None]);
 }
