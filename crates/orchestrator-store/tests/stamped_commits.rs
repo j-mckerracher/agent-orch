@@ -1,6 +1,6 @@
-//! The stamped commit records (DPES-741, migration 0134): a commit MCAO stamped is read back for its task
-//! only, the first record of a commit is the one kept, and the database refuses to change or remove a
-//! record. A temporary SQLite file only; no network.
+//! The stamped commit records (DPES-741, migration 0134): a commit MCAO stamped is read back for its task only, the first
+//! record of a commit is the one kept, a batch with an invalid row records none of it, and the database refuses to change
+//! or remove a record by any statement. A temporary SQLite file only; no network.
 
 use std::path::Path;
 
@@ -25,6 +25,11 @@ fn record(commit: &str, requester: &str) -> StampedCommit {
         requester: requester.to_owned(),
         correlation_id: CORRELATION.to_owned(),
     }
+}
+
+/// A SHA-256 object id: 64 hexadecimal digits.
+fn sha256_commit() -> String {
+    "4".repeat(64)
 }
 
 /// Runs one statement on a second connection. Test-only: every statement is a literal written in this file.
@@ -97,6 +102,30 @@ fn the_database_refuses_to_change_or_remove_a_record() {
 }
 
 #[test]
+fn a_replacement_insert_cannot_change_a_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = SqliteStore::new(&path).unwrap();
+    store
+        .record_stamped_commits("task-a", &[record(COMMIT, "requester-login")])
+        .unwrap();
+
+    assert!(raw_exec(
+        &path,
+        &format!(
+            "INSERT OR REPLACE INTO stamped_commits \
+             (task_id, commit_sha, requester, correlation_id) \
+             VALUES ('task-a', '{COMMIT}', 'forged-login', '{CORRELATION}')"
+        ),
+    )
+    .is_err());
+    assert_eq!(
+        store.stamped_commits("task-a").unwrap().get(COMMIT),
+        Some(&record(COMMIT, "requester-login"))
+    );
+}
+
+#[test]
 fn the_database_refuses_a_commit_id_that_is_not_a_full_lowercase_sha() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
@@ -108,4 +137,37 @@ fn the_database_refuses_a_commit_id_that_is_not_a_full_lowercase_sha() {
          VALUES ('task-a', 'ABCDEF', 'requester-login', '0190d6e1-7c2a-7f00-8a00-000000000001')"
     )
     .is_err());
+}
+
+#[test]
+fn a_commit_id_of_sha256_length_is_recorded() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let sha256 = sha256_commit();
+
+    store
+        .record_stamped_commits("task-a", &[record(&sha256, "requester-login")])
+        .unwrap();
+
+    assert_eq!(
+        store.stamped_commits("task-a").unwrap().get(&sha256),
+        Some(&record(&sha256, "requester-login"))
+    );
+}
+
+#[test]
+fn an_invalid_row_fails_the_batch_and_records_none_of_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+
+    let result = store.record_stamped_commits(
+        "task-a",
+        &[
+            record(COMMIT, "requester-login"),
+            record("ABCDEF", "requester-login"),
+        ],
+    );
+
+    assert!(result.is_err());
+    assert!(store.stamped_commits("task-a").unwrap().is_empty());
 }

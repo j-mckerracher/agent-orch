@@ -1,8 +1,8 @@
 //! The commits MCAO stamped with a task's trailers (DPES-741, migration 0134).
 //!
-//! The daemon records each commit before the candidate's branch moves to it. Delivery accepts a commit
-//! only when a record names it, because the trailers inside a commit are text a worker can write too.
-//! Records are never updated or deleted.
+//! The daemon records each commit before the candidate's branch moves to it. Delivery accepts a commit only when a
+//! record names it, because the trailers inside a commit are text a worker can write too. A record is never changed,
+//! replaced or removed, and the first record of a commit is the one kept.
 
 use std::collections::HashMap;
 
@@ -14,7 +14,7 @@ use crate::{SqliteStore, StoreError};
 /// One commit MCAO stamped for a task, with the requester and audit id it wrote into the commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StampedCommit {
-    /// The full commit id.
+    /// The full commit id: 40 lowercase hexadecimal digits, or 64 in a SHA-256 repository.
     pub commit: String,
     /// The requester the commit names: a GitHub login, or an `hmac-sha256:` pseudonym.
     pub requester: String,
@@ -23,8 +23,8 @@ pub struct StampedCommit {
 }
 
 impl SqliteStore {
-    /// Records commits MCAO stamped for `task_id`, in one transaction. A commit that already has a record
-    /// keeps its first one.
+    /// Records commits MCAO stamped for `task_id`, in one transaction. A commit that already has a record keeps it. Any
+    /// row the table refuses fails the whole call, so nothing from the batch is recorded.
     pub fn record_stamped_commits(
         &self,
         task_id: &str,
@@ -36,8 +36,18 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin().await?;
             for record in &commits {
+                let known = sqlx::query(
+                    "SELECT 1 FROM stamped_commits WHERE task_id = ? AND commit_sha = ?",
+                )
+                .bind(&task_id)
+                .bind(&record.commit)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                if known.is_some() {
+                    continue;
+                }
                 sqlx::query(
-                    "INSERT OR IGNORE INTO stamped_commits \
+                    "INSERT INTO stamped_commits \
                      (task_id, commit_sha, requester, correlation_id) VALUES (?, ?, ?, ?)",
                 )
                 .bind(&task_id)
