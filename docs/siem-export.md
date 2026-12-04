@@ -122,4 +122,22 @@ With `"enabled": true` and `"required": true`, MCAO refuses to open a pull reque
 
 ## Delivery latency
 
-A run on a local fake receiver delivered 600 events with a p50 delivery latency of 2.6 s, a p95 delivery latency of 4.9 s, and a maximum of 5.2 s, across 34 batches. Each latency runs from the append of an audit event to the fake receiver receiving the batch that carries it. The receiver accepted every batch, so this run does not exercise the retry path. This is a measurement against a local fake receiver only. It is not a measurement against a sandbox SIEM.
+Delivery latency runs from the append of an audit event (its `observed_at`) to the first receipt that accepts the record (`accepted` or `duplicate`). A batch the receiver refuses delivers nothing, so its records keep waiting and the wait counts. A percentile covers delivered events only, so read it with the undelivered count.
+
+The two local figures come from one exporter on two receiver behaviours, not from two exporter behaviours:
+
+| Run | Receiver | p50 | p95 | Max | What the events waited for |
+| --- | --- | --- | --- | --- | --- |
+| Accept path, 600 events in 34 batches | accepts every batch on the first try | 2.6 s | 4.9 s | 5.2 s | the idle poll (`IDLE_POLL`, 5 s) |
+| Back-off, 582 events (earlier run) | first batch refused with a long `Retry-After`, clamped to 120 s (reconstructed) | not recorded | 114 s | 120 s | one 120 s back-off |
+
+- **Accept path.** An empty spool sends nothing and waits `IDLE_POLL`, so each event waits for the next poll. That wait is spread evenly over 0 to 5 s: p50 near 2.5 s, p95 near 4.75 s, maximum near 5 s. The measured figures sit 0.1 to 0.2 s above that, most likely the time one send takes (signing, HTTP, receipt check, store write). The fake clock does not model send time.
+- **Back-off.** A 503 with a `Retry-After` of 120 s or more waits 120 s (`MAX_RETRY_SECONDS`). Every event appended during the wait is delivered when it ends, so the waits spread evenly over 0 to 120 s: p95 near 114 s, maximum 120 s. The earlier run did not record its receiver script or arrival times. This is the reconstruction that matches its figures.
+- **Batch size** sets neither figure. `BATCH_EVENTS` caps a batch at 500 records. The accept-path batches held about 17 events each because the poll sets their size. A backlog above 500 costs one more send right after the first, with no extra wait.
+- **Clock.** Both figures use the host clock for the append time. The earlier fake receiver ran on the same host, so it carries no skew. A sandbox figure must end at the SIEM's ingest time, not at the receipt, and skew between the two hosts adds to every sample.
+
+`delivery_latency_on_a_healthy_receiver_is_the_idle_poll_wait`, `a_120_second_back_off_holds_every_event_that_arrives_during_it` and `three_back_offs_push_half_of_a_steady_stream_past_the_five_minute_budget` in `crates/orchestrator-store/tests/siem_export.rs` run the real exporter against the fake receiver on a simulated clock, at stated arrival rates.
+
+The five-minute budget is the design's delivery target ([decisions](design/siem-export-decisions.md)). Two consecutive 503s with the maximum hint delay a batch 240 s; a third delays it 360 s, past the budget. A 4xx or 429 pauses export for 300 s, so the events in the refused batch reach the SIEM 300 s or more after they were appended.
+
+Not measured offline: SIEM ingest lag, the network round trip to a real endpoint, clock skew, and the chain check's cost at large journal sizes. The sandbox p95 against the five-minute budget has not been measured.
