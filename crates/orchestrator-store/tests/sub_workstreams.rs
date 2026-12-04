@@ -807,6 +807,7 @@ fn transfer_refuses_a_retried_task_that_has_already_run() {
     queued_task(&f.store, "t2", "p1");
     f.store.link_task("w1", "t1", Some("o1")).unwrap();
     f.store.link_task("w1", "t2", None).unwrap();
+    // A retried task is Queued again with its earlier attempt kept; an attempt row is what shows it ran.
     for id in ["t1", "t2"] {
         f.store
             .add_attempt(
@@ -815,8 +816,8 @@ fn transfer_refuses_a_retried_task_that_has_already_run() {
                     id: format!("a-{id}"),
                     task_id: id.into(),
                     attempt_number: 1,
-                    state: AttemptState::Failed,
-                    failure_reason: Some("The run failed.".into()),
+                    state: AttemptState::Pending,
+                    failure_reason: None,
                     summary: None,
                     changed_files: None,
                 },
