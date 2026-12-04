@@ -1377,6 +1377,9 @@ fn legacy_always_decide_conversation_question_reroutes_and_can_be_answered() {
             "1.0.0",
         )
         .unwrap();
+    api.store
+        .complete_conversation_turn("t-legacy-conv", orchestrator_store::TurnBlock::None)
+        .unwrap();
     let q = api
         .store
         .raise_question_detailed(
