@@ -536,6 +536,7 @@ impl GitHub for FakeGitHub {
                 merge_sha: None,
                 merged_at: None,
                 closed_at: None,
+                draft: false,
                 same_repository: true,
             },
         );
@@ -582,6 +583,7 @@ mod tests {
             merge_sha: None,
             merged_at: None,
             closed_at: None,
+            draft: false,
             same_repository: true,
         }
     }

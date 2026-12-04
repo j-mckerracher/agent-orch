@@ -19,9 +19,11 @@
 //! 1. The pull request on the receipt's branch is found by branch. `find_by_branch` answers in any
 //!    state, so a closed pull request on the branch is found too.
 //! 2. A pull request found is viewed. At the candidate head, on the receipt's branch, into the approved
-//!    base, at its own page, its facts are recorded (`pr_opened`). At another head the receipt fails with
-//!    `pr_head_mismatch`; any other difference fails it with `readback_mismatch`. Facts the store cannot
-//!    hold, such as a pull request number above its cap, fail it with `pr_facts_refused`.
+//!    base, at its own page, and open and not a draft, its facts are recorded (`pr_opened`). Any other
+//!    state fails the receipt with its own reason: `pr_closed`, `pr_merged` or `pr_draft`. At another
+//!    head it fails with `pr_head_mismatch`; any other difference fails it with `readback_mismatch`.
+//!    Facts the store cannot hold, such as a pull request number above its cap, fail it with
+//!    `pr_facts_refused`.
 //! 3. No pull request found: the project's origin must still be the repository the approval named, or
 //!    the receipt fails with `repository_moved`. The remote branch is read. At another commit the receipt
 //!    fails with `branch_exists`, the refusal the executor gives the same state. Absent, or at the
@@ -39,7 +41,7 @@
 //!
 //! Returned receipts (`adopted` past version 2) get a pass of their own, after the one above. It looks for a
 //! pull request under every destination the stored approvals name, in any state and whether or not delivery
-//! is still on. A pull request found is recorded, through `pr_pending` and without a push. A receipt with
+//! is still on. A pull request found is settled by the rules above, through `pr_pending` and without a push. A receipt with
 //! nothing found waits once; then, unless the create path can still retry it, it fails with
 //! `retry_unavailable`, so the candidate can be discarded.
 
@@ -48,6 +50,7 @@ use std::time::Instant;
 
 use orchestrator_core::approval::{ApprovalActionKind, ApprovalState};
 use orchestrator_core::authorization::{Action, ActionKind, Destination};
+use orchestrator_core::landing::PrState;
 use orchestrator_git::branch_push;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
 use orchestrator_git::Repository;
@@ -627,8 +630,9 @@ impl DaemonApi {
 }
 
 /// What `view` must show to be the pull request a receipt opened: the candidate as its head, the receipt's
-/// branch, the approved base, and its own page. Any state: the receipt records what was opened, and a later
-/// close does not change that. The executor records a pull request found during a retry with it too.
+/// branch, the approved base, its own page, and open and ready for review. Any other state is its own reason,
+/// so a receipt never records a pull request that is not open and ready. The executor records a pull request
+/// found during a retry with it too.
 pub(super) fn opened_facts(
     view: &PullRequestView,
     remote: &RepoRef,
@@ -637,6 +641,14 @@ pub(super) fn opened_facts(
 ) -> Result<HandoffPullRequest, &'static str> {
     if view.head_sha != binding.candidate_sha {
         return Err("pr_head_mismatch");
+    }
+    match view.state {
+        PrState::Open => {}
+        PrState::Merged => return Err("pr_merged"),
+        PrState::Closed => return Err("pr_closed"),
+    }
+    if view.draft {
+        return Err("pr_draft");
     }
     let page = format!("https://github.com/{remote}/pull/{}", view.number);
     if view.head_branch != binding.branch

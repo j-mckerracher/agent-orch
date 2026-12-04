@@ -722,8 +722,7 @@ impl DaemonApi {
                     .github
                     .view(&remote, number)
                     .map_err(|_| "lookup_failed")?;
-                let facts = opened_facts(&view, &remote, binding, &target)
-                    .map_err(|_| fail("pr_exists"))?;
+                let facts = opened_facts(&view, &remote, binding, &target).map_err(&fail)?;
                 self.require_audit_sink_commit()?;
                 let granted = Some((approval_id, &approval));
                 if !self
@@ -1059,6 +1058,7 @@ fn readback_matches(
 ) -> bool {
     let canonical = format!("https://github.com/{remote}/pull/{}", view.number);
     view.state == PrState::Open
+        && !view.draft
         && view.head_branch == branch
         && view.base_branch == candidate.target
         && view.head_sha == candidate.commit

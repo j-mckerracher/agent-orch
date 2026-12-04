@@ -351,6 +351,7 @@ fn a_claim_from_a_fork_or_another_repository_is_refused_with_its_reason() {
         &fork.repo,
         PullRequestView {
             head_sha: head.clone(),
+            draft: false,
             same_repository: false,
             ..view(NUMBER, WORKER_BRANCH)
         },

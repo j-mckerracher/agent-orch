@@ -65,7 +65,7 @@ mod wire {
     /// `gh pr view --json` fields.
     pub const VIEW_FIELDS: &str =
         "number,state,headRefName,baseRefName,headRefOid,mergeable,title,mergeCommit,\
-         isCrossRepository,headRepositoryOwner,url,mergedAt,closedAt";
+         isCrossRepository,headRepositoryOwner,url,isDraft,mergedAt,closedAt";
     /// `gh pr checks --required --json` fields. `bucket` is pass, fail, pending, skipping or cancel.
     pub const CHECK_FIELDS: &str = "name,bucket";
     /// `gh pr checks --json` fields for every check, required or not. `link` and `workflow` tell
@@ -236,6 +236,8 @@ pub struct PullRequestView {
     /// The pull request's own page: `https://github.com/{owner}/{name}/pull/{number}`.
     pub url: String,
     pub state: PrState,
+    /// Whether the pull request is a draft. A draft is not an open, ready pull request.
+    pub draft: bool,
     pub head_branch: String,
     pub base_branch: String,
     /// 40 lower-case hex characters.
@@ -691,6 +693,10 @@ pub fn parse_view(
     }
     let merged_at = outcome_time(&value, "mergedAt")?.filter(|_| state == PrState::Merged);
     let closed_at = outcome_time(&value, "closedAt")?.filter(|_| state == PrState::Closed);
+    let draft = value
+        .get("isDraft")
+        .and_then(Value::as_bool)
+        .ok_or(GitHubError::Failed("bad_draft"))?;
     Ok(PullRequestView {
         number,
         url: url.to_owned(),
@@ -704,6 +710,7 @@ pub fn parse_view(
         merge_sha,
         merged_at,
         closed_at,
+        draft,
         // `is_from_repo` refused a fork above.
         same_repository: true,
     })
@@ -1118,10 +1125,23 @@ mod tests {
     fn view_json(state: &str, mergeable: &str, merge_commit: &str) -> String {
         format!(
             r#"{{"number":7,"state":"{state}","headRefName":"moa/fix","baseRefName":"main",
-            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it","url":"https://github.com/octo/demo/pull/7",
+            "headRefOid":"{SHA}","mergeable":"{mergeable}","title":"Fix it","url":"https://github.com/octo/demo/pull/7","isDraft":false,
             "mergeCommit":{merge_commit},
             "isCrossRepository":false,"headRepositoryOwner":{{"login":"octo"}}}}"#
         )
+    }
+
+    #[test]
+    fn github_view_reads_whether_the_pull_request_is_a_draft() {
+        let ready = view_json("OPEN", "MERGEABLE", "null");
+        assert!(!parse_view(ready.as_bytes(), 7, &repo()).unwrap().draft);
+        let draft = ready.replace(r#""isDraft":false"#, r#""isDraft":true"#);
+        assert!(parse_view(draft.as_bytes(), 7, &repo()).unwrap().draft);
+        let missing = ready.replace(r#""isDraft":false,"#, "");
+        assert_eq!(
+            parse_view(missing.as_bytes(), 7, &repo()),
+            Err(GitHubError::Failed("bad_draft"))
+        );
     }
 
     #[test]
@@ -1266,6 +1286,7 @@ mod tests {
             ["pr", "view", "7", "--repo", "github.com/octo/demo"]
         );
         assert!(view.last().unwrap().contains("headRefOid"));
+        assert!(view.last().unwrap().contains("isDraft"));
         assert!(view.last().unwrap().contains("isCrossRepository"));
         assert!(view.last().unwrap().contains("headRepositoryOwner"));
         assert!(view.last().unwrap().ends_with(",mergedAt,closedAt"));

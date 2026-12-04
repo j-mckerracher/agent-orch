@@ -12,6 +12,7 @@ use orchestrator_core::authorization;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
+use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::TaskEvent;
@@ -800,6 +801,54 @@ fn a_pull_request_into_another_base_fails_the_receipt_as_a_readback_mismatch() {
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
     assert_eq!(receipt.reason.as_deref(), Some("readback_mismatch"));
+}
+
+#[test]
+fn a_closed_pull_request_on_the_branch_fails_the_receipt_as_closed() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
+}
+
+#[test]
+fn a_merged_pull_request_on_the_branch_fails_the_receipt_as_merged() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Merged;
+    view.merge_sha = Some(pr.candidate.clone());
+    view.merged_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_merged"));
+}
+
+#[test]
+fn a_draft_pull_request_on_the_branch_fails_the_receipt_as_draft() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_draft"));
 }
 
 #[test]
@@ -1789,6 +1838,53 @@ fn a_discard_is_refused_while_a_returned_create_is_unresolved() {
         Some(orchestrator_store::ArchiveError::CreateUnresolved)
     );
     assert!(!pr.store().task_discarded(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn an_archive_is_refused_while_a_pr_pending_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+
+    let refused = pr.store().archive_tasks(&[TASK.to_owned()]);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_archived(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+#[test]
+fn an_archive_is_refused_while_a_returned_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+
+    let refused = pr.store().archive_tasks(&[TASK.to_owned()]);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_archived(TASK).unwrap());
     assert_eq!(
         pr.receipt().map(|receipt| receipt.state),
         Some(HandoffState::Adopted)
