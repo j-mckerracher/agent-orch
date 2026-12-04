@@ -277,6 +277,34 @@ pub fn delivered_commits(
     commits_between(slot, head, &[upstream.to_owned()])
 }
 
+/// Whether `ancestor` is `descendant` or one of its ancestors. Git exits 1 for a plain no; any other failure is an error.
+pub fn is_ancestor(slot: &Path, ancestor: &str, descendant: &str) -> Result<bool, TrailerError> {
+    let output = crate::slot_git_command(slot)
+        .args([
+            "-c",
+            "core.commitGraph=false",
+            "merge-base",
+            "--is-ancestor",
+            ancestor,
+            descendant,
+        ])
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| TrailerError::Git {
+            step: "merge-base".to_owned(),
+            detail: error.to_string(),
+        })?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(TrailerError::Git {
+            step: "merge-base".to_owned(),
+            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        }),
+    }
+}
+
 /// Refuses a repository whose history is shallow or grafted. A boundary hides the history beneath it, and a graft
 /// changes the parents of a commit. A boundary on the base or excluded side hides commits the candidate shares with
 /// that side; the walk would count them as the candidate's own, and stamping would rewrite them. Neither can be

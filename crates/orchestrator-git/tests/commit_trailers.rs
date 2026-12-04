@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use orchestrator_git::commit_trailers::{
-    delivered_commits, finish_stamp, prepare_stamp, CandidateTrailers, TrailerError,
+    delivered_commits, finish_stamp, is_ancestor, prepare_stamp, CandidateTrailers, TrailerError,
 };
 
 const TASK: &str = "task-trailers";
@@ -979,4 +979,34 @@ fn a_stamp_that_rewrites_nothing_is_refused_once_the_branch_has_moved() {
         Err(TrailerError::BranchMoved)
     ));
     assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), moved);
+}
+
+#[test]
+fn a_target_rewritten_past_the_commit_read_first_is_not_an_ancestor_of_its_replacement() {
+    // The target read before a pull request opens must still be an ancestor of the target read right before it. A
+    // rewrite breaks that and a forward move keeps it.
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "one.txt", "one");
+    let read_first = git(path, &["rev-parse", "HEAD"]);
+    let tree = git(path, &["rev-parse", "HEAD^{tree}"]);
+    let rewritten = git(
+        path,
+        &["commit-tree", &tree, "-p", &base, "-m", "rewritten target"],
+    );
+    let forward = git(
+        path,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &read_first,
+            "-m",
+            "forward target",
+        ],
+    );
+
+    assert!(is_ancestor(path, &read_first, &read_first).unwrap());
+    assert!(is_ancestor(path, &read_first, &forward).unwrap());
+    assert!(!is_ancestor(path, &read_first, &rewritten).unwrap());
 }
