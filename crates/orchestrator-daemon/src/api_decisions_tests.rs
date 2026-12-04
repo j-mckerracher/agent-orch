@@ -1368,6 +1368,15 @@ fn startup_hands_open_orchestrator_questions_back_under_always_decide() {
 fn legacy_always_decide_conversation_question_reroutes_and_can_be_answered() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
+    api.store
+        .begin_conversation_turn(
+            &orchestrator_store::ConversationTarget::Global,
+            "t-legacy-conv",
+            "hi",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
     let q = api
         .store
         .raise_question_detailed(
