@@ -989,6 +989,39 @@ fn an_issue_refuses_a_discarded_task_and_writes_nothing() {
 }
 
 #[test]
+fn an_issue_refuses_an_archived_task_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    start_cloud_task(&store, "cloud-1", RUN);
+    store
+        .record_cloud_candidate("cloud-1", RUN, CANDIDATE)
+        .unwrap();
+    store
+        .transition("cloud-1", TaskEvent::VerificationOutcome { passed: true })
+        .unwrap();
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    raw_exec(
+        &path,
+        "UPDATE tasks SET archived_at = CURRENT_TIMESTAMP WHERE id = 'cloud-1'",
+    )
+    .unwrap();
+    assert!(store.task_archived("cloud-1").unwrap());
+    assert!(!store
+        .issue_handoff_pr("cloud-1", RUN, 1, None, None)
+        .unwrap());
+    let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
+}
+
+#[test]
 fn a_new_receipt_carries_a_uuid_v7_that_a_repeat_claim_returns_unchanged() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_with_project(&directory.path().join("store.sqlite"));

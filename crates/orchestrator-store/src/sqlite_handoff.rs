@@ -325,7 +325,7 @@ impl SqliteStore {
     /// Moves a receipt from `adopted` to `pr_pending`, a compare-and-set: `true` for the ONE call
     /// that moved it. Only that caller may push and create the pull request, and it commits this
     /// move before the remote call. Any other call gets `false`, because the receipt is in another
-    /// state. The same transaction refuses a discarded task and, when `grant` names an approval, an
+    /// state. The same transaction refuses a discarded or archived task and, when `grant` names an approval, an
     /// approval that is not granted for exactly that action, so a withdrawal or a changed destination
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     /// `delivery` is the destination a pull request is created for, with the configured base as the caller
@@ -354,6 +354,15 @@ impl SqliteStore {
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
+            // An archived task's slot is returned, so no receipt is issued for it. A create that still holds its
+            // adopted receipt then fails as `slot_returned`.
+            let archived = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
+            )
+            .bind(task_id.as_str())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .is_some();
             let granted = match &grant {
                 None => true,
                 Some((approval_id, expected)) => {
@@ -398,7 +407,7 @@ impl SqliteStore {
                     }
                 }
             };
-            if discarded || !granted || !delivery_ok {
+            if discarded || archived || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }
