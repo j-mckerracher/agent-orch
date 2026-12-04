@@ -1,13 +1,16 @@
 //! The revert scan (DPES-748). A pass reads the reverts that a base branch of a project's stored
 //! pull requests received in the last `REVERT_LOOKBACK_DAYS`, through the operator's own `gh` (see
-//! `orchestrator_git::github::RevertScan`), and stores them, so the outcome counts can say which
-//! merged pull requests were reverted. The pass never writes to the forge.
+//! `orchestrator_git::github::RevertScan`), and stores them with the time of the read and whether
+//! it was complete. The outcome counts then say which merged pull requests were reverted. The pass
+//! never writes to the forge.
 //!
 //! It runs on the landing thread after `feedback_tick`. A pass happens at most every
 //! `REVERT_TICK_MS` and scans one (project, base branch) pair: the one that is due longest. A pair
-//! is scanned again `REVERT_SCAN_INTERVAL_MS` after a good scan, and `REVERT_RETRY_MS` after a
-//! failed one. A `RateLimited` answer pauses the poller, as it does for the pull request reads.
-//! Only the fixed text of a `GitHubError` reaches a log, never host output.
+//! is scanned again `REVERT_SCAN_INTERVAL_MS` after a read, and `REVERT_RETRY_MS` after a failed
+//! one. A local-only project is never read. A project whose stored pull requests belong to another
+//! repository than its origin is not scanned, since its numbers would name other pull requests. A
+//! `RateLimited` answer pauses the poller, as it does for the pull request reads. Only the fixed text
+//! of a `GitHubError` reaches a log, never host output.
 
 use orchestrator_git::github::GitHubError;
 
@@ -20,7 +23,7 @@ const LOG: &str = "pr_reverts";
 /// is inside this window at a scan.
 pub(super) const REVERT_LOOKBACK_DAYS: u64 = 14;
 pub(super) const REVERT_LOOKBACK_MS: u64 = REVERT_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
-/// Milliseconds between two scans of one (project, base branch) pair after a good scan.
+/// Milliseconds between two scans of one (project, base branch) pair after a read.
 pub(super) const REVERT_SCAN_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
 /// Milliseconds before a failed scan of a pair is tried again.
 pub(super) const REVERT_RETRY_MS: u64 = 15 * 60 * 1000;
@@ -44,6 +47,11 @@ impl DaemonApi {
                 .warn(LOG, "revert_targets_failed", &[]);
             return;
         };
+        // The filter reads the store, so it runs before the schedule lock is taken.
+        let targets: Vec<(String, String)> = targets
+            .into_iter()
+            .filter(|(project_id, _)| self.on_github(project_id))
+            .collect();
         let next = {
             let schedule = lock(&self.landing.schedule);
             targets
@@ -84,9 +92,26 @@ impl DaemonApi {
     }
 
     /// Reads the reverts of `base` in the repository of `project_id` since the lookback, and stores
-    /// them. A store write holds the serving gate, so a closed gate stores nothing.
+    /// them with the time of the read and whether it was complete. A store write holds the serving
+    /// gate, so a closed gate stores nothing.
     fn scan_reverts(&self, project_id: &str, base: &str, now_ms: u64) -> Result<(), GitHubError> {
         let repo = self.repo_for_project(project_id)?;
+        // Stored pull requests name the repository they were read from. A different origin would
+        // reuse their numbers for other pull requests, so such a project is not scanned.
+        let bound = self
+            .store
+            .pull_request_bound_repos(project_id)
+            .map_err(|_| GitHubError::Failed("store"))?;
+        if bound.iter().any(|(owner, name)| {
+            !owner.eq_ignore_ascii_case(repo.owner()) || !name.eq_ignore_ascii_case(repo.name())
+        }) {
+            self.config.diagnostics.warn(
+                LOG,
+                "revert_scan_remote_mismatch",
+                &[("project", &project_code(project_id))],
+            );
+            return Ok(());
+        }
         let since = rfc3339(now_ms.saturating_sub(REVERT_LOOKBACK_MS));
         let scan = self.github.recent_reverts(&repo, base, &since)?;
         if !scan.complete {
@@ -100,7 +125,13 @@ impl DaemonApi {
             return Ok(());
         };
         self.store
-            .observe_pull_request_reverts(project_id, &scan.facts)
+            .observe_pull_request_reverts(
+                project_id,
+                base,
+                &scan.facts,
+                scan.complete,
+                &rfc3339(now_ms),
+            )
             .map_err(|_| GitHubError::Failed("store"))
     }
 }

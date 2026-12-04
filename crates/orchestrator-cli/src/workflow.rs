@@ -1194,7 +1194,28 @@ fn pr_outcomes_table(outcomes: &orchestrator_store::PullRequestOutcomes) -> Stri
         outcomes.unknown_time.closed_unmerged,
         outcomes.unknown_time.reverted
     ));
+    if !outcomes.revert_coverage.is_empty() {
+        table.push_str("\n| project | base | reverts | scanned_at |\n| --- | --- | --- | --- |\n");
+        for entry in &outcomes.revert_coverage {
+            table.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                entry.project_id.replace('|', "\\|"),
+                entry.base_branch,
+                revert_state_text(entry.state),
+                entry.scanned_at.as_deref().unwrap_or("-"),
+            ));
+        }
+    }
     table
+}
+
+/// The spelling of a revert scan's coverage state, as the table and the JSON both show it.
+fn revert_state_text(state: orchestrator_store::RevertCoverageState) -> &'static str {
+    match state {
+        orchestrator_store::RevertCoverageState::NotScanned => "not_scanned",
+        orchestrator_store::RevertCoverageState::Incomplete => "incomplete",
+        orchestrator_store::RevertCoverageState::Complete => "complete",
+    }
 }
 
 pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
@@ -2371,6 +2392,7 @@ mod tests {
             days: vec![period("2026-11-28", 2, 1, 1)],
             weeks: vec![period("2026-11-23", 2, 1, 1)],
             unknown_time: counts(1, 0, 0),
+            revert_coverage: Vec::new(),
         };
         assert_eq!(
             pr_outcomes_table(&outcomes),
@@ -2380,6 +2402,40 @@ mod tests {
 | day | 2026-11-28 | 2 | 1 | 1 |
 | week | 2026-11-23 | 2 | 1 | 1 |
 | unknown_time | - | 1 | 0 | 0 |
+"
+        );
+    }
+
+    #[test]
+    fn the_pr_outcomes_table_lists_the_revert_scan_coverage_after_the_counts() {
+        let outcomes = orchestrator_store::PullRequestOutcomes {
+            revert_coverage: vec![
+                orchestrator_store::RevertCoverage {
+                    project_id: "p1|a".to_owned(),
+                    base_branch: "main".to_owned(),
+                    state: orchestrator_store::RevertCoverageState::Complete,
+                    scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
+                },
+                orchestrator_store::RevertCoverage {
+                    project_id: "p2".to_owned(),
+                    base_branch: "main".to_owned(),
+                    state: orchestrator_store::RevertCoverageState::NotScanned,
+                    scanned_at: None,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            pr_outcomes_table(&outcomes),
+            "\
+| span | period | merged | closed_unmerged | reverted |
+| --- | --- | --- | --- | --- |
+| unknown_time | - | 0 | 0 | 0 |
+
+| project | base | reverts | scanned_at |
+| --- | --- | --- | --- |
+| p1\\|a | main | complete | 2026-11-30T12:00:00Z |
+| p2 | main | not_scanned | - |
 "
         );
     }

@@ -19,7 +19,8 @@ use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::records::Project;
 use orchestrator_store::{
     MergeClaim, MergeState, OutcomeCounts, PeriodOutcomes, PullRequestChange, PullRequestError,
-    PullRequestSeen, SqliteStore, Store, StoreError, StoredCheck,
+    PullRequestSeen, RevertCoverage, RevertCoverageState, SqliteStore, Store, StoreError,
+    StoredCheck,
 };
 use serde_json::json;
 use sqlx::migrate::Migrator;
@@ -1355,7 +1356,13 @@ fn pr_outcomes_count_a_merged_pull_request_that_a_revert_names_in_its_merge_peri
         Some("2026-11-30T00:00:00Z"),
     );
     store
-        .observe_pull_request_reverts("p1", &[pull_request_revert(9, 1)])
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
         .unwrap();
 
     let outcomes = store.pull_request_outcomes(None).unwrap();
@@ -1395,6 +1402,7 @@ fn pr_outcomes_count_a_merged_pull_request_whose_merge_commit_a_revert_names() {
     store
         .observe_pull_request_reverts(
             "p1",
+            "main",
             &[
                 RevertFact {
                     reverting: ChangeRef::Commit("2".repeat(40)),
@@ -1405,6 +1413,8 @@ fn pr_outcomes_count_a_merged_pull_request_whose_merge_commit_a_revert_names() {
                     reverted: ChangeRef::Commit("3".repeat(40)),
                 },
             ],
+            true,
+            "2026-11-30T12:00:00Z",
         )
         .unwrap();
 
@@ -1419,15 +1429,160 @@ fn pr_outcomes_keep_a_revert_of_a_pull_request_that_a_retry_replaced() {
     let (store, path) = seeded(directory.path());
     try_sql(
         &path,
-        "INSERT INTO pull_request_outcome_history (project_id, number, state, merged_at, closed_at) \
-         VALUES ('p1', 9, 'merged', '2026-11-28T10:00:00Z', NULL)",
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 9, 'merged', '2026-11-28T10:00:00Z', NULL, 'main')",
     )
     .unwrap();
     store
-        .observe_pull_request_reverts("p1", &[pull_request_revert(90, 9)])
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(90, 9)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
         .unwrap();
 
     let outcomes = store.pull_request_outcomes(None).unwrap();
 
     assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 1)]);
+}
+
+#[test]
+fn pr_outcomes_do_not_count_a_revert_that_landed_on_another_base_branch() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "release",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 0)]);
+}
+
+#[test]
+fn pr_outcomes_match_a_retried_pull_request_only_when_its_known_base_branch_is_the_same() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 9, 'merged', '2026-11-28T10:00:00Z', NULL, 'main')",
+    )
+    .unwrap();
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 8, 'merged', '2026-11-28T11:00:00Z', NULL, NULL)",
+    )
+    .unwrap();
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(90, 9), pull_request_revert(91, 8)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 2, 0, 1)]);
+}
+
+#[test]
+fn pr_outcomes_report_each_base_branch_as_not_scanned_then_complete_then_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    let coverage = |store: &SqliteStore| store.pull_request_outcomes(None).unwrap().revert_coverage;
+    let main_coverage = |state, scanned_at: Option<&str>| RevertCoverage {
+        project_id: "p1".to_owned(),
+        base_branch: "main".to_owned(),
+        state,
+        scanned_at: scanned_at.map(str::to_owned),
+    };
+
+    assert_eq!(
+        coverage(&store),
+        [main_coverage(RevertCoverageState::NotScanned, None)]
+    );
+
+    store
+        .observe_pull_request_reverts("p1", "main", &[], true, "2026-11-30T12:00:00Z")
+        .unwrap();
+    assert_eq!(
+        coverage(&store),
+        [main_coverage(
+            RevertCoverageState::Complete,
+            Some("2026-11-30T12:00:00Z")
+        )]
+    );
+
+    store
+        .observe_pull_request_reverts("p1", "main", &[], false, "2026-12-01T12:00:00Z")
+        .unwrap();
+    assert_eq!(
+        coverage(&store),
+        [main_coverage(
+            RevertCoverageState::Incomplete,
+            Some("2026-12-01T12:00:00Z")
+        )]
+    );
+}
+
+#[test]
+fn a_revert_scan_that_finds_nothing_still_records_that_it_completed() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+
+    store
+        .observe_pull_request_reverts("p1", "main", &[], true, "2026-11-30T12:00:00Z")
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 0)]);
+    assert_eq!(
+        outcomes.revert_coverage,
+        [RevertCoverage {
+            project_id: "p1".to_owned(),
+            base_branch: "main".to_owned(),
+            state: RevertCoverageState::Complete,
+            scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
+        }]
+    );
 }

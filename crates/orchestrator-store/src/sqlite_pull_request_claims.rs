@@ -288,8 +288,8 @@ impl SqliteStore {
                 Some("closed") => {
                     sqlx::query(
                         "INSERT OR IGNORE INTO pull_request_outcome_history \
-                         (project_id, number, state, merged_at, closed_at) \
-                         SELECT project_id, number, state, merged_at, closed_at \
+                         (project_id, number, state, merged_at, closed_at, base_branch) \
+                         SELECT project_id, number, state, merged_at, closed_at, base_branch \
                          FROM pull_requests WHERE task_id = ?",
                     )
                     .bind(&seen.task_id)

@@ -138,6 +138,11 @@ fn the_table_counts_every_project_by_day_and_week() {
 | week | 2026-11-23 | 1 | 1 | 0 |
 | week | 2026-11-30 | 1 | 0 | 0 |
 | unknown_time | - | 0 | 0 | 0 |
+
+| project | base | reverts | scanned_at |
+| --- | --- | --- | --- |
+| p1 | main | not_scanned | - |
+| p2 | main | not_scanned | - |
 "
     );
 }
@@ -158,7 +163,8 @@ fn the_project_flag_limits_the_json_counts_to_that_project() {
         json!({
             "days": [{"period": "2026-11-28", "merged": 1, "closed_unmerged": 1, "reverted": 0}],
             "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 1, "reverted": 0}],
-            "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0}
+            "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0},
+            "revert_coverage": [{"project_id": "p1", "base_branch": "main", "state": "not_scanned", "scanned_at": null}]
         })
     );
 }
@@ -171,10 +177,13 @@ fn the_table_counts_a_merged_pull_request_that_a_revert_names_in_its_merge_perio
     store
         .observe_pull_request_reverts(
             "p1",
+            "main",
             &[RevertFact {
                 reverting: ChangeRef::PullRequest(50),
                 reverted: ChangeRef::PullRequest(1),
             }],
+            true,
+            "2026-11-30T12:00:00Z",
         )
         .expect("record revert");
     drop(store);
@@ -191,6 +200,11 @@ fn the_table_counts_a_merged_pull_request_that_a_revert_names_in_its_merge_perio
 | week | 2026-11-23 | 1 | 1 | 1 |
 | week | 2026-11-30 | 1 | 0 | 0 |
 | unknown_time | - | 0 | 0 | 0 |
+
+| project | base | reverts | scanned_at |
+| --- | --- | --- | --- |
+| p1 | main | complete | 2026-11-30T12:00:00Z |
+| p2 | main | not_scanned | - |
 "
     );
 }

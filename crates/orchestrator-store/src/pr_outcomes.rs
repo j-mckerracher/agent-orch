@@ -2,8 +2,8 @@
 //!
 //! Reviewers ask whether agent-authored work survives review and merge. This module answers from
 //! data the daemon already stores: `pull_requests.merged_at` and `closed_at` (migration 0101), the
-//! outcomes kept after a task retries (migration 0123), and the merge commits and reverts that the
-//! revert scan records (migration 0133). It writes nothing that the counts read back.
+//! outcomes kept after a task retries (migration 0123), and the merge commits, reverts and revert
+//! scan records of migration 0133. It writes nothing that the counts read back.
 //!
 //! # Definitions
 //!
@@ -11,17 +11,19 @@
 //!
 //! - **Metrics.** `merged` counts pull requests GitHub reports as merged, reverted ones included.
 //!   `closed_unmerged` counts pull requests closed without a merge. `reverted` counts the merged
-//!   pull requests that a later change on the base branch reverted, so it never exceeds `merged`
-//!   in a period. Open pull requests are excluded, so no rate is computed here.
-//! - **Reverted.** A merged pull request is reverted when a revert the forge reports names it. A
-//!   revert names a pull request when its title, or the first line of its body, begins with a
-//!   revert word (`Revert`, `Reverts`, `Reverted`) and carries the pull request's `#number`. A
-//!   revert names a commit when a commit message says `This reverts commit <sha>` with the merge
-//!   commit's id. The revert scan reads each base branch of a project over the last 14 days, every
-//!   six hours, so a revert is found soon after it lands. A merge commit is stored from the first
-//!   poll that sees the merge. A pull request whose merge was read before that is counted only by
-//!   a revert that names its number. A revert of a revert is not followed, so the reverted pull
-//!   request keeps its mark.
+//!   pull requests that a later change on the same base branch reverted, so it never exceeds
+//!   `merged` in a period. Open pull requests are excluded, so no rate is computed here.
+//! - **Reverted.** A merged pull request is reverted when a revert the forge reports names it, on
+//!   the base branch it merged into. A revert names a pull request of its repository by `#number`,
+//!   unqualified or qualified with that repository. A reference qualified with another repository
+//!   names nothing here. A revert also names a pull request when a commit message says that it
+//!   reverts the pull request's merge commit, by its full id. A merged pull request moved to the
+//!   outcome history before migration 0133 has no recorded base branch, so no revert matches it.
+//! - **Coverage.** Each base branch of a project has a revert scan record. `complete` means that the
+//!   last finished scan read every list to its end. `incomplete` means that a bound stopped it, so
+//!   a revert may be missing. `not_scanned` means that no scan has finished, so the `reverted`
+//!   count of that base is unknown, not zero. A project that is local-only, or whose stored pull
+//!   requests belong to another repository, is not scanned.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
 //!   `pull_request_outcome_history`. A retried task replaces its closed row, and the history keeps
 //!   that outcome by pull request, so the count does not drop. A row exists only for a task MCAO
@@ -36,8 +38,8 @@
 //! - **Unknown time.** A merged or closed row with no usable outcome time is counted under
 //!   `unknown_time` and in no period. Rows that settled before migration 0101 are in this group,
 //!   because nothing backfilled them. They are never counted as zero or placed on a guessed day.
-//! - **Late data.** Counts are computed on every read from the stored rows and reverts. A pull
-//!   request whose state changes late lands in the period of its own event time, and a revert
+//! - **Late data.** Counts are computed on every read from the stored rows, reverts and coverage. A
+//!   pull request whose state changes late lands in the period of its own event time, and a revert
 //!   found later raises `reverted` for an earlier period. Settled rows are final, so a row never
 //!   moves between periods.
 
@@ -81,13 +83,38 @@ pub struct PeriodOutcomes {
     pub counts: OutcomeCounts,
 }
 
-/// Outcome counts by UTC day and by UTC week, oldest first.
+/// What the last finished revert scan of one (project, base branch) pair read, and when. A pair
+/// that no scan has finished is `NotScanned`: its `reverted` count is unknown, not zero.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RevertCoverage {
+    pub project_id: String,
+    pub base_branch: String,
+    pub state: RevertCoverageState,
+    /// When that scan ran, RFC 3339 UTC. Absent before the first finished scan.
+    pub scanned_at: Option<String>,
+}
+
+/// Whether the last finished revert scan of a base branch read every list to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevertCoverageState {
+    /// No revert scan of this base branch has finished.
+    NotScanned,
+    /// The last finished scan stopped at a bound, so a revert may be missing.
+    Incomplete,
+    /// The last finished scan read every list to its end.
+    Complete,
+}
+
+/// Outcome counts by UTC day and by UTC week, oldest first, with the revert scan coverage of the
+/// base branches the counts read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PullRequestOutcomes {
     pub days: Vec<PeriodOutcomes>,
     pub weeks: Vec<PeriodOutcomes>,
     /// Settled pull requests with no usable outcome time. In no day and no week.
     pub unknown_time: OutcomeCounts,
+    pub revert_coverage: Vec<RevertCoverage>,
 }
 
 /// What the counts read of one stored pull request.
@@ -96,7 +123,7 @@ pub struct OutcomeRow {
     pub state: PrState,
     pub merged_at: Option<String>,
     pub closed_at: Option<String>,
-    /// A revert the forge reported names this pull request.
+    /// A revert on the same base branch names this pull request.
     pub reverted: bool,
 }
 
@@ -121,7 +148,7 @@ fn week_start(day: Date) -> Option<Date> {
 }
 
 /// Counts the settled rows by period. Open rows are skipped. Pure: the same rows in any order
-/// give the same result.
+/// give the same result. The coverage is not part of the rows, so it is empty here.
 pub fn count_outcomes(rows: &[OutcomeRow]) -> PullRequestOutcomes {
     let mut days = std::collections::BTreeMap::<Date, OutcomeCounts>::new();
     let mut weeks = std::collections::BTreeMap::<Date, OutcomeCounts>::new();
@@ -156,33 +183,37 @@ pub fn count_outcomes(rows: &[OutcomeRow]) -> PullRequestOutcomes {
         days: periods(days),
         weeks: periods(weeks),
         unknown_time,
+        revert_coverage: Vec::new(),
     }
 }
 
 impl SqliteStore {
-    /// Outcome counts of the pull requests of one project, or of all. Writes nothing.
+    /// Outcome counts of the pull requests of one project, or of all, with the revert scan coverage
+    /// of their base branches. Writes nothing.
     pub fn pull_request_outcomes(
         &self,
         project_id: Option<&str>,
     ) -> Result<PullRequestOutcomes, StoreError> {
+        let revert_coverage = self.pull_request_revert_coverage(project_id)?;
         let project_id = project_id.map(str::to_owned);
         let rows = self.call(move |pool| async move {
             let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>, i64)>(
                 "WITH outcomes AS ( \
-                   SELECT p.project_id, p.number, p.state, p.merged_at, p.closed_at \
+                   SELECT p.project_id, p.number, p.state, p.merged_at, p.closed_at, p.base_branch \
                    FROM pull_requests p \
                    WHERE p.state != 'open' AND (?1 IS NULL OR p.project_id = ?1) \
                      AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
                                      WHERE h.project_id = p.project_id AND h.number = p.number) \
                    UNION ALL \
-                   SELECT project_id, number, state, merged_at, closed_at \
+                   SELECT project_id, number, state, merged_at, closed_at, base_branch \
                    FROM pull_request_outcome_history \
                    WHERE ?1 IS NULL OR project_id = ?1) \
                  SELECT o.state, o.merged_at, o.closed_at, EXISTS ( \
                    SELECT 1 FROM pull_request_reverts r \
-                   WHERE r.project_id = o.project_id AND (r.reverted = 'pull:' || o.number \
-                     OR r.reverted = (SELECT 'commit:' || m.merge_sha FROM pull_request_merge_shas m \
-                                      WHERE m.project_id = o.project_id AND m.number = o.number))) \
+                   WHERE r.project_id = o.project_id AND r.base_branch = o.base_branch \
+                     AND (r.reverted = 'pull:' || o.number \
+                       OR r.reverted = (SELECT 'commit:' || m.merge_sha FROM pull_request_merge_shas m \
+                                        WHERE m.project_id = o.project_id AND m.number = o.number))) \
                  FROM outcomes o",
             )
             .bind(&project_id)
@@ -205,7 +236,45 @@ impl SqliteStore {
                 })
                 .collect::<Result<Vec<_>, StoreError>>()
         })?;
-        Ok(count_outcomes(&rows))
+        let mut outcomes = count_outcomes(&rows);
+        outcomes.revert_coverage = revert_coverage;
+        Ok(outcomes)
+    }
+
+    /// The revert scan coverage of every (project, base branch) pair that stored pull requests merge
+    /// into, or of one project. Writes nothing.
+    pub fn pull_request_revert_coverage(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<RevertCoverage>, StoreError> {
+        let project_id = project_id.map(str::to_owned);
+        self.call(move |pool| async move {
+            let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<i64>)>(
+                "SELECT t.project_id, t.base_branch, s.scanned_at, s.complete \
+                 FROM (SELECT DISTINCT project_id, base_branch FROM pull_requests \
+                       WHERE project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
+                         AND (?1 IS NULL OR project_id = ?1)) t \
+                 LEFT JOIN pull_request_revert_scans s \
+                   ON s.project_id = t.project_id AND s.base_branch = t.base_branch \
+                 ORDER BY t.project_id, t.base_branch",
+            )
+            .bind(&project_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(project_id, base_branch, scanned_at, complete)| RevertCoverage {
+                    project_id,
+                    base_branch,
+                    state: match complete {
+                        None => RevertCoverageState::NotScanned,
+                        Some(0) => RevertCoverageState::Incomplete,
+                        Some(_) => RevertCoverageState::Complete,
+                    },
+                    scanned_at,
+                })
+                .collect())
+        })
     }
 
     /// Records the merge commit of a merged pull request, as the poller reads it. The first commit
@@ -233,17 +302,20 @@ impl SqliteStore {
         })
     }
 
-    /// Stores the reverts that a read of one repository found. A revert that is already stored is
-    /// kept as it is.
+    /// Stores the reverts that a read of `base` in one repository found, and records when that read
+    /// ran (`scanned_at`, RFC 3339 UTC) and whether it read every list to its end. A revert already
+    /// stored is kept as it is. A later finished read replaces the record of an earlier one.
     pub fn observe_pull_request_reverts(
         &self,
         project_id: &str,
+        base: &str,
         facts: &[RevertFact],
+        complete: bool,
+        scanned_at: &str,
     ) -> Result<(), StoreError> {
-        if facts.is_empty() {
-            return Ok(());
-        }
         let project_id = project_id.to_owned();
+        let base = base.to_owned();
+        let scanned_at = scanned_at.to_owned();
         let keys: Vec<(String, String)> = facts
             .iter()
             .map(|fact| (fact.reverting.key(), fact.reverted.key()))
@@ -252,17 +324,50 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             for (reverting, reverted) in keys {
                 sqlx::query(
-                    "INSERT INTO pull_request_reverts (project_id, reverting, reverted) \
-                     VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                    "INSERT INTO pull_request_reverts (project_id, reverting, reverted, base_branch) \
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
                 )
                 .bind(&project_id)
                 .bind(reverting)
                 .bind(reverted)
+                .bind(&base)
                 .execute(&mut *transaction)
                 .await?;
             }
+            sqlx::query(
+                "INSERT INTO pull_request_revert_scans (project_id, base_branch, scanned_at, complete) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (project_id, base_branch) DO UPDATE \
+                 SET scanned_at = excluded.scanned_at, complete = excluded.complete",
+            )
+            .bind(&project_id)
+            .bind(&base)
+            .bind(&scanned_at)
+            .bind(i64::from(complete))
+            .execute(&mut *transaction)
+            .await?;
             transaction.commit().await?;
             Ok(())
+        })
+    }
+
+    /// The `(owner, name)` repositories that the stored pull requests of a project were bound to.
+    /// A revert scan reads a project only when every binding names the repository it reads.
+    pub fn pull_request_bound_repos(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let project_id = project_id.to_owned();
+        self.call(move |pool| async move {
+            let repos = sqlx::query_as::<_, (String, String)>(
+                "SELECT DISTINCT r.owner, r.name FROM pull_request_repos r \
+                 JOIN pull_requests p ON p.task_id = r.task_id \
+                 WHERE p.project_id = ?1",
+            )
+            .bind(&project_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok(repos)
         })
     }
 
@@ -460,8 +565,25 @@ mod tests {
             serde_json::json!({
                 "days": [{"period": "2026-11-27", "merged": 1, "closed_unmerged": 0, "reverted": 1}],
                 "weeks": [{"period": "2026-11-23", "merged": 1, "closed_unmerged": 0, "reverted": 1}],
-                "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0}
+                "unknown_time": {"merged": 0, "closed_unmerged": 0, "reverted": 0},
+                "revert_coverage": []
             })
+        );
+    }
+
+    #[test]
+    fn the_coverage_state_is_written_in_snake_case() {
+        assert_eq!(
+            serde_json::to_value(RevertCoverageState::NotScanned).unwrap(),
+            serde_json::json!("not_scanned")
+        );
+        assert_eq!(
+            serde_json::to_value(RevertCoverageState::Incomplete).unwrap(),
+            serde_json::json!("incomplete")
+        );
+        assert_eq!(
+            serde_json::to_value(RevertCoverageState::Complete).unwrap(),
+            serde_json::json!("complete")
         );
     }
 }

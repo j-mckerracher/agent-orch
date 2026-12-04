@@ -1,15 +1,15 @@
-//! The revert scan (DPES-748). Passes over a real store and `FakeGitHub` read the reverts of each
+//! The revert scan (DPES-748): passes over a real store and `FakeGitHub` read the reverts of each
 //! base branch, and the outcome counts read them back. As in production, the poller stores the
 //! merged pull request and its merge commit before the reverts are scanned.
 
 use orchestrator_core::landing::{ChangeRef, PrState, RevertFact};
-use orchestrator_git::github::{GitHubError, PullRequestView, RevertScan};
+use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef, RevertScan};
 use orchestrator_git::github_fake::{Call, Method};
-use orchestrator_store::{OutcomeCounts, PeriodOutcomes};
+use orchestrator_store::{OutcomeCounts, PeriodOutcomes, RevertCoverage, RevertCoverageState};
 
 use super::landing::BACKOFF_CAP_MS;
 use super::landing_reverts::{REVERT_RETRY_MS, REVERT_SCAN_INTERVAL_MS, REVERT_TICK_MS};
-use super::landing_tests::{landing, view, Landing, BRANCH, NUMBER};
+use super::landing_tests::{landing, set_mode, view, Landing, BRANCH, NUMBER};
 
 /// 2027-01-15T08:00:00Z.
 const AT: u64 = 1_800_000_000_000;
@@ -35,7 +35,7 @@ fn merge(l: &Landing) {
     l.tick(AT);
 }
 
-/// What the next revert scan of `main` reads.
+/// What the next revert scan of `main` reads, and whether that read was complete.
 fn set_reverts(l: &Landing, facts: Vec<RevertFact>, complete: bool) {
     l.github
         .set_reverts(&l.repo, "main", RevertScan { facts, complete });
@@ -58,6 +58,14 @@ fn reverted_total(l: &Landing) -> u64 {
         .iter()
         .map(|day| day.counts.reverted)
         .sum()
+}
+
+fn coverage(l: &Landing) -> Vec<RevertCoverage> {
+    l.api
+        .store
+        .pull_request_outcomes(None)
+        .unwrap()
+        .revert_coverage
 }
 
 #[test]
@@ -130,6 +138,36 @@ fn an_incomplete_scan_still_stores_the_reverts_it_read() {
 }
 
 #[test]
+fn a_finished_scan_records_whether_it_read_every_list_to_its_end() {
+    let l = landing();
+    merge(&l);
+    set_reverts(&l, Vec::new(), false);
+
+    l.api.revert_tick(AT);
+    assert_eq!(
+        coverage(&l),
+        [RevertCoverage {
+            project_id: l.project.clone(),
+            base_branch: "main".to_owned(),
+            state: RevertCoverageState::Incomplete,
+            scanned_at: Some("2027-01-15T08:00:00Z".to_owned()),
+        }]
+    );
+
+    set_reverts(&l, Vec::new(), true);
+    l.api.revert_tick(AT + REVERT_SCAN_INTERVAL_MS);
+    assert_eq!(
+        coverage(&l),
+        [RevertCoverage {
+            project_id: l.project.clone(),
+            base_branch: "main".to_owned(),
+            state: RevertCoverageState::Complete,
+            scanned_at: Some("2027-01-15T14:00:00Z".to_owned()),
+        }]
+    );
+}
+
+#[test]
 fn a_failed_scan_stores_nothing_and_is_tried_again_after_the_retry_interval() {
     let l = landing();
     merge(&l);
@@ -151,7 +189,7 @@ fn a_failed_scan_stores_nothing_and_is_tried_again_after_the_retry_interval() {
 }
 
 #[test]
-fn a_good_scan_waits_the_scan_interval_before_it_reads_again() {
+fn a_finished_scan_waits_the_scan_interval_before_it_reads_again() {
     let l = landing();
     merge(&l);
 
@@ -186,6 +224,40 @@ fn a_project_with_no_stored_pull_request_is_never_scanned() {
     l.api.revert_tick(AT);
 
     assert_eq!(l.count(Method::RecentReverts), 0);
+}
+
+#[test]
+fn a_project_that_is_local_only_is_never_scanned() {
+    let l = landing();
+    merge(&l);
+    set_mode(&l.api, &l.project, "local-only");
+    set_reverts(&l, vec![revert_of_pull_request(90)], true);
+
+    l.api.revert_tick(AT);
+
+    assert_eq!(l.count(Method::RecentReverts), 0);
+    assert_eq!(reverted_total(&l), 0);
+}
+
+#[test]
+fn a_project_whose_stored_pull_requests_belong_to_another_repository_is_not_scanned() {
+    let l = landing();
+    merge(&l);
+    let other = RepoRef::parse("acme", "gadgets").unwrap();
+    l.github.set_repo(other.clone());
+    l.github.set_reverts(
+        &other,
+        "main",
+        RevertScan {
+            facts: vec![revert_of_pull_request(90)],
+            complete: true,
+        },
+    );
+
+    l.api.revert_tick(AT);
+
+    assert_eq!(l.count(Method::RecentReverts), 0);
+    assert_eq!(reverted_total(&l), 0);
 }
 
 #[test]
