@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RoutedIn } from "../../../sources/surfaces/types";
 import { RoutedInStrip } from "./RoutedInStrip";
-import { ROUTED_IN_HEADING, ROUTED_IN_HELP, labelFor } from "./routedInModel";
+import { ROUTED_IN_HEADING, ROUTED_IN_HELP, labelFor, routedInHeading } from "./routedInModel";
 
 afterEach(cleanup);
 
@@ -28,6 +28,20 @@ describe("RoutedInStrip", () => {
   it("routed_in_strip_is_never_shown_for_the_global_conversation", () => {
     render(<RoutedInStrip snapshot={{ routedIn: [row("t-1")] }} workstream={false} />);
     expect(screen.queryByRole("region", { name: ROUTED_IN_HEADING })).toBeNull();
+  });
+
+  it("a_sub_workstream_names_its_parent_in_the_heading_and_a_top_level_workstream_names_global", () => {
+    const { unmount } = render(<RoutedInStrip snapshot={{ routedIn: [row("t-1")] }} workstream parent={{ title: "Platform" }} />);
+    expect(screen.getByRole("heading", { name: "Routed here by Platform" })).toBeVisible();
+    expect(screen.queryByText(ROUTED_IN_HEADING)).toBeNull();
+    unmount();
+    render(<RoutedInStrip snapshot={{ routedIn: [row("t-1")] }} workstream parent={null} />);
+    expect(screen.getByRole("heading", { name: ROUTED_IN_HEADING })).toBeVisible();
+  });
+
+  it("a_sub_workstream_whose_parent_title_is_unknown_says_so_and_never_names_global", () => {
+    expect(routedInHeading({ title: null })).toBe("Routed here by the parent workstream");
+    expect(routedInHeading(null)).toBe(ROUTED_IN_HEADING);
   });
 
   it("routed_in_strip_lists_rows_with_the_help_line", () => {

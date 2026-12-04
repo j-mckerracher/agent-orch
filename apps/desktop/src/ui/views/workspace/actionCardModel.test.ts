@@ -163,7 +163,7 @@ describe("approval card copy", () => {
     expect(fieldsOf(split, NAMES, null)).toEqual([
       { label: "Title", value: "Export fixes" },
       { label: "Summary", value: "(none)" },
-      { label: "Sub-workstream of", value: "Alpha stream" },
+      { label: "Parent workstream", value: "Alpha stream" },
     ]);
 
     const update = proposal({
@@ -1321,5 +1321,80 @@ describe("undeclared repository", () => {
       null,
     );
     expect(fields.find((f) => f.label === "Workstream")).toEqual({ label: "Workstream", value: "Alpha stream" });
+  });
+});
+
+describe("sub-workstream cards", () => {
+  const CHILD_NAMES = new Map([
+    ["ws-1", "Alpha stream"],
+    ["ws-child", "Export fixes"],
+    ["obj-1", "Plan the export fixes"],
+    ["obj-2", "Verify the nightly run"],
+  ]);
+
+  it("a create with a parent is headed as a sub-workstream and names its parent in the main details", () => {
+    const split = proposal({ params: { title: "Export fixes", summary: "", parent_workstream_id: "ws-1" } });
+    expect(cardTitle(split.kind, split.params)).toBe("Proposed: Create sub-workstream");
+    expect(actionPhrase(split, CHILD_NAMES)).toBe("create sub-workstream Export fixes");
+    const { main, routine } = splitRoutine(fieldsOf(split, CHILD_NAMES, null));
+    expect(main).toContainEqual({ label: "Parent workstream", value: "Alpha stream" });
+    expect(routine.map((entry) => entry.label)).not.toContain("Parent workstream");
+    // A create without a parent keeps the plain heading.
+    expect(cardTitle(create.kind, create.params)).toBe("Proposed: Create workstream");
+  });
+
+  it("a create whose parent's title is not loaded says so instead of printing the id", () => {
+    const split = proposal({ params: { title: "Export fixes", summary: "", parent_workstream_id: "ws-unlisted" } });
+    const fields = fieldsOf(split, CHILD_NAMES, null);
+    expect(fields).toContainEqual({ label: "Parent workstream", value: "(name not available)" });
+    expect(JSON.stringify(fields)).not.toContain("ws-unlisted");
+  });
+
+  it("a route from a workstream conversation goes to a sub-workstream; from Global it goes to a workstream", () => {
+    const toChild = proposal({
+      kind: "coordinator.route",
+      params: { workstream_id: "ws-child", work: "Fix the nightly export." },
+      target: { workstreamId: "ws-child", workstreamTitle: "Export fixes", coordinatorActive: true },
+    });
+    expect(cardTitle(toChild.kind, toChild.params, true)).toBe("Proposed: Route work to a sub-workstream");
+    expect(cardTitle(toChild.kind, toChild.params, false)).toBe("Proposed: Route work to a workstream");
+    expect(actionPhrase(toChild, CHILD_NAMES, true)).toBe("route work to a sub-workstream Export fixes");
+    // The title comes from the names when the daemon sent no display facts.
+    expect(actionPhrase({ ...toChild, target: null }, CHILD_NAMES, true)).toBe("route work to a sub-workstream Export fixes");
+    // A route stored for a repository keeps its own heading wherever it is shown.
+    const legacy = proposal({ kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Fix it." } });
+    expect(cardTitle(legacy.kind, legacy.params, true)).toBe("Proposed: Route work to a repository coordinator");
+  });
+
+  it("a transfer shows the destination, the count and titles of the objectives, and the count of unstarted tasks", () => {
+    const transfer = proposal({
+      kind: "workstream.transfer_work",
+      params: { target_workstream_id: "ws-child", objective_ids: ["obj-1", "obj-2"], task_ids: ["t-1", "t-2", "t-3"] },
+    });
+    expect(cardTitle(transfer.kind, transfer.params)).toBe("Proposed: Move work to a sub-workstream");
+    expect(actionPhrase(transfer, CHILD_NAMES)).toBe("move work to a sub-workstream Export fixes");
+    const fields = fieldsOf(transfer, CHILD_NAMES, null);
+    expect(fields).toEqual([
+      { label: "Destination", value: "Export fixes" },
+      { label: "Objectives (2)", value: ["Plan the export fixes", "Verify the nightly run"] },
+      { label: "Unstarted tasks", value: "3" },
+    ]);
+    expect(JSON.stringify(fields)).not.toMatch(/ws-child|obj-1|obj-2|t-1/);
+    expect(openWorkstreamId({ ...transfer, state: "executed" }, null, "ws-1")).toBe("ws-child");
+  });
+
+  it("a transfer to a sub-workstream made earlier in the reply names that create, and an unknown objective reads as a gap", () => {
+    const made = proposal({ id: "proposal-20", params: { title: "Export fixes", summary: "", parent_workstream_id: "ws-1" } });
+    const transfer = proposal({
+      id: "proposal-21",
+      kind: "workstream.transfer_work",
+      params: { target_workstream_ref: "proposal-20", objective_ids: ["obj-unlisted"] },
+      dependsOn: "proposal-20",
+    });
+    const fields = fieldsOf(transfer, CHILD_NAMES, made);
+    expect(fields[0]).toEqual({ label: "Destination", value: "The sub-workstream from “Create sub-workstream: Export fixes”" });
+    expect(fields[1]).toEqual({ label: "Objectives (1)", value: ["(title not available)"] });
+    expect(fields[2]).toEqual({ label: "Unstarted tasks", value: "0" });
+    expect(JSON.stringify(fields)).not.toContain("proposal-20");
   });
 });

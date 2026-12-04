@@ -115,7 +115,8 @@ export function ConversationTargetPicker({ options, selectedKey, onSelect, globa
             return (
             <label
               key={option.key}
-              className="ws-target-option"
+              className={option.depth ? "ws-target-option ws-target-option--nested" : "ws-target-option"}
+              data-depth={option.depth ?? 0}
               onMouseDown={(event) => {
                 // Keep focus here until the label activates its radio; focusing the scrollable
                 // workspace ancestor would blur and close the popover before the click arrives.

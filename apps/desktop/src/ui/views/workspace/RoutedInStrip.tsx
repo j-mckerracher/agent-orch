@@ -2,18 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import type { RoutedIn } from "../../../sources/surfaces/types";
 import { Button, Disclosure } from "../../theme";
 import {
-  ROUTED_IN_HEADING,
   ROUTED_IN_HELP,
   announcement,
   labelFor,
   readDismissed,
   rowKey,
   rowsFrom,
+  routedInHeading,
   saveDismissed,
 } from "./routedInModel";
 
 /** Tasks the global conversation routed to this workstream, above the composer. Nothing for the global conversation. */
-export function RoutedInStrip({ snapshot, workstream }: { snapshot: { routedIn?: RoutedIn[] } | null; workstream: boolean }) {
+export function RoutedInStrip({
+  snapshot,
+  workstream,
+  parent = null,
+}: {
+  snapshot: { routedIn?: RoutedIn[] } | null;
+  workstream: boolean;
+  /** The parent of a sub-workstream, named by title when known; null for a top-level workstream and for Global. */
+  parent?: { title: string | null } | null;
+}) {
   const [dismissed, setDismissed] = useState<Set<string>>(() => readDismissed());
   const rows = rowsFrom(snapshot, dismissed);
   const previous = useRef<RoutedIn[] | null>(null);
@@ -30,6 +39,7 @@ export function RoutedInStrip({ snapshot, workstream }: { snapshot: { routedIn?:
 
   if (!workstream) return null;
 
+  const heading = routedInHeading(parent);
   const dismissAll = () => {
     setDismissed((current) => {
       const next = new Set(current);
@@ -45,9 +55,9 @@ export function RoutedInStrip({ snapshot, workstream }: { snapshot: { routedIn?:
         {said}
       </p>
       {rows.length > 0 && (
-        <section aria-label={ROUTED_IN_HEADING} className="ws-routed-in">
+        <section aria-label={heading} className="ws-routed-in">
           <div className="ws-routed-in-head">
-            <h3>{ROUTED_IN_HEADING}</h3>
+            <h3>{heading}</h3>
             <Button variant="quiet" onClick={dismissAll}>
               Dismiss
             </Button>

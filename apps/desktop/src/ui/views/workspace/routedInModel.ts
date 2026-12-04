@@ -3,6 +3,10 @@ import type { RoutedIn } from "../../../sources/surfaces/types";
 import { formatAt } from "./time";
 
 export const ROUTED_IN_HEADING = "Routed here by the global orchestrator";
+
+/** A sub-workstream is routed to by its parent, so its heading names the parent. `null` is a top-level workstream. */
+export const routedInHeading = (parent: { title: string | null } | null): string =>
+  parent === null ? ROUTED_IN_HEADING : `Routed here by ${parent.title ?? "the parent workstream"}`;
 export const ROUTED_IN_HELP =
   "Active tasks routed from approved global proposals. Finished tasks leave automatically, or dismiss them here.";
 export const ROUTED_IN_MAX_ROWS = 3;

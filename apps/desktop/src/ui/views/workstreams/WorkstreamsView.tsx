@@ -17,6 +17,7 @@ import {
   workstreamStatus,
   type WsGroup,
 } from "./model";
+import { relativesOf, subWorkstreamCount, visibleGroups } from "./tree";
 import { WsTabs } from "./WsTabs";
 import "./workstreams.css";
 
@@ -50,18 +51,46 @@ function updatedAt(group: WsGroup): { observedAt: string; ageMs: number } | null
   return group.counts.status === "ok" ? { observedAt: group.counts.observedAt, ageMs: group.counts.ageMs } : null;
 }
 
-function WorkstreamRow({ group, now, onOpen }: { group: WsGroup; now: number; onOpen: () => void }) {
+function WorkstreamRow({
+  group,
+  now,
+  nested,
+  parentTitle,
+  onOpen,
+}: {
+  group: WsGroup;
+  now: number;
+  nested: boolean;
+  /** The parent's title for a sub-workstream; null when it is not a sub-workstream or the parent is not in the list. */
+  parentTitle: string | null;
+  onOpen: () => void;
+}) {
   const status = workstreamStatus(group);
   const progress = progressOf(group);
   const updated = updatedAt(group);
   const projects = group.projectIds.map(basename);
   return (
-    <li>
+    <li className={nested ? "ws-row-child" : undefined} data-nested={nested ? "true" : undefined}>
       <button type="button" className="ws-row-card" onClick={onOpen} data-testid="ws-row">
         <span className="ws-dot" data-tone={status.tone} aria-hidden="true" />
         <span className="ws-row-main">
-          <span className="ws-row-name">{group.title}</span>
-          <small>{projects.length > 3 ? `${projects.length} repositories` : projects.join(", ")}</small>
+          <span className="ws-row-name">
+            {group.title}
+            {group.parentId !== null && (
+              <span className="ws-child-badge" data-testid="ws-child-badge">
+                Sub-workstream
+              </span>
+            )}
+          </span>
+          <small>
+            {[
+              group.parentId !== null && !nested ? `Sub-workstream of ${parentTitle ?? "a workstream that was not found"}` : null,
+              projects.length > 3 ? `${projects.length} repositories` : projects.join(", "),
+              group.activeChildren !== null && group.activeChildren > 0 ? subWorkstreamCount(group.activeChildren) : null,
+            ]
+              .filter((part): part is string => part !== null && part !== "")
+              .join(" · ")}
+          </small>
         </span>
         <Pill tone={status.tone}>{status.label}</Pill>
         <span className="ws-progress">
@@ -206,22 +235,31 @@ export function WorkstreamsView() {
     const marker = fixture ? <PlaceholderBadge provenance={model.provenance} compact /> : null;
     const current = groups.find((group) => group.id === selected) ?? null;
     const first = groups.find((group) => group.state !== "archived")?.id;
-    const needle = filter.trim().toLowerCase();
     const by = (state: Status) => groups.filter((group) => group.state === state);
-    const matching = (state: Status) =>
-      by(state).filter((group) => `${group.title} ${group.projectIds.map(basename).join(" ")}`.toLowerCase().includes(needle));
-    const rows = (list: WsGroup[], empty: string) =>
-      list.length === 0 ? (
+    const relatives = current ? relativesOf(groups, current) : { parent: null, children: [] };
+    const titles = new Map(groups.map((group) => [group.id, group.title]));
+    const rows = (state: Status, empty: string) => {
+      const list = visibleGroups(groups, state, filter);
+      return list.length === 0 ? (
         <p className="ws-subtle" role="status">
           {empty}
         </p>
       ) : (
         <ul className="ws-items" aria-label="Workstreams">
-          {list.map((group) => (
-            <WorkstreamRow key={group.id} group={group} now={now} onOpen={() => setSelected(group.id)} />
+          {list.map(({ item, nested }) => (
+            <WorkstreamRow
+              key={item.id}
+              group={item}
+              now={now}
+              nested={nested}
+              parentTitle={item.parentId === null ? null : (titles.get(item.parentId) ?? null)}
+              onOpen={() => setSelected(item.id)}
+            />
           ))}
         </ul>
       );
+    };
+    const needle = filter.trim();
     const locked = !current
       ? null
       : stale
@@ -250,6 +288,8 @@ export function WorkstreamsView() {
           <WorkstreamDetail
             key={current.id}
             group={current}
+            parent={relatives.parent}
+            subWorkstreams={relatives.children}
             first={current.id === first}
             fixture={fixture}
             marker={marker}
@@ -259,6 +299,7 @@ export function WorkstreamsView() {
             taskList={taskList}
             stale={stale}
             onBack={() => setSelected(null)}
+            onOpenWorkstream={setSelected}
           />
         ) : (
           <>
@@ -291,10 +332,10 @@ export function WorkstreamsView() {
                     label: `${label} ${by(id).length}`,
                     content: (
                       <>
-                        {rows(matching(id), needle === "" ? `No ${id} workstreams.` : "No workstream matches the search.")}
+                        {rows(id, needle === "" ? `No ${id} workstreams.` : "No workstream matches the search.")}
                         {id === "active" && by("archived").length > 0 && (
                           <Disclosure summary="Archived" count={by("archived").length} data-testid="ws-archived">
-                            {rows(matching("archived"), "No archived workstream matches the search.")}
+                            {rows("archived", "No archived workstream matches the search.")}
                           </Disclosure>
                         )}
                       </>

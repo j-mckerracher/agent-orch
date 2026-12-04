@@ -19,6 +19,7 @@ import { useRetained } from "../workspace/useRetained";
 import { targetKey } from "../workspace/targets";
 import { buildOptions } from "../workspace/WorkspaceView";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
+import { nameDirectoryOf } from "../workstreams/tree";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
 import { PullRequestFeedback } from "./PullRequestFeedback";
@@ -30,7 +31,6 @@ import { useQuestions } from "./useQuestions";
 import { usePulls } from "./usePulls";
 
 const NO_PROPOSALS: ProposalItem[] = [];
-const NO_NAMES = new Map<string, string>();
 const TYPES = Object.keys(TYPE_LABEL) as ItemType[];
 
 /**
@@ -90,6 +90,10 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     () => surfaces.workstreams.workstreams(),
     `review-chats#${workstreamsVersion}`,
     surfaces.workstreams.provenance,
+  );
+  const directory = useMemo(
+    () => (workstreams.status === "ok" ? nameDirectoryOf(workstreams.data) : { names: new Map<string, string>(), parents: new Map<string, string>() }),
+    [workstreams],
   );
   const chats = useMemo(() => {
     const removed = new Set((registered.data ?? []).filter((project) => project.coordinator_active === false).map((project) => project.id));
@@ -161,7 +165,8 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
 
   const env: RowEnv = {
     fixture: client.provenance === "fixture",
-    names: NO_NAMES,
+    names: directory.names,
+    parents: directory.parents,
     projectFolders: projectFoldersOf(registered.data ?? []),
     canDecide: !live || (gate.can("orchestrator_actions") && gate.connection.approver),
     connected: !live || gate.connected,
