@@ -19,6 +19,8 @@
 //! - a task's project is registered and not removed, and a named task exists in such a project;
 //!   work is routed only to such a project whose coordinator is active, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
+//! - a workstream's work runs only in the repositories it declares: a task, retry or link that
+//!   writes in another repository stays a card, even under "always decide and log";
 //! - the approve-time re-checks a user approval makes (envelope, promotion) pass;
 //! - a task the orchestrator starts cites its user turn or its wake as its origin, or, for a
 //!   coordinator's task, the open routed request it serves; written before the task is admitted
@@ -33,9 +35,11 @@ use orchestrator_core::orchestrator_action::{
     autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_core::question::QuestionStance;
-use orchestrator_store::{ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger};
+use orchestrator_store::{
+    ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger, WorkstreamStoreError,
+};
 
-use super::actions::ALWAYS_DECIDE_REFUSED;
+use super::actions::{project_name, ALWAYS_DECIDE_REFUSED};
 use super::conversation_runtime::level_may_act_unattended;
 use super::projects_defaults::{envelope_for, project_id_for_code};
 use super::*;
@@ -73,8 +77,8 @@ type Leftover = (ActionProposal, &'static str, Option<String>);
 /// Why the orchestrator must decide a card itself under "always decide and log" instead of leaving
 /// it to the user, or `None` when the card needs the user's word and stays: merging, removing,
 /// discarding, archiving, registering a project or setting a preference, publishing a pull request,
-/// a level above Auto, a work item's criteria, a question only the user can answer, or an origin
-/// the turn cannot cite.
+/// a level above Auto, a work item's criteria, a question only the user can answer, an origin the
+/// turn cannot cite, or a repository the workstream does not declare.
 fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> Option<&'static str> {
     match refusal {
         AutonomyRefusal::TurnCap => match action {
@@ -94,7 +98,8 @@ fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> Option<&'sta
         | AutonomyRefusal::PullRequest
         | AutonomyRefusal::ElevatedPermission
         | AutonomyRefusal::WorkItem
-        | AutonomyRefusal::WebContentRead => None,
+        | AutonomyRefusal::WebContentRead
+        | AutonomyRefusal::UndeclaredRepository => None,
     }
 }
 
@@ -105,6 +110,16 @@ pub(super) struct TurnAuthority {
     pub(super) actor: &'static str,
     /// Whether it may cite its user words. False once it fetched web content.
     pub(super) from_user: bool,
+}
+
+/// The repository a card's workstream does not declare, as the card shows it: the workstream, and
+/// the project by its code and folder name, never its path.
+pub(super) struct UndeclaredRepository {
+    pub(super) workstream_id: String,
+    pub(super) workstream_title: String,
+    pub(super) workstream_revision: i64,
+    pub(super) project_code: String,
+    pub(super) project_name: String,
 }
 
 impl DaemonApi {
@@ -184,6 +199,18 @@ impl DaemonApi {
                     leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
+            }
+            // The person decides a repository the workstream does not declare, so the card stays
+            // pending even under "always decide and log": it is never refused back.
+            match self.undeclared_repository_bound(&proposal, &action) {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(()) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_bounds_unread", &[]);
+                    continue;
+                }
             }
             let outside = match (self.request_full(&action), self.inside_bounds(&action)) {
                 (Ok(true), _) => Some(REQUEST_FULL_DETAIL),
@@ -423,9 +450,82 @@ impl DaemonApi {
         }
     }
 
+    /// The repository a proposal would write that its workstream does not declare, or `None` when it
+    /// writes none outside the declarations. A workstream conversation's task, retry or link is
+    /// checked against the workstream it names. A global task is checked when it names a workstream
+    /// by id, or by the ref of a create it depends on that has run. `Err` when the store cannot be
+    /// read.
+    pub(super) fn undeclared_repository_bound(
+        &self,
+        proposal: &ActionProposal,
+        action: &Action,
+    ) -> Result<Option<UndeclaredRepository>, ()> {
+        let (workstream_id, project_id) = match (proposal.scope_workstream(), action) {
+            (Some(workstream), Action::TaskPropose(propose)) => (
+                workstream.to_owned(),
+                project_id_for_code(&self.store, &propose.project),
+            ),
+            (Some(workstream), Action::TaskRetry(retry)) => {
+                (workstream.to_owned(), self.task_project(&retry.task_id)?)
+            }
+            (Some(_), Action::WorkstreamLinkTask(link)) => (
+                link.workstream_id.clone(),
+                self.task_project(&link.task_id)?,
+            ),
+            (Some(_), _) => return Ok(None),
+            (None, _) if proposal.scope_project().is_some() => return Ok(None),
+            (None, Action::TaskPropose(propose)) => {
+                let workstream = match (&propose.workstream_id, &proposal.depends_on) {
+                    (Some(workstream), _) => workstream.clone(),
+                    // A ref names the create it depends on, whose result is the workstream once run.
+                    (None, Some(parent)) if propose.workstream_ref.is_some() => {
+                        let parent = self.store.action_proposal(parent).map_err(|_| ())?;
+                        match parent
+                            .filter(|parent| parent.state == ProposalState::Executed)
+                            .and_then(|parent| parent.result_ref)
+                        {
+                            Some(workstream) => workstream,
+                            None => return Ok(None),
+                        }
+                    }
+                    _ => return Ok(None),
+                };
+                (
+                    workstream,
+                    project_id_for_code(&self.store, &propose.project),
+                )
+            }
+            (None, _) => return Ok(None),
+        };
+        let Some(project_id) = project_id else {
+            return Ok(None);
+        };
+        let workstream = match self.store.get_workstream(&workstream_id) {
+            Ok(workstream) => workstream,
+            Err(WorkstreamStoreError::NotFound { .. }) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        if workstream
+            .repositories
+            .iter()
+            .any(|declared| declared == &project_id)
+        {
+            return Ok(None);
+        }
+        let code = project_code(&project_id);
+        Ok(Some(UndeclaredRepository {
+            workstream_id: workstream.id,
+            workstream_title: workstream.title,
+            workstream_revision: workstream.revision,
+            project_name: project_name(&project_id).unwrap_or(&code).to_owned(),
+            project_code: code,
+        }))
+    }
+
     /// The restart path's check of a proposal the orchestrator approved: the switch is still on,
-    /// the turn still has authority and the action still passes [`autonomy_check_with`]. The turn
-    /// cap is not counted again here. `Some(code)` fails the proposal with that code.
+    /// the turn still has authority, the action still passes [`autonomy_check_with`] and its
+    /// workstream still declares the action's repository. The turn cap is not counted again here.
+    /// `Some(code)` fails the proposal with that code.
     pub(super) fn autonomous_refusal(
         &self,
         proposal: &ActionProposal,
@@ -453,11 +553,16 @@ impl DaemonApi {
         if web_read && action.authority() != ActionAuthority::UserWord {
             return Ok(Some(AutonomyRefusal::WebContentRead.code()));
         }
-        Ok(
+        if let Err(refusal) =
             autonomy_check_with(&action, from_user, 0, settings.unattended_task_policy())
-                .err()
-                .map(|refusal| refusal.code()),
-        )
+        {
+            return Ok(Some(refusal.code()));
+        }
+        match self.undeclared_repository_bound(proposal, &action) {
+            Ok(Some(_)) => Ok(Some(AutonomyRefusal::UndeclaredRepository.code())),
+            Ok(None) => Ok(None),
+            Err(()) => Err(RpcError::Internal),
+        }
     }
 
     /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it

@@ -310,7 +310,12 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 
 /// Where the global orchestrator sends work (DPES-1108 E0): workstreams only, made on the spot
 /// when none fits, so no repository gets a coordinator of its own.
-const ROUTING_RULE: &str = "Routing: coordinator.route goes only to a workstream, never to a repository. Route work that fits a listed workstream to it with workstream_id. When none fits, create one with workstream.create and a ref, and route to it with workstream_ref in the same block.";
+const ROUTING_RULE: &str =
+    "Routing: coordinator.route goes only to a workstream, never to a repository. \
+    Route work that fits a listed workstream to it with workstream_id. When none fits, create one \
+    with workstream.create, a ref and repositories (the p-xxxxxxxx codes the work needs, so its \
+    coordinator can act in them without approval cards), and route to it with workstream_ref in \
+    the same block.";
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides an
 /// ordinary choice itself, and `decision.ask` is refused for one.
 const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide each ordinary choice yourself and log it in the decision log instead of calling decision.ask. Call decision.ask only for an action that needs the user's word (discard, merge, remove), a sign-in or credential, or uncovered spend or publishing.";
@@ -1591,7 +1596,7 @@ fn load_workstreams(
 
 /// A workstream's repository labels in two groups. `declared` are the repositories it declares, in
 /// stored order. `undeclared` are the projects of its live linked tasks that it does not declare,
-/// marked `not declared`.
+/// each marked `not declared`: work there needs the user's approval.
 struct RepositoryLabels {
     declared: Vec<String>,
     undeclared: Vec<String>,
@@ -1608,7 +1613,12 @@ fn repository_labels(workstream: &Workstream, linked: &[String]) -> RepositoryLa
         undeclared: linked
             .iter()
             .filter(|id| !workstream.repositories.contains(id))
-            .map(|id| format!("{} not declared", project_label(id)))
+            .map(|id| {
+                format!(
+                    "{} not declared (work here needs the user's approval)",
+                    project_label(id)
+                )
+            })
             .collect(),
     }
 }
@@ -2218,8 +2228,9 @@ mod tests {
             global.lines().any(|line| line
                 == "Routing: coordinator.route goes only to a workstream, never to a repository. \
                     Route work that fits a listed workstream to it with workstream_id. When none \
-                    fits, create one with workstream.create and a ref, and route to it with \
-                    workstream_ref in the same block."),
+                    fits, create one with workstream.create, a ref and repositories (the p-xxxxxxxx \
+                    codes the work needs, so its coordinator can act in them without approval \
+                    cards), and route to it with workstream_ref in the same block."),
             "{global}"
         );
         for line in [
@@ -2972,7 +2983,7 @@ mod tests {
         );
         let global = snapshot_for_global(&store);
 
-        let marked = format!("{gamma_label} not declared");
+        let marked = format!("{gamma_label} not declared (work here needs the user's approval)");
         assert!(
             target.contains(&format!(
                 "Repositories of this workstream (declared):\n- {alpha_label}\n\
@@ -3163,7 +3174,7 @@ mod tests {
         section.push_str(&format!(
             "- and 2 more\n\
              Repositories of this workstream with a linked task, not declared:\n\
-             - {} not declared\n",
+             - {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(target.contains(&section), "{target}");
@@ -3175,7 +3186,7 @@ mod tests {
         }
         lines.push_str("  - and 2 more repositories\n");
         lines.push_str(&format!(
-            "  - repository {} not declared\n",
+            "  - repository {} not declared (work here needs the user's approval)\n",
             project_label(&undeclared[0])
         ));
         assert!(global.contains(&lines), "{global}");
@@ -3210,7 +3221,10 @@ mod tests {
         }
         section.push_str("Repositories of this workstream with a linked task, not declared:\n");
         for id in &undeclared {
-            section.push_str(&format!("- {} not declared\n", project_label(id)));
+            section.push_str(&format!(
+                "- {} not declared (work here needs the user's approval)\n",
+                project_label(id)
+            ));
         }
         assert!(target.contains(&section), "{target}");
 
@@ -3220,7 +3234,7 @@ mod tests {
         }
         for id in &undeclared {
             lines.push_str(&format!(
-                "  - repository {} not declared\n",
+                "  - repository {} not declared (work here needs the user's approval)\n",
                 project_label(id)
             ));
         }

@@ -514,6 +514,8 @@ impl DaemonApi {
             copilot_detected: Mutex::new(None),
             omp_detected: Mutex::new(None),
         };
+        // Before the reconcile: an approved autonomous card it runs must see its declarations.
+        api.backfill_workstream_repositories();
         api.reconcile_actions();
         api.reroute_orchestrator_questions();
         Ok(api)

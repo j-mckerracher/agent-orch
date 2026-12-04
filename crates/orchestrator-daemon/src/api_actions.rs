@@ -2870,6 +2870,25 @@ impl DaemonApi {
     /// `target` holds what a card needs to name the project or task, read now.
     fn proposal_wire(&self, proposal: &ActionProposal) -> Value {
         let approved_by = self.proposal_approved_by(proposal);
+        let undeclared = match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(action) if proposal.state == ProposalState::Pending => self
+                .undeclared_repository_bound(proposal, &action)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let card_reason_code = undeclared
+            .as_ref()
+            .map(|_| AutonomyRefusal::UndeclaredRepository.code());
+        let undeclared_repository = undeclared.map(|found| {
+            json!({
+                "workstream_id": found.workstream_id,
+                "workstream_title": found.workstream_title,
+                "workstream_revision": found.workstream_revision,
+                "project_code": found.project_code,
+                "project_name": found.project_name,
+            })
+        });
         json!({
             "id": proposal.id,
             "turn_id": proposal.turn_id,
@@ -2894,6 +2913,9 @@ impl DaemonApi {
             "autonomous": approved_by.as_deref().is_some_and(is_autonomous_actor),
             "overrides": self.proposal_overrides(proposal),
             "target": self.proposal_target(proposal),
+            // Why the card waits for the user: its workstream does not declare the repository.
+            "card_reason_code": card_reason_code,
+            "undeclared_repository": undeclared_repository,
             // Whether the turn that made the proposal was handed a scout report.
             "after_report": self.store.turn_read_report(&proposal.turn_id).unwrap_or(false),
             // Whether the turn started a web fetch or search, so it cannot act on its own (part 3b).

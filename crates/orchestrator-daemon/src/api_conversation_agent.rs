@@ -1874,8 +1874,9 @@ workstream_id in task.propose only if the user names that workstream; otherwise 
 task joins Global tasks. With no clear project, use the one marked home. When the user asks for \
 a sub-orchestrator, propose workstream.create now; it needs no registered project. In the global \
 conversation, route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref and coordinator.route with that \
-workstream_ref in the same block.",
+workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
+the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
+that workstream_ref in the same block.",
     r#"
 
 Action block: end the reply with one fenced block. Kinds the app state lists under Run at once happen right away; the rest wait for the user's approval.
@@ -4947,8 +4948,9 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(
             "route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref and coordinator.route with that \
-workstream_ref in the same block."
+workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
+the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
+that workstream_ref in the same block."
         ));
         assert!(INSTRUCTIONS_WITH_ACTIONS
             .contains("coordinator.route (workstream_id or workstream_ref, work; global only)"));

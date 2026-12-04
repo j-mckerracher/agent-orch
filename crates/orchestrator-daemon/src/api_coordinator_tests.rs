@@ -366,6 +366,9 @@ fn routed_work_runs_on_its_own_and_its_request_originates_the_workstream_coordin
     register_project(&api);
     let code = project_code(PROJECT);
     let workstream = create_workstream(&api, "Alpha", "alpha");
+    api.store
+        .add_workstream_repository(&workstream, 1, PROJECT, "user")
+        .unwrap();
     let archived = create_workstream(&api, "Old", "old-ws");
     archive(&api, &archived);
     let ids = propose(
@@ -507,6 +510,9 @@ fn cutover_01_workstream_and_project_coordinators_under_global() {
             &Workstream::new(ws_b.to_owned(), "Beta", "Owns beta flow.").unwrap(),
             "user",
         )
+        .unwrap();
+    api.store
+        .add_workstream_repository(ws_a, 1, PROJECT, "user")
         .unwrap();
 
     // Authenticated Global routes an exact goal to workstream A.
@@ -1026,4 +1032,48 @@ fn store_params_before_e0(directory: &std::path::Path, proposal: &str, params: &
         .unwrap();
         transaction.commit().await.unwrap();
     });
+}
+
+/// The E0 flow end to end: the global orchestrator creates a workstream that declares its repository
+/// and routes work to it. The workstream's coordinator then starts a task in that repository on its
+/// own, with no card left for the person.
+#[test]
+fn a_workstream_created_with_its_repository_runs_its_coordinators_task_on_its_own() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let code = project_code(PROJECT);
+    let ids = global_user_turn_at(
+        &api,
+        "g1",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.create", "ref": "a", "title": "Exports", "repositories": ["{code}"]}}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}}"#
+        ),
+    );
+    assert_eq!(
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        2
+    );
+    let created = proposal(&api, &ids[0]);
+    assert_eq!(created.state, ProposalState::Executed, "{created:?}");
+    let workstream = created.result_ref.unwrap();
+    assert_eq!(
+        api.store.get_workstream(&workstream).unwrap().repositories,
+        [PROJECT]
+    );
+
+    let ids = wake_turn(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        BlockScope::Workstream(&workstream),
+        "w1",
+        &format!(
+            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "workstream_id": "{workstream}", "objective": "Fix the export.", "agent": "codex"}}"#
+        ),
+    );
+    assert_eq!(
+        api.run_autonomous("w1", &ids, crate::executor::unix_now_ms()),
+        1
+    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
 }

@@ -101,6 +101,10 @@ pub enum AutonomyRefusal {
     /// The turn started a web fetch or search, so its content is untrusted and it may not act on
     /// its own (DPES-1105 part 3b). Applies to every kind except one that needs the user's word.
     WebContentRead,
+    /// A workstream's task, retry or link, or a global task naming a workstream, writes in a
+    /// repository that workstream does not declare. The person decides it, so it stays a card; the
+    /// daemon finds it, since the declarations live in the store.
+    UndeclaredRepository,
 }
 
 impl AutonomyRefusal {
@@ -114,6 +118,7 @@ impl AutonomyRefusal {
             Self::WorkItem => "work_item_needs_user",
             Self::TurnCap => "autonomy_turn_cap",
             Self::WebContentRead => "web_content_read",
+            Self::UndeclaredRepository => "undeclared_repository",
         }
     }
 }
