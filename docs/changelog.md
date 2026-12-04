@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.104](https://github.com/mc-innersource/motif-mcao/compare/v0.1.103...v0.1.104) (2026-12-04)
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1105 - Address review feedback on always-decide sweep, ownership, and refresh ([a415332](https://github.com/mc-innersource/motif-mcao/commit/a4153323de3705bced999e1b3278041d3869a3b0))
+* **daemon:** DPES-1105 - Stop escalating cards to Review under always-decide and refresh Review counts ([3c89064](https://github.com/mc-innersource/motif-mcao/commit/3c890649f94823246b92b4f6adff20e118ed1e6d))
+* **daemon:** DPES-1105 - Stop escalating cards to Review under always-decide and refresh Review counts ([8ed4829](https://github.com/mc-innersource/motif-mcao/commit/8ed48298144a4a711a81e4fa5dd2a45bd5a2b067))
+
+
+### Tests
+
+* **daemon:** DPES-1105 - Complete seed turn before proposing decision.answer ([d5f4992](https://github.com/mc-innersource/motif-mcao/commit/d5f4992aa307f66a498440f1b5aa40dd34b2b0a5))
+* **daemon:** DPES-1105 - Create global conversation before seeding legacy question ([9c9fc64](https://github.com/mc-innersource/motif-mcao/commit/9c9fc64a1973532668a63b9e0c47f946852bbf8f))
+* **daemon:** DPES-1105 - Require always-decide to leave no review items and sync review count ([a6f2d2b](https://github.com/mc-innersource/motif-mcao/commit/a6f2d2b398c130cb7b9c48e970f53a5363fca2c2))
+* **daemon:** DPES-1105 - Seed legacy always_decide user-routed question directly ([230dd10](https://github.com/mc-innersource/motif-mcao/commit/230dd10923e6c43ef713c538daed954737b87f3f))
+
 ## [0.1.103](https://github.com/mc-innersource/motif-mcao/compare/v0.1.102...v0.1.103) (2026-12-04)
 
 
