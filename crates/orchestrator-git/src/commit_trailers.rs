@@ -75,6 +75,8 @@ pub enum TrailerError {
         "a commit on the task's branch is larger than MCAO reads, so the candidate is refused"
     )]
     Oversized,
+    #[error("a ref outside this task took a commit the stamp would rewrite while the stamp was prepared, so MCAO refused the stamp and left the branch as it was")]
+    ConcurrentRef,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -85,6 +87,8 @@ pub struct Stamp {
     head: String,
     tip: String,
     rewrites: Vec<Rewrite>,
+    /// The commits of the range whose parents all lie outside it. A ref holding any part of the range holds one of these.
+    roots: Vec<String>,
 }
 
 impl Stamp {
@@ -160,6 +164,8 @@ pub fn prepare_stamp(
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
     let range = commits_between(slot, &head, &excluded)?;
+    let in_range: HashSet<String> = range.iter().cloned().collect();
+    let mut roots = Vec::new();
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
             .parse()
@@ -168,6 +174,13 @@ pub fn prepare_stamp(
             return Err(TrailerError::Oversized);
         }
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
+        if object
+            .parents
+            .iter()
+            .all(|parent| !in_range.contains(parent))
+        {
+            roots.push(commit.clone());
+        }
         let fresh = !known.contains(&commit);
         if fresh && has_our_keys(slot, &object.message)? {
             return Err(TrailerError::ForeignTrailers);
@@ -213,17 +226,25 @@ pub fn prepare_stamp(
         head,
         tip,
         rewrites,
+        roots,
     })
 }
 
 /// Moves the task's branch from the stamp's head to its tip. The move is a compare-and-swap on that branch's ref from the
 /// head the stamp read, so a branch the worker moved since is refused, and nothing is rewritten. A checkout that has moved
-/// away from the branch is refused too: the stamp moves only the branch it was prepared for.
+/// away from the branch is refused too: the stamp moves only the branch it was prepared for. A ref outside the branch that
+/// holds part of the range is refused as well, because the stamp would rewrite a commit that ref shares.
 pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
     if stamp.tip == stamp.head {
         return Ok(());
     }
     require_branch(slot, &stamp.branch)?;
+    // A ref created or moved after the exclusions were read may hold part of the range, and the rewrite would share it.
+    for root in &stamp.roots {
+        if held_elsewhere(slot, &stamp.branch, root)? {
+            return Err(TrailerError::ConcurrentRef);
+        }
+    }
     let branch_ref = format!("refs/heads/{}", stamp.branch);
     run(
         slot,
@@ -349,6 +370,16 @@ fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError
         }
     }
     Ok(tips)
+}
+
+/// Whether a ref other than the task's own branch contains `commit`.
+fn held_elsewhere(slot: &Path, branch: &str, commit: &str) -> Result<bool, TrailerError> {
+    let own = format!("refs/heads/{branch}");
+    let holders = text(
+        slot,
+        &["for-each-ref", "--format=%(refname)", "--contains", commit],
+    )?;
+    Ok(holders.lines().any(|refname| refname != own))
 }
 
 /// A Git answer that may be absent: exit status 1 means no answer, not a failure.

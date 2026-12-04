@@ -914,3 +914,22 @@ fn a_boundary_on_the_base_side_refuses_a_merge_of_older_history_and_nothing_move
     ));
     assert_eq!(git(path, &["rev-parse", "HEAD"]), merge);
 }
+
+#[test]
+fn a_ref_created_while_the_stamp_is_prepared_refuses_it_and_the_branch_stays() {
+    // The exclusions are read when the stamp is prepared. A ref created after that which holds the candidate's commit
+    // would share a commit the stamp rewrites, so the stamp refuses before it moves the branch.
+    let (dir, base) = repository();
+    let path = dir.path();
+    git(path, &["checkout", "-q", "-b", "task"]);
+    write_and_commit(path, "one.txt", "agent one");
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let stamp = prepare_stamp(path, &base, "task", &trailers(REQUESTER), &HashSet::new()).unwrap();
+    git(path, &["update-ref", "refs/heads/late", &head]);
+
+    assert!(matches!(
+        finish_stamp(path, &stamp),
+        Err(TrailerError::ConcurrentRef)
+    ));
+    assert_eq!(git(path, &["rev-parse", "refs/heads/task"]), head);
+}
