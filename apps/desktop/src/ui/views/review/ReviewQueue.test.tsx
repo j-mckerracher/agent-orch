@@ -662,4 +662,41 @@ describe("Review queue against a daemon", () => {
     expect(await screen.findByText("Orphan?")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
+
+  it("refreshes_waiting_count_on_mount_and_on_refresh_click_when_proposals_arrive_after_connect", async () => {
+    const fake = populate(new FakeDaemon());
+    let pending = [] as Array<Record<string, unknown>>;
+    fake.stub("actions.pending", () => ({ proposals: pending, more: false }));
+    const services = createServices({ connector: fake, connection: { backoffMs: [5], requestTimeoutMs: 250 }, data: { coalesceMs: 10 } });
+    stops.push(() => {
+      services.connection.stop();
+      services.data.dispose();
+    });
+    services.connection.start();
+    await until(() => services.connection.getSnapshot().status === "connected" && services.data.getSnapshot().proposals.status === "ready", "initial proposals loaded");
+
+    const makeProposal = (id: string) => ({
+      id,
+      turn_id: "turn-1",
+      index: 0,
+      kind: "workstream.create",
+      params: { title: `Stream ${id}`, summary: "Summary" },
+      digest: id.repeat(16).slice(0, 64),
+      subject: `workstream.create:${id}`,
+      state: "pending",
+      created_at: "2026-12-04T03:34:25Z",
+      updated_at: "2026-12-04T03:34:25Z",
+      scope: { kind: "global" },
+    });
+    pending = [makeProposal("p1")];
+    mount(services);
+    expect(await screen.findByText("Create workstream: Stream p1")).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "Needs you 2" })).toBeTruthy();
+    expect(screen.getByText("2 waiting")).toBeTruthy();
+
+    pending = [makeProposal("p1"), makeProposal("p2")];
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("tab", { name: "Needs you 3" })).toBeTruthy();
+    expect(screen.getByText("3 waiting")).toBeTruthy();
+  });
 });

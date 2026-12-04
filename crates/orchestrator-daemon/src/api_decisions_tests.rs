@@ -1286,9 +1286,8 @@ fn a_worker_question_goes_to_the_user_when_monitoring_is_off() {
     assert_eq!(listed_len(&api), 1);
 }
 
-/// Switching the setting to always_decide hands the open orchestrator questions that are not the
-/// user's word back to the orchestrator that raised them. A question that needs the user's word
-/// stays in the user's review (DPES-1108 Section G).
+/// Switching the setting to always_decide hands every open orchestrator question back to the
+/// orchestrator that raised it, leaving none in the user's review (DPES-1108 Section G).
 #[test]
 fn switching_to_always_decide_hands_open_orchestrator_questions_back() {
     let (_directory, api) = new_api();
@@ -1318,15 +1317,15 @@ fn switching_to_always_decide_hands_open_orchestrator_questions_back() {
         .store
         .open_questions_for_routing(QuestionRouting::User)
         .unwrap();
-    assert_eq!(review.len(), 1, "{review:?}");
-    assert_eq!(review[0].question, "Merge the finished branch into main?");
+    assert!(review.is_empty(), "{review:?}");
     let handed_back = api
         .store
         .open_questions_for_routing(QuestionRouting::GlobalOrchestrator)
         .unwrap();
-    assert_eq!(handed_back.len(), 1, "{handed_back:?}");
-    assert_eq!(handed_back[0].question, "Which cache layer should it use?");
-    assert_eq!(handed_back[0].stance, QuestionStance::AlwaysDecide);
+    assert_eq!(handed_back.len(), 2, "{handed_back:?}");
+    assert!(handed_back
+        .iter()
+        .all(|q| q.stance == QuestionStance::AlwaysDecide));
 }
 
 /// The daemon's startup runs the same hand-back, so an open question left in the review by an earlier
@@ -1360,4 +1359,66 @@ fn startup_hands_open_orchestrator_questions_back_under_always_decide() {
             .len(),
         1
     );
+}
+
+/// A legacy user-routed conversation-scoped question already marked `always_decide` is still
+/// rerouted back to its orchestrator on startup/save, and that orchestrator can answer it with
+/// `decision.answer` even though it has no `task_id`.
+#[test]
+fn legacy_always_decide_conversation_question_reroutes_and_can_be_answered() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    api.store
+        .begin_conversation_turn(
+            &orchestrator_store::ConversationTarget::Global,
+            "t-legacy-conv",
+            "hi",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    api.store
+        .complete_conversation_turn("t-legacy-conv", orchestrator_store::TurnBlock::None)
+        .unwrap();
+    let q = api
+        .store
+        .raise_question_detailed(
+            "q-legacy-always-decide",
+            None,
+            Some("conversation:global"),
+            None,
+            "Merge the finished branch into main?",
+            &[],
+            None,
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysDecide,
+        )
+        .unwrap();
+    let moved = api
+        .store
+        .reroute_open_orchestrator_questions_for_always_decide(&[])
+        .unwrap();
+    assert_eq!(moved, 1);
+    assert!(api
+        .store
+        .open_questions_for_routing(QuestionRouting::User)
+        .unwrap()
+        .is_empty());
+    let answer_ids = propose(
+        &api,
+        "t-answer",
+        &format!(
+            r#"{{"kind": "decision.answer", "question_id": "{}", "answer": "Merge it.", "reason": "All checks are green."}}"#,
+            q.id
+        ),
+    );
+    let resolved = resolve(&api, &answer_ids[0], "approve", "approve-answer").unwrap();
+    assert_eq!(resolved["proposal"]["state"], "executed", "{resolved}");
+    assert!(api
+        .store
+        .open_questions_for_routing(QuestionRouting::GlobalOrchestrator)
+        .unwrap()
+        .is_empty());
 }

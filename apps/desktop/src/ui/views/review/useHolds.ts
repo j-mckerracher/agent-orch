@@ -38,6 +38,8 @@ export interface HoldsModel {
   hold: (kind: HoldSubjectKind, subjectId: string, until: string, label: string) => Promise<boolean>;
   /** Ends a hold early. Resolves true when the daemon confirmed it. */
   release: (hold: HoldItem, label: string) => Promise<boolean>;
+  /** Reloads the holds list immediately. */
+  refresh?: () => void;
 }
 
 export function useHolds(): HoldsModel {
@@ -130,6 +132,7 @@ export function useHolds(): HoldsModel {
       ),
     [change, items, source],
   );
+  const refresh = useCallback(() => setNonce((value) => value + 1), []);
 
   return {
     supported,
@@ -143,5 +146,6 @@ export function useHolds(): HoldsModel {
     action,
     hold,
     release,
+    refresh,
   };
 }
