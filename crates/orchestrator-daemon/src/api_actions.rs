@@ -3221,12 +3221,18 @@ fn error_code(error: &WorkstreamStoreError) -> &'static str {
         WorkstreamStoreError::AlreadyExists { .. }
         | WorkstreamStoreError::TaskAlreadyLinked { .. }
         | WorkstreamStoreError::TaskIsGateEvidence { .. }
+        | WorkstreamStoreError::Transfer(_)
         | WorkstreamStoreError::Rule(
             WorkstreamRuleError::IllegalWorkstreamTransition { .. }
             | WorkstreamRuleError::IllegalGateTransition { .. }
             | WorkstreamRuleError::WorkstreamArchived
             | WorkstreamRuleError::RepositoryAlreadyDeclared(_)
-            | WorkstreamRuleError::RepositoryNotDeclared(_),
+            | WorkstreamRuleError::RepositoryNotDeclared(_)
+            | WorkstreamRuleError::RepositoryNotInParent(_)
+            | WorkstreamRuleError::RepositoryInUseByChild { .. }
+            | WorkstreamRuleError::ParentUnavailable(_)
+            | WorkstreamRuleError::DepthCapReached { .. }
+            | WorkstreamRuleError::ChildCapReached { .. },
         ) => "conflict",
         WorkstreamStoreError::Store(_) => "internal",
         _ => INVALID,

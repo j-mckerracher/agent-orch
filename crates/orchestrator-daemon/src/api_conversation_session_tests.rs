@@ -181,6 +181,7 @@ fn add_workstream(api: &DaemonApi, id: &str) {
                 // Creation takes the store's initial revision.
                 revision: 1,
                 repositories: Vec::new(),
+                parent_id: None,
             },
             "user",
         )

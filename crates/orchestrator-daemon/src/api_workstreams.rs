@@ -151,6 +151,15 @@ impl ReviseObjectiveParams {
     }
 }
 
+/// A workstream as `workstreams.list` shows it: the record, plus how many of its
+/// sub-workstreams are not archived.
+#[derive(Serialize)]
+struct WorkstreamView<'a> {
+    #[serde(flatten)]
+    workstream: &'a Workstream,
+    active_children: usize,
+}
+
 /// Seeds the stable id of the workstream that holds the tasks the global conversation
 /// proposes without naming a workstream, so every run finds the one it made.
 const GLOBAL_TASKS_KEY: &str = "default:global-tasks";
@@ -209,11 +218,32 @@ impl DaemonApi {
 
     pub(super) fn workstreams_list(&self, params: Value) -> Result<Value, RpcError> {
         let request: ListParams = parse_params(params)?;
+        // The child counts cover every workstream, so the state filter is applied here.
         let workstreams = self
             .store
-            .list_workstreams(request.state)
+            .list_workstreams(None)
             .map_err(map_workstream_error)?;
-        to_json(&workstreams)
+        let mut active_children: HashMap<&str, usize> = HashMap::new();
+        for child in workstreams
+            .iter()
+            .filter(|child| child.state != WorkstreamState::Archived)
+        {
+            if let Some(parent_id) = &child.parent_id {
+                *active_children.entry(parent_id).or_default() += 1;
+            }
+        }
+        let views: Vec<_> = workstreams
+            .iter()
+            .filter(|workstream| request.state.is_none_or(|state| workstream.state == state))
+            .map(|workstream| WorkstreamView {
+                workstream,
+                active_children: active_children
+                    .get(workstream.id.as_str())
+                    .copied()
+                    .unwrap_or(0),
+            })
+            .collect();
+        to_json(&views)
     }
 
     pub(super) fn workstreams_get(&self, params: Value) -> Result<Value, RpcError> {
@@ -240,11 +270,24 @@ impl DaemonApi {
             tasks.iter().map(|task| task.project_id.as_str()).collect();
         project_ids.sort_unstable();
         project_ids.dedup();
+        let active_children = self
+            .store
+            .list_child_workstreams(&request.workstream_id)
+            .map_err(map_workstream_error)?
+            .iter()
+            .filter(|child| child.state != WorkstreamState::Archived)
+            .count();
+        let cap_hits = self
+            .store
+            .workstream_cap_hit_counts(&request.workstream_id)
+            .map_err(map_workstream_error)?;
         Ok(json!({
             "workstream": to_json(&workstream)?,
             "objectives": to_json(&objectives)?,
             "tasks": to_json(&tasks)?,
             "project_ids": project_ids,
+            "active_children": active_children,
+            "cap_hits": to_json(&cap_hits)?,
         }))
     }
 
@@ -569,6 +612,11 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
             | WorkstreamRuleError::IllegalGateTransition { .. }
             | WorkstreamRuleError::RepositoryAlreadyDeclared(_)
             | WorkstreamRuleError::RepositoryNotDeclared(_)
+            | WorkstreamRuleError::DepthCapReached { .. }
+            | WorkstreamRuleError::ChildCapReached { .. }
+            | WorkstreamRuleError::ParentUnavailable(_)
+            | WorkstreamRuleError::RepositoryNotInParent(_)
+            | WorkstreamRuleError::RepositoryInUseByChild { .. }
             | WorkstreamRuleError::WorkstreamArchived => RpcError::Conflict,
             WorkstreamRuleError::UnknownGate(_) => RpcError::NotFound,
             _ => RpcError::InvalidParams,
@@ -578,6 +626,7 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
         | WorkstreamStoreError::TaskAlreadyLinked { .. }
         | WorkstreamStoreError::TaskIsGateEvidence { .. } => RpcError::Conflict,
         WorkstreamStoreError::NotFound { .. } => RpcError::NotFound,
+        WorkstreamStoreError::Transfer(_) => RpcError::Conflict,
         WorkstreamStoreError::ObjectiveMismatch { .. }
         | WorkstreamStoreError::EvidenceNotLinked { .. } => RpcError::InvalidParams,
         WorkstreamStoreError::Store(error) => {
@@ -594,7 +643,7 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
 
 impl DaemonApi {
     /// Declares, once per store, the repositories each workstream's linked tasks already run in
-    /// (migration 0133). A workstream's grants and autonomous cards cover only its declared
+    /// (migration 0135). A workstream's grants and autonomous cards cover only its declared
     /// repositories, so this keeps what they covered before. Logs counts only, never a name or a
     /// path.
     pub(super) fn backfill_workstream_repositories(&self) {
