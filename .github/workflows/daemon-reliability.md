@@ -36,6 +36,8 @@ steps:
       echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  $archive" | sha256sum --check
       tar -xzf "$archive" -C "$scanner_dir" trivy
       "$scanner_dir/trivy" --cache-dir "$scanner_dir/cache" fs --download-db-only
+# With gh-aw v0.86.2, set the generated safe_outputs checkout's persist-credentials
+# to false after compiling. The following credential setup authenticates PR publication.
 safe-outputs:
   report-failure-as-issue: false
   messages:
