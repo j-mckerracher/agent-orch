@@ -16,7 +16,7 @@ use std::io;
 use orchestrator_core::task::TaskState;
 use serde_json::json;
 
-use crate::sqlite_authority::unlanded;
+use crate::sqlite_authority::{create_unresolved, unlanded};
 use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, StoreError};
 
@@ -35,7 +35,7 @@ pub enum ArchiveError {
     /// as a pull request or a local review ref, and not discarded by the user (DPES-1108).
     UnlandedWork,
     /// A pull request create for the task may have pushed and has not settled, so the candidate cannot be
-    /// discarded yet.
+    /// discarded or archived yet.
     CreateUnresolved,
 }
 
@@ -195,6 +195,8 @@ impl SqliteStore {
     /// and an unknown id fails with `RecordNotFound`; either way nothing is written. A task that is
     /// already archived is skipped. Each task this call archives gets one `task.archived` durable
     /// event, in the same transaction. Returns the ids this call archived, in request order.
+    /// A create that may have pushed and has not settled refuses the call with [`ArchiveError::CreateUnresolved`],
+    /// as a discard does, so the candidate's checkout is kept until the create settles.
     pub fn archive_tasks(&self, task_ids: &[String]) -> Result<Vec<String>, StoreError> {
         let task_ids = task_ids.to_vec();
         self.call(move |pool| async move {
@@ -223,6 +225,10 @@ impl SqliteStore {
                         | TaskState::Cancelled
                 ) {
                     return Err(StoreError::from(ArchiveError::NotFinished));
+                }
+                // A create that may have pushed keeps the candidate's checkout until it settles, as a discard does.
+                if create_unresolved(&mut transaction, &task_id).await? {
+                    return Err(StoreError::from(ArchiveError::CreateUnresolved));
                 }
                 // Archiving returns the task's slot, so committed work must be landed or
                 // discarded by the user first (DPES-1108 phase 5).

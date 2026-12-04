@@ -394,14 +394,7 @@ impl SqliteStore {
                 return Err(StoreError::from(ArchiveError::NotFinished));
             }
             // A create that may have pushed keeps the candidate in the open until it settles.
-            let unresolved: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM handoff_receipts WHERE task_id = ? \
-                 AND (state = 'pr_pending' OR (state = 'adopted' AND version > 2))",
-            )
-            .bind(&task_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-            if unresolved > 0 {
+            if create_unresolved(&mut transaction, &task_id).await? {
                 return Err(StoreError::from(ArchiveError::CreateUnresolved));
             }
             let written = sqlx::query(
@@ -454,6 +447,22 @@ pub(crate) async fn unlanded(
         .fetch_optional(connection)
         .await?
         .is_some())
+}
+
+/// Whether a pull request create for the task may have pushed and has not settled: a `pr_pending` receipt, or an
+/// `adopted` one that a create has returned. Discard and archive wait for it, so the candidate's checkout stays.
+pub(crate) async fn create_unresolved(
+    connection: &mut SqliteConnection,
+    task_id: &str,
+) -> Result<bool, StoreError> {
+    let unresolved: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM handoff_receipts WHERE task_id = ? \
+         AND (state = 'pr_pending' OR (state = 'adopted' AND version > 2))",
+    )
+    .bind(task_id)
+    .fetch_one(connection)
+    .await?;
+    Ok(unresolved > 0)
 }
 
 fn finished(state: TaskState) -> bool {

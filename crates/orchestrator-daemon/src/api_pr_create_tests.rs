@@ -12,6 +12,7 @@ use orchestrator_core::authorization;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
+use orchestrator_core::landing::PrState;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::TaskEvent;
@@ -800,6 +801,272 @@ fn a_pull_request_into_another_base_fails_the_receipt_as_a_readback_mismatch() {
     let receipt = pr.receipt().unwrap();
     assert_eq!(receipt.state, HandoffState::Failed);
     assert_eq!(receipt.reason.as_deref(), Some("readback_mismatch"));
+}
+
+#[test]
+fn a_closed_pull_request_on_the_branch_fails_the_receipt_as_closed() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
+}
+
+#[test]
+fn a_merged_pull_request_on_the_branch_fails_the_receipt_as_merged() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Merged;
+    view.merge_sha = Some(pr.candidate.clone());
+    view.merged_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_merged"));
+}
+
+#[test]
+fn a_draft_pull_request_on_the_branch_fails_the_receipt_as_draft() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view);
+
+    pr.api.settle_pull_request_receipts(NOW);
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_draft"));
+}
+
+#[test]
+fn a_closed_pull_request_is_recorded_only_once_the_required_sink_can_take_it() {
+    let pr = ready();
+    lost_reply_after_the_pull_request_opened(&pr);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-11-29T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+    write_sink_config(&pr, true, true);
+
+    // The required sink cannot take the refusal yet, so the receipt stays pending and is not failed.
+    pr.api.settle_pull_request_receipts(NOW);
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+
+    // Once the exporter has armed the spool, the same refusal is recorded. The held pass cooled the receipt down for
+    // 60 s on its own pass clock, which reads a little past NOW; WAIT is well past that, as in the other settle tests.
+    let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
+    let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
+    pr.api.settle_pull_request_receipts(NOW + WAIT);
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
+}
+
+#[test]
+fn a_draft_pull_request_for_the_candidate_commit_waits_as_adopted_and_opens_once_ready() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view.clone());
+    let created = pr.created().len();
+
+    // A draft is a wait: the receipt stays adopted with no reason, and nothing is pushed or created.
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("draft_pending")
+    );
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(receipt.reason, None);
+    assert_eq!(pr.created().len(), created);
+
+    // Once the same pull request is ready, the same receipt adopts it.
+    view.draft = false;
+    pr.github.set_pull_request(&repo(), view);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Ok(()));
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrOpened)
+    );
+    assert_eq!(pr.created().len(), created);
+}
+
+#[test]
+fn a_waiting_draft_retargeted_to_another_base_is_refused_as_exists() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view.clone());
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("draft_pending")
+    );
+
+    // The draft is retargeted to another base. It no longer matches this candidate, so it is refused as another
+    // pull request on the branch rather than waiting for a base that will not come back.
+    view.base_branch = "release".to_owned();
+    pr.github.set_pull_request(&repo(), view);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("pr_exists")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_exists"));
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_draft_closed_on_the_candidate_branch_ends_the_receipt_as_closed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.draft = true;
+    pr.github.set_pull_request(&repo(), view.clone());
+    let created = pr.created().len();
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("draft_pending")
+    );
+
+    // The user closes the draft. Nothing is opened behind that decision: the receipt ends as closed.
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-12-03T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("pr_closed")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_closed"));
+    assert_eq!(pr.created().len(), created);
+}
+
+#[test]
+fn a_closed_pull_request_on_the_branch_for_another_commit_is_refused_as_exists() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // Its head is another commit, so it is not this candidate's pull request, even though it is closed.
+    pr.github.set_head(&repo(), 1, OTHER_COMMIT);
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-12-03T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("pr_exists")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Failed);
+    assert_eq!(receipt.reason.as_deref(), Some("pr_exists"));
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_commit_search_result_that_moved_before_its_view_is_retried_not_refused() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // The commit search finds the pull request, and then it moves to another commit before it is read.
+    let github = pr.github.clone();
+    pr.github
+        .on_next_find_by_head_commit(move || github.set_head(&repo(), 1, OTHER_COMMIT));
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("lookup_moved")
+    );
+
+    // A result that moved is not a refusal of the candidate: the receipt stays adopted and nothing is created.
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
+fn a_closed_pull_request_at_a_renamed_repository_page_is_retried_not_classified() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+    // The host answers from a renamed repository, and the pull request is closed. Its page is not this repository's,
+    // so it says nothing about this candidate.
+    let mut view = pr.github.pull_request(&repo(), 1).unwrap();
+    view.url = "https://github.com/acme/renamed/pull/1".to_owned();
+    view.state = PrState::Closed;
+    view.closed_at = Some("2026-12-03T10:00:00Z".to_owned());
+    pr.github.set_pull_request(&repo(), view);
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("lookup_moved")
+    );
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(pr.created().len(), 1);
 }
 
 #[test]
@@ -1789,6 +2056,53 @@ fn a_discard_is_refused_while_a_returned_create_is_unresolved() {
         Some(orchestrator_store::ArchiveError::CreateUnresolved)
     );
     assert!(!pr.store().task_discarded(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::Adopted)
+    );
+}
+
+#[test]
+fn an_archive_is_refused_while_a_pr_pending_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+
+    let refused = pr.store().archive_tasks(&[TASK.to_owned()]);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_archived(TASK).unwrap());
+    assert_eq!(
+        pr.receipt().map(|receipt| receipt.state),
+        Some(HandoffState::PrPending)
+    );
+}
+
+#[test]
+fn an_archive_is_refused_while_a_returned_create_is_unresolved() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.github
+        .fail_next(Method::CreatePullRequest, GitHubError::Timeout);
+    assert_eq!(pr.api.create_pull_request(TASK, &approval), Err("unknown"));
+    settle_until_returned(&pr);
+
+    let refused = pr.store().archive_tasks(&[TASK.to_owned()]);
+
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| orchestrator_store::ArchiveError::of(&error)),
+        Some(orchestrator_store::ArchiveError::CreateUnresolved)
+    );
+    assert!(!pr.store().task_archived(TASK).unwrap());
     assert_eq!(
         pr.receipt().map(|receipt| receipt.state),
         Some(HandoffState::Adopted)

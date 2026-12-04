@@ -330,7 +330,8 @@ impl SqliteStore {
     /// committed first is never published over. An unknown receipt fails with `RecordNotFound`.
     /// `delivery` is the destination a pull request is created for, with the configured base as the caller
     /// read it. The receipt moves only while the project is unarchived, has a delivery mode, and still has
-    /// that configured base. `None` records a pull request that already exists, which no later check can undo.
+    /// that configured base. A `delivery` publishes, so an archived task is refused too. `None` records a pull
+    /// request that already exists, which no later check can undo, so an archived task's record is still written.
     pub fn issue_handoff_pr(
         &self,
         task_id: &str,
@@ -354,6 +355,15 @@ impl SqliteStore {
                     .fetch_optional(&mut *transaction)
                     .await?
                     .is_some();
+            // A publication is not issued for an archived task, whose slot is returned. A readback names no delivery,
+            // so it records a pull request that exists for an archived task too.
+            let archived = sqlx::query_scalar::<_, i64>(
+                "SELECT 1 FROM tasks WHERE id = ? AND archived_at IS NOT NULL",
+            )
+            .bind(task_id.as_str())
+            .fetch_optional(&mut *transaction)
+            .await?
+            .is_some();
             let granted = match &grant {
                 None => true,
                 Some((approval_id, expected)) => {
@@ -398,7 +408,7 @@ impl SqliteStore {
                     }
                 }
             };
-            if discarded || !granted || !delivery_ok {
+            if discarded || (delivery.is_some() && archived) || !granted || !delivery_ok {
                 transaction.rollback().await?;
                 return Ok(false);
             }
