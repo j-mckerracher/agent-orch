@@ -4440,20 +4440,17 @@ fn action_failed_burst_exceeding_max_batch_stops_at_retry_limit() {
     }
     assert_eq!(tick(&f).recorded, 41);
 
-    // Batch 1 (20 records) starts wake #1.
+    // Batch 1 (20 records) starts wake #1; the remaining 21 records are already due.
     advance(&f, DEBOUNCE_MS);
     assert_eq!(tick(&f).started, 1);
     f.probe.finish(0, "fixed batch 1");
-    tick(&f);
 
-    // Batch 2 (20 records) starts wake #2.
-    advance(&f, DEBOUNCE_MS);
+    // Settling batch 1 immediately starts batch 2 (next 20 due records) as wake #2.
     assert_eq!(tick(&f).started, 1);
     f.probe.finish(1, "fixed batch 2");
-    tick(&f);
 
-    // Batch 3 (remaining 1 record) hits the start-time streak cap: retired without a 3rd wake.
-    advance(&f, DEBOUNCE_MS);
+    // Settling batch 2 evaluates the final due record, which hits the start-time streak cap
+    // and is retired without launching a 3rd wake turn.
     let third = tick(&f);
     assert_eq!(third.started, 0);
     assert_eq!(third.skipped, 1);
