@@ -289,7 +289,8 @@ pub(crate) fn tier_state_admits(
 }
 
 /// The scope a candidate's wake is written to. A question held for a sub-workstream's parent wakes
-/// that parent, not the task's own workstream.
+/// that parent, and one held for Global wakes Global: a sub-workstream's task events write no Global
+/// copy, so the holder is woken directly, not the task's own workstream.
 fn candidate_scope(candidate: &Candidate, facts: &TaskWakeFacts) -> String {
     match (
         candidate.kind,
@@ -299,12 +300,16 @@ fn candidate_scope(candidate: &Candidate, facts: &TaskWakeFacts) -> String {
         (WakeKind::WorkerNeedsDecision, Some(QuestionRouting::ParentWorkstream), Some(parent)) => {
             scope_of(&ConversationTarget::Workstream(parent.to_owned()))
         }
+        (WakeKind::WorkerNeedsDecision, Some(QuestionRouting::GlobalOrchestrator), Some(_)) => {
+            GLOBAL_SCOPE.to_owned()
+        }
         _ => facts.scope.clone(),
     }
 }
 
-/// The decision-log row of a move the daemon made on a question. Its key is the move itself, so
-/// the same move writes one row.
+/// The decision-log row of a move the daemon made on a question. Its key is the move itself, from
+/// the moment the question reached `from`, so the same move writes one row and a question that
+/// comes back to a tier and leaves it again writes another.
 fn reroute_audit(
     question: &DecisionQuestion,
     from: QuestionRouting,
@@ -321,7 +326,13 @@ fn reroute_audit(
     DecisionRecord {
         id: crate::idempotency::stable_id(
             "decision",
-            &format!("reroute:{}:{}:{}", question.id, from.as_str(), to.as_str()),
+            &format!(
+                "reroute:{}:{}:{}:{}",
+                question.id,
+                from.as_str(),
+                to.as_str(),
+                question.routed_at_ms
+            ),
         ),
         scope_kind: scope_kind.to_owned(),
         scope_id,
@@ -992,7 +1003,9 @@ impl WakeService {
             dedupe_key: candidate.dedupe_key.clone(),
             notice: candidate.notice.clone(),
             needs_model: candidate.kind.needs_model()
-                && (candidate.kind != WakeKind::ScoutReportReady || scope == GLOBAL_SCOPE),
+                && (candidate.kind != WakeKind::ScoutReportReady
+                    || scope == GLOBAL_SCOPE
+                    || !notify_global),
             stalled_task_id: candidate.stalled_task_id,
             task_id: candidate.raw_task_id.clone(),
         });
@@ -1477,7 +1490,10 @@ impl WakeService {
                 .store
                 .open_questions_for_routing(tier)
                 .map_err(|_| "cannot read open questions".to_owned())?;
-            for question in &questions {
+            for question in questions
+                .iter()
+                .filter(|question| question.task_id.is_some())
+            {
                 recorded += self.move_question(settings, question, now)?;
             }
         }
@@ -1562,6 +1578,10 @@ impl WakeService {
     ) -> bool {
         if !tier_state_admits(&self.store, holder, settings.mode.runs_wake_turns()) {
             return false;
+        }
+        // A turn already running here claimed its slot against the caps, and may be answering.
+        if matches!(self.store.running_conversation_turn(holder), Ok(Some(_))) {
+            return true;
         }
         let within_limits = self
             .store

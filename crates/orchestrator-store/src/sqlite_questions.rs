@@ -15,7 +15,7 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::question::{
-    QuestionOption, QuestionRouting, QuestionStance, check_question_detailed, check_reply,
+    check_question_detailed, check_reply, QuestionOption, QuestionRouting, QuestionStance,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -539,12 +539,14 @@ impl SqliteStore {
                 // Migration 0116 rejects updating `stance` when it is already `always_decide`,
                 // so legacy user-routed rows created under always_decide update `routing` only.
                 let sql = if stance == "always_decide" {
-                    "UPDATE decision_holds SET routing = CASE \
+                    "UPDATE decision_holds SET routed_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000, \
+                     routing = CASE \
                      WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
                      THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
                      WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"
                 } else {
-                    "UPDATE decision_holds SET stance = 'always_decide', routing = CASE \
+                    "UPDATE decision_holds SET stance = 'always_decide', \
+                     routed_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000, routing = CASE \
                      WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
                      THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
                      WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"

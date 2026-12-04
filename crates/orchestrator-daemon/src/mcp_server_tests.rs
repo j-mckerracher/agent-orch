@@ -2213,6 +2213,7 @@ fn a_parent_workstream_reads_its_child_over_mcp_and_a_child_cannot_read_its_pare
             )
             .unwrap();
     }
+    store.link_task("mcp-kid", "t3", None).unwrap();
     let parent = start(&store, ConversationTarget::Workstream("mcp-top".into()));
     let mut parent_client = authed(&parent);
     let messages = parent_client.tool(
@@ -2222,6 +2223,8 @@ fn a_parent_workstream_reads_its_child_over_mcp_and_a_child_cannot_read_its_pare
     assert_eq!(messages["result"]["isError"], json!(false), "{messages}");
     let reports = parent_client.tool("reports_list", json!({"workstream_id": "mcp-kid"}));
     assert_eq!(reports["result"]["isError"], json!(false), "{reports}");
+    let task = parent_client.body("task_report", json!({"task_id": "t3"}));
+    assert_eq!(task["available"], json!(false), "{task}");
 
     let child = start(&store, ConversationTarget::Workstream("mcp-kid".into()));
     let mut child_client = authed(&child);
@@ -2237,5 +2240,7 @@ fn a_parent_workstream_reads_its_child_over_mcp_and_a_child_cannot_read_its_pare
         );
     }
     let reply = child_client.tool("reports_list", json!({"workstream_id": "mcp-sib"}));
+    assert_eq!(code_and_message(&reply), (-32602, "not_found".into()));
+    let reply = child_client.tool("task_report", json!({"task_id": "t1"}));
     assert_eq!(code_and_message(&reply), (-32602, "not_found".into()));
 }

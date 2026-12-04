@@ -629,12 +629,15 @@ impl Turn<'_> {
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
     }
 
-    /// The workstream a task serves. In a workstream conversation a task of another
-    /// workstream, or none, is `NotFound`, the same as a missing one.
+    /// The workstream a task serves. In a workstream conversation a task of neither its own nor a
+    /// direct sub-workstream's, or none, is `NotFound`, the same as a missing one.
     fn scope(&self, task_id: &str) -> Result<Option<String>, Fail> {
         let link = self.view.link(task_id)?;
         if let ConversationTarget::Workstream(own) = self.target {
-            if link.as_ref().map(|link| &link.workstream_id) != Some(own) {
+            let readable = link.as_ref().is_some_and(|link| {
+                &link.workstream_id == own || self.is_direct_child(&link.workstream_id, own)
+            });
+            if !readable {
                 return Err(Fail::NotFound);
             }
         }

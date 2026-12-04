@@ -305,6 +305,23 @@ impl SqliteStore {
                     scopes.entry(scope).or_default().1 = true;
                 }
             }
+            // A child's worker can wait on an open question after its wake was handled or routed up.
+            let asking: Vec<String> = sqlx::query_scalar(
+                "SELECT 'conversation:workstream:' || w.id FROM decision_holds h \
+                 JOIN workstream_tasks wt ON wt.task_id = h.subject_id \
+                 JOIN workstreams w ON w.id = wt.workstream_id \
+                 WHERE h.subject_kind = 'question' AND h.state = 'active' \
+                   AND w.parent_id IS NOT NULL \
+                 UNION SELECT h.subject_id FROM decision_holds h \
+                 JOIN workstreams w ON h.subject_id = 'conversation:workstream:' || w.id \
+                 WHERE h.subject_kind = 'question' AND h.state = 'active' \
+                   AND w.parent_id IS NOT NULL",
+            )
+            .fetch_all(&pool)
+            .await?;
+            for scope in asking {
+                scopes.entry(scope).or_default().1 = true;
+            }
             let children: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT id, parent_id, state FROM workstreams WHERE parent_id IS NOT NULL",
             )

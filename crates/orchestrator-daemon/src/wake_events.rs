@@ -408,7 +408,15 @@ pub(crate) fn coordinator_report_notice(
             let note = report
                 .note
                 .as_deref()
-                .map(|note| cut(&reason_text(note), REPORT_NOTE_BYTES))
+                .map(|note| {
+                    let note = reason_text(note);
+                    let cut_note = cut(&note, REPORT_NOTE_BYTES);
+                    if cut_note.len() < note.len() {
+                        format!("{cut_note} [note cut: the rest is unknown]")
+                    } else {
+                        cut_note
+                    }
+                })
                 .unwrap_or_default();
             let head = match verb {
                 "answer" => "answers",
