@@ -99,6 +99,7 @@ mod sqlite_turn_links;
 mod sqlite_verification;
 mod sqlite_wake;
 mod sqlite_worker_status;
+mod sqlite_workstream_transfer;
 mod sqlite_workstreams;
 pub use sqlite_actions::{
     stored_error_detail, ActionBlockOutcome, ActionOutcome, ActionProposal, ProposalEvent,
@@ -176,9 +177,10 @@ pub use sqlite_worker_status::{
     MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
     MAX_QUEUED_MESSAGES,
 };
+pub use sqlite_workstream_transfer::{TransferOutcome, TransferRefusal};
 pub use sqlite_workstreams::{
-    RepositoryBackfillReport, WorkstreamRevision, WorkstreamStoreError, WorkstreamTask,
-    WorkstreamTasks,
+    CapHitCounts, RepositoryBackfillReport, WorkstreamCapHit, WorkstreamRevision,
+    WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
 pub mod audit_batch;
 mod audit_canonical;

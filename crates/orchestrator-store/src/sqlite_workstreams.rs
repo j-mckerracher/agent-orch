@@ -18,13 +18,14 @@ use std::future::Future;
 
 use orchestrator_core::task::TaskState;
 use orchestrator_core::workstream::{
-    AcceptanceGate, GateState, Objective, Workstream, WorkstreamRuleError, WorkstreamState,
-    INITIAL_REVISION, MAX_REPOSITORIES,
+    AcceptanceGate, CapKind, GateState, Objective, Workstream, WorkstreamRuleError,
+    WorkstreamState, INITIAL_REVISION, MAX_REPOSITORIES,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::sqlite_ops::open_task_from_row;
+use crate::sqlite_workstream_transfer::TransferRefusal;
 use crate::{OpenTask, SqliteStore, StoreError};
 
 /// A workstream mutation failed.
@@ -66,6 +67,8 @@ pub enum WorkstreamStoreError {
     TaskIsGateEvidence {
         task_id: String,
     },
+    /// [`SqliteStore::transfer_work`] refused the move and wrote nothing.
+    Transfer(TransferRefusal),
     Store(StoreError),
 }
 
@@ -108,6 +111,7 @@ impl fmt::Display for WorkstreamStoreError {
             Self::TaskIsGateEvidence { task_id } => {
                 write!(formatter, "task {task_id} is cited as gate evidence")
             }
+            Self::Transfer(refusal) => write!(formatter, "{refusal}"),
             Self::Store(error) => write!(formatter, "store: {error}"),
         }
     }
@@ -177,11 +181,33 @@ pub struct RepositoryBackfillReport {
     pub repositories: usize,
 }
 
-type WResult<T> = Result<T, WorkstreamStoreError>;
+/// A refused depth or breadth, as `workstream_cap_hits` keeps it. Ids and numbers only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkstreamCapHit {
+    pub kind: CapKind,
+    /// The workstream that refused: the one a child would have hung under.
+    pub workstream_id: String,
+    /// The level or child count the request reached.
+    pub observed: usize,
+    /// The cap it ran into.
+    pub limit: usize,
+    /// The conversation turn that asked, when a turn did.
+    pub turn_id: Option<String>,
+}
+
+/// How often one workstream refused a sub-workstream, by cap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CapHitCounts {
+    pub depth: u64,
+    pub breadth: u64,
+    pub last_hit_at_ms: Option<i64>,
+}
+
+pub(crate) type WResult<T> = Result<T, WorkstreamStoreError>;
 
 impl SqliteStore {
     /// Runs one workstream operation on the store worker.
-    fn wcall<T, F, Fut>(&self, operation: F) -> WResult<T>
+    pub(crate) fn wcall<T, F, Fut>(&self, operation: F) -> WResult<T>
     where
         T: Send + 'static,
         F: FnOnce(SqlitePool) -> Fut + Send + 'static,
@@ -198,39 +224,56 @@ impl SqliteStore {
         }
         let (workstream, actor) = (workstream.clone(), actor.to_owned());
         self.wcall(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            if workstream_exists(&mut transaction, &workstream.id).await? {
-                return Err(WorkstreamStoreError::AlreadyExists {
-                    entity: "workstream",
-                    id: workstream.id,
-                });
+            let created = create_in(&pool, &workstream, &actor).await;
+            // The refused create rolled back, so the cap-hit row is its own transaction after it.
+            if let (Err(WorkstreamStoreError::Rule(rule)), Some(parent_id)) =
+                (&created, &workstream.parent_id)
+            {
+                if let Some((kind, observed, limit)) = rule.cap_hit() {
+                    let hit = WorkstreamCapHit {
+                        kind,
+                        workstream_id: parent_id.clone(),
+                        observed,
+                        limit,
+                        turn_id: None,
+                    };
+                    insert_cap_hit(&mut *pool.acquire().await?, &hit).await?;
+                }
             }
-            sqlx::query(
-                "INSERT INTO workstreams (id, title, summary, state, revision, priority) \
-                 VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM workstreams))",
+            created
+        })
+    }
+
+    /// Records a refused depth or breadth. [`Self::create_workstream`] records its own refusals;
+    /// this is for a refusal made before any create runs.
+    pub fn record_workstream_cap_hit(&self, hit: &WorkstreamCapHit) -> WResult<()> {
+        let hit = hit.clone();
+        self.wcall(
+            move |pool| async move { insert_cap_hit(&mut *pool.acquire().await?, &hit).await },
+        )
+    }
+
+    /// How often `workstream_id` refused a sub-workstream, by cap, and when it last did.
+    pub fn workstream_cap_hit_counts(&self, workstream_id: &str) -> WResult<CapHitCounts> {
+        let workstream_id = workstream_id.to_owned();
+        self.wcall(move |pool| async move {
+            let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+                "SELECT cap_kind, COUNT(*), MAX(recorded_at_ms) FROM workstream_cap_hits \
+                 WHERE workstream_id = ? GROUP BY cap_kind",
             )
-            .bind(&workstream.id)
-            .bind(&workstream.title)
-            .bind(&workstream.summary)
-            .bind(workstream.state.tag())
-            .bind(workstream.revision)
-            .execute(&mut *transaction)
+            .bind(&workstream_id)
+            .fetch_all(&pool)
             .await?;
-            for project_id in &workstream.repositories {
-                require_registered_project(&mut transaction, project_id).await?;
-                insert_repository(&mut transaction, &workstream.id, project_id).await?;
+            let mut counts = CapHitCounts::default();
+            for (kind, count, last) in rows {
+                let count = u64::try_from(count).unwrap_or(0);
+                match kind.as_str() {
+                    "depth" => counts.depth = count,
+                    _ => counts.breadth = count,
+                }
+                counts.last_hit_at_ms = counts.last_hit_at_ms.max(Some(last));
             }
-            record_revision(
-                &mut transaction,
-                "workstream",
-                &workstream.id,
-                workstream.revision,
-                &serde_json::to_string(&workstream)?,
-                &actor,
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(workstream)
+            Ok(counts)
         })
     }
 
@@ -252,13 +295,38 @@ impl SqliteStore {
         self.wcall(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let rows = sqlx::query(
-                "SELECT id, title, summary, state, revision FROM workstreams \
+                "SELECT id, title, summary, state, revision, parent_id FROM workstreams \
                  WHERE (?1 IS NULL OR state = ?1) ORDER BY priority, sequence",
             )
             .bind(state.map(WorkstreamState::tag))
             .fetch_all(&mut *transaction)
             .await?;
-            let mut declared = declared_repositories(&mut transaction).await?;
+            let mut declared = declared_repositories(&mut transaction, None).await?;
+            rows.iter()
+                .map(|row| {
+                    let mut workstream = decode_workstream(row)?;
+                    workstream.repositories = declared.remove(&workstream.id).unwrap_or_default();
+                    Ok(workstream)
+                })
+                .collect()
+        })
+    }
+
+    /// Lists the sub-workstreams of `parent_id` in every state, in priority order. A parent that
+    /// does not exist is [`WorkstreamStoreError::NotFound`].
+    pub fn list_child_workstreams(&self, parent_id: &str) -> WResult<Vec<Workstream>> {
+        let parent_id = parent_id.to_owned();
+        self.wcall(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            load_workstream(&mut transaction, &parent_id).await?;
+            let rows = sqlx::query(
+                "SELECT id, title, summary, state, revision, parent_id FROM workstreams \
+                 WHERE parent_id = ? ORDER BY priority, sequence",
+            )
+            .bind(&parent_id)
+            .fetch_all(&mut *transaction)
+            .await?;
+            let mut declared = declared_repositories(&mut transaction, Some(&parent_id)).await?;
             rows.iter()
                 .map(|row| {
                     let mut workstream = decode_workstream(row)?;
@@ -392,12 +460,34 @@ impl SqliteStore {
             let next = match change {
                 RepositoryChange::Add => {
                     let next = current.apply_add_repository(&project_id)?;
+                    if let Some(parent_id) = &current.parent_id {
+                        load_workstream(&mut transaction, parent_id)
+                            .await?
+                            .require_declares(&project_id)?;
+                    }
                     require_registered_project(&mut transaction, &project_id).await?;
                     insert_repository(&mut transaction, &id, &project_id).await?;
                     next
                 }
                 RepositoryChange::Remove => {
                     let next = current.apply_remove_repository(&project_id)?;
+                    let children: Vec<String> = sqlx::query_scalar(
+                        "SELECT c.id FROM workstreams c \
+                         JOIN workstream_repositories r ON r.workstream_id = c.id \
+                         WHERE c.parent_id = ? AND c.state <> 'archived' AND r.project_id = ? \
+                         ORDER BY c.id",
+                    )
+                    .bind(&id)
+                    .bind(&project_id)
+                    .fetch_all(&mut *transaction)
+                    .await?;
+                    if !children.is_empty() {
+                        return Err(WorkstreamRuleError::RepositoryInUseByChild {
+                            repository: project_id,
+                            children,
+                        }
+                        .into());
+                    }
                     sqlx::query(
                         "DELETE FROM workstream_repositories \
                          WHERE workstream_id = ? AND project_id = ?",
@@ -433,7 +523,7 @@ impl SqliteStore {
     }
 
     /// Declares, once per store, each repository that an unarchived workstream's linked tasks run in
-    /// and that it does not declare yet (migration 0133). Each declaration is a workstream change: a
+    /// and that it does not declare yet (migration 0135). Each declaration is a workstream change: a
     /// revision bump and a snapshot with `actor`. A repository past [`MAX_REPOSITORIES`] is skipped,
     /// not an error. The marker row commits with the changes, so a later run does nothing, even
     /// after the person removed a declaration.
@@ -452,7 +542,8 @@ impl SqliteStore {
                 return Ok(RepositoryBackfillReport::default());
             }
             let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM workstreams WHERE state <> 'archived' ORDER BY id",
+                "SELECT id FROM workstreams WHERE state <> 'archived' \
+                 ORDER BY parent_id IS NOT NULL, id",
             )
             .fetch_all(&mut *transaction)
             .await?;
@@ -471,8 +562,20 @@ impl SqliteStore {
                 .fetch_all(&mut *transaction)
                 .await?;
                 let mut current = load_workstream(&mut transaction, &id).await?;
+                // A sub-workstream declares only what its parent declares, and the parent was
+                // read above it, so a repository the parent lacks stays undeclared on the child.
+                let parent = match &current.parent_id {
+                    Some(parent_id) => Some(load_workstream(&mut transaction, parent_id).await?),
+                    None => None,
+                };
                 let mut declared = 0;
                 for project_id in projects {
+                    if parent
+                        .as_ref()
+                        .is_some_and(|parent| parent.require_declares(&project_id).is_err())
+                    {
+                        continue;
+                    }
                     if current.repositories.len() >= MAX_REPOSITORIES
                         || current.repositories.contains(&project_id)
                     {
@@ -848,8 +951,10 @@ impl SqliteStore {
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT l.task_id FROM workstream_tasks l \
                  JOIN workstreams w ON w.id = l.workstream_id \
+                 LEFT JOIN workstreams p ON p.id = w.parent_id \
                  JOIN tasks t ON t.id = l.task_id \
-                 WHERE w.state = 'suspended' AND t.state IN ('\"Queued\"', '\"Waiting\"')",
+                 WHERE (w.state = 'suspended' OR p.state = 'suspended') \
+                 AND t.state IN ('\"Queued\"', '\"Waiting\"')",
             )
             .fetch_all(&pool)
             .await?;
@@ -865,7 +970,8 @@ impl SqliteStore {
             Ok(sqlx::query_scalar::<_, i64>(
                 "SELECT EXISTS (SELECT 1 FROM workstream_tasks l \
                  JOIN workstreams w ON w.id = l.workstream_id \
-                 WHERE l.task_id = ? AND w.state = 'suspended')",
+                 LEFT JOIN workstreams p ON p.id = w.parent_id \
+                 WHERE l.task_id = ? AND (w.state = 'suspended' OR p.state = 'suspended'))",
             )
             .bind(task_id)
             .fetch_one(&pool)
@@ -909,7 +1015,7 @@ impl SqliteStore {
 const OBJECTIVE_SELECT_BY_ID: &str =
     "SELECT id, workstream_id, title, description, gates_json, revision FROM objectives \
      WHERE id = ?";
-const OBJECTIVE_SELECT_BY_WORKSTREAM: &str =
+pub(crate) const OBJECTIVE_SELECT_BY_WORKSTREAM: &str =
     "SELECT id, workstream_id, title, description, gates_json, revision FROM objectives \
      WHERE workstream_id = ? ORDER BY sequence";
 const LINK_SELECT_BY_TASK: &str = "SELECT l.task_id, l.workstream_id, l.objective_id, \
@@ -928,7 +1034,7 @@ fn stale_new(entity: &'static str, id: &str, revision: i64) -> WorkstreamStoreEr
     }
 }
 
-fn require_unarchived(workstream: &Workstream) -> WResult<()> {
+pub(crate) fn require_unarchived(workstream: &Workstream) -> WResult<()> {
     if workstream.state == WorkstreamState::Archived {
         return Err(WorkstreamRuleError::WorkstreamArchived.into());
     }
@@ -1021,16 +1127,20 @@ pub(crate) async fn link_task_in(
         })
 }
 
-async fn load_workstream(connection: &mut SqliteConnection, id: &str) -> WResult<Workstream> {
-    let row =
-        sqlx::query("SELECT id, title, summary, state, revision FROM workstreams WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *connection)
-            .await?
-            .ok_or_else(|| WorkstreamStoreError::NotFound {
-                entity: "workstream",
-                id: id.to_owned(),
-            })?;
+pub(crate) async fn load_workstream(
+    connection: &mut SqliteConnection,
+    id: &str,
+) -> WResult<Workstream> {
+    let row = sqlx::query(
+        "SELECT id, title, summary, state, revision, parent_id FROM workstreams WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| WorkstreamStoreError::NotFound {
+        entity: "workstream",
+        id: id.to_owned(),
+    })?;
     let mut workstream = decode_workstream(&row)?;
     workstream.repositories = sqlx::query_scalar(
         "SELECT project_id FROM workstream_repositories WHERE workstream_id = ? \
@@ -1042,14 +1152,18 @@ async fn load_workstream(connection: &mut SqliteConnection, id: &str) -> WResult
     Ok(workstream)
 }
 
-/// Every declared repository, grouped by workstream and sorted.
+/// The declared repositories, grouped by workstream and sorted: every workstream's, or only the
+/// sub-workstreams of `parent_id`.
 async fn declared_repositories(
     connection: &mut SqliteConnection,
+    parent_id: Option<&str>,
 ) -> WResult<HashMap<String, Vec<String>>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT workstream_id, project_id FROM workstream_repositories \
+         WHERE ?1 IS NULL OR workstream_id IN (SELECT id FROM workstreams WHERE parent_id = ?1) \
          ORDER BY workstream_id, project_id",
     )
+    .bind(parent_id)
     .fetch_all(connection)
     .await?;
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
@@ -1096,7 +1210,10 @@ enum RepositoryChange {
     Remove,
 }
 
-async fn load_objective(connection: &mut SqliteConnection, id: &str) -> WResult<Objective> {
+pub(crate) async fn load_objective(
+    connection: &mut SqliteConnection,
+    id: &str,
+) -> WResult<Objective> {
     let row = sqlx::query(OBJECTIVE_SELECT_BY_ID)
         .bind(id)
         .fetch_optional(connection)
@@ -1161,7 +1278,7 @@ async fn save_objective(
     .await
 }
 
-async fn record_revision(
+pub(crate) async fn record_revision(
     connection: &mut SqliteConnection,
     kind: &str,
     id: &str,
@@ -1183,6 +1300,83 @@ async fn record_revision(
     Ok(())
 }
 
+/// The create transaction of [`SqliteStore::create_workstream`]. A refusal drops the transaction,
+/// which rolls it back.
+async fn create_in(pool: &SqlitePool, workstream: &Workstream, actor: &str) -> WResult<Workstream> {
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if workstream_exists(&mut transaction, &workstream.id).await? {
+        return Err(WorkstreamStoreError::AlreadyExists {
+            entity: "workstream",
+            id: workstream.id.clone(),
+        });
+    }
+    let parent = match &workstream.parent_id {
+        Some(parent_id) => {
+            let parent = match load_workstream(&mut transaction, parent_id).await {
+                Err(WorkstreamStoreError::NotFound { .. }) => {
+                    return Err(WorkstreamRuleError::ParentUnavailable(parent_id.clone()).into())
+                }
+                loaded => loaded?,
+            };
+            let children: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM workstreams WHERE parent_id = ? AND state <> 'archived'",
+            )
+            .bind(parent_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            parent.require_can_parent(usize::try_from(children).unwrap_or(usize::MAX))?;
+            Some(parent)
+        }
+        None => None,
+    };
+    sqlx::query(
+        "INSERT INTO workstreams (id, title, summary, state, revision, parent_id, priority) \
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM workstreams))",
+    )
+    .bind(&workstream.id)
+    .bind(&workstream.title)
+    .bind(&workstream.summary)
+    .bind(workstream.state.tag())
+    .bind(workstream.revision)
+    .bind(&workstream.parent_id)
+    .execute(&mut *transaction)
+    .await?;
+    for project_id in &workstream.repositories {
+        require_registered_project(&mut transaction, project_id).await?;
+        if let Some(parent) = &parent {
+            parent.require_declares(project_id)?;
+        }
+        insert_repository(&mut transaction, &workstream.id, project_id).await?;
+    }
+    record_revision(
+        &mut transaction,
+        "workstream",
+        &workstream.id,
+        workstream.revision,
+        &serde_json::to_string(workstream)?,
+        actor,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(workstream.clone())
+}
+
+async fn insert_cap_hit(connection: &mut SqliteConnection, hit: &WorkstreamCapHit) -> WResult<()> {
+    sqlx::query(
+        "INSERT INTO workstream_cap_hits \
+         (cap_kind, workstream_id, observed_value, cap_limit, turn_id, recorded_at_ms) \
+         VALUES (?, ?, ?, ?, ?, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))",
+    )
+    .bind(hit.kind.tag())
+    .bind(&hit.workstream_id)
+    .bind(i64::try_from(hit.observed).unwrap_or(i64::MAX))
+    .bind(i64::try_from(hit.limit).unwrap_or(i64::MAX))
+    .bind(&hit.turn_id)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 fn corrupt(detail: String) -> WorkstreamStoreError {
     sqlx::Error::Decode(detail.into()).into()
 }
@@ -1197,10 +1391,11 @@ fn decode_workstream(row: &SqliteRow) -> WResult<Workstream> {
             .ok_or_else(|| corrupt(format!("unknown workstream state {state:?}")))?,
         revision: row.try_get("revision")?,
         repositories: Vec::new(),
+        parent_id: row.try_get("parent_id")?,
     })
 }
 
-fn decode_objective(row: &SqliteRow) -> WResult<Objective> {
+pub(crate) fn decode_objective(row: &SqliteRow) -> WResult<Objective> {
     Ok(Objective {
         id: row.try_get("id")?,
         workstream_id: row.try_get("workstream_id")?,
