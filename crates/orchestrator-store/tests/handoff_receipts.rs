@@ -1014,6 +1014,39 @@ fn a_new_receipt_carries_a_uuid_v7_that_a_repeat_claim_returns_unchanged() {
 }
 
 #[test]
+fn an_attempts_correlation_id_is_minted_once_copied_to_its_receipt_and_found_by_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    let attempt = store.attempts_for_task("cloud-1").unwrap()[0].id.clone();
+
+    let minted = store
+        .ensure_attempt_correlation_id("cloud-1", &attempt)
+        .unwrap();
+    let again = store
+        .ensure_attempt_correlation_id("cloud-1", &attempt)
+        .unwrap();
+    assert_eq!(again, minted);
+    assert_eq!(
+        uuid::Uuid::parse_str(&minted).unwrap().get_version_num(),
+        7,
+        "{minted}"
+    );
+    assert_eq!(
+        store.task_for_correlation_id(&minted).unwrap(),
+        Some("cloud-1".to_owned())
+    );
+    assert_eq!(store.task_for_correlation_id("not-an-id").unwrap(), None);
+
+    let receipt = claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    assert_eq!(receipt.correlation_id, Some(minted));
+}
+
+#[test]
 fn each_delivery_has_its_own_correlation_id_and_settling_keeps_it() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_with_project(&directory.path().join("store.sqlite"));
