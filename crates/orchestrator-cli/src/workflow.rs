@@ -4059,6 +4059,7 @@ mod candidate_stamp_tests {
     use orchestrator_core::contract::{
         AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
     };
+    use orchestrator_core::records::Project;
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
     use orchestrator_store::audit_identity::home_requester;
     use orchestrator_store::siem_export::CONFIG_FILE;
@@ -4115,6 +4116,14 @@ mod candidate_stamp_tests {
             fs::write(worktree.join("feature.txt"), "feature").unwrap();
         }
         let store = SqliteStore::new(&data_dir.join("store.sqlite")).unwrap();
+        let project = worktree.to_str().unwrap().to_owned();
+        store
+            .register_project(&Project {
+                id: project.clone(),
+                root_path: project,
+                settings: serde_json::json!({}),
+            })
+            .unwrap();
         let contract = TaskContract {
             id: TASK.into(),
             project_id: worktree.to_str().unwrap().into(),

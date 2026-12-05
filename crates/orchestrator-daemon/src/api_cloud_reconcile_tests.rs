@@ -178,6 +178,21 @@ fn store_for(temp: &TempDir, root: &Path) -> SqliteStore {
     store
 }
 
+/// A store whose one project is named by its root. A cloud task's import reads its project id as the
+/// repository to write into, so this store makes that id the repository itself.
+fn store_for_repository(temp: &TempDir, root: &Path) -> SqliteStore {
+    let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+    let id = root.display().to_string();
+    store
+        .register_project(&Project {
+            id: id.clone(),
+            root_path: id,
+            settings: json!({}),
+        })
+        .unwrap();
+    store
+}
+
 fn cloud_contract(id: &str) -> TaskContract {
     TaskContract {
         id: id.into(),
@@ -203,7 +218,15 @@ fn cloud_contract(id: &str) -> TaskContract {
 /// Creates cloud task `id` pinned to `base`, and starts it as run `run_id`: Running, with its
 /// attempt Running.
 fn start_cloud_task(store: &SqliteStore, id: &str, run_id: &str, base: &str) {
-    let contract = cloud_contract(id);
+    start_cloud_task_in(store, PROJECT, id, run_id, base);
+}
+
+/// As [`start_cloud_task`], for a task of project `project`.
+fn start_cloud_task_in(store: &SqliteStore, project: &str, id: &str, run_id: &str, base: &str) {
+    let contract = TaskContract {
+        project_id: project.into(),
+        ..cloud_contract(id)
+    };
     let assignment = TaskAssignment::provisional(AssignmentProfile::Standard, &contract, base)
         .expect("a provisional assignment");
     store.create(&contract, &assignment).unwrap();
@@ -314,8 +337,15 @@ fn candidate_pinned(pin: Option<&str>) -> Candidate {
     let (base, review) = repository(&repo);
     let root = temp.path().join("worktrees");
     fs::create_dir_all(&root).unwrap();
-    let store = store_for(&temp, &repo);
-    start_cloud_task(&store, "task-1", "run-1", pin.unwrap_or(base.as_str()));
+    let store = store_for_repository(&temp, &repo);
+    let project = repo.display().to_string();
+    start_cloud_task_in(
+        &store,
+        &project,
+        "task-1",
+        "run-1",
+        pin.unwrap_or(base.as_str()),
+    );
     Candidate {
         store,
         fake: FakeRuns::default(),
@@ -857,9 +887,8 @@ fn a_candidate_is_imported_into_the_repository_the_task_is_provisioned_from() {
     let c = candidate();
     c.fake.import_answers([Imported::Review(c.review_ref())]);
     c.import();
-    // The fixture's project id is not its root path: the import uses the id, which is the
-    // repository the local launch provisions from.
-    assert_eq!(*c.fake.imported.borrow(), vec![PathBuf::from(PROJECT)]);
+    // The import writes into the task's project, which is the repository itself.
+    assert_eq!(*c.fake.imported.borrow(), vec![c.repo.clone()]);
 }
 
 #[test]
@@ -1149,7 +1178,12 @@ fn a_result_built_on_another_base_is_refused_before_any_record_ref_or_approval()
         "task-1",
         "run-1",
     );
-    assert!(matches!(outcome, Err(ImportError::Fail(_))), "{outcome:?}");
+    match &outcome {
+        Err(ImportError::Fail(reason)) => {
+            assert!(reason.contains("not the task's pinned base"), "{reason}")
+        }
+        other => panic!("a result on another base is refused: {other:?}"),
+    }
     assert!(c.store.stamped_commits("task-1").unwrap().is_empty());
     assert_eq!(
         named(&c, &format!("refs/heads/cloud-review/{RUN_ID}-a1")),
