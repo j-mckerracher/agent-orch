@@ -27,6 +27,7 @@ describe("layout settings", () => {
       sidebarWidth: null,
       sidebarCollapsed: false,
       connectionStripExpanded: true,
+      workstreamsExpanded: true,
       persisted: true,
     });
   });
@@ -39,6 +40,7 @@ describe("layout settings", () => {
       sidebarWidth: 300,
       sidebarCollapsed: false,
       connectionStripExpanded: true,
+      workstreamsExpanded: true,
     });
     settings.setSidebarCollapsed(true);
     expect(createLayoutSettings(storage).getSnapshot()).toMatchObject({ sidebarWidth: 300, sidebarCollapsed: true });
@@ -89,6 +91,7 @@ describe("layout settings", () => {
       sidebarWidth: 320,
       sidebarCollapsed: false,
       connectionStripExpanded: true,
+      workstreamsExpanded: true,
       persisted: false,
     });
   });
@@ -127,6 +130,26 @@ describe("layout settings", () => {
     const settings = createLayoutSettings(null);
     settings.setSidebarWidth(320);
     expect(settings.getSnapshot()).toMatchObject({ sidebarWidth: 320, persisted: false });
+  });
+
+  it("reads a store written before the Workstreams choice existed as expanded", () => {
+    const raw = JSON.stringify({ sidebarWidth: 300, sidebarCollapsed: false, connectionStripExpanded: true });
+    expect(createLayoutSettings(memoryStorage({ [LAYOUT_STORAGE_KEY]: raw })).getSnapshot()).toMatchObject({
+      workstreamsExpanded: true,
+    });
+  });
+
+  it("keeps a collapsed Workstreams list through storage, sidebar changes and reset, and writes the key", () => {
+    const storage = memoryStorage();
+    const settings = createLayoutSettings(storage);
+    settings.setWorkstreamsExpanded(false);
+    expect(JSON.parse(storage.data[LAYOUT_STORAGE_KEY]!)).toMatchObject({ workstreamsExpanded: false });
+    expect(createLayoutSettings(storage).getSnapshot()).toMatchObject({ workstreamsExpanded: false });
+    settings.setSidebarWidth(260);
+    settings.reset();
+    expect(settings.getSnapshot()).toMatchObject({ sidebarWidth: null, workstreamsExpanded: false });
+    settings.setWorkstreamsExpanded(true);
+    expect(createLayoutSettings(storage).getSnapshot()).toMatchObject({ workstreamsExpanded: true });
   });
 
   it("notifies subscribers until they unsubscribe", () => {

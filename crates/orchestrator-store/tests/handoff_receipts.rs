@@ -16,7 +16,7 @@ use orchestrator_core::contract::{
     VerificationPolicy,
 };
 use orchestrator_core::permission::PermissionLevel;
-use orchestrator_core::records::Project;
+use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::TaskEvent;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
@@ -1185,4 +1185,115 @@ fn the_database_refuses_a_correlation_id_that_is_not_a_uuid_v7_or_that_changes()
             "{malformed}: {refused}"
         );
     }
+}
+
+#[test]
+fn a_hold_keeps_an_open_receipt_in_its_state_and_clears_when_the_receipt_moves_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+
+    let held = store
+        .set_handoff_hold("cloud-1", RUN, 1, Some("admission_deferred"))
+        .unwrap();
+    assert_eq!((held.state, held.version), (HandoffState::Pending, 1));
+    assert_eq!(held.hold_reason.as_deref(), Some("admission_deferred"));
+    let stored = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
+    assert_eq!(stored.hold_reason.as_deref(), Some("admission_deferred"));
+
+    let adopted = store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Adopted, None)
+        .unwrap();
+    assert_eq!((adopted.state, adopted.version), (HandoffState::Adopted, 2));
+    assert_eq!(adopted.hold_reason, None);
+}
+
+#[test]
+fn a_hold_is_refused_on_a_settled_receipt_and_on_text_that_is_not_a_code() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    start_cloud_task(&store, "cloud-1", RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-1", RUN, 1))
+            .unwrap(),
+    );
+    store
+        .advance_handoff_receipt("cloud-1", RUN, 1, HandoffState::Failed, Some("withdrawn"))
+        .unwrap();
+
+    let settled = store.set_handoff_hold("cloud-1", RUN, 1, Some("admission_deferred"));
+    assert_eq!(
+        settled.err().as_ref().and_then(HandoffError::of),
+        Some(HandoffError::BadHold)
+    );
+    assert_eq!(
+        store
+            .set_handoff_hold("cloud-1", RUN, 1, None)
+            .unwrap()
+            .hold_reason,
+        None
+    );
+
+    start_cloud_task(&store, "cloud-2", OTHER_RUN);
+    claimed(
+        store
+            .claim_handoff_receipt(&binding("cloud-2", OTHER_RUN, 1))
+            .unwrap(),
+    );
+    let text = store.set_handoff_hold(
+        "cloud-2",
+        OTHER_RUN,
+        1,
+        Some("https://example.test/pull/1?token=abc"),
+    );
+    assert_eq!(
+        text.err().as_ref().and_then(HandoffError::of),
+        Some(HandoffError::BadHold)
+    );
+    let open = store
+        .handoff_receipt("cloud-2", OTHER_RUN, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(open.hold_reason, None);
+}
+
+#[test]
+fn the_newest_workspace_record_for_a_path_names_the_slot_holder() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    admit(&store, "cloud-1");
+    admit(&store, "cloud-2");
+    let record = |task: &str| Workspace {
+        id: format!("{task}-workspace-1"),
+        task_id: task.to_owned(),
+        path: "/slots/1".to_owned(),
+        branch: format!("feat/{task}"),
+        base_commit: BASE.to_owned(),
+    };
+    store.add_workspace(&record("cloud-1")).unwrap();
+    assert_eq!(
+        store
+            .newest_workspace_for_path("/slots/1")
+            .unwrap()
+            .map(|workspace| workspace.task_id),
+        Some("cloud-1".to_owned())
+    );
+    store.add_workspace(&record("cloud-2")).unwrap();
+    assert_eq!(
+        store
+            .newest_workspace_for_path("/slots/1")
+            .unwrap()
+            .map(|workspace| workspace.task_id),
+        Some("cloud-2".to_owned())
+    );
+    assert!(store
+        .newest_workspace_for_path("/slots/2")
+        .unwrap()
+        .is_none());
 }

@@ -352,6 +352,22 @@ impl SqliteStore {
         })
     }
 
+    /// The newest workspace record stored for `path`, whichever task it belongs to. A slot that a later
+    /// task leases gets a newer record, so the newest one names the slot's current holder.
+    pub fn newest_workspace_for_path(&self, path: &str) -> Result<Option<Workspace>, StoreError> {
+        let path = path.to_owned();
+        self.call(move |pool| async move {
+            let row = sqlx::query(
+                "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE path = ? \
+                 ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(path)
+            .fetch_optional(&pool)
+            .await?;
+            row.as_ref().map(workspace_from_row).transpose()
+        })
+    }
+
     /// The task's newest workspace. Each attempt adds its own as it starts, so this is the running
     /// attempt's. Insertion order (`rowid`) is used because identifiers sort wrongly past nine.
     pub fn latest_workspace_for_task(

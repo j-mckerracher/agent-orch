@@ -6,8 +6,9 @@ import { useGate, useServices, useStore } from "../../services";
 import { formatAge } from "../../shell/ResourceStrip";
 import { Disclosure, EmptyState, Pill } from "../../theme";
 import { PlaceholderBadge } from "../../widgets";
+import type { WorkstreamTab } from "../../router";
 import { WorkstreamDetail } from "./WorkstreamDetail";
-import { ARCHIVED_REASON, ListMenu, NewWorkstreamButton, useGroupRunner } from "./Manage";
+import { ARCHIVED_REASON, ListMenu, NewWorkstreamButton, STALE_REASON, UNREAD_REASON, useGroupRunner } from "./Manage";
 import {
   progressOf,
   reloadWorkstreams,
@@ -21,8 +22,6 @@ import { relativesOf, subWorkstreamCount, visibleGroups } from "./tree";
 import { WsTabs } from "./WsTabs";
 import "./workstreams.css";
 
-const STALE_REASON = "Disabled: the connection was lost. Changes resume when the daemon is reachable again.";
-const UNREAD_REASON = "Disabled: this workstream's details could not be read. Use Refresh to read them again.";
 const FIXTURE_CREATE_REASON = "Disabled: this is placeholder data. Nothing would be created.";
 const OFFLINE_CREATE_REASON = "Disabled: the daemon is not connected. Create is offered once this connection is live.";
 // While the first connection is still opening, "not connected" would read as a failure; the answer may still arrive.
@@ -134,7 +133,8 @@ export function WorkstreamsView() {
   const routeWorkstream = route.name === "global" ? route.workstreamId : undefined;
   const [selected, setSelected] = useState<string | null>(routeWorkstream ?? null);
   useEffect(() => {
-    if (route.name === "global" && route.workstreamId !== undefined) setSelected(route.workstreamId);
+    // The route names the workstream on screen, or none: the list, after "← Workstreams" or the sidebar's arrow.
+    if (route.name === "global") setSelected(route.workstreamId ?? null);
   }, [route]);
   const [filter, setFilter] = useState("");
   const live = surfaces.workstreams.provenance.kind !== "fixture";
@@ -180,6 +180,7 @@ export function WorkstreamsView() {
           onCreated={(id) => {
             setFilter("");
             setSelected(id);
+            router.navigate({ name: "global", view: "workstreams", workstreamId: id });
           }}
         />
         {menu}
@@ -234,6 +235,9 @@ export function WorkstreamsView() {
     const fixture = mode === "fixture";
     const marker = fixture ? <PlaceholderBadge provenance={model.provenance} compact /> : null;
     const current = groups.find((group) => group.id === selected) ?? null;
+    // The route's tab applies only to the workstream it names; any other selection opens on Overview.
+    const tab: WorkstreamTab =
+      current !== null && route.name === "global" && route.workstreamId === current.id ? (route.tab ?? "overview") : "overview";
     const first = groups.find((group) => group.state !== "archived")?.id;
     const by = (state: Status) => groups.filter((group) => group.state === state);
     const relatives = current ? relativesOf(groups, current) : { parent: null, children: [] };
@@ -253,7 +257,10 @@ export function WorkstreamsView() {
               now={now}
               nested={nested}
               parentTitle={item.parentId === null ? null : (titles.get(item.parentId) ?? null)}
-              onOpen={() => setSelected(item.id)}
+              onOpen={() => {
+                setSelected(item.id);
+                router.navigate({ name: "global", view: "workstreams", workstreamId: item.id });
+              }}
             />
           ))}
         </ul>
@@ -298,8 +305,16 @@ export function WorkstreamsView() {
             locked={locked}
             taskList={taskList}
             stale={stale}
-            onBack={() => setSelected(null)}
-            onOpenWorkstream={setSelected}
+            onBack={() => {
+              setSelected(null);
+              router.navigate({ name: "global", view: "workstreams" });
+            }}
+            onOpenWorkstream={(id) => {
+              setSelected(id);
+              router.navigate({ name: "global", view: "workstreams", workstreamId: id });
+            }}
+            tab={tab}
+            onTab={(next) => router.navigate({ name: "global", view: "workstreams", workstreamId: current.id, tab: next })}
           />
         ) : (
           <>

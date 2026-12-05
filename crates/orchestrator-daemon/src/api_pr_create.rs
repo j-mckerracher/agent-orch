@@ -68,6 +68,7 @@ use sha2::{Digest, Sha256};
 
 use super::landing::{lock, Watched};
 use super::landing_api::is_own_upstream;
+use super::pr_hold;
 use super::pr_settle::{issued_target, opened_facts, Issued};
 use super::projects_defaults::envelope_for;
 use super::DaemonApi;
@@ -90,7 +91,7 @@ const LOOKUP_MOVED: Refusal = "lookup_moved";
 /// How long a project's remote default branch is reused before it is read again.
 const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(600);
 /// Refusals that may succeed on a later pass. They never end a receipt.
-const RETRYABLE: [&str; 8] = [
+const RETRYABLE: [&str; 11] = [
     "remote_unreachable",
     "lookup_failed",
     "claim_refused",
@@ -99,6 +100,9 @@ const RETRYABLE: [&str; 8] = [
     "audit_sink_unavailable",
     DRAFT_WAIT,
     LOOKUP_MOVED,
+    pr_hold::ADMISSION_DEFERRED,
+    pr_hold::WORKTREE_REASSIGNED,
+    pr_hold::WORKTREE_UNKNOWN,
 ];
 /// Refusals that are expected states, not faults, so they are never logged.
 const QUIET: [&str; 3] = ["approval_moved", "in_flight", "not_eligible"];
@@ -373,19 +377,28 @@ impl DaemonApi {
             .store
             .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
             .map_err(|_| "internal")?;
-        if settled.is_some_and(|receipt| {
-            matches!(
-                receipt.state,
-                HandoffState::PrPending | HandoffState::PrOpened | HandoffState::Failed
-            )
-        }) {
-            return Ok(());
-        }
+        let open_receipt = match &settled {
+            Some(receipt)
+                if matches!(
+                    receipt.state,
+                    HandoffState::PrPending | HandoffState::PrOpened | HandoffState::Failed
+                ) =>
+            {
+                return Ok(());
+            }
+            Some(receipt) => Some(receipt),
+            None => None,
+        };
         if self.slot_returned(task_id).map_err(|_| "internal")? {
             return Ok(());
         }
         jira_key(&task)?;
-        verification_record(&self.store, &task, &check.commit)?;
+        if let Err(reason) = verification_record(&self.store, &task, &check.commit) {
+            if let Some(receipt) = open_receipt {
+                self.set_hold(receipt, Some(reason))?;
+            }
+            return Err(reason);
+        }
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
@@ -501,6 +514,22 @@ impl DaemonApi {
                 .map_err(|_| "internal")?;
         Ok(grant.delivery_grants(DeliveryPolicy::PullRequest)
             && grant.execution_grants(ExecutionTarget::Cloud))
+    }
+
+    /// The host gate's verdict for one more local delivery, as a launch takes it. Without an
+    /// executor there is no gate to consult.
+    pub(super) fn admission_hold(&self) -> Option<Refusal> {
+        let executor = self.executor.as_ref()?;
+        pr_hold::admission(executor.delivery_admitted())
+    }
+
+    /// Keeps the receipt where it is with `hold` as the reason it waits, or clears the hold.
+    fn set_hold(&self, receipt: &HandoffReceipt, hold: Option<Refusal>) -> Result<(), Refusal> {
+        let binding = &receipt.binding;
+        self.store
+            .set_handoff_hold(&binding.task_id, &binding.run_id, binding.attempt, hold)
+            .map(|_| ())
+            .map_err(|_| "internal")
     }
 
     /// The branch the pull request merges into: the project's configured base, else the remote's
@@ -645,6 +674,9 @@ impl DaemonApi {
         }
         self.require_audit_sink()?;
         let workspace = workspace_of(&self.store, &task, attempt)?.ok_or("no_workspace")?;
+        if let Some(refusal) = pr_hold::attended(&workspace) {
+            return Err(refusal);
+        }
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
@@ -670,7 +702,18 @@ impl DaemonApi {
         self.store
             .check_approval(approval_id, &pull_request_approval(&expected)?)
             .map_err(|error| grant_refusal(&error))?;
-
+        // The verifier gate is read again: a run that failed since the grant holds the pull request.
+        if let Err(reason) = verification_record(&self.store, &task, &check.commit) {
+            if let Some(stored) = self
+                .store
+                .handoff_receipt(task_id, &check.run_id, attempt.attempt_number)
+                .map_err(|_| "internal")?
+                .filter(|r| matches!(r.state, HandoffState::Pending | HandoffState::Adopted))
+            {
+                self.set_hold(&stored, Some(reason))?;
+            }
+            return Err(reason);
+        }
         let repository =
             Repository::new(Path::new(&task.contract.project_id)).map_err(|_| "no_repository")?;
         let binding = HandoffBinding {
@@ -825,7 +868,18 @@ impl DaemonApi {
         if self.slot_returned(task_id).map_err(|_| "internal")? {
             return Err(fail("slot_returned"));
         }
-
+        // Check worktree ownership before reading the slot so a reassigned checkout records
+        // `worktree_reassigned` instead of permanently failing as `dirty_worktree` or `sha_mismatch`.
+        let newest = {
+            let _slot = crate::executor::lock(&self.slot_gate);
+            self.store
+                .newest_workspace_for_path(&candidate.path)
+                .map_err(|_| "internal")?
+        };
+        if let Some(reason) = pr_hold::lease(newest.as_ref(), task_id) {
+            self.set_hold(receipt, Some(reason))?;
+            return Err(reason);
+        }
         let slot = Path::new(&candidate.path);
         match Repository::new(slot).and_then(|tree| tree.guarded_uncommitted_paths(slot)) {
             Ok(paths) if paths.is_empty() => {}
@@ -858,6 +912,22 @@ impl DaemonApi {
             Ok(Some(head)) if head == candidate.base => {}
             Ok(_) => return Err(fail("base_moved")),
             Err(_) => return Err("remote_unreachable"),
+        }
+        // A worktree another task now holds, or a host that does not admit this delivery, holds
+        // the receipt: nothing is pushed, and the receipt names why. The hold clears on a pass.
+        let newest = {
+            let _slot = crate::executor::lock(&self.slot_gate);
+            self.store
+                .newest_workspace_for_path(&candidate.path)
+                .map_err(|_| "internal")?
+        };
+        let hold = pr_hold::lease(newest.as_ref(), task_id).or_else(|| self.admission_hold());
+        if let Some(reason) = hold {
+            self.set_hold(receipt, Some(reason))?;
+            return Err(reason);
+        }
+        if receipt.hold_reason.is_some() {
+            self.set_hold(receipt, None)?;
         }
         if receipt.state == HandoffState::Pending {
             self.store
@@ -1016,8 +1086,22 @@ impl DaemonApi {
             Ok(_) => return Err("approval_moved"),
             Err(_) => return Err("remote_unreachable"),
         }
-        // Revalidate the audit sink immediately before issuing the receipt, in case `required` was
-        // enabled or the spool lost capacity while remote preflight was running.
+        // Revalidate the verifier, worktree lease, host admission, and audit sink immediately
+        // before issuing the receipt and pushing, so changes during remote preflight hold cleanly.
+        if let Err(reason) = verification_record(&self.store, &current, &candidate.commit) {
+            self.set_hold(receipt, Some(reason))?;
+            return Err(reason);
+        }
+        let newest = {
+            let _slot = crate::executor::lock(&self.slot_gate);
+            self.store
+                .newest_workspace_for_path(&candidate.path)
+                .map_err(|_| "internal")?
+        };
+        if let Some(reason) = pr_hold::lease(newest.as_ref(), task_id).or_else(|| self.admission_hold()) {
+            self.set_hold(receipt, Some(reason))?;
+            return Err(reason);
+        }
         self.require_audit_sink_commit()?;
         // Known limitation: the receipt does not record the approval that authorized this push. After a
         // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
