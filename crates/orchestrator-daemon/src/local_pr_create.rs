@@ -41,6 +41,7 @@ use orchestrator_store::{StampedCommit, Store, StoreError, TaskRecord};
 use super::landing::{lock, Watched, BACKOFF_CAP_MS};
 use super::landing_api::is_own_upstream;
 use super::pr_create::{head_branch_ok, Refusal};
+use super::pr_hold;
 use super::DaemonApi;
 
 const LOG: &str = "local_pr";
@@ -53,7 +54,7 @@ pub(super) const PERMANENT_RETRY_MS: u64 = 10 * 60 * 1000;
 /// The first wait after a refusal that may clear. Each further refusal doubles it.
 const TRANSIENT_BASE_MS: u64 = 30_000;
 /// The refusals a later pass may clear. Every other refusal is permanent.
-const TRANSIENT: [&str; 7] = [
+const TRANSIENT: [&str; 8] = [
     "host_unavailable",
     "unknown",
     "remote_unreachable",
@@ -61,6 +62,7 @@ const TRANSIENT: [&str; 7] = [
     "rate_limited",
     "audit_sink_unavailable",
     "target_rewritten",
+    pr_hold::ADMISSION_DEFERRED,
 ];
 
 /// The refusal for a failed read of the target. A target the remote does not advertise stays missing until someone
@@ -237,6 +239,10 @@ impl DaemonApi {
             return Err("unsafe_branch");
         }
         self.require_audit_sink()?;
+        // The host gate counts this delivery as the work it admits, as it counts a launch.
+        if let Some(refusal) = self.admission_hold() {
+            return Err(refusal);
+        }
         let (_, target) = self.base_target(project, true)?;
         let remote = match self.repo_for_project(project) {
             Ok(remote) => remote,

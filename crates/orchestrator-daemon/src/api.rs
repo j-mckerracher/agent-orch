@@ -3825,6 +3825,8 @@ mod monitoring;
 mod output;
 #[path = "pr_adopt.rs"]
 mod pr_adopt;
+#[path = "pr_hold.rs"]
+mod pr_hold;
 #[path = "api_pr_create.rs"]
 mod pr_create;
 #[path = "api_pr_settle.rs"]

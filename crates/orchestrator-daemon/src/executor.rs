@@ -1026,6 +1026,14 @@ impl Executor {
         self.inner.admission.to_json()
     }
 
+    /// Whether the host gate admits one more local delivery now, as it admits a launch. `None` when
+    /// the running work cannot be counted, so the gate cannot say.
+    pub(crate) fn delivery_admitted(&self) -> Option<bool> {
+        let inner = &*self.inner;
+        let running = running_task_ids(&inner.store, &inner.config.diagnostics, "delivery")?;
+        Some(inner.admission.check(running.len()).admitted)
+    }
+
     /// Why new dispatch is held, given settings already read (see `Inner::dispatch_hold_for`).
     pub(crate) fn dispatch_hold_for(
         &self,
