@@ -10,12 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-const HISTORY_METHODS: [&str; 4] = [
-    "conversations.clear",
-    "coordinator.clear",
-    "coordinator.remove",
-    "coordinator.restore",
-];
+const HISTORY_METHODS: [&str; 1] = ["conversations.clear"];
 
 struct Recorder {
     capabilities: Vec<Capability>,

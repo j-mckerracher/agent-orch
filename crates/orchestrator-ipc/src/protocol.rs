@@ -59,15 +59,13 @@ pub enum Capability {
     Host,
     Queue,
     Workstreams,
-    /// Clearing conversation history and removing or restoring project coordinators (DPES-1105).
+    /// Clearing conversation history (DPES-1105).
     ConversationHistory,
     /// A model and effort chosen for one `conversations.send` (DPES-1105).
     ConversationSelection,
     /// Images and files attached to `conversations.send` and the `conversations.attachment` read
     /// (DPES-1250). An older daemon rejects the unknown `images` and `files` fields.
     ConversationImages,
-    /// Project coordinator targets on the shared conversation runtime.
-    ProjectConversations,
     /// A permission level chosen for one `conversations.send` (DPES-1105). Not
     /// advertised by an older daemon, which runs every message read-only.
     PermissionLevels,
@@ -115,7 +113,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 29] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -133,7 +131,6 @@ impl Capability {
         Self::ConversationHistory,
         Self::ConversationSelection,
         Self::ConversationImages,
-        Self::ProjectConversations,
         Self::PermissionLevels,
         Self::ChatModes,
         Self::OrchestratorActions,
@@ -167,7 +164,6 @@ impl Capability {
             Self::ConversationHistory => "conversation_history",
             Self::ConversationSelection => "conversation_selection",
             Self::ConversationImages => "conversation_images",
-            Self::ProjectConversations => "project_conversations",
             Self::PermissionLevels => "permission_levels",
             Self::ChatModes => "chat_modes",
             Self::OrchestratorActions => "orchestrator_actions",

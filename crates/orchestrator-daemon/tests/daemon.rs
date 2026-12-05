@@ -517,7 +517,6 @@ fn daemon_clients_submit_cancel_and_resume_durable_events() {
     assert_eq!(projects.as_array().map(Vec::len), Some(1));
     let project = &projects[0];
     assert_eq!(project["id"], "project-1");
-    assert_eq!(project["coordinator_active"], false);
     assert_eq!(project["in_place"], true);
     assert_eq!(project["root_state"], "missing");
     assert!(project["code"].as_str().is_some_and(|c| c.starts_with("p-")));

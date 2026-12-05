@@ -12,9 +12,7 @@
 #[macro_use]
 mod support;
 
-use orchestrator_core::records::Project;
 use orchestrator_ipc::{Capability, Client, IpcError, Relay, RelayError, RelayEvent};
-use orchestrator_store::SqliteStore;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -99,60 +97,6 @@ fn raw(
 }
 
 #[test]
-fn coordinator_conversation_survives_daemon_restart_and_grants_no_authority() {
-    let layout = Layout::new();
-    let store = SqliteStore::new(&layout.data.join("store.sqlite")).unwrap();
-    store
-        .register_project(&Project {
-            id: "project-1".into(),
-            root_path: "/private/project-root".into(),
-            settings: json!({}),
-        })
-        .unwrap();
-    store.thaw_repository_coordination().unwrap();
-    store.restore_coordinator("project-1").unwrap();
-    drop(store);
-
-    let mut first = Daemon::start(&layout);
-    let mut client = connect(&layout.data);
-    let message = client
-        .coordinator_send_message("project-1", "Plan it", "msg-1")
-        .unwrap();
-    assert_eq!(message["author"], "user");
-    let proposal = client
-        .coordinator_propose("project-1", "not a plan", "prop-1")
-        .unwrap();
-    assert_eq!(proposal["validation"]["status"], "invalid");
-    assert_eq!(proposal["validation"]["authority"], "none");
-    assert_eq!(client.tasks_list().unwrap(), json!([]));
-    assert!(matches!(
-        client.coordinator_get("missing", None),
-        Err(IpcError::NotFound)
-    ));
-    assert!(matches!(
-        client.review_evidence("missing", None, None),
-        Err(IpcError::NotFound)
-    ));
-    client.shutdown().unwrap();
-    first.wait_for_exit();
-
-    let _second = Daemon::start(&layout);
-    let mut client = connect(&layout.data);
-    let page = client.coordinator_get("project-1", None).unwrap();
-    assert_eq!(page["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(page["entries"][0]["body"], "Plan it");
-    assert_eq!(
-        client
-            .coordinator_send_message("project-1", "Plan it", "msg-1")
-            .unwrap(),
-        message,
-        "idempotent replay survives restart"
-    );
-    assert!(!page.to_string().contains("/private/project-root"));
-    client.shutdown().unwrap();
-}
-
-#[test]
 fn daemon_gates_the_coordinator_and_review_methods_on_token_and_capability() {
     let layout = Layout::new();
     // No daemon yet: there is no token to present and nothing to relay to.
@@ -191,7 +135,7 @@ fn daemon_gates_the_coordinator_and_review_methods_on_token_and_capability() {
         Err(IpcError::UnsupportedCapability)
     ));
     assert!(matches!(
-        health_only.coordinator_get("project", None),
+        health_only.reports_list(json!({})),
         Err(IpcError::UnsupportedCapability)
     ));
     // ...and the daemon refuses the same raw requests on its side.
@@ -205,9 +149,13 @@ fn daemon_gates_the_coordinator_and_review_methods_on_token_and_capability() {
         (1, "review.evidence", json!({"task_id": "task"})),
         (2, "review.request_approval", json!({})),
         (3, "review.request_changes", json!({})),
-        (4, "coordinator.get", json!({"project_id": "project"})),
-        (5, "coordinator.send_message", json!({})),
-        (6, "coordinator.propose", json!({})),
+        (
+            4,
+            "conversations.get",
+            json!({"target": {"kind": "global"}}),
+        ),
+        (5, "conversations.send", json!({})),
+        (6, "reports.list", json!({})),
         (7, "approvals.list", json!(null)),
         (8, "approvals.resolve", json!({})),
         (9, "delivery.request", json!({})),

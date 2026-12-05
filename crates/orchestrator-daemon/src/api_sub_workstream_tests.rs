@@ -641,6 +641,46 @@ fn send_to_workstream(api: &DaemonApi, workstream: &str, key: &str) -> Value {
     .unwrap()
 }
 
+/// A parent workstream and its direct child each keep their own conversation, and Global keeps
+/// its own: a send is stored in the conversation it names and in no other.
+#[test]
+fn conversations_and_reports_serve_global_workstreams_and_sub_workstreams() {
+    let (_directory, api) = api_replying("Noted.");
+    top_declaring_alpha(&api, "ws-top");
+    sub_of(&api, "kid", "ws-top", &[ALPHA]);
+    let global = json!({"kind": "global"});
+    let parent = json!({"kind": "workstream", "workstream_id": "ws-top"});
+    let child = json!({"kind": "workstream", "workstream_id": "kid"});
+    for (target, key) in [
+        (&global, "k-global"),
+        (&parent, "k-parent"),
+        (&child, "k-child"),
+    ] {
+        api.dispatch(
+            "conversations.send",
+            json!({"target": target, "text": WORDS, "idempotency_key": key, "permission": "restricted"}),
+        )
+        .unwrap();
+    }
+    for target in [&global, &parent, &child] {
+        let page = api
+            .dispatch(
+                "conversations.get",
+                json!({"target": target, "after_sequence": 0}),
+            )
+            .unwrap();
+        let user_messages = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "user_message")
+            .count();
+        assert_eq!(user_messages, 1, "{page}");
+    }
+    let reports = api.dispatch("reports.list", json!({})).unwrap();
+    assert!(reports["reports"].is_array(), "{reports}");
+}
+
 #[test]
 fn a_sub_workstream_cannot_split_and_each_refused_action_writes_one_depth_cap_hit() {
     let reply = format!(

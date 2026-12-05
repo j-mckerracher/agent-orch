@@ -648,7 +648,6 @@ impl RpcHandler for DaemonApi {
             Capability::ConversationHistory,
             Capability::ConversationSelection,
             Capability::ConversationImages,
-            Capability::ProjectConversations,
             Capability::PermissionLevels,
             Capability::ChatModes,
             Capability::OrchestratorActions,
@@ -733,13 +732,6 @@ impl RpcHandler for DaemonApi {
             "approvals.resolve" => self.resolve_approval(params),
             "workspaces.diff" => self.workspace_diff(params),
             "delivery.request" => self.request_delivery(params),
-            "coordinator.send_message" => self.coordinator_send_message(params),
-            "coordinator.propose" => self.coordinator_propose(params),
-            "coordinator.get" => self.coordinator_get(params),
-            "coordinator.clear" => self.coordinator_clear(params),
-            "coordinator.remove" => self.coordinator_remove(params),
-            "coordinator.restore" => self.coordinator_restore(params),
-            "coordinator.set_scope" => self.coordinator_set_scope(params),
             "conversations.send" => {
                 self.conversations_send(params, context.negotiated(Capability::OrchestratorActions))
             }
@@ -971,13 +963,6 @@ impl DaemonApi {
             self.store.archived_project_ids().map_err(map_store_error)?
         };
         let projects = self.store.list_projects().map_err(map_store_error)?;
-        // `coordinator_active` is true only for a project that has a coordinator. Registration
-        // never creates one, and `coordinator.restore` no longer adds one (DPES-1108 E0). The
-        // project itself is listed either way.
-        let without_coordinator = self
-            .store
-            .projects_without_coordinator()
-            .map_err(map_store_error)?;
         // `mode` appears only for a project that has a defaults row, `archived` only (as true)
         // for an archived one, and `in_place` only (as true) for one whose tasks run in its
         // directory, so a project that never set a default lists as before.
@@ -994,13 +979,11 @@ impl DaemonApi {
                 .into_iter()
                 .filter(|project| !archived.contains(&project.id))
                 .map(|project| {
-                    let coordinator_active = !without_coordinator.contains(&project.id);
                     // `code` is the project's `p-xxxxxxxx` name, which an action card gives in place
                     // of its path. It is always present, and no other field depends on it.
                     let mut row = json!({
                         "id": project.id,
-                        "code": project_code(&project.id),
-                        "coordinator_active": coordinator_active
+                        "code": project_code(&project.id)
                     });
                     if let Some(mode) = modes.get(&project.id) {
                         row["mode"] = json!(mode);

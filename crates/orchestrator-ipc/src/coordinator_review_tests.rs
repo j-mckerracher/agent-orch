@@ -123,11 +123,6 @@ fn client_wrappers_send_the_documented_methods_and_parameters() {
     let mut client = connect(dir.path(), &[Capability::Coordinator, Capability::Review]);
 
     client
-        .coordinator_send_message("p1", "hello", "k1")
-        .unwrap();
-    client.coordinator_propose("p1", "{}", "k2").unwrap();
-    client.coordinator_get("p1", Some(7)).unwrap();
-    client
         .review_request_approval(json!({"task_id": "t1"}))
         .unwrap();
     client
@@ -143,24 +138,16 @@ fn client_wrappers_send_the_documented_methods_and_parameters() {
     assert_eq!(
         methods,
         [
-            "coordinator.send_message",
-            "coordinator.propose",
-            "coordinator.get",
             "review.request_approval",
             "review.evidence",
             "review.request_changes"
         ]
     );
     assert_eq!(
-        calls[0].1,
-        json!({"project_id": "p1", "text": "hello", "idempotency_key": "k1"})
-    );
-    assert_eq!(calls[2].1, json!({"project_id": "p1", "after_sequence": 7}));
-    assert_eq!(
-        calls[4].1,
+        calls[1].1,
         json!({"task_id": "t1", "approval_id": "a1", "path": "src/lib.rs"})
     );
-    assert_eq!(calls[5].1["candidate_commit"], "a".repeat(40));
+    assert_eq!(calls[2].1["candidate_commit"], "a".repeat(40));
 
     client.shutdown().unwrap();
     daemon.join().unwrap();
@@ -177,7 +164,7 @@ fn methods_are_unavailable_without_the_negotiated_capability() {
     let daemon = serve(dir.path(), &handler);
     let mut client = connect(dir.path(), &[Capability::Health, Capability::Coordinator]);
 
-    assert!(client.coordinator_get("p1", None).is_ok());
+    assert!(client.reports_list(json!({})).is_ok());
     assert!(matches!(
         client.review_evidence("t1", None, None),
         Err(IpcError::UnsupportedCapability)
@@ -188,7 +175,7 @@ fn methods_are_unavailable_without_the_negotiated_capability() {
     ));
     let calls = handler.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "review calls never reached the handler");
-    assert_eq!(calls[0].0, "coordinator.get");
+    assert_eq!(calls[0].0, "reports.list");
 
     client.shutdown().unwrap();
     daemon.join().unwrap();
@@ -259,11 +246,7 @@ fn assert_dispatched(client: &mut Client, handler: &Recorder, method: &str) {
 
 #[test]
 fn server_gates_each_method_on_its_own_capability() {
-    let coordinator_methods = [
-        "coordinator.send_message",
-        "coordinator.propose",
-        "coordinator.get",
-    ];
+    let coordinator_methods = ["reports.list", "conversations.get"];
     let review_methods = [
         "review.request_approval",
         "review.evidence",
@@ -310,5 +293,46 @@ fn server_gates_each_method_on_its_own_capability() {
 
     drop(review_only);
     coordinator_only.shutdown().unwrap();
+    daemon.join().unwrap();
+}
+
+#[test]
+fn removed_coordinator_methods_are_unknown_methods() {
+    let dir = TempDir::new().unwrap();
+    let handler = Recorder::new(vec![
+        Capability::Health,
+        Capability::Coordinator,
+        Capability::ConversationHistory,
+        Capability::Review,
+    ]);
+    let daemon = serve(dir.path(), &handler);
+    let mut client = connect(
+        dir.path(),
+        &[
+            Capability::Health,
+            Capability::Coordinator,
+            Capability::ConversationHistory,
+        ],
+    );
+    // Each removed name is an unknown method, as `no.such.method` is: the server answers -32601
+    // before any capability gate, so the handler never sees the call.
+    for method in [
+        "coordinator.send_message",
+        "coordinator.propose",
+        "coordinator.get",
+        "coordinator.clear",
+        "coordinator.remove",
+        "coordinator.restore",
+        "coordinator.set_scope",
+        "no.such.method",
+    ] {
+        assert!(
+            matches!(client.call(method, json!({})), Err(IpcError::Operation)),
+            "{method} must be an unknown method"
+        );
+    }
+    assert!(handler.calls.lock().unwrap().is_empty());
+
+    client.shutdown().unwrap();
     daemon.join().unwrap();
 }

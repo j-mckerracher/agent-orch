@@ -188,19 +188,6 @@ fn add_workstream(api: &DaemonApi, id: &str) {
         .unwrap();
 }
 
-/// Registers a project and adds its coordinator, which registration alone does not do.
-fn register_coordinator_project(api: &DaemonApi, id: &str) {
-    api.store
-        .register_project(&orchestrator_core::records::Project {
-            id: id.into(),
-            root_path: format!("/work/{id}"),
-            settings: json!({}),
-        })
-        .unwrap();
-    api.store.thaw_repository_coordination().unwrap();
-    api.store.restore_coordinator(id).unwrap();
-}
-
 /// Settles the agent selection the way the daemon does before a send: `prepare` reads the
 /// catalog and the version, and a `Conflict` means the read is still running and is retried.
 fn settle(api: &DaemonApi) {
@@ -220,10 +207,6 @@ fn global() -> Value {
 
 fn workstream(id: &str) -> Value {
     json!({"kind": "workstream", "workstream_id": id})
-}
-
-fn project(id: &str) -> Value {
-    json!({"kind": "project", "project_id": id})
 }
 
 /// Sends `text` to `target` at `permission`. A send returns as soon as its turn starts.
@@ -561,10 +544,10 @@ fn a_killed_session_process_is_rebuilt_from_the_record_on_the_next_turn() {
 fn two_orchestrators_keep_separate_sessions_briefs_and_handoffs() {
     let dir = tempfile::tempdir().unwrap();
     let api = session_api(dir.path(), Duration::from_secs(60));
-    register_coordinator_project(&api, "p1");
+    add_workstream(&api, "w2");
     for (target, key, text) in [
         (global(), "g1", "remember ember-global"),
-        (project("p1"), "p1", "remember ember-project"),
+        (workstream("w2"), "w2", "remember ember-w2"),
     ] {
         send_to(&api, &target, text, key, "restricted").unwrap();
         settled(&api, &target);
@@ -572,13 +555,13 @@ fn two_orchestrators_keep_separate_sessions_briefs_and_handoffs() {
     wait_for_sessions(dir.path(), 2);
     for (kind, id, text) in [
         ("global", None, "Global goal: ember-global."),
-        ("project", Some("p1"), "Project goal: ember-project."),
+        ("workstream", Some("w2"), "Workstream goal: ember-w2."),
     ] {
         api.dispatch(
             "memory.set",
             json!({
                 "kind": "brief",
-                "scope": if id.is_some() { "project:p1" } else { "global" },
+                "scope": if id.is_some() { "workstream:w2" } else { "global" },
                 "key": kind,
                 "text": text,
                 "idempotency_key": format!("brief-{kind}"),
@@ -587,25 +570,35 @@ fn two_orchestrators_keep_separate_sessions_briefs_and_handoffs() {
         .unwrap();
     }
 
-    let project_sent = send_to(&api, &project("p1"), "[fake:echo] status", "p2", "auto").unwrap();
-    let project_page = settled(&api, &project("p1"));
-    assert_eq!(project_page["turn"]["state"], "completed", "{project_page}");
-    let project_echo = reply_of(&api, &project("p1"), id_of(&project_sent));
+    let workstream_sent = send_to(
+        &api,
+        &workstream("w2"),
+        "[fake:echo] status",
+        "w2-status",
+        "auto",
+    )
+    .unwrap();
+    let workstream_page = settled(&api, &workstream("w2"));
+    assert_eq!(
+        workstream_page["turn"]["state"], "completed",
+        "{workstream_page}"
+    );
+    let workstream_echo = reply_of(&api, &workstream("w2"), id_of(&workstream_sent));
     assert!(
-        project_echo.contains("Project goal: ember-project."),
-        "{project_echo}"
+        workstream_echo.contains("Workstream goal: ember-w2."),
+        "{workstream_echo}"
     );
     assert!(
-        !project_echo.contains("Global goal: ember-global."),
-        "{project_echo}"
+        !workstream_echo.contains("Global goal: ember-global."),
+        "{workstream_echo}"
     );
-    wait_handoff(&api, "project", Some("p1"), "config");
+    wait_handoff(&api, "workstream", Some("w2"), "config");
     assert!(
         api.store
             .latest_session_handoff("global", None)
             .unwrap()
             .is_none(),
-        "the project's rotation left the global scope alone"
+        "the workstream's rotation left the global scope alone"
     );
 }
 
@@ -617,7 +610,7 @@ fn the_session_cap_evicts_the_idle_longest_session_with_a_handoff() {
     let api = session_api(dir.path(), Duration::from_secs(60));
     cap_live_sessions(&api, 2);
     add_workstream(&api, "w1");
-    register_coordinator_project(&api, "p1");
+    add_workstream(&api, "w2");
 
     send(&api, "remember ember-global", "g1").unwrap();
     settled(&api, &global());
@@ -632,13 +625,13 @@ fn the_session_cap_evicts_the_idle_longest_session_with_a_handoff() {
     settled(&api, &workstream("w1"));
     send_to(
         &api,
-        &project("p1"),
-        "remember ember-project",
-        "p1",
+        &workstream("w2"),
+        "remember ember-w2",
+        "w2",
         "restricted",
     )
     .unwrap();
-    settled(&api, &project("p1"));
+    settled(&api, &workstream("w2"));
 
     wait_handoff(&api, "global", None, "cap");
     wait_for_sessions(dir.path(), 2);
@@ -678,32 +671,6 @@ fn clearing_a_conversation_drops_its_session_and_the_next_turn_starts_fresh() {
     assert_ne!(live_session_pid(dir.path()), old);
     let echo = reply_of(&api, &global(), id_of(&sent));
     assert!(!echo.contains("remember the code word ember"), "{echo}");
-}
-
-/// Removing a coordinator ends its project's session.
-#[test]
-fn removing_a_coordinator_drops_its_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let api = session_api(dir.path(), Duration::from_secs(60));
-    register_coordinator_project(&api, "p1");
-    send_to(
-        &api,
-        &project("p1"),
-        "remember ember-project",
-        "p1",
-        "restricted",
-    )
-    .unwrap();
-    settled(&api, &project("p1"));
-    let old = live_session_pid(dir.path());
-
-    api.dispatch(
-        "coordinator.remove",
-        json!({"project_id": "p1", "idempotency_key": "r1"}),
-    )
-    .unwrap();
-    wait_for_sessions(dir.path(), 0);
-    wait_gone(old);
 }
 
 /// A daemon shutdown stops each live session with a handoff, and its process goes.
@@ -1424,7 +1391,7 @@ fn keeps_its_constraint(api: &DaemonApi, dir: &Path, scope: &Scope) -> String {
 }
 
 /// A constraint a user states is kept by its own orchestrator through reporting wakes, a one-shot
-/// turn, a forced rotation and a crash. The global, workstream and project orchestrators each keep
+/// turn, a forced rotation and a crash. The global orchestrator and each workstream's keep
 /// their own constraint and never another's.
 #[cfg(unix)]
 #[test]
@@ -1432,7 +1399,7 @@ fn each_orchestrator_keeps_its_own_constraint_through_wakes_rotation_and_a_crash
     let dir = tempfile::tempdir().unwrap();
     let api = session_api(dir.path(), Duration::from_secs(60));
     add_workstream(&api, "w1");
-    register_coordinator_project(&api, "p1");
+    add_workstream(&api, "w2");
     let scopes = [
         Scope {
             target: ConversationTarget::Global,
@@ -1449,11 +1416,11 @@ fn each_orchestrator_keeps_its_own_constraint_through_wakes_rotation_and_a_crash
             token: "ember-workstream",
         },
         Scope {
-            target: ConversationTarget::Project("p1".into()),
-            json: project("p1"),
-            memory: "project:p1",
-            handoff: ("project", Some("p1")),
-            token: "ember-project",
+            target: ConversationTarget::Workstream("w2".into()),
+            json: workstream("w2"),
+            memory: "workstream:w2",
+            handoff: ("workstream", Some("w2")),
+            token: "ember-w2",
         },
     ];
     for scope in &scopes {

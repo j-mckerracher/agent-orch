@@ -465,62 +465,6 @@ impl Client {
         self.call_feature(Capability::Delivery, "delivery.request", params)
     }
 
-    pub fn coordinator_send_message(
-        &mut self,
-        project_id: &str,
-        text: &str,
-        idempotency_key: &str,
-    ) -> Result<Value, IpcError> {
-        self.call_feature(
-            Capability::Coordinator,
-            "coordinator.send_message",
-            json!({"project_id": project_id, "text": text, "idempotency_key": idempotency_key}),
-        )
-    }
-
-    pub fn coordinator_propose(
-        &mut self,
-        project_id: &str,
-        proposal: &str,
-        idempotency_key: &str,
-    ) -> Result<Value, IpcError> {
-        self.call_feature(
-            Capability::Coordinator,
-            "coordinator.propose",
-            json!({
-                "project_id": project_id,
-                "proposal": proposal,
-                "idempotency_key": idempotency_key
-            }),
-        )
-    }
-
-    pub fn coordinator_get(
-        &mut self,
-        project_id: &str,
-        after_sequence: Option<i64>,
-    ) -> Result<Value, IpcError> {
-        self.call_feature(
-            Capability::Coordinator,
-            "coordinator.get",
-            json!({"project_id": project_id, "after_sequence": after_sequence}),
-        )
-    }
-
-    /// `coordinator.restore`: refused since DPES-1108 E0, which adds no repository coordinator.
-    /// Work is routed to workstreams.
-    pub fn coordinator_restore(
-        &mut self,
-        project_id: &str,
-        idempotency_key: &str,
-    ) -> Result<Value, IpcError> {
-        self.call_feature(
-            Capability::ConversationHistory,
-            "coordinator.restore",
-            json!({"project_id": project_id, "idempotency_key": idempotency_key}),
-        )
-    }
-
     /// `reports.list`: the newest scout reports, without their text.
     pub fn reports_list(&mut self, params: Value) -> Result<Value, IpcError> {
         self.call_feature(Capability::Coordinator, "reports.list", params)
