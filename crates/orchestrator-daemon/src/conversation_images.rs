@@ -44,7 +44,7 @@ pub(crate) struct ImageParam {
 pub(crate) fn validate_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, RpcError> {
     if images.is_empty() || images.len() > MAX_IMAGES_PER_MESSAGE {
         return Err(invalid(format!(
-            "images: send 1 to {MAX_IMAGES_PER_MESSAGE} images per message"
+            "images_invalid: send 1 to {MAX_IMAGES_PER_MESSAGE} images per message."
         )));
     }
     let mut decoded = Vec::with_capacity(images.len());
@@ -54,7 +54,7 @@ pub(crate) fn validate_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, 
         total += image.data.len();
         if total > MAX_ATTACHMENT_BYTES_PER_MESSAGE {
             return Err(invalid(format!(
-                "images: together they are larger than {} MiB",
+                "images_too_large: together they are larger than {} MiB.",
                 MAX_ATTACHMENT_BYTES_PER_MESSAGE / MIB
             )));
         }
@@ -67,13 +67,13 @@ pub(crate) fn validate_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, 
 fn decode(number: usize, image: &ImageParam) -> Result<ImageInput, RpcError> {
     let too_large = || {
         invalid(format!(
-            "image {number} is larger than {} MiB",
+            "images_too_large: image {number} is larger than {} MiB.",
             MAX_IMAGE_BYTES / MIB
         ))
     };
     if !ALLOWED_TYPES.contains(&image.mime_type.as_str()) {
         return Err(invalid(format!(
-            "image {number} is not png, jpeg, gif or webp"
+            "images_invalid: image {number} is not png, jpeg, gif or webp."
         )));
     }
     // Checked before decoding, so a huge text is refused without being decoded.
@@ -82,16 +82,16 @@ fn decode(number: usize, image: &ImageParam) -> Result<ImageInput, RpcError> {
     }
     let data = STANDARD
         .decode(&image.data)
-        .map_err(|_| invalid(format!("image {number} is not standard base64")))?;
+        .map_err(|_| invalid(format!("images_invalid: image {number} is not standard base64.")))?;
     if data.is_empty() {
-        return Err(invalid(format!("image {number} is empty")));
+        return Err(invalid(format!("images_invalid: image {number} is empty.")));
     }
     if data.len() > MAX_IMAGE_BYTES {
         return Err(too_large());
     }
     if !has_signature(&image.mime_type, &data) {
         return Err(invalid(format!(
-            "image {number} does not match its declared type"
+            "images_invalid: image {number} does not match its declared type."
         )));
     }
     Ok(ImageInput {
@@ -245,14 +245,14 @@ mod tests {
 
     #[test]
     fn refuses_a_count_outside_one_to_three() {
-        assert!(refusal(&[]).starts_with("images: send 1 to 3 images"));
+        assert!(refusal(&[]).starts_with("images_invalid: send 1 to 3 images"));
         let four = [
             image("image/png", PNG),
             image("image/png", PNG),
             image("image/png", PNG),
             image("image/png", PNG),
         ];
-        assert!(refusal(&four).starts_with("images: send 1 to 3 images"));
+        assert!(refusal(&four).starts_with("images_invalid: send 1 to 3 images"));
         let three = [
             image("image/png", PNG),
             image("image/png", PNG),
@@ -265,7 +265,7 @@ mod tests {
     fn refuses_a_type_outside_the_allow_list() {
         assert_eq!(
             refusal(&[image("image/bmp", b"BM\x00\x00")]),
-            "image 1 is not png, jpeg, gif or webp"
+            "images_invalid: image 1 is not png, jpeg, gif or webp."
         );
     }
 
@@ -273,15 +273,15 @@ mod tests {
     fn refuses_bytes_that_do_not_match_the_declared_type() {
         assert_eq!(
             refusal(&[image("image/png", JPEG)]),
-            "image 1 does not match its declared type"
+            "images_invalid: image 1 does not match its declared type."
         );
         assert_eq!(
             refusal(&[image("image/gif", PNG)]),
-            "image 1 does not match its declared type"
+            "images_invalid: image 1 does not match its declared type."
         );
         assert_eq!(
             refusal(&[image("image/webp", b"RIFF\x0c\x00\x00\x00WAVEfmt ")]),
-            "image 1 does not match its declared type"
+            "images_invalid: image 1 does not match its declared type."
         );
     }
 
@@ -291,19 +291,19 @@ mod tests {
             mime_type: "image/png".to_owned(),
             data: "not base64!".to_owned(),
         };
-        assert_eq!(refusal(&[not_base64]), "image 1 is not standard base64");
+        assert_eq!(refusal(&[not_base64]), "images_invalid: image 1 is not standard base64.");
         let prefixed = ImageParam {
             mime_type: "image/png".to_owned(),
             data: format!("data:image/png;base64,{}", STANDARD.encode(PNG)),
         };
-        assert_eq!(refusal(&[prefixed]), "image 1 is not standard base64");
+        assert_eq!(refusal(&[prefixed]), "images_invalid: image 1 is not standard base64.");
         let trailing_newline = ImageParam {
             mime_type: "image/png".to_owned(),
             data: format!("{}\n", STANDARD.encode(PNG)),
         };
         assert_eq!(
             refusal(&[trailing_newline]),
-            "image 1 is not standard base64"
+            "images_invalid: image 1 is not standard base64."
         );
     }
 
@@ -313,7 +313,7 @@ mod tests {
             mime_type: "image/png".to_owned(),
             data: String::new(),
         };
-        assert_eq!(refusal(&[empty]), "image 1 is empty");
+        assert_eq!(refusal(&[empty]), "images_invalid: image 1 is empty.");
     }
 
     #[test]
@@ -326,7 +326,7 @@ mod tests {
         over.resize(MAX_IMAGE_BYTES + 1, 0);
         assert_eq!(
             refusal(&[image("image/png", &over)]),
-            "image 1 is larger than 4 MiB"
+            "images_too_large: image 1 is larger than 4 MiB."
         );
     }
 
@@ -341,7 +341,7 @@ mod tests {
         ];
         assert_eq!(
             refusal(&three),
-            "images: together they are larger than 8 MiB"
+            "images_too_large: together they are larger than 8 MiB."
         );
         let mut four_mib = PNG.to_vec();
         four_mib.resize(MAX_IMAGE_BYTES, 0);
@@ -357,7 +357,7 @@ mod tests {
         );
         assert_eq!(
             refusal(&[image("image/webp", b"RIFF\x0c\x00\x00\x00WAVE")]),
-            "image 1 does not match its declared type"
+            "images_invalid: image 1 does not match its declared type."
         );
     }
 

@@ -1692,7 +1692,7 @@ fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
         panic!("{empty_list:?}");
     };
     assert!(
-        message.starts_with("images: send 1 to 3 images"),
+        message.starts_with("images_invalid: send 1 to 3 images"),
         "{message}"
     );
     let wrong_type = api
@@ -1703,7 +1703,7 @@ fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
         .unwrap_err();
     assert_eq!(
         wrong_type,
-        RpcError::InvalidParamsDetail("image 1 is not png, jpeg, gif or webp".to_owned())
+        RpcError::InvalidParamsDetail("images_invalid: image 1 is not png, jpeg, gif or webp.".to_owned())
     );
     // Text is still required when no images travel with it.
     let empty_text = api
