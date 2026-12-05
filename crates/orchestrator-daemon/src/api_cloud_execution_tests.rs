@@ -2634,7 +2634,9 @@ fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before
     });
     api.config.export_user_id = Some(REQUESTER.to_owned());
     api.submit_task(submit_params(Some("cloud"))).unwrap();
-    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let mut second_params = submit_params(Some("cloud"));
+    second_params["idempotency_key"] = json!("cloud-2");
+    api.submit_task(second_params).unwrap();
     let tasks = api.store.list().unwrap();
     let first = tasks[0].contract.id.clone();
     let second = tasks[1].contract.id.clone();
