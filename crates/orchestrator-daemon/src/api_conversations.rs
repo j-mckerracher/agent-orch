@@ -52,7 +52,6 @@ const ROUTED_IN_ROWS: usize = 5;
 pub(super) enum TargetParam {
     Global {},
     Workstream { workstream_id: String },
-    Project { project_id: String },
 }
 
 impl TargetParam {
@@ -62,7 +61,6 @@ impl TargetParam {
             Self::Workstream { workstream_id } => {
                 ConversationTarget::Workstream(workstream_id.clone())
             }
-            Self::Project { project_id } => ConversationTarget::Project(project_id.clone()),
         }
     }
 }
@@ -606,11 +604,6 @@ impl DaemonApi {
                 }
             }
             result["coordinator"] = self.workstream_coordinator_wire(workstream_id)?;
-        }
-        // A coordinator's view shows its scope, its open work and its parent channel
-        // (DPES-1108 phase 7).
-        if let ConversationTarget::Project(project_id) = &target {
-            result["coordinator"] = self.coordinator_wire(project_id)?;
         }
         Ok(result)
     }

@@ -63,7 +63,6 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Actions that always need approval | `docs/settings.md` "Actions that always need approval" | TC-D-12 |
 | Standing approvals | `docs/settings.md` "Standing approvals" | TC-D-13 |
 | Proposal states | `docs/design/orchestrator-actions.md` "Standing approvals" | TC-D-14 |
-| A repository coordinator proposes actions in its repository | `docs/chat.md` "Work with a repository coordinator" | TC-D-15 |
 | Default agent order and unavailable agent | `docs/chat.md`; `docs/m7-08-conversation-service.md` | TC-D-02, TC-D-16 |
 | Monitoring chip and modes | `docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher" | TC-W-01, TC-W-02, TC-W-03 |
 | Wake on failed task | same | TC-W-04 |
@@ -88,7 +87,7 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Sub-workstreams in the list, the detail, the target picker, the routed-in strip and Review | `apps/desktop/src/ui/views/workstreams/SubWorkstreams.tsx`; `apps/desktop/src/ui/views/workspace/targets.ts` | TC-S-17, TC-S-18 |
 | Archived workstream refuses an update | `docs/m7-08-conversation-service.md` "Action approval and execution (DPES-1105, PR 1c)" | TC-S-11 |
 | Target picker lists all targets, with a search box | `docs/chat.md` "Choose who you talk to" | TC-I-01 |
-| User talks to a workstream or coordinator | `docs/chat.md` | TC-I-02, TC-I-03 |
+| User talks to a workstream | `docs/chat.md` | TC-I-02 |
 | Scout report relay, automatic | `docs/m7-08-conversation-service.md` | TC-I-04, TC-I-05 |
 | Approvals surface to the user | `docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher" | TC-I-08 |
 | Task events reported up to Global | same | TC-I-09 |
@@ -114,10 +113,6 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Answer and `task.message` resume the same session | Phase 4 items 13 to 20 | TC-B-04, TC-B-05, TC-B-08 |
 | Workers start with their workstream's instructions and a knowledge index, and with their repository's knowledge; unchanged when neither applies | `docs/tasks.md` "What a worker gets from its workstream" and "What a worker gets from its repository" | TC-B-09, TC-B-10, TC-B-11, TC-B-12, TC-B-13, TC-B-14 |
 | Routing from Global to workstreams; no repository coordinator can be added | `docs/chat.md` "Route work from Global" | TC-C-01, TC-C-02, TC-C-03, TC-C-09 |
-| Existing coordinator owns its tasks and acts only in its repository | same; Phase 7 items 5, 14 | TC-C-04, TC-C-05 |
-| Parent channel: reports, never coordinator chat | Phase 7 items 18 to 22 | TC-C-06 |
-| Idle by default; removal refused with open work; no add back | `docs/chat.md` | TC-C-07, TC-C-08 |
-| Scope sentence of an existing coordinator | `docs/chat.md` "Work with a repository coordinator" | TC-C-10 |
 | Etiquette block on every turn | `docs/chat.md` "How the orchestrator writes to you" | TC-E-01 |
 | Pull request links from records only | same; Phase 8 items 4 to 7 | TC-E-02, TC-E-03 |
 | Wake caps 20 and 160, half for work checks; quiet updates | `docs/settings.md` "Automatic replies" | TC-E-04, TC-E-05 |

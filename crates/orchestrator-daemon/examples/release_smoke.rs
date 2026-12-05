@@ -28,8 +28,7 @@
 //!    upgraded one) terminates any orphan, marks the task `Failed` without relaunching, and
 //!    `tasks.retry` starts a new attempt;
 //! 4. upgrade: records written by the old daemon (project, canceled task) are read back
-//!    unchanged by the new one, and the registered project has no coordinator, which
-//!    `coordinator.restore` now refuses to add (DPES-1108 E0);
+//!    unchanged by the new one;
 //! 5. approvals: a requested approval survives a hard daemon kill and restart; approve
 //!    delivers a review ref at exactly the candidate commit; reject delivers nothing and
 //!    blocks a later approve or delivery. The new daemon is started as the desktop host
@@ -622,8 +621,7 @@ fn scenario(options: &Options) -> Value {
 
     step(
         5,
-        "records written by the old daemon are read back unchanged; the project has no \
-         coordinator, and coordinator.restore refuses to add one",
+        "records written by the old daemon are read back unchanged",
     );
     let projects = call(&env.data, "projects.list", |client| {
         client.projects_list().ok()
@@ -641,31 +639,6 @@ fn scenario(options: &Options) -> Value {
         cancelled_record,
         "the canceled task is unchanged"
     );
-    // Registering a directory makes it available for work and nothing more. An old
-    // daemon that created a coordinator on registration has it removed by the upgrade.
-    call(&env.data, "coordinator.get (none)", |client| {
-        match client.coordinator_get(&project_id, None) {
-            Err(IpcError::NotFound) => Some(()),
-            Ok(page) => panic!("registration created a coordinator: {page}"),
-            Err(_) => None,
-        }
-    });
-    // DPES-1108 E0: no repository coordinator is added again, so the restore is refused and the
-    // project stays without one.
-    let mut client = connect(&env.data).expect("connect to the upgraded daemon");
-    let refused = client.coordinator_restore(&project_id, "smoke-coordinator-add-1");
-    assert!(
-        matches!(refused, Err(IpcError::InvalidParams)),
-        "coordinator.restore must be refused as invalid params: {refused:?}"
-    );
-    assert!(
-        matches!(
-            client.coordinator_get(&project_id, None),
-            Err(IpcError::NotFound)
-        ),
-        "a refused restore leaves the project without a coordinator"
-    );
-
     step(
         6,
         "recovery: no orphan survives, and the interrupted task is Failed without a relaunch",

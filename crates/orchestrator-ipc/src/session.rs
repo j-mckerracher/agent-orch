@@ -654,9 +654,6 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         }
         "workspaces.diff" => Some(Capability::Workspaces),
         "delivery.request" => Some(Capability::Delivery),
-        "coordinator.send_message" | "coordinator.propose" | "coordinator.get" => {
-            Some(Capability::Coordinator)
-        }
         "review.request_approval" | "review.evidence" | "review.request_changes" => {
             Some(Capability::Review)
         }
@@ -753,14 +750,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "reports.list" | "reports.get" | "reports.inventory" | "reports.relay" => {
             Some(Capability::Coordinator)
         }
-        // DPES-1105: clearing history and removing or restoring coordinators. An older
-        // daemon does not know this capability, so the desktop disables these actions.
-        "conversations.clear"
-        | "coordinator.clear"
-        | "coordinator.remove"
-        | "coordinator.restore"
-        // DPES-1108 phase 7: the scope sentence of a coordinator's charter. User-only.
-        | "coordinator.set_scope" => Some(Capability::ConversationHistory),
+        // DPES-1105: clearing history. An older daemon does not know this capability, so the
+        // desktop disables this action.
+        "conversations.clear" => Some(Capability::ConversationHistory),
         // DPES-1105: approving or rejecting a proposed action, and reading the pending
         // ones. Only a session that negotiated `orchestrator_actions` can do either.
         // `actions.pending` only reads, so it is not a user-only method.

@@ -32,7 +32,6 @@ fn register_project(api: &DaemonApi) {
 }
 
 /// Registers the project and seeds its coordinator, as one added before DPES-1108 E0 is stored.
-/// `coordinator.restore` no longer adds one.
 fn with_coordinator(api: &DaemonApi) -> String {
     register_project(api);
     api.store.thaw_repository_coordination().unwrap();
@@ -100,92 +99,45 @@ fn open_request(api: &DaemonApi, turn: &str) -> String {
 }
 
 #[test]
-fn an_open_request_of_an_existing_repository_coordinator_is_served_and_answered_by_it() {
+fn an_archive_is_refused_while_the_workstream_owns_open_work() {
     let (_directory, api) = new_api();
-    let code = with_coordinator(&api);
-    let request = open_request(&api, "g1");
-    assert!(
-        orchestrator_core::charter::is_request_id(&request),
-        "{request}"
-    );
-
-    // The coordinator proposes the task for the request; it owns it, outside "Global tasks".
+    register_project(&api);
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    api.store
+        .add_workstream_repository(&workstream, 1, PROJECT, "user")
+        .unwrap();
     let ids = propose(
         &api,
-        &project_target(),
-        BlockScope::Project(&code),
-        "c1",
-        &format!(
-            r#"{{"kind": "task.propose", "execution_target": "local", "project": "{code}", "objective": "Fix the export.", "agent": "codex", "request": "{request}"}}"#
-        ),
+        &ConversationTarget::Global,
+        BlockScope::Global,
+        "g1",
+        &route_block(&workstream),
     );
-    let made = approve(&api, &ids[0], "c1-approve");
-    assert_eq!(made.state, ProposalState::Executed, "{made:?}");
-    let task_id = made.result_ref.unwrap();
     assert_eq!(
-        api.store.task_coordinator(&task_id).unwrap(),
-        Some((PROJECT.to_owned(), Some(request.clone())))
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        1
     );
-    assert!(api.store.workstream_task_link(&task_id).unwrap().is_none());
-    assert_eq!(
-        api.store.task_wake_facts(&task_id).unwrap().unwrap().scope,
-        "conversation:project:/repo/billing"
-    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
 
-    // Retiring the coordinator is refused while it owns open work.
-    let refused = call(
-        &api,
-        "coordinator.remove",
-        json!({"project_id": PROJECT, "idempotency_key": "remove-1"}),
-    );
-    assert_eq!(refused.unwrap_err(), RpcError::Conflict);
-
-    // The coordinator answers; the request closes, and a second answer is refused.
-    let ids = propose(
-        &api,
-        &project_target(),
-        BlockScope::Project(&code),
-        "c2",
-        &format!(
-            r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request}", "note": "The export runs again."}}"#
-        ),
-    );
-    let answered = approve(&api, &ids[0], "c2-approve");
-    assert_eq!(answered.state, ProposalState::Executed, "{answered:?}");
-    assert!(
-        api.store
-            .routed_request(&request)
-            .unwrap()
-            .unwrap()
-            .answered
-    );
-
-    let view = call(
-        &api,
-        "conversations.get",
-        json!({"target": {"kind": "project", "project_id": PROJECT}}),
-    )
-    .unwrap();
-    let coordinator = &view["coordinator"];
-    assert_eq!(coordinator["open_tasks"], 1, "{view}");
-    assert_eq!(coordinator["open_requests"], 0, "{view}");
-    assert_eq!(coordinator["routed_requests"][0]["id"], request.as_str());
-    assert_eq!(coordinator["reports"][0]["verb"], "answer");
-
-    // The task finishes, so the coordinator may go.
-    call(
-        &api,
-        "tasks.cancel",
-        json!({"task_id": task_id, "idempotency_key": "cancel-1"}),
-    )
-    .unwrap();
-    let removed = call(
-        &api,
-        "coordinator.remove",
-        json!({"project_id": PROJECT, "idempotency_key": "remove-2"}),
-    )
-    .unwrap();
-    assert_eq!(removed["removed"], true, "{removed}");
+    // The routed request is unanswered, so the workstream owns open work and cannot be archived.
+    let revision = api.store.get_workstream(&workstream).unwrap().revision;
+    let archive_err = api
+        .store
+        .update_workstream(
+            &workstream,
+            revision,
+            None,
+            None,
+            Some(orchestrator_core::workstream::WorkstreamState::Archived),
+            "user",
+        )
+        .unwrap_err();
+    assert!(matches!(
+        &archive_err,
+        orchestrator_store::WorkstreamStoreError::Store(e)
+            if orchestrator_store::CoordinatorError::of(e)
+                == Some(orchestrator_store::CoordinatorError::OpenWork)
+    ));
 }
 
 #[test]
@@ -274,50 +226,6 @@ fn a_route_to_an_archived_workstream_stays_a_card_and_routes_nothing() {
         )
         .unwrap()
         .is_empty());
-}
-
-#[test]
-fn the_scope_sentence_is_set_by_the_user_and_shown_in_the_coordinator_view() {
-    let (_directory, api) = new_api();
-    with_coordinator(&api);
-    let set = call(
-        &api,
-        "coordinator.set_scope",
-        json!({"project_id": PROJECT, "scope_sentence": "Payments and invoices.", "idempotency_key": "s1"}),
-    )
-    .unwrap();
-    assert_eq!(set["scope_sentence"], "Payments and invoices.");
-    let view = call(
-        &api,
-        "conversations.get",
-        json!({"target": {"kind": "project", "project_id": PROJECT}}),
-    )
-    .unwrap();
-    assert_eq!(
-        view["coordinator"]["scope_sentence"],
-        "Payments and invoices."
-    );
-    assert_eq!(view["coordinator"]["open_tasks"], 0);
-
-    let two_lines = call(
-        &api,
-        "coordinator.set_scope",
-        json!({"project_id": PROJECT, "scope_sentence": "a\nb", "idempotency_key": "s2"}),
-    );
-    assert_eq!(two_lines.unwrap_err(), RpcError::InvalidParams);
-    let cleared = call(
-        &api,
-        "coordinator.set_scope",
-        json!({"project_id": PROJECT, "scope_sentence": "  ", "idempotency_key": "s3"}),
-    )
-    .unwrap();
-    assert_eq!(cleared["scope_sentence"], Value::Null);
-    let unknown = call(
-        &api,
-        "coordinator.set_scope",
-        json!({"project_id": "/repo/none", "scope_sentence": "X.", "idempotency_key": "s4"}),
-    );
-    assert_eq!(unknown.unwrap_err(), RpcError::NotFound);
 }
 
 /// Stores one block of a completed wake turn of `target` (no user words), as a finished reply to a
@@ -938,50 +846,6 @@ fn a_stored_repository_route_whose_request_was_made_is_recorded_as_run() {
     assert_eq!(ran.state, ProposalState::Executed, "{ran:?}");
     assert_eq!(ran.result_ref, Some(format!("request:{request}")));
     assert_eq!(api.store.routed_requests(PROJECT, 10).unwrap().len(), 1);
-}
-
-#[test]
-fn coordinator_restore_is_refused_and_a_project_never_gains_a_coordinator() {
-    let (_directory, api) = new_api();
-    register_project(&api);
-    assert_eq!(
-        call(
-            &api,
-            "coordinator.restore",
-            json!({"project_id": PROJECT, "idempotency_key": "add"}),
-        ),
-        Err(RpcError::InvalidParamsDetail(
-            "Repository coordinators can no longer be added. Work is routed to workstreams."
-                .to_owned()
-        ))
-    );
-    assert!(api.store.coordinator_scope(PROJECT).unwrap().removed);
-    for (method, params) in [
-        (
-            "coordinator.set_scope",
-            json!({"project_id": PROJECT, "scope_sentence": "Payments.", "idempotency_key": "s1"}),
-        ),
-        (
-            "coordinator.propose",
-            json!({"project_id": PROJECT, "proposal": "Plan it.", "idempotency_key": "p1"}),
-        ),
-        (
-            "coordinator.send_message",
-            json!({"project_id": PROJECT, "text": "Plan it.", "idempotency_key": "m1"}),
-        ),
-    ] {
-        assert_eq!(
-            call(&api, method, params),
-            Err(RpcError::NotFound),
-            "{method}"
-        );
-    }
-    assert!(api
-        .store
-        .coordinator_entries_after(PROJECT, 0, 10)
-        .unwrap()
-        .is_empty());
-    assert!(api.store.coordinator_scope(PROJECT).unwrap().removed);
 }
 
 /// Archives an empty workstream, as the user does. The store refuses an archive while work is open.
