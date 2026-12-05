@@ -108,6 +108,7 @@ fn fixture() -> Fixture {
             settings: json!({}),
         })
         .unwrap();
+    api.store.thaw_repository_coordination().unwrap();
     api.store.restore_coordinator("project-1").unwrap();
     let task = contract("task-1", "project-1", DeliveryPolicy::LocalReview);
     api.store

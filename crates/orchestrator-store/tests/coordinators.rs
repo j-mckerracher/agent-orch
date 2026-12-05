@@ -84,6 +84,7 @@ fn project(store: &SqliteStore, id: &str) {
 fn open(directory: &Path) -> (SqliteStore, std::path::PathBuf) {
     let path = directory.join("store.sqlite");
     let store = SqliteStore::new(&path).unwrap();
+    store.thaw_repository_coordination().unwrap();
     project(&store, "p");
     store.restore_coordinator("p").unwrap();
     for statement in [
@@ -661,7 +662,6 @@ fn migrations_0070_and_0071_apply_to_a_0069_style_database_and_keep_every_row() 
              ORDER BY rowid",
             "SELECT json_array(rowid, id, subject_kind, state) FROM decision_holds ORDER BY rowid",
             "SELECT json_array(rowid, id, state) FROM tasks ORDER BY rowid",
-            "SELECT json_array(project_id, removed) FROM coordinator_scopes ORDER BY project_id",
         ]
         .into_iter()
         .map(|statement| scalars(path, statement))
@@ -680,6 +680,14 @@ fn migrations_0070_and_0071_apply_to_a_0069_style_database_and_keep_every_row() 
 
     let _store = SqliteStore::new(&path).unwrap();
     assert_eq!(dump(&path), before);
+    // Migration 0142 retires the coordinator the database held.
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT json_array(project_id, removed) FROM coordinator_scopes"
+        ),
+        [r#"["p1",1]"#]
+    );
     try_sql(&path, new_kind).unwrap();
     try_sql(&path, new_wake).unwrap();
     // The old rules came back with the rebuilt tables.

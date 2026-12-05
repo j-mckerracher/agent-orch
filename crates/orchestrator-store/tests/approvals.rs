@@ -1,6 +1,6 @@
 use orchestrator_core::approval::{
     ActionMismatch, Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApprovalEvent,
-    ApprovalState, ApprovalStateKind, ApproverAllowlist, ParameterDigest,
+    ApprovalState, ApprovalStateKind, ApproverAllowlist, DecisionAuthority, ParameterDigest,
 };
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
@@ -364,6 +364,60 @@ fn decisions_journal_the_allowlist_entry_and_policy_digest_that_admitted_them() 
 }
 
 #[test]
+fn decision_view_names_the_approver_and_the_authority_that_admitted_it() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    for id in ["by-user", "by-reviewer", "rejected"] {
+        store
+            .request_approval(id, &delivery_action(12, COMMIT_A), &agent(), &policy)
+            .unwrap();
+    }
+    store.approve_approval("by-user", &user(), &policy).unwrap();
+    store
+        .approve_approval("by-reviewer", &reviewer(), &policy)
+        .unwrap();
+    store.reject_approval("rejected", &user(), &policy).unwrap();
+    // A different action supersedes both approved grants, which keep their approver and authority.
+    store
+        .request_approval(
+            "replacement",
+            &delivery_action(13, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+
+    let decisions = store.approval_decisions_for_task("t1").unwrap();
+    let view = |id: &str| {
+        decisions
+            .iter()
+            .find(|view| view.approval_id == id)
+            .unwrap()
+    };
+    let digest = policy.policy_digest();
+    assert_eq!(view("by-user").approved_by, Some(user()));
+    assert_eq!(
+        view("by-user").authority,
+        Some(DecisionAuthority {
+            allowlist_entry: "user:user-1".into(),
+            policy_digest: digest.clone(),
+        })
+    );
+    assert_eq!(view("by-reviewer").approved_by, Some(reviewer()));
+    assert_eq!(
+        view("by-reviewer").authority,
+        Some(DecisionAuthority {
+            allowlist_entry: "approved:reviewer-1".into(),
+            policy_digest: digest,
+        })
+    );
+    for id in ["rejected", "replacement"] {
+        assert_eq!(view(id).approved_by, None);
+        assert_eq!(view(id).authority, None);
+    }
+}
+
+#[test]
 fn a_decision_by_an_actor_off_the_allowlist_journals_refusals_without_authority() {
     let (_directory, store) = new_store();
     let policy = allowlist();
@@ -531,11 +585,22 @@ fn assert_refusal_payload(
     let object = event.payload.as_object().expect("object payload");
     let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["action_kind", "approval_id", "by", "reason"]);
+    assert_eq!(keys, ["action_kind", "actor_kind", "approval_id", "by", "reason"]);
+    assert_eq!(object["actor_kind"], actor_kind_of(by));
     assert_eq!(object["approval_id"], approval_id);
     assert_eq!(object["action_kind"], action_kind);
     assert_eq!(object["by"], by);
     assert_eq!(object["reason"], reason);
+}
+
+/// The kind of the actor each refusal fixture names. The fixtures use one identity per kind.
+fn actor_kind_of(by: &str) -> &'static str {
+    match by {
+        "stranger" | "user-1" => "user",
+        "agent-1" => "agent",
+        "reviewer-1" => "approved",
+        other => panic!("no actor kind fixture for {other:?}"),
+    }
 }
 
 fn create_durable_event_failure_trigger(path: &std::path::Path) {

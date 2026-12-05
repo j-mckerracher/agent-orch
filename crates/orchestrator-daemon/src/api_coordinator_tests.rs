@@ -35,6 +35,7 @@ fn register_project(api: &DaemonApi) {
 /// `coordinator.restore` no longer adds one.
 fn with_coordinator(api: &DaemonApi) -> String {
     register_project(api);
+    api.store.thaw_repository_coordination().unwrap();
     api.store.restore_coordinator(PROJECT).unwrap();
     project_code(PROJECT)
 }

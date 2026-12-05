@@ -599,6 +599,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
                 settings: json!({}),
             })
             .unwrap();
+        api.store.thaw_repository_coordination().unwrap();
         api.store.restore_coordinator(p).unwrap();
     }
     let ws = create_workstream(&api, "ws-04", "ws-04-key");

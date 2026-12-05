@@ -13,7 +13,7 @@ It owns exactly one thing: the orchestration layer between the person and their 
 The person talks to an orchestrator, and orchestrators drive worker agents, so the person never babysits individual sessions.
 The person chooses what to work on; orchestrators decide how, and they never pull work from a backlog, tracker or issue label on their own.
 Orchestrators plan, route, supervise and judge, and they delegate repository, code and file work to workers instead of doing it themselves.
-An orchestrator can run other orchestrators, so a workstream or a repository gets its own coordinator under the global one.
+An orchestrator can run other orchestrators, so a workstream gets its own coordinator, and can hand part of its work to a sub-workstream with its own coordinator. A repository holds facts, not an agent.
 An orchestrator keeps a durable record of its brief, commitments and decisions, so a long effort survives session rotation, crashes and restarts.
 The daemon detects stalls and scope drift in code, and wakes a model only when judgment is needed.
 When a worker stalls or drifts, its orchestrator cancels it and restarts it with a revised brief without asking.

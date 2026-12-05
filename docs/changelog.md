@@ -5,6 +5,136 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.105](https://github.com/mc-innersource/motif-mcao/compare/v0.1.104...v0.1.105) (2026-12-05)
+
+
+### Features
+
+* **audit-envelope:** DPES-739 - Envelope approval, policy and stall events ([65042b9](https://github.com/mc-innersource/motif-mcao/commit/65042b92e86ffbce3dfbb27d6ac834c0767f09ba))
+* **audit-envelope:** DPES-739 - Envelope task-only audit events ([189cdea](https://github.com/mc-innersource/motif-mcao/commit/189cdea0a2b65ed6640411202865eaf90b184ddd))
+* **cli:** DPES-745 - Print daily rollups for the signed-in home ([7556011](https://github.com/mc-innersource/motif-mcao/commit/7556011489e749752f2e92c698a7299fa9d253d7))
+* **cli:** DPES-748 - Count reverted pull requests in pr-outcomes ([cb45cd1](https://github.com/mc-innersource/motif-mcao/commit/cb45cd11231f03476a5f38f9db031198fea808a3))
+* **daemon:** DPES-741 - Stamp candidate commits with task trailers ([d77138b](https://github.com/mc-innersource/motif-mcao/commit/d77138babcbc800d57e70ac3dd8252c290ce4788))
+* **daemon:** DPES-748 - Scan base branch reverts while polling ([dee2898](https://github.com/mc-innersource/motif-mcao/commit/dee28989cc56ba53bde0479d38485663c397fea8))
+* **desktop:** DPES-1108 - Show sub-workstreams across the desktop app ([fa61078](https://github.com/mc-innersource/motif-mcao/commit/fa6107848b459cc3c84f3e2f0658ca0c1d5c663e))
+* **desktop:** DPES-1108 - Show sub-workstreams across the desktop app ([9a55f0a](https://github.com/mc-innersource/motif-mcao/commit/9a55f0ae94839febe183093f796ada1fe8b333a2))
+* **git:** DPES-748 - Read base branch reverts through gh ([83a7d75](https://github.com/mc-innersource/motif-mcao/commit/83a7d75450d5f66b1a205b3b5058296964b43201))
+* **knowledge:** DPES-1108 - Add repository knowledge inherited by workstreams and workers ([01f4d30](https://github.com/mc-innersource/motif-mcao/commit/01f4d303868228818b19f376f1a9140a4db0e5ae))
+* **outcomes:** DPES-748 - Count reverted pull requests per period ([945fc28](https://github.com/mc-innersource/motif-mcao/commit/945fc288f05b7e6d162518a193d2ee38aa5f3ed2))
+* **rollups:** DPES-745 - Daily activity rollups for the gh-aw join ([dcdc6d0](https://github.com/mc-innersource/motif-mcao/commit/dcdc6d0a69cf6fb7839c922d7693266230ba99bf))
+* **store:** DPES-1108 - Retire repository coordinators in one migration ([e9c7aa4](https://github.com/mc-innersource/motif-mcao/commit/e9c7aa4d320e6844591d6e976c627f26884e36e1))
+* **store:** DPES-1108 - Retire repository coordinators in one migration ([f3a5b20](https://github.com/mc-innersource/motif-mcao/commit/f3a5b20f1cad26b949568209cca37b194cc47942))
+* **store:** DPES-745 - Roll up journal days per home and login ([92af851](https://github.com/mc-innersource/motif-mcao/commit/92af8513f4d97de7ace938df66cbd5c55287f448))
+* **store:** DPES-748 - Keep merge commits and reverts for counts ([7966c95](https://github.com/mc-innersource/motif-mcao/commit/7966c9561dc06a24cda76f8b99d9e0d4bd26f1ee))
+* **workstreams:** DPES-1108 - Add sub-workstream schema and guards ([483b79b](https://github.com/mc-innersource/motif-mcao/commit/483b79b90718a755911c0f4c466bb222c48166c3))
+* **workstreams:** DPES-1108 - Add sub-workstream schema and guards ([5ce5f9e](https://github.com/mc-innersource/motif-mcao/commit/5ce5f9e324ed08075de9c9267a7d087d39af13dd))
+* **workstreams:** DPES-1108 - Brief sub-workstream instructions and knowledge in precedence order ([b2bb6e4](https://github.com/mc-innersource/motif-mcao/commit/b2bb6e470db80bcf338b25ea1a46894f10eb82a0))
+* **workstreams:** DPES-1108 - Let a top-level workstream split off sub-workstreams ([a5e9db8](https://github.com/mc-innersource/motif-mcao/commit/a5e9db8ba32669f6284d865d56cd0aa0b6986049))
+* **workstreams:** DPES-1108 - Let a top-level workstream split off sub-workstreams ([fa5fc2c](https://github.com/mc-innersource/motif-mcao/commit/fa5fc2c23cf1385f56586d9a0f1c82dfa89981b5))
+* **workstreams:** DPES-1108 - List open tasks first and keep sub-workstream reports out of Global ([5a4a92a](https://github.com/mc-innersource/motif-mcao/commit/5a4a92aba91c69ff054a5179138a2cdeedc24ab6))
+* **workstreams:** DPES-1108 - Read sub-workstream facts into the desktop ([37a5e22](https://github.com/mc-innersource/motif-mcao/commit/37a5e22e3c5b1313d0ab8f98108e013856c57f21))
+* **workstreams:** DPES-1108 - Route sub-workstream reports, questions and budget through the tree ([793cb58](https://github.com/mc-innersource/motif-mcao/commit/793cb58ec34567d286a9755217d8533e660578b9))
+* **workstreams:** DPES-1108 - Route sub-workstream reports, questions and budget through the tree ([5adb49e](https://github.com/mc-innersource/motif-mcao/commit/5adb49e55f554c4c216a1372ac834e33a5de7d11))
+* **workstreams:** DPES-1108 - Show sub-workstreams in snapshots and nudge a coordinator to split ([c589424](https://github.com/mc-innersource/motif-mcao/commit/c58942423963dd26d5eb049e2d67b7da54020d26))
+* **workstreams:** DPES-1108 - Sub-workstream context, snapshot views and split nudge (I4 of 5) ([3a485f2](https://github.com/mc-innersource/motif-mcao/commit/3a485f2fca626c7368fc893219d478c44896eb01))
+* **workstreams:** DPES-940 - Bound workstream authority and grants to declared repositories ([9ad4a31](https://github.com/mc-innersource/motif-mcao/commit/9ad4a31eeacab86bdaeeab33ff0c30f7e7fb38bb))
+
+
+### Bug Fixes
+
+* **audit-envelope:** DPES-739 - Attribute local decisions to the user ([7898bfb](https://github.com/mc-innersource/motif-mcao/commit/7898bfbfd5c44860fd436eedf996ec386354b3cf))
+* **cli:** DPES-745 - Show home_id in the daily rollup table ([dac18a6](https://github.com/mc-innersource/motif-mcao/commit/dac18a63cf9dc5b48929075a50d5df1360a3ebe4))
+* **daemon:** DPES-1106 - Harden action-failure wake filtering and start-time cap ([e7a66d8](https://github.com/mc-innersource/motif-mcao/commit/e7a66d821ee55d5d3ddc8c7af45b69e1fd47e547))
+* **daemon:** DPES-1106 - Wake orchestrator to retry failed actions ([9883f0e](https://github.com/mc-innersource/motif-mcao/commit/9883f0e6b6fa04deeb1b50045a54c7d4831e09b6))
+* **daemon:** DPES-1106 - Wake orchestrator to retry failed actions ([c93d922](https://github.com/mc-innersource/motif-mcao/commit/c93d92242b81cd6b25beccc5ecdab90572cc25fc))
+* **daemon:** DPES-741 - Give shallow and graft recovery separate steps ([afcfd31](https://github.com/mc-innersource/motif-mcao/commit/afcfd3104b6518dd227f7256a87d259674b73bdd))
+* **desktop:** DPES-1108 - Address review of the sub-workstream views ([cd82964](https://github.com/mc-innersource/motif-mcao/commit/cd82964d288fa1a50d42ed601d77f82c2a3a00f0))
+* **desktop:** DPES-1108 - Read a routed request's state in brackets ([a0d1c85](https://github.com/mc-innersource/motif-mcao/commit/a0d1c851322c4a309e93f56dad4f101bb37148a9))
+* **git:** DPES-741 - Refuse a stamp that would leave an oversized or mis-tagged commit ([4aeb485](https://github.com/mc-innersource/motif-mcao/commit/4aeb485c18776118128e9a9cd1ecd7fea55078bb))
+* **git:** DPES-748 - Match revert references to this repository ([6ffaffd](https://github.com/mc-innersource/motif-mcao/commit/6ffaffdcdf2a833c77f92d2dd91bbd5ae29e7196))
+* **orchestrator:** DPES-880 - Settle handoff PRs by state, guard archive ([8b67b16](https://github.com/mc-innersource/motif-mcao/commit/8b67b162e5be31b229dfa8fc77c3e45216aa822e))
+* **outcomes:** DPES-748 - Scope reverts to base and show scan coverage ([f127d82](https://github.com/mc-innersource/motif-mcao/commit/f127d8202304ad5b22f1e7c9b5e6d38a7cb75455))
+* **store:** DPES-1106 - Add action_failed wake kind and failed-proposal scan ([f8086ac](https://github.com/mc-innersource/motif-mcao/commit/f8086ac366126fd7d7ceca5bec59477c79c6ca34))
+* **store:** DPES-1106 - Query trigger_kind and fix wake test action block ([aed99a8](https://github.com/mc-innersource/motif-mcao/commit/aed99a8af331a6f10b7a09857ab955d40cc50dcc))
+* **store:** DPES-1108 - Address review of repository coordinator retirement ([9d87b6e](https://github.com/mc-innersource/motif-mcao/commit/9d87b6e16230fd2cdd23af5ae538dc6ca2971f61))
+* **store:** DPES-1108 - Keep retired project failures from waking a coordinator ([bd18dfa](https://github.com/mc-innersource/motif-mcao/commit/bd18dfa920fcc2bff750145abe9ad98c60fa4b21))
+* **store:** DPES-1108 - Renumber colliding migrations to 0135 to 0137 ([b9a36b8](https://github.com/mc-innersource/motif-mcao/commit/b9a36b8646384b1773072545f35c7100419a80ea))
+* **store:** DPES-742 - Close approver authority and refusal audit gaps ([fc60484](https://github.com/mc-innersource/motif-mcao/commit/fc60484a36795e706abb3b17c9710eedd845f032))
+* **store:** DPES-742 - Keep the refusal actor kind in the journal ([cfe20ca](https://github.com/mc-innersource/motif-mcao/commit/cfe20ca820e004710b459c02921ed550391f92e9))
+* **store:** DPES-742 - Read approval records before their authority ([193b7ce](https://github.com/mc-innersource/motif-mcao/commit/193b7ce5c85578908afd2e52253a475c6e879ef5))
+* **store:** DPES-742 - Record refused agents and decision authority ([fad59f0](https://github.com/mc-innersource/motif-mcao/commit/fad59f0bc427f1d4b182137fe3d4c30306fda348))
+* **store:** DPES-745 - Name the home key file in identity errors ([054c683](https://github.com/mc-innersource/motif-mcao/commit/054c68386096dc0f1de9942f4060092898073bcd))
+* **store:** DPES-745 - Read every rollup page in one transaction ([aaf6c97](https://github.com/mc-innersource/motif-mcao/commit/aaf6c97ce245d0ef818ed33fa12759c549486694))
+* **store:** DPES-748 - Renumber the revert migration to 0135 ([57aa21d](https://github.com/mc-innersource/motif-mcao/commit/57aa21d3f4807704cb4a9853e4ba35ebb5599e76))
+* **store:** DPES-748 - Renumber the revert migration to 0138 ([0fdb9d6](https://github.com/mc-innersource/motif-mcao/commit/0fdb9d65fc70b5166937680ee546da1ae2a99679))
+* **store:** DPES-749 - Keep generated lineage ids in the timeline ([8c032cf](https://github.com/mc-innersource/motif-mcao/commit/8c032cf433f06661b071b54206ee594ec022d72a))
+* **store:** DPES-749 - Require identifier-shaped values in the timeline ([5d02bf6](https://github.com/mc-innersource/motif-mcao/commit/5d02bf6192231442b7855219a0ddfd743242adce))
+* **store:** DPES-749 - Require identifier-shaped values in the timeline ([364b5ec](https://github.com/mc-innersource/motif-mcao/commit/364b5ec80ffaa79f4b96bbf84e4e6d6285b0fd1a))
+* **workstreams:** DPES-1108 - Address review of sub-workstream guards ([1abd091](https://github.com/mc-innersource/motif-mcao/commit/1abd09197856a041e275c1775d7480b169d4e5cb))
+* **workstreams:** DPES-1108 - Address review of sub-workstream reports and questions ([af48ddf](https://github.com/mc-innersource/motif-mcao/commit/af48ddf1fadd1594eda65a069dfb9ffdbbd8d0ca))
+* **workstreams:** DPES-1108 - Address review of sub-workstream routing ([0e0a763](https://github.com/mc-innersource/motif-mcao/commit/0e0a76321651fe0b163abd96287a52789187feb7))
+* **workstreams:** DPES-1108 - Correct two I3 tests that asserted impossible states ([96f224e](https://github.com/mc-innersource/motif-mcao/commit/96f224efbcb041adba13ac2c245bd85b38427dcf))
+* **workstreams:** DPES-1108 - Count open requests in full and show unreadable sub-workstream state as unknown ([0122740](https://github.com/mc-innersource/motif-mcao/commit/0122740f94bd4f76466e997609e66bc98aa80e45))
+* **workstreams:** DPES-1108 - Count tasks by state and list active children without extra rows ([e552a68](https://github.com/mc-innersource/motif-mcao/commit/e552a68f01c644b31fd87f36bb4cc59b3475c444))
+* **workstreams:** DPES-1108 - Let a sub-workstream read its direct parent's documents ([f044e01](https://github.com/mc-innersource/motif-mcao/commit/f044e015a359eddedeb126887908480d9e413ebf))
+* **workstreams:** DPES-1108 - Merge knowledge keys only within a sub-workstream's brief ([f6e9655](https://github.com/mc-innersource/motif-mcao/commit/f6e965573f5cb2ac0046182b2465a7ce77b94f8b))
+* **workstreams:** DPES-1108 - Read a parent's sub-workstream reports in append order ([3915b4d](https://github.com/mc-innersource/motif-mcao/commit/3915b4d668d4ff62359ad103918b56a2c65b4904))
+* **workstreams:** DPES-1108 - Settle the split nudge only for the turn it was shown to ([7ddf025](https://github.com/mc-innersource/motif-mcao/commit/7ddf025f3eae362ad080977884925e9c57d4fbef))
+
+
+### Documentation
+
+* Add linux-x64 Trivy pin to the security gate table ([ffe0e87](https://github.com/mc-innersource/motif-mcao/commit/ffe0e87eb322163dff0ec8c451a2f7a8a060afe7))
+* **audit-envelope:** DPES-739 - Document approval actor attribution ([b1191d4](https://github.com/mc-innersource/motif-mcao/commit/b1191d47f312e4085699c4dd682c443eb25c70c7))
+* **audit-envelope:** DPES-739 - Document task-scoped kind mapping ([98c8819](https://github.com/mc-innersource/motif-mcao/commit/98c881927e99befec4ad4b93c7430673c5fa5101))
+* **audit-envelope:** DPES-739 - Document v2 receiver recovery ([ca75777](https://github.com/mc-innersource/motif-mcao/commit/ca7577718015dfc6242a26664769c7d60b4378fa))
+* **cli:** DPES-741 - Scope the trailer guarantees to daemon candidates ([c854790](https://github.com/mc-innersource/motif-mcao/commit/c854790b81e19e5bece61e1103deed9c4286287b))
+* **cli:** DPES-748 - Describe revert matching and scan coverage ([17a5712](https://github.com/mc-innersource/motif-mcao/commit/17a5712b16a5b2ba3a25b1ead76397654eab33ae))
+* **cli:** DPES-749 - Scope the timeline identifier rule ([924ee3d](https://github.com/mc-innersource/motif-mcao/commit/924ee3dae28142e0abe7de012b54c01e97d500e9))
+* Describe task-scoped v2 SIEM events in siem-export overview ([fc4013a](https://github.com/mc-innersource/motif-mcao/commit/fc4013acca3db1e1d6588d143a5e24481c190629))
+* Document sub-workstream context inheritance ([a7f5419](https://github.com/mc-innersource/motif-mcao/commit/a7f5419924f8892e25e75074650696206f683776))
+* Document sub-workstream context inheritance ([975541d](https://github.com/mc-innersource/motif-mcao/commit/975541d9fec98b5e94195d9eddfe37e84e034048))
+* Document the action-failed wake event ([fd73fd4](https://github.com/mc-innersource/motif-mcao/commit/fd73fd4fc73cf77d6c5d29657052ce01ab5a40f2))
+* Document workstream declared-repository autonomy bound ([ffe944b](https://github.com/mc-innersource/motif-mcao/commit/ffe944b571a4f8faf364d5bda5b421c73d3a882e))
+* Document workstream declared-repository autonomy bound ([b819866](https://github.com/mc-innersource/motif-mcao/commit/b819866531df0e34c45c9c04cd51dd976810c459))
+* Merge main into always-decide docs sync ([8829b31](https://github.com/mc-innersource/motif-mcao/commit/8829b317100d3915d4b4af6f7ee1951c9bc8eb95))
+* **orchestrator-actions:** Document the action-failed wake event ([4f6ffb3](https://github.com/mc-innersource/motif-mcao/commit/4f6ffb3abb5a221bb05a963882d97fbd851fa041))
+* **siem:** DPES-740 - Explain the two local delivery latency figures ([8656cac](https://github.com/mc-innersource/motif-mcao/commit/8656cac8ddb2fa7f5ee0885457d20b937081b853))
+* Sync always-decide docs with PR [#1965](https://github.com/mc-innersource/motif-mcao/issues/1965) ([eafd412](https://github.com/mc-innersource/motif-mcao/commit/eafd412a98622da8dd42c7d3f0ac8b8750885bf2))
+* Sync always-decide docs with PR [#1965](https://github.com/mc-innersource/motif-mcao/issues/1965) ([e5910cc](https://github.com/mc-innersource/motif-mcao/commit/e5910cccbd7099b52d7167e248c67ae5bfed0326))
+* Sync documentation with sub-workstream splitting ([438e7c5](https://github.com/mc-innersource/motif-mcao/commit/438e7c5f36e28339505ed95b30f234ebec037f42))
+* Sync documentation with sub-workstream splitting (DPES-1108) ([9f3115c](https://github.com/mc-innersource/motif-mcao/commit/9f3115cd57d5152012b96aa617bbbc95dfcd4cd8))
+* Sync siem-export overview with task-scoped v2 events ([699b210](https://github.com/mc-innersource/motif-mcao/commit/699b210b7d3d90dde8b2637c6735a14498df4086))
+
+
+### Tests
+
+* **audit-envelope:** DPES-739 - Cover every journal kind's projection ([57b8fca](https://github.com/mc-innersource/motif-mcao/commit/57b8fca5d43dcf828a3aa44e508c0b07798535f2))
+* **audit-envelope:** DPES-739 - Round-trip mixed-profile batches ([d4416df](https://github.com/mc-innersource/motif-mcao/commit/d4416dfeda797e79938e90609135be6135a36ade))
+* **cli:** DPES-741 - Prove lookup names the task a trailer carries ([f9d606a](https://github.com/mc-innersource/motif-mcao/commit/f9d606aad5a2feb34b81a74c4140278344b7cd43))
+* **cli:** DPES-741 - Verify acceptance on main and prove CLI lookup ([c20041a](https://github.com/mc-innersource/motif-mcao/commit/c20041aaff878c3898cbbe97ea6ebabb0e795d3e))
+* **daemon:** DPES-1106 - Account for immediate batch start in burst wake test ([fcb11d1](https://github.com/mc-innersource/motif-mcao/commit/fcb11d13b68b9d537fcd28bee07a7abb8842fd05))
+* **daemon:** DPES-742 - Hold delivery when the audit spool refuses ([9496f60](https://github.com/mc-innersource/motif-mcao/commit/9496f604b41a59a26a8f86598421fdf2cf8f3096))
+* **daemon:** DPES-940 - Align pending-card undeclared-repo tests with Always Decide ([23d713e](https://github.com/mc-innersource/motif-mcao/commit/23d713eacc70dcf7093bd8fa74dda2b55e1d97a3))
+* **desktop:** DPES-1108 - Expect a route's title from the names when the daemon sent none ([65ab12c](https://github.com/mc-innersource/motif-mcao/commit/65ab12cba4292df170fd71e43f2740c7d1243b4e))
+* **orchestrator-store:** DPES-740 - Reproduce delivery latency figures offline ([ace035d](https://github.com/mc-innersource/motif-mcao/commit/ace035d0e9d74f127d27278ae26f3ac442320a34))
+* **orchestrator-store:** DPES-740 - Reproduce latency figures offline ([ca6804f](https://github.com/mc-innersource/motif-mcao/commit/ca6804fd1d748f475ae84cd18162f29d50981d2a))
+* **store:** DPES-1106 - Include action_proposals_unwoken_failed in migration index checks ([9143af1](https://github.com/mc-innersource/motif-mcao/commit/9143af14c3cf7a752510f192f93a85238ccca3a3))
+* **store:** DPES-742 - Expect the actor kind in refusal payloads ([af2600e](https://github.com/mc-innersource/motif-mcao/commit/af2600e6a4555e166ba7c9a73e1f37e35ea03953))
+* **workstreams:** DPES-1108 - Cover sub-workstream caps, guards and transfer ([ebc631c](https://github.com/mc-innersource/motif-mcao/commit/ebc631c6095586db7f44d7b26bce4abebc7eec0e))
+* **workstreams:** DPES-1108 - Cover sub-workstream splitting, bounds and cap hits ([f9844de](https://github.com/mc-innersource/motif-mcao/commit/f9844de81374183bdde3029b2b9fe425f57cfbc8))
+* **workstreams:** DPES-1108 - Declare both repositories in the active-child store test ([3bfe2b6](https://github.com/mc-innersource/motif-mcao/commit/3bfe2b6e42a97051d517d59d30394d03d05d366d))
+* **workstreams:** DPES-1108 - Fix sub-workstream test expectations ([bd0ddbf](https://github.com/mc-innersource/motif-mcao/commit/bd0ddbf9a47c7c0345b67d23d2538cf93d91cb50))
+* **workstreams:** DPES-1108 - Keep sub-workstream test titles within the title cap ([d434056](https://github.com/mc-innersource/motif-mcao/commit/d434056775c8951358c830951985dd9d15a2da7d))
+* **workstreams:** DPES-1108 - Seed the retried-task test with a pending attempt ([e9db8af](https://github.com/mc-innersource/motif-mcao/commit/e9db8af95dabee91251ae9282d3d2b929f081c95))
+
+
+### CI
+
+* **daemon:** Raise bug hunt timeout to 120 minutes ([99b7455](https://github.com/mc-innersource/motif-mcao/commit/99b7455faa9553b1bb971825bf77b32cb832c419))
+* **daemon:** Raise bug hunt timeout to 120 minutes ([e43b4df](https://github.com/mc-innersource/motif-mcao/commit/e43b4df9e72adbafc6a285d548c2fa01fd96b938))
+* **gates:** DPES-739 - Pin renamed policy-change store test ([21ddaf2](https://github.com/mc-innersource/motif-mcao/commit/21ddaf246f78de145e049d794eab95d5d7322254))
+
 ## [0.1.104](https://github.com/mc-innersource/motif-mcao/compare/v0.1.103...v0.1.104) (2026-12-04)
 
 
