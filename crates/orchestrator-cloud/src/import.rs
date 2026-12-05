@@ -281,6 +281,17 @@ pub trait ReviewStamp {
         tip: &str,
         branch: &str,
     ) -> std::result::Result<String, String>;
+
+    /// Whether a review branch that already names `existing` stands for the review `tip` stamps. The default accepts
+    /// only `tip` itself, so a branch that moved from its stamp is refused.
+    fn accepts_existing(
+        &self,
+        _repo: &Path,
+        existing: &str,
+        tip: &str,
+    ) -> std::result::Result<bool, String> {
+        Ok(existing == tip)
+    }
 }
 
 /// The stamp of an operator's review branch, which names no task and so carries no trailers. An operator makes such a
@@ -296,6 +307,17 @@ impl ReviewStamp for Unstamped {
         _branch: &str,
     ) -> std::result::Result<String, String> {
         Ok(tip.to_owned())
+    }
+
+    /// An inspection branch may name the stamped commit of the same run, which the candidate path makes. It holds the
+    /// verified tree, so it stands for the same review: the same tree is the same content.
+    fn accepts_existing(
+        &self,
+        repo: &Path,
+        existing: &str,
+        tip: &str,
+    ) -> std::result::Result<bool, String> {
+        Ok(existing == tip || tree_of(repo, existing)? == tree_of(repo, tip)?)
     }
 }
 
@@ -366,8 +388,14 @@ pub fn create_review_ref(
         base_sha: fetched.base_sha.clone(),
     };
     if let Some(current) = ref_sha(repo, &reference)? {
-        return if current == tip {
-            Ok(review)
+        let accepted = stamp
+            .accepts_existing(repo, &current, &tip)
+            .map_err(|reason| local(&reason))?;
+        return if accepted {
+            Ok(ReviewRef {
+                sha: current,
+                ..review
+            })
         } else {
             Err(refused(
                 "the review branch already points at another commit",
@@ -553,7 +581,7 @@ fn check_tree(listing: &[u8]) -> Result<()> {
 /// attribute that names one must never reach a checkout. Unset and unspecified forms (`-diff`,
 /// `!filter`) name no driver and pass. Git searches the blobs without a checkout.
 fn check_attribute_drivers(repo: &Path, sha: &str) -> Result<()> {
-    let output = slot_git_command(repo)
+    let output = read_git(repo)
         .args([
             "grep",
             "--quiet",
@@ -576,11 +604,33 @@ fn check_attribute_drivers(repo: &Path, sha: &str) -> Result<()> {
     }
 }
 
+/// A git command that reads the returned objects with replacement objects off. The tree and attribute checks then read
+/// the objects the stamp reads, never a replacement that a ref in the local repository names.
+fn read_git(repo: &Path) -> Command {
+    let mut command = slot_git_command(repo);
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+}
+
+/// The tree of `commit`, read with replacement objects off.
+fn tree_of(repo: &Path, commit: &str) -> std::result::Result<String, String> {
+    let spec = format!("{commit}^{{tree}}");
+    let output = read_git(repo)
+        .args(["rev-parse", "--verify", "--quiet", spec.as_str()])
+        .output()
+        .map_err(|_| "git could not be started".to_owned())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err("a review commit has no tree in the local repository".to_owned())
+    }
+}
+
 /// Applies the strict tree profile and the driver refusal to a returned commit. Every review ref
 /// goes through here, including one that already exists, so a ref an earlier build left is checked.
 fn check_returned_tree(repo: &Path, sha: &str) -> Result<()> {
     let listing = run(
-        slot_git_command(repo).args(["ls-tree", "-r", "-l", "-z", "--full-tree", sha]),
+        read_git(repo).args(["ls-tree", "-r", "-l", "-z", "--full-tree", sha]),
         "ls-tree",
     )?;
     check_tree(&listing)?;
@@ -628,7 +678,7 @@ fn ref_sha(repo: &Path, reference: &str) -> Result<Option<String>> {
 /// Whether the repository holds `sha` as a commit.
 fn has_commit(repo: &Path, sha: &str) -> Result<bool> {
     let spec = format!("{sha}^{{commit}}");
-    let output = slot_git_command(repo)
+    let output = read_git(repo)
         .args(["cat-file", "-e", spec.as_str()])
         .output()
         .map_err(|_| local("git could not be started"))?;
@@ -1066,5 +1116,21 @@ mod tests {
         let review =
             create_review_ref(&repos.local, &repos.fetched(), &Unstamped).expect("the review ref");
         assert_eq!(review.sha, repos.tip);
+    }
+
+    #[test]
+    fn an_inspection_branch_at_a_commit_with_the_verified_tree_is_accepted() {
+        let repos = Repos::with_entries(&[("returned", "100644", "returned\n")]);
+        let spec = format!("{}^{{tree}}", repos.tip);
+        let tree = git(&repos.local, &["rev-parse", &spec]);
+        let stamped = git(
+            &repos.local,
+            &["commit-tree", &tree, "-p", &repos.base, "-m", "stamped"],
+        );
+        let reference = format!("refs/heads/cloud-review/{RUN}-a1");
+        git(&repos.local, &["update-ref", &reference, &stamped]);
+        let review =
+            create_review_ref(&repos.local, &repos.fetched(), &Unstamped).expect("the review ref");
+        assert_eq!(review.sha, stamped);
     }
 }

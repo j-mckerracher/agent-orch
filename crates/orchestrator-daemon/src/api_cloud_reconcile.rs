@@ -27,8 +27,8 @@ use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
-use orchestrator_engine::candidate_stamp::stamp_review_chain;
-use orchestrator_git::commit_trailers::CandidateTrailers;
+use orchestrator_engine::candidate_stamp::{stamp_review_chain, StampError};
+use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store, TaskRecord};
@@ -368,6 +368,7 @@ pub(super) fn import_candidate<P: RunPort>(
     port: &P,
     approvals: &CandidateApprovals,
     requester: &str,
+    diag: &Diagnostics,
     task_id: &str,
     run_id: &str,
 ) -> Result<(), ImportError> {
@@ -381,14 +382,13 @@ pub(super) fn import_candidate<P: RunPort>(
         .iter()
         .find(|attempt| attempt.state == AttemptState::Running)
         .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
-    let correlation_id = store
-        .ensure_attempt_correlation_id(task_id, &attempt.id)
-        .map_err(fail)?;
     let stamper = CandidateStamper {
         store,
+        diag,
         task_id,
+        attempt_id: &attempt.id,
         requester,
-        correlation_id: &correlation_id,
+        expected_base: &base,
     };
     let review = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
     if review.base_sha != base {
@@ -405,23 +405,85 @@ pub(super) fn import_candidate<P: RunPort>(
 }
 
 /// Stamps an imported candidate's commits with the task's trailers through the stamp the local path runs, so the commits
-/// resolve to the task by trailer and by record (DPES-741).
+/// resolve to the task by trailer and by record (DPES-741). A result built on another base is refused before anything is
+/// written, and the attempt's correlation id is minted only once the base matches.
 struct CandidateStamper<'a> {
     store: &'a SqliteStore,
+    diag: &'a Diagnostics,
     task_id: &'a str,
+    attempt_id: &'a str,
     requester: &'a str,
-    correlation_id: &'a str,
+    expected_base: &'a str,
 }
 
 impl ReviewStamp for CandidateStamper<'_> {
     fn stamp(&self, repo: &Path, base: &str, tip: &str, branch: &str) -> Result<String, String> {
+        if base != self.expected_base {
+            return Err(format!(
+                "the imported result was built on {base}, not the task's pinned base {}, so MCAO refused it",
+                self.expected_base
+            ));
+        }
+        let correlation_id = self
+            .store
+            .ensure_attempt_correlation_id(self.task_id, self.attempt_id)
+            .map_err(|error| {
+                self.diag.error(
+                    "cloud",
+                    "cloud_candidate_correlation_unreadable",
+                    &[("task_id", self.task_id), ("error", &error.to_string())],
+                );
+                STAMP_STORE_REASON.to_owned()
+            })?;
         let trailers = CandidateTrailers {
             task_id: self.task_id,
             requester: self.requester,
-            correlation_id: self.correlation_id,
+            correlation_id: &correlation_id,
         };
-        stamp_review_chain(self.store, repo, base, tip, branch, &trailers)
-            .map_err(|error| error.to_string())
+        stamp_review_chain(self.store, repo, base, tip, branch, &trailers).map_err(|error| {
+            self.diag.warn(
+                "cloud",
+                "cloud_candidate_stamp_refused",
+                &[("task_id", self.task_id), ("error", &error.to_string())],
+            );
+            stamp_reason(&error).to_owned()
+        })
+    }
+}
+
+/// The attempt's failure reason for a refused stamp of an imported result. Each names the recovery and carries no git
+/// output or trailer value; the raw detail goes to diagnostics (DPES-741).
+const TRUNCATED_HISTORY_REASON: &str = "This repository's history is shallow or grafted, so MCAO cannot see every commit the imported result adds, and refused it. For a shallow clone, run `git fetch --unshallow`. For grafts, remove their entries from `.git/info/grafts`. Then run the task again.";
+const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the imported commits. Check the home account's export identity, then run the task again.";
+const FOREIGN_TRAILERS_REASON: &str = "A commit in the imported result names trailers MCAO did not write, so MCAO refused it. Run the task again; a worker must not write Task, Requester or Correlation-Id trailers.";
+const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does not read the trailers MCAO writes, so MCAO refused the imported result. Check the trailer.separators setting, then run the task again.";
+const OVERSIZED_REASON: &str = "A commit in the imported result is larger than MCAO reads, so MCAO refused it. Run the task again after the worker shortens that commit's message.";
+const MERGE_TAG_REASON: &str = "A merge in the imported result embeds a signed tag over a commit MCAO would rewrite, so MCAO refused it. Run the task again after the worker rebuilds that merge without the tag.";
+const TOO_MANY_COMMITS_REASON: &str = "The imported result adds more commits than MCAO stamps in one import, so MCAO refused it. Split the work into smaller tasks, then run them again.";
+const CONCURRENT_REF_REASON: &str = "A ref outside this task moved while MCAO stamped the imported result, so MCAO refused it. Run the task again.";
+const HELD_REASON: &str = "Another ref already holds the imported result's commits, for example a review branch made for this run, so MCAO refused to stamp them. Delete that ref, then run the task again.";
+const STAMP_STORE_REASON: &str = "MCAO could not record the stamped commits of the imported result, so it refused it. Run the task again.";
+const STAMP_REASON: &str = "MCAO could not stamp the imported result, so it refused it. Run the task again; the detail is in the diagnostics.";
+
+/// The failure reason for a refused stamp, from its kind alone.
+fn stamp_reason(error: &StampError) -> &'static str {
+    match error {
+        StampError::Trailer(TrailerError::TruncatedHistory) => TRUNCATED_HISTORY_REASON,
+        StampError::Trailer(TrailerError::InvalidValue { .. }) => TRAILER_VALUE_REASON,
+        StampError::Trailer(TrailerError::ForeignTrailers) => FOREIGN_TRAILERS_REASON,
+        StampError::Trailer(TrailerError::Unreadable) => TRAILER_CONFIG_REASON,
+        StampError::Trailer(TrailerError::Oversized) => OVERSIZED_REASON,
+        StampError::Trailer(TrailerError::MergeTagNamesRewrite) => MERGE_TAG_REASON,
+        StampError::Trailer(TrailerError::TooManyCommits { .. }) => TOO_MANY_COMMITS_REASON,
+        StampError::Trailer(TrailerError::ConcurrentRef) => CONCURRENT_REF_REASON,
+        StampError::Trailer(
+            TrailerError::WrongBranch
+            | TrailerError::BranchMoved
+            | TrailerError::Git { .. }
+            | TrailerError::MalformedCommit,
+        ) => STAMP_REASON,
+        StampError::HeldElsewhere => HELD_REASON,
+        StampError::Store { .. } => STAMP_STORE_REASON,
     }
 }
 
@@ -787,7 +849,15 @@ impl Inner {
             );
             ImportError::Retry
         })?;
-        import_candidate(&self.store, &port, &approvals, &requester, task_id, run_id)
+        import_candidate(
+            &self.store,
+            &port,
+            &approvals,
+            &requester,
+            &self.config.diagnostics,
+            task_id,
+            run_id,
+        )
     }
 
     /// Counts the consecutive import retries of `task_id`, and fails the import once it has retried

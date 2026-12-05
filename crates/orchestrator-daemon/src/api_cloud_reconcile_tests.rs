@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
-use orchestrator_cloud::import::{ReviewRef, ReviewStamp};
+use orchestrator_cloud::import::{FetchedResult, ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::CLOUD_RECONCILE_POLLS_PER_TICK;
 use orchestrator_cloud::Error as CloudError;
 use orchestrator_core::approval::{Approval, ApprovalState};
@@ -35,6 +35,9 @@ const PROJECT: &str = "project-1";
 /// A full commit id for tasks that never import: no git step reads it.
 const BASE: &str = "1111111111111111111111111111111111111111";
 
+/// The protocol run id a bundle-backed result carries. Its review branch is named after it.
+const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
+
 /// What the fake service answers for one run.
 #[derive(Clone)]
 enum Reply {
@@ -59,6 +62,7 @@ enum Imported {
     NoAnswer,
     Credentials,
     Refused,
+    Fetched(FetchedResult),
 }
 
 /// A scripted cloud service. Clones share the script and the record of status reads.
@@ -122,7 +126,7 @@ impl RunPort for FakeRuns {
         &self,
         _run_id: &str,
         repo: &Path,
-        _stamp: &dyn ReviewStamp,
+        stamp: &dyn ReviewStamp,
     ) -> Result<ReviewRef, ImportError> {
         self.imported.borrow_mut().push(repo.to_path_buf());
         let answer = self
@@ -143,6 +147,10 @@ impl RunPort for FakeRuns {
                 retryable: false,
             }
             .into()),
+            Imported::Fetched(fetched) => {
+                orchestrator_cloud::import::create_review_ref(repo, &fetched, stamp)
+                    .map_err(ImportError::from)
+            }
         }
     }
 }
@@ -296,13 +304,18 @@ struct Candidate {
 }
 
 fn candidate() -> Candidate {
+    candidate_pinned(None)
+}
+
+/// As [`candidate`], with the task pinned to `pin` instead of the repository's base.
+fn candidate_pinned(pin: Option<&str>) -> Candidate {
     let temp = TempDir::new().unwrap();
     let repo = temp.path().join("repo");
     let (base, review) = repository(&repo);
     let root = temp.path().join("worktrees");
     fs::create_dir_all(&root).unwrap();
     let store = store_for(&temp, &repo);
-    start_cloud_task(&store, "task-1", "run-1", &base);
+    start_cloud_task(&store, "task-1", "run-1", pin.unwrap_or(base.as_str()));
     Candidate {
         store,
         fake: FakeRuns::default(),
@@ -331,6 +344,7 @@ impl Candidate {
             &self.fake,
             &approvals,
             "requester",
+            &Diagnostics::memory(),
             "task-1",
             "run-1",
         );
@@ -793,6 +807,7 @@ fn a_transient_import_keeps_the_task_running_and_the_next_import_completes_it() 
             &c.fake,
             &approvals,
             "requester",
+            &Diagnostics::memory(),
             "task-1",
             "run-1",
         );
@@ -998,4 +1013,148 @@ fn import_retry_budget_fails_at_the_limit_clears_on_settle_and_isolates_tasks() 
         Err(ImportError::Fail(reason)) if reason == "bad"
     ));
     assert!(!retries.contains_key("task-c"));
+}
+
+/// Bundles the candidate's review commit on top of its base, as the service returns a result, and names the result.
+fn returned_result(c: &Candidate, run_id: &str) -> FetchedResult {
+    let range = format!("{}..cloud-result", c.base);
+    git(&c.repo, &["branch", "cloud-result", &c.review]);
+    let bundle = c._temp.path().join("returned.bundle");
+    git(
+        &c.repo,
+        &["bundle", "create", bundle.to_str().unwrap(), range.as_str()],
+    );
+    git(&c.repo, &["branch", "-D", "cloud-result"]);
+    FetchedResult {
+        run_id: run_id.to_owned(),
+        attempt: 1,
+        base_sha: c.base.clone(),
+        final_sha: c.review.clone(),
+        bundle,
+        result: json!({"outcome": "succeeded"}),
+    }
+}
+
+/// The commit a ref names, or None when the ref does not exist.
+fn named(c: &Candidate, reference: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&c.repo)
+        .args(["rev-parse", "--verify", "--quiet", reference])
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+}
+
+/// The tree of `commit` in the candidate's repository.
+fn tree_of(c: &Candidate, commit: &str) -> String {
+    let spec = format!("{commit}^{{tree}}");
+    git(&c.repo, &["rev-parse", spec.as_str()])
+}
+
+/// The commit the run's check approval names.
+fn approved_commit(c: &Candidate) -> String {
+    c.check_approvals()
+        .pop()
+        .expect("the import requested a check approval")
+        .action
+        .candidate_commit()
+        .as_str()
+        .to_owned()
+}
+
+#[test]
+fn an_imported_candidate_is_stamped_before_approval_and_its_review_ref_names_the_stamp() {
+    let c = candidate();
+    c.fake
+        .import_answers([Imported::Fetched(returned_result(&c, RUN_ID))]);
+    let approvals = CandidateApprovals::local().unwrap();
+    let outcome = import_candidate(
+        &c.store,
+        &c.fake,
+        &approvals,
+        "requester",
+        &Diagnostics::memory(),
+        "task-1",
+        "run-1",
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let stamped = approved_commit(&c);
+    assert_ne!(stamped, c.review);
+    assert_eq!(tree_of(&c, &stamped), tree_of(&c, &c.review));
+    assert_eq!(
+        named(&c, &format!("refs/heads/cloud-review/{RUN_ID}-a1")),
+        Some(stamped.clone())
+    );
+    let task = c.store.get("task-1").unwrap();
+    assert_eq!(task.state, TaskState::Verifying);
+    let correlation = c
+        .store
+        .ensure_attempt_correlation_id("task-1", &task.attempts[0].id)
+        .unwrap();
+    let recorded = c.store.stamped_commits("task-1").unwrap();
+    let record = recorded
+        .get(&stamped)
+        .expect("the stamped commit has a record");
+    assert_eq!(record.requester, "requester");
+    assert_eq!(record.correlation_id, correlation);
+}
+
+#[test]
+fn a_repeated_import_of_the_same_result_names_the_same_stamped_commit() {
+    let c = candidate();
+    let fetched = returned_result(&c, RUN_ID);
+    c.fake.import_answers([Imported::Fetched(fetched.clone())]);
+    let approvals = CandidateApprovals::local().unwrap();
+    import_candidate(
+        &c.store,
+        &c.fake,
+        &approvals,
+        "requester",
+        &Diagnostics::memory(),
+        "task-1",
+        "run-1",
+    )
+    .unwrap();
+    let stamped = approved_commit(&c);
+    let attempt = c.store.get("task-1").unwrap().attempts[0].id.clone();
+    let diag = Diagnostics::memory();
+    let stamper = CandidateStamper {
+        store: &c.store,
+        diag: &diag,
+        task_id: "task-1",
+        attempt_id: &attempt,
+        requester: "requester",
+        expected_base: &c.base,
+    };
+    let again = orchestrator_cloud::import::create_review_ref(&c.repo, &fetched, &stamper).unwrap();
+    assert_eq!(again.sha, stamped);
+}
+
+#[test]
+fn a_result_built_on_another_base_is_refused_before_any_record_ref_or_approval() {
+    let c = candidate_pinned(Some(BASE));
+    c.fake
+        .import_answers([Imported::Fetched(returned_result(&c, RUN_ID))]);
+    let approvals = CandidateApprovals::local().unwrap();
+    let outcome = import_candidate(
+        &c.store,
+        &c.fake,
+        &approvals,
+        "requester",
+        &Diagnostics::memory(),
+        "task-1",
+        "run-1",
+    );
+    assert!(matches!(outcome, Err(ImportError::Fail(_))), "{outcome:?}");
+    assert!(c.store.stamped_commits("task-1").unwrap().is_empty());
+    assert_eq!(
+        named(&c, &format!("refs/heads/cloud-review/{RUN_ID}-a1")),
+        None
+    );
+    assert!(c.check_approvals().is_empty());
+    assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Running);
 }

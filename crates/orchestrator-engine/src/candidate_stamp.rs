@@ -35,8 +35,13 @@ pub fn stamp_worktree_candidate(
 ) -> Result<String, StampError> {
     let recorded = recorded_commits(store, trailers.task_id)?;
     let known = known_commits(&recorded);
-    let stamp = commit_trailers::prepare_stamp(worktree, base, branch, trailers, &known)?;
-    record(store, trailers, &stamp, &recorded)?;
+    let first = attempt_requester(&recorded, trailers.correlation_id);
+    let trailers = CandidateTrailers {
+        requester: first.as_deref().unwrap_or(trailers.requester),
+        ..*trailers
+    };
+    let stamp = commit_trailers::prepare_stamp(worktree, base, branch, &trailers, &known)?;
+    record(store, &trailers, &stamp, &recorded)?;
     commit_trailers::finish_stamp(worktree, &stamp)?;
     Ok(stamp.tip().to_owned())
 }
@@ -53,12 +58,17 @@ pub fn stamp_review_chain(
 ) -> Result<String, StampError> {
     let recorded = recorded_commits(store, trailers.task_id)?;
     let known = known_commits(&recorded);
-    let stamp = commit_trailers::prepare_commit_stamp(repo, base, head, branch, trailers, &known)?;
-    commit_trailers::ensure_roots_unheld(repo, &stamp, branch).map_err(|error| match error {
+    let first = attempt_requester(&recorded, trailers.correlation_id);
+    let trailers = CandidateTrailers {
+        requester: first.as_deref().unwrap_or(trailers.requester),
+        ..*trailers
+    };
+    let stamp = commit_trailers::prepare_commit_stamp(repo, base, head, branch, &trailers, &known)?;
+    commit_trailers::ensure_roots_unheld(repo, &stamp, None).map_err(|error| match error {
         TrailerError::ConcurrentRef => StampError::HeldElsewhere,
         other => StampError::Trailer(other),
     })?;
-    record(store, trailers, &stamp, &recorded)?;
+    record(store, &trailers, &stamp, &recorded)?;
     Ok(stamp.tip().to_owned())
 }
 
@@ -76,6 +86,20 @@ fn recorded_commits(
 
 fn known_commits(recorded: &HashMap<String, StampedCommit>) -> HashSet<String> {
     recorded.keys().cloned().collect()
+}
+
+/// The requester an attempt's commits already name, when an earlier stamp of the attempt recorded one. A retry keeps
+/// that requester, so the export identity changing between two stamps cannot change whom the attempt's commits name.
+/// Records of one attempt share a requester; the smallest is taken so the choice never depends on record order.
+fn attempt_requester(
+    recorded: &HashMap<String, StampedCommit>,
+    correlation_id: &str,
+) -> Option<String> {
+    recorded
+        .values()
+        .filter(|record| record.correlation_id == correlation_id)
+        .map(|record| record.requester.clone())
+        .min()
 }
 
 /// Records each commit the stamp wrote. A commit that only a rewritten parent moved takes the record of the commit it

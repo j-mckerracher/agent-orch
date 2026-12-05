@@ -13,6 +13,8 @@ use orchestrator_store::SqliteStore;
 const TASK: &str = "task-stamp";
 const REQUESTER: &str =
     "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const OTHER_REQUESTER: &str =
+    "hmac-sha256:1f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000003";
 const BRANCH: &str = "moa/stamp-candidate";
 const REVIEW: &str = "cloud-review/run-1-a1";
@@ -69,6 +71,14 @@ fn trailers() -> CandidateTrailers<'static> {
     CandidateTrailers {
         task_id: TASK,
         requester: REQUESTER,
+        correlation_id: CORRELATION,
+    }
+}
+
+fn other_trailers() -> CandidateTrailers<'static> {
+    CandidateTrailers {
+        task_id: TASK,
+        requester: OTHER_REQUESTER,
         correlation_id: CORRELATION,
     }
 }
@@ -185,4 +195,66 @@ fn a_review_chain_another_ref_holds_is_refused_and_nothing_is_recorded() {
 
     assert!(matches!(error, StampError::HeldElsewhere), "{error}");
     assert!(fixture.store.stamped_commits(TASK).unwrap().is_empty());
+}
+
+#[test]
+fn a_review_chain_held_by_a_ref_of_the_review_name_is_refused_and_nothing_is_recorded() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["checkout", "-q", "--detach", &fixture.base],
+    );
+    let returned = commit(&fixture.repo, "returned.txt");
+    git(&fixture.repo, &["branch", REVIEW, &returned]);
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+
+    let error = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &returned,
+        REVIEW,
+        &trailers(),
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, StampError::HeldElsewhere), "{error}");
+    assert!(fixture.store.stamped_commits(TASK).unwrap().is_empty());
+}
+
+#[test]
+fn a_retry_of_an_attempts_review_chain_keeps_the_requester_of_its_first_stamp() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["checkout", "-q", "--detach", &fixture.base],
+    );
+    let returned = commit(&fixture.repo, "returned.txt");
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+    let first = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &returned,
+        REVIEW,
+        &trailers(),
+    )
+    .unwrap();
+
+    let retry = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &returned,
+        REVIEW,
+        &other_trailers(),
+    )
+    .unwrap();
+
+    assert_eq!(retry, first);
+    let recorded = fixture.store.stamped_commits(TASK).unwrap();
+    assert_eq!(
+        recorded.get(&first).map(|record| record.requester.as_str()),
+        Some(REQUESTER)
+    );
 }

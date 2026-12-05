@@ -152,6 +152,32 @@ pub fn load_config(data_dir: &Path) -> Result<Option<ExportConfig>, ExportError>
     serde_json::from_str(&text).map(Some).map_err(invalid)
 }
 
+/// The `user.id` the running exporter would carry for the home's user, checked as `Exporter::new` checks it, or None
+/// when export is off (DPES-741). It reads the config only: no spool, key or endpoint is touched.
+pub fn configured_user_id(data_dir: &Path) -> Result<Option<String>, ExportError> {
+    let Some(config) = load_config(data_dir)? else {
+        return Ok(None);
+    };
+    let HomeConfig {
+        home_id,
+        timezone,
+        user_id,
+        identity_source,
+        role,
+    } = config.home;
+    let context = TrustedContext {
+        home_id,
+        identity: Some(ResolvedIdentity {
+            user_id,
+            source: identity_source,
+        }),
+        timezone,
+        role,
+    };
+    let identity = validate_context(&context)?;
+    Ok(Some(identity.user_id.clone()))
+}
+
 /// Why a pull request delivery is held because the audit sink it must reach is not ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkUnavailable {

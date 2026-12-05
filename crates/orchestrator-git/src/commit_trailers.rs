@@ -42,6 +42,9 @@ const PSEUDONYM_PREFIX: &str = "hmac-sha256:";
 const PSEUDONYM_HEX_DIGITS: usize = 64;
 /// The largest commit object MCAO reads. A commit that needs more is refused before its message is loaded.
 const MAX_COMMIT_BYTES: u64 = 1 << 20;
+/// The most commits one stamp writes. Each commit costs several Git commands, so a longer chain is refused rather than
+/// holding an import worker for minutes.
+const MAX_STAMPED_COMMITS: usize = 10_000;
 
 /// The values every commit MCAO stamps for a candidate carries.
 #[derive(Debug, Clone, Copy)]
@@ -81,6 +84,8 @@ pub enum TrailerError {
     BranchMoved,
     #[error("a merge on the task's branch embeds a signed tag over a commit the stamp would rewrite, so MCAO refused the stamp and left the branch as it was")]
     MergeTagNamesRewrite,
+    #[error("the candidate adds more than {limit} commits, which MCAO stamps in one pass, so it is refused")]
+    TooManyCommits { limit: usize },
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -203,6 +208,11 @@ fn stamp_chain(
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
     let range = commits_between(slot, head, &excluded)?;
+    if range.len() > MAX_STAMPED_COMMITS {
+        return Err(TrailerError::TooManyCommits {
+            limit: MAX_STAMPED_COMMITS,
+        });
+    }
     let mut roots = Vec::new();
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
@@ -294,7 +304,7 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
         return Ok(());
     }
     // A ref created or moved after the exclusions were read may hold a commit the stamp rewrites, and the rewrite would share it.
-    ensure_roots_unheld(slot, stamp, &stamp.branch)?;
+    ensure_roots_unheld(slot, stamp, Some(stamp.branch.as_str()))?;
     run(
         slot,
         &[
@@ -310,11 +320,16 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
     Ok(())
 }
 
-/// Refuses unless no ref other than `branch` holds a commit the stamp rewrites. Such a ref would keep a commit the stamp
-/// replaces, so the caller must not create or move a ref to the stamp's tip.
-pub fn ensure_roots_unheld(slot: &Path, stamp: &Stamp, branch: &str) -> Result<(), TrailerError> {
+/// Refuses unless no ref holds a commit the stamp rewrites. With `own_branch` set, that branch is the one the stamp moves,
+/// and its own old commits do not count. A review chain names no branch yet, so it passes `None`, and then any ref
+/// holding the chain refuses it, including a ref of the review's own name.
+pub fn ensure_roots_unheld(
+    slot: &Path,
+    stamp: &Stamp,
+    own_branch: Option<&str>,
+) -> Result<(), TrailerError> {
     for root in &stamp.roots {
-        if held_elsewhere(slot, branch, root)? {
+        if held_elsewhere(slot, own_branch, root)? {
             return Err(TrailerError::ConcurrentRef);
         }
     }
@@ -460,14 +475,20 @@ fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError
     Ok(tips)
 }
 
-/// Whether a ref other than the task's own branch contains `commit`.
-fn held_elsewhere(slot: &Path, branch: &str, commit: &str) -> Result<bool, TrailerError> {
-    let own = format!("refs/heads/{branch}");
+/// Whether a ref other than `own_branch`, when it is set, contains `commit`.
+fn held_elsewhere(
+    slot: &Path,
+    own_branch: Option<&str>,
+    commit: &str,
+) -> Result<bool, TrailerError> {
+    let own = own_branch.map(|branch| format!("refs/heads/{branch}"));
     let holders = text(
         slot,
         &["for-each-ref", "--format=%(refname)", "--contains", commit],
     )?;
-    Ok(holders.lines().any(|refname| refname != own))
+    Ok(holders
+        .lines()
+        .any(|refname| own.as_deref() != Some(refname)))
 }
 
 /// A Git answer that may be absent: exit status 1 means no answer, not a failure.

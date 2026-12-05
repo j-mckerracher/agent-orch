@@ -60,7 +60,7 @@ use orchestrator_runtime::reconcile::{
 };
 use orchestrator_store::audit_identity::home_requester;
 use orchestrator_store::audit_identity::resolve_rollup_home_id;
-use orchestrator_store::siem_export::load_config;
+use orchestrator_store::siem_export::configured_user_id;
 use orchestrator_store::{
     task_timeline, CancellationOwner, CancellationStatus, HomeDailyRollup, SqliteStore, Store,
     StoreError,
@@ -2285,7 +2285,9 @@ fn path_string(path: &Path) -> Result<String, String> {
 }
 
 /// Makes the candidate a commit on the task's branch and stamps its commits with the task's trailers, as the daemon does
-/// (DPES-741). A worktree with no commit of its own has no candidate, so nothing is stamped and the requester is not read.
+/// (DPES-741). A worktree with no commit of its own has no candidate, so nothing is stamped and no identity is read. The
+/// requester is named before anything is committed, so an identity that cannot be named leaves the agent's changes
+/// uncommitted, as the daemon leaves them.
 fn commit_candidate(
     store: &SqliteStore,
     data_dir: &Path,
@@ -2297,6 +2299,17 @@ fn commit_candidate(
         &metadata.worktree,
         &["status", "--porcelain", "--untracked-files=all"],
     )?;
+    let head = git_text(&metadata.worktree, &["rev-parse", "HEAD"])?;
+    if status.stdout.is_empty() && head == metadata.base_sha {
+        return Ok(head);
+    }
+    let export_user_id = configured_user_id(data_dir)
+        .map_err(|error| format!("cannot read the audit export identity: {error}"))?;
+    let requester = home_requester(data_dir, export_user_id.as_deref())
+        .map_err(|error| format!("cannot name the requester of the candidate: {error}"))?;
+    let correlation_id = store
+        .ensure_attempt_correlation_id(task_id, attempt_id)
+        .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
     if !status.stdout.is_empty() {
         git_output(&metadata.worktree, &["add", "--all", "--"])?;
         let staged =
@@ -2320,14 +2333,6 @@ fn commit_candidate(
     if head == metadata.base_sha {
         return Ok(head);
     }
-    let export_user_id = load_config(data_dir)
-        .map_err(|error| format!("cannot read the audit export config: {error}"))?
-        .map(|config| config.home.user_id);
-    let requester = home_requester(data_dir, export_user_id.as_deref())
-        .map_err(|error| format!("cannot name the requester of the candidate: {error}"))?;
-    let correlation_id = store
-        .ensure_attempt_correlation_id(task_id, attempt_id)
-        .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
     let trailers = CandidateTrailers {
         task_id,
         requester: &requester,
@@ -4041,5 +4046,257 @@ mod lookup_tests {
             matched_task("task-9", None, None),
             Err("no task is named by task-9".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod candidate_stamp_tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::contract::{
+        AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
+    };
+    use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+    use orchestrator_store::audit_identity::home_requester;
+    use orchestrator_store::siem_export::CONFIG_FILE;
+    use orchestrator_store::{SqliteStore, Store};
+
+    use super::{commit_candidate, TaskMetadata};
+
+    const TASK: &str = "task-candidate";
+    const ATTEMPT: &str = "task-candidate-attempt-1";
+    const BRANCH: &str = "moa/candidate-stamp";
+    const EXPORT_IDENTITY: &str =
+        "hmac-sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+    struct Candidate {
+        _directory: tempfile::TempDir,
+        data_dir: PathBuf,
+        worktree: PathBuf,
+        store: SqliteStore,
+        base: String,
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/nonexistent-git-global")
+            .env("GIT_CONFIG_SYSTEM", "/nonexistent-git-system")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A repository whose base commit is on `BRANCH`, with the task seeded in its store. With `changes`, the worktree
+    /// holds an uncommitted file, which the run commits as its candidate.
+    fn candidate(changes: bool) -> Candidate {
+        let directory = tempfile::tempdir().unwrap();
+        let worktree = directory.path().join("worktree");
+        let data_dir = directory.path().join("data");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        git(&worktree, &["init", "-q", "-b", "main"]);
+        fs::write(worktree.join("base.txt"), "base").unwrap();
+        git(&worktree, &["add", "base.txt"]);
+        git(&worktree, &["commit", "-q", "-m", "base"]);
+        let base = git(&worktree, &["rev-parse", "HEAD"]);
+        git(&worktree, &["checkout", "-q", "-b", BRANCH]);
+        if changes {
+            fs::write(worktree.join("feature.txt"), "feature").unwrap();
+        }
+        let store = SqliteStore::new(&data_dir.join("store.sqlite")).unwrap();
+        let contract = TaskContract {
+            id: TASK.into(),
+            project_id: worktree.to_str().unwrap().into(),
+            parent_id: None,
+            objective: "stamp the run candidate".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+            title: None,
+        };
+        let assignment =
+            TaskAssignment::provisional(AssignmentProfile::Standard, &contract, &base).unwrap();
+        store.create(&contract, &assignment).unwrap();
+        store.transition(TASK, TaskEvent::Admit).unwrap();
+        store
+            .add_attempt(
+                TASK,
+                &Attempt {
+                    id: ATTEMPT.into(),
+                    task_id: TASK.into(),
+                    attempt_number: 1,
+                    state: AttemptState::Pending,
+                    failure_reason: None,
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .unwrap();
+        Candidate {
+            _directory: directory,
+            data_dir,
+            worktree,
+            store,
+            base,
+        }
+    }
+
+    fn metadata(candidate: &Candidate) -> TaskMetadata {
+        TaskMetadata {
+            repository: candidate.worktree.clone(),
+            worktree: candidate.worktree.clone(),
+            branch: BRANCH.to_owned(),
+            base_ref: "main".to_owned(),
+            base_sha: candidate.base.clone(),
+            agent_pid: None,
+            stdout_log: candidate.data_dir.join("stdout.log"),
+            stderr_log: candidate.data_dir.join("stderr.log"),
+            exit_code: None,
+            agent_outcome: None,
+            candidate_commit: None,
+            failure: None,
+        }
+    }
+
+    fn write_export_config(data_dir: &Path, user_id: &str) {
+        let config = serde_json::json!({
+            "enabled": true,
+            "required": false,
+            "endpoint": "https://ingest.example.com/v1/ingest/audit-batches",
+            "signing_principal_id": "firstmate-test",
+            "signing_key_id": "ed25519-test-1",
+            "key_path": data_dir.join("siem-signing.key").to_str().unwrap(),
+            "home": {
+                "home_id": "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6",
+                "timezone": "UTC",
+                "user_id": user_id,
+                "identity_source": "github_login",
+                "role": "firstmate",
+            },
+        });
+        fs::write(data_dir.join(CONFIG_FILE), config.to_string()).unwrap();
+    }
+
+    /// The tip is the run's HEAD and carries the three trailers; its record names the requester and the attempt's
+    /// correlation id, and the lookup by that id names the task.
+    fn assert_stamped(candidate: &Candidate, tip: &str, requester: &str) {
+        assert_eq!(git(&candidate.worktree, &["rev-parse", "HEAD"]), tip);
+        let message = git(&candidate.worktree, &["log", "-1", "--format=%B", tip]);
+        let correlation = candidate
+            .store
+            .ensure_attempt_correlation_id(TASK, ATTEMPT)
+            .unwrap();
+        assert!(
+            message.lines().any(|line| line == format!("Task: {TASK}")),
+            "{message}"
+        );
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Requester: {requester}")),
+            "{message}"
+        );
+        assert!(
+            message
+                .lines()
+                .any(|line| line == format!("Correlation-Id: {correlation}")),
+            "{message}"
+        );
+        let recorded = candidate.store.stamped_commits(TASK).unwrap();
+        let record = recorded.get(tip).expect("the stamped tip is recorded");
+        assert_eq!(record.requester, requester);
+        assert_eq!(record.correlation_id, correlation);
+        assert_eq!(
+            candidate
+                .store
+                .task_for_correlation_id(&correlation)
+                .unwrap(),
+            Some(TASK.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_run_candidate_is_stamped_with_the_home_requester_when_export_is_off() {
+        let candidate = candidate(true);
+        let tip = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        )
+        .unwrap();
+        let requester = home_requester(&candidate.data_dir, None).unwrap();
+        assert_stamped(&candidate, &tip, &requester);
+    }
+
+    #[test]
+    fn a_run_candidate_names_the_exported_identity_while_export_is_on() {
+        let candidate = candidate(true);
+        write_export_config(&candidate.data_dir, EXPORT_IDENTITY);
+        let tip = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        )
+        .unwrap();
+        assert_stamped(&candidate, &tip, EXPORT_IDENTITY);
+    }
+
+    #[test]
+    fn a_run_candidate_is_refused_before_any_commit_when_the_export_identity_is_not_a_pseudonym() {
+        let candidate = candidate(true);
+        write_export_config(&candidate.data_dir, "octocat");
+        let refused = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(candidate.store.stamped_commits(TASK).unwrap().is_empty());
+        assert_eq!(
+            git(&candidate.worktree, &["rev-parse", "HEAD"]),
+            candidate.base
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_commit_returns_its_head_and_never_reads_the_export_identity() {
+        let candidate = candidate(false);
+        write_export_config(&candidate.data_dir, "octocat");
+        let head = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        )
+        .unwrap();
+        assert_eq!(head, candidate.base);
+        assert!(candidate.store.stamped_commits(TASK).unwrap().is_empty());
     }
 }
