@@ -750,10 +750,15 @@ impl DaemonApi {
             return Ok(receipt);
         }
         let candidate = supplied.map_or_else(submit::new_request_id, str::to_owned);
-        let request_uuid = self
-            .store
-            .ensure_cloud_request(task_id, &candidate)
-            .map_err(map_store_error)?;
+        let request_uuid = match self.store.ensure_cloud_request(task_id, &candidate) {
+            Ok(uuid) => uuid,
+            Err(StoreError::AlreadyExists(_)) => {
+                return Err(cloud_refusal(CloudRefusal::InvalidRequest {
+                    field: "request_uuid",
+                }));
+            }
+            Err(error) => return Err(map_store_error(error)),
+        };
         if supplied.is_some_and(|sent| sent != request_uuid.as_str()) {
             return Err(cloud_refusal(CloudRefusal::InvalidRequest {
                 field: "request_uuid",

@@ -2623,3 +2623,41 @@ fn an_attributed_dispatch_names_the_requester_and_binds_the_attempt_to_its_reque
     assert_eq!(sent[0].requester.as_deref(), Some(REQUESTER));
     assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), Some(id));
 }
+
+#[test]
+fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        attribution: true,
+    });
+    api.config.export_user_id = Some(REQUESTER.to_owned());
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let tasks = api.store.list().unwrap();
+    let first = tasks[0].contract.id.clone();
+    let second = tasks[1].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(
+        &api,
+        json!({"task_id": first, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap();
+    assert_eq!(uploader.sent.borrow().len(), 1);
+
+    let err = submit_with(
+        &api,
+        json!({"task_id": second, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap_err();
+    assert!(matches!(err, RpcError::InvalidParamsDetail(_)), "{err:?}");
+    assert_eq!(
+        uploader.sent.borrow().len(),
+        1,
+        "collision must be rejected before any remote submission"
+    );
+}

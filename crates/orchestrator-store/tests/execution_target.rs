@@ -532,3 +532,27 @@ fn a_plain_cloud_start_leaves_its_attempt_without_the_request_uuid() {
     store.start_cloud_run("cloud-1", RUN_ID).unwrap();
     assert_eq!(store.task_for_correlation_id(REQUEST_UUID).unwrap(), None);
 }
+
+#[test]
+fn ensure_cloud_request_refuses_uuid_already_used_as_attempt_correlation_or_other_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    admit(
+        &store,
+        &cloud_contract("cloud-1", Some(ExecutionTarget::Cloud)),
+    );
+    admit(
+        &store,
+        &cloud_contract("cloud-2", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("cloud-1", REQUEST_UUID).unwrap();
+    assert!(matches!(
+        store.ensure_cloud_request("cloud-2", REQUEST_UUID),
+        Err(StoreError::AlreadyExists(_))
+    ));
+    store.start_attributed_cloud_run("cloud-1", RUN_ID).unwrap();
+    assert!(matches!(
+        store.ensure_cloud_request("cloud-2", REQUEST_UUID),
+        Err(StoreError::AlreadyExists(_))
+    ));
+}

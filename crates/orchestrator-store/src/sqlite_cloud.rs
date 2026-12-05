@@ -164,6 +164,8 @@ impl SqliteStore {
 
     /// Creates the request row for `task_id` with `candidate_uuid` unless one exists, then returns the
     /// stored uuid. The first uuid wins, so a restarted daemon replays it (DPES-882 decision 002-3).
+    /// Refuses `candidate_uuid` if it is already used by another task's pending cloud request or an
+    /// existing attempt's correlation id, so a collision is rejected before any remote submission.
     pub fn ensure_cloud_request(
         &self,
         task_id: &str,
@@ -172,26 +174,46 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         let candidate_uuid = candidate_uuid.to_owned();
         self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id = ?")
                 .bind(task_id.clone())
-                .fetch_optional(&pool)
+                .fetch_optional(&mut *transaction)
                 .await?;
             if exists.is_none() {
                 return Err(StoreError::NotFound(task_id));
             }
-            sqlx::query(
-                "INSERT OR IGNORE INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
-            )
-            .bind(task_id.clone())
-            .bind(candidate_uuid)
-            .execute(&pool)
-            .await?;
-            Ok(sqlx::query_scalar::<_, String>(
+            if let Some(existing) = sqlx::query_scalar::<_, String>(
                 "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
             )
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await?)
+            .bind(task_id.clone())
+            .fetch_optional(&mut *transaction)
+            .await?
+            {
+                transaction.commit().await?;
+                return Ok(existing);
+            }
+            let collision: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM cloud_requests WHERE request_uuid = ? \
+                 UNION ALL \
+                 SELECT 1 FROM attempts WHERE correlation_id = ? \
+                 LIMIT 1",
+            )
+            .bind(candidate_uuid.clone())
+            .bind(candidate_uuid.clone())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if collision.is_some() {
+                return Err(StoreError::AlreadyExists(candidate_uuid));
+            }
+            sqlx::query(
+                "INSERT INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
+            )
+            .bind(task_id.clone())
+            .bind(candidate_uuid.clone())
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(candidate_uuid)
         })
     }
 
