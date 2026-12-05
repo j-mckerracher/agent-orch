@@ -603,6 +603,45 @@ fn a_required_sink_releases_the_grant_once_the_exporter_has_armed_the_spool() {
     assert_eq!(pr.created().len(), 1);
 }
 
+#[test]
+fn a_required_sink_whose_spool_refuses_writes_holds_the_push_and_the_pull_request() {
+    let pr = ready();
+    write_sink_config(&pr, true, true);
+    let config = siem_export::load_config(pr._data.path()).unwrap().unwrap();
+    let _exporter = Exporter::new(pr.api.store.clone(), config).unwrap();
+    let approval = pr.request_and_grant();
+    refuse_spool_inserts(&pr._data.path().join("store.sqlite"));
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("audit_sink_unavailable")
+    );
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+/// Makes every insert into the audit spool fail, as an unwritable spool does. The trigger lives in the
+/// database, so the daemon's writable probe sees the refusal the exporter would.
+fn refuse_spool_inserts(database: &Path) {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query(
+            "CREATE TRIGGER refuse_spool_inserts BEFORE INSERT ON siem_spool \
+             BEGIN SELECT RAISE(ABORT, 'read only'); END",
+        )
+        .execute(&mut connection)
+        .await
+        .expect("create the insert refusal");
+    });
+}
+
 /// Writes `siem-export.json` into the fixture's data directory. The key file is real and owner-only, so an
 /// exporter can start on it.
 fn write_sink_config(pr: &Pr, enabled: bool, required: bool) {
