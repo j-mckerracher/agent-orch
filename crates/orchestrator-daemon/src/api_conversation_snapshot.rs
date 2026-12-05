@@ -477,9 +477,10 @@ fn routed_to_this_coordinator(
 /// coordinators. A report is rendered from its verb and ids; a coordinator's note is agent text
 /// and is redacted and cut.
 fn coordinator_reports(store: &SqliteStore) -> Option<Block> {
-    let mut reports = store
-        .workstream_coordinator_reports(COORDINATOR_LINES)
-        .unwrap_or_default();
+    let mut reports = match store.workstream_coordinator_reports(COORDINATOR_LINES) {
+        Ok(reports) => reports,
+        Err(_) => return Some(Block::unavailable("Coordinator reports")),
+    };
     if reports.is_empty() {
         return None;
     }

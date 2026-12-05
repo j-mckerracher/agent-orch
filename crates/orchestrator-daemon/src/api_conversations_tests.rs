@@ -1051,10 +1051,21 @@ fn on_disk(directory: &std::path::Path, needle: &str) -> bool {
 
 #[test]
 fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
-    let runtime = TestRuntime::new(Mode::Reply(vec!["REPLY-MARKER-4421".into()]));
-    let (directory, api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
+    let runtime = TestRuntime::new(Mode::Reply(vec!["GLOBAL-REPLY-4421".into()]));
+    let (directory, mut api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
     let ws = json!({"kind": "workstream", "workstream_id": "ws-keep"});
     send(&api, global(), "GLOBAL-MESSAGE-4421", "k1").unwrap();
+    // Swap the runtime reply marker for the workstream turn so we can prove Global's reply text
+    // is erased from disk while the workstream's reply text survives.
+    api.conversations = ConversationService::new(
+        api.store.clone(),
+        api.project_roots.clone(),
+        TestRuntime::new(Mode::Reply(vec!["WS-REPLY-9988".into()])),
+        Arc::new(Directory(&["ws-keep"])),
+        true,
+        api.config.load.clone(),
+        api.config.provider_limits.clone(),
+    );
     send(&api, ws.clone(), "WS-MESSAGE-9988", "k-ws").unwrap();
 
     let cleared = clear(&api, global(), "k2").unwrap();
@@ -1076,8 +1087,9 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     // sharing/lock errors on store.sqlite-shm / store.sqlite-wal.
     drop(api);
     assert!(!on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(!on_disk(directory.path(), "GLOBAL-REPLY-4421"));
     assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
-    assert!(on_disk(directory.path(), "REPLY-MARKER-4421"));
+    assert!(on_disk(directory.path(), "WS-REPLY-9988"));
 }
 
 #[test]

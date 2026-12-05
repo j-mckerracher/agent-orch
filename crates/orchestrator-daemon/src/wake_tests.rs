@@ -3749,13 +3749,17 @@ fn the_coordinator_scan_wakes_each_workstream_row_and_leaves_legacy_project_rows
 
     let scope = format!("conversation:workstream:{workstream}");
     let records = f.api.store.wake_records_page(&scope, 50).unwrap().0;
-    assert_eq!(records.len(), 2, "{records:?}");
-    let request = records
-        .iter()
-        .find(|record| record.kind == WakeKind::RoutedRequest)
-        .unwrap();
-    assert_eq!(request.subject, requests[0].id);
-    let report = records
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].kind, WakeKind::RoutedRequest);
+    assert_eq!(records[0].subject, requests[0].id);
+    // A top-level workstream's report wakes Global, not the workstream itself.
+    let global_records = f
+        .api
+        .store
+        .wake_records_page("conversation:global", 50)
+        .unwrap()
+        .0;
+    let report = global_records
         .iter()
         .find(|record| record.kind == WakeKind::CoordinatorReport)
         .unwrap();
