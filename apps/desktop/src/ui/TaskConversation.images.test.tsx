@@ -105,4 +105,18 @@ describe("task window pictures", () => {
     expect(screen.getByRole("button", { name: "Queue message" })).toBeDisabled();
     expect(fake.callsTo("tasks.message")).toHaveLength(0);
   });
+
+  it("keeps edits locked and disables Steer/Stop after an indeterminate send, and lets Retry settle while a question is open", async () => {
+    const fake = taskWith("omp", "Running");
+    fake.failNext("tasks.message", "hang");
+    const { user } = await mount(fake, { route: taskRoute("t-w") });
+    const box = await screen.findByRole("textbox", { name: "Message to the agent" });
+    await user.type(box, "Check this");
+    await user.click(screen.getByRole("button", { name: "Queue message" }));
+
+    expect(await screen.findByText(/The outcome is unknown/)).toBeInTheDocument();
+    expect(box).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
 });

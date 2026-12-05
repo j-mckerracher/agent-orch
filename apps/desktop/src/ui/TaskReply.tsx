@@ -150,7 +150,7 @@ export function TaskReply({
   const running = state === "Running" && !question;
   const busy = question ? questions.busy !== null : sending;
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
-  const locked = sending || error?.indeterminate === true;
+  const locked = sending || unsettled !== null || error?.indeterminate === true;
   const offerPictures = !question && !locked && TASK_IMAGE_AGENTS.includes(agent) && gate.can("task_images");
   // A message carries pictures only to a task that takes them. An answer is text, and it leaves staged pictures alone.
   let pictureBlock: string | null = null;
@@ -258,7 +258,7 @@ export function TaskReply({
   };
 
   const steer = async () => {
-    if (!canSend || !running) return;
+    if (!canSend || !running || unsettled !== null) return;
     setSending(true);
     setSent(null);
     setError(null);
@@ -275,7 +275,7 @@ export function TaskReply({
   };
 
   const interrupt = async () => {
-    if (!running || interrupting) return;
+    if (!running || interrupting || unsettled !== null) return;
     setInterrupting(true);
     setSent(null);
     setError(null);
@@ -319,9 +319,9 @@ export function TaskReply({
         blocked={reason ?? pictureBlock}
         history={historyEntries}
         skills={question ? undefined : skills}
-        running={running}
-        onSteer={running ? () => void steer() : undefined}
-        onInterrupt={running ? () => void interrupt() : undefined}
+        running={running && unsettled === null}
+        onSteer={running && unsettled === null ? () => void steer() : undefined}
+        onInterrupt={running && unsettled === null ? () => void interrupt() : undefined}
         interrupting={interrupting}
         attachments={staged}
         onAddAttachments={
@@ -337,6 +337,14 @@ export function TaskReply({
       <div aria-live="polite" className="ws-feedback">
         {sent && <p role="status">{sent}</p>}
         {error && <SendError error={error} />}
+        {question && unsettled !== null && (
+          <p role="status">
+            A previous message has an unknown outcome.{" "}
+            <Button variant="quiet" disabled={reason !== null || sending} onClick={() => void submit(unsettled)}>
+              Retry previous message
+            </Button>
+          </p>
+        )}
       </div>
       {reply.answerFailed && (
         <Notice tone="bad" role="alert">
