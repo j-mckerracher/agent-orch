@@ -24,7 +24,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
-import { CHAT_IMAGE_TYPES, imageTextBudgetFor, usePendingAttachments } from "../../chat/pendingAttachments";
+import { CHAT_IMAGE_TYPES, formatBytes, imageTextBudgetFor, usePendingAttachments } from "../../chat/pendingAttachments";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -736,6 +736,12 @@ function Conversation({
 
   const draftBytes = utf8.encode(draft).length;
   const staged = pendingAttachments.attachments;
+  // The pictures' text, checked against the budget of the agent the message would go to.
+  const pictureBudget = imageTextBudgetFor(choice?.agent);
+  const imageText = staged.reduce(
+    (sum, attachment) => sum + (attachment.kind === "image" ? attachment.base64.length : 0),
+    0,
+  );
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -758,6 +764,9 @@ function Conversation({
       blocked = staged.every((attachment) => attachment.kind === "image")
         ? "Images send when this conversation is idle."
         : "Attachments send when this conversation is idle.";
+    // The agent that reads the message is the one chosen now, so pictures staged for another may be too large for it.
+    else if (pictureBudget !== undefined && imageText > pictureBudget)
+      blocked = `The pictures take ${formatBytes(imageText)}, more than the ${formatBytes(pictureBudget)} the chosen agent reads in one message. Remove some, or choose another agent.`;
     // The daemon needs words with files, so a message of files alone waits for some text.
     else if (
       draft.trim() === "" &&

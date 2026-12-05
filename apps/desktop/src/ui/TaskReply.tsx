@@ -5,7 +5,7 @@ import type { SkillSummary, TaskState } from "../daemon/types";
 import { attachmentRefusalOf } from "../sources/surfaces/conversationLive";
 import type { QuestionItem } from "../sources/surfaces/types";
 import { ChatComposer } from "./chat/ChatComposer";
-import { imageTextBudgetFor, usePendingAttachments } from "./chat/pendingAttachments";
+import { imageTextBudgetFor, type PendingAttachments } from "./chat/pendingAttachments";
 import { type Gate, useGate, useServices, useStore } from "./services";
 import { Button } from "./theme";
 import { ErrorNotice, Notice } from "./widgets";
@@ -93,12 +93,15 @@ export function TaskReply({
   agent,
   reply,
   onTurns,
+  pictures,
 }: {
   taskId: string;
   /** The agent the task runs on, which decides whether its messages may carry pictures. */
   agent: string;
   reply: TaskReplyModel;
   onTurns: (turns: Turn[]) => void;
+  /** The staged pictures of the window's composer. Its owner keeps them, so an open question remounts this box without losing them. */
+  pictures: PendingAttachments;
 }) {
   const { data, drafts, history } = useServices();
   const gate = useGate();
@@ -114,13 +117,12 @@ export function TaskReply({
   const [interrupting, setInterrupting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
-  const pictures = usePendingAttachments();
   const staged = pictures.attachments;
   const running = state === "Running" && !question;
   const busy = question ? questions.busy !== null : sending;
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
-  const offerPictures = !question && TASK_IMAGE_AGENTS.includes(agent) && gate.can("task_images");
+  const offerPictures = !question && !locked && TASK_IMAGE_AGENTS.includes(agent) && gate.can("task_images");
   // Pictures go only with a message that starts a run: the daemon refuses them with `queue` or `steer`. An answer is text.
   let pictureBlock: string | null = null;
   if (staged.length > 0 && !gate.can("task_images")) {
@@ -273,6 +275,7 @@ export function TaskReply({
             : undefined
         }
         onRemoveAttachment={pictures.remove}
+        attachmentsLocked={locked}
         attachmentNotice={pictures.notice}
       />
       <div aria-live="polite" className="ws-feedback">

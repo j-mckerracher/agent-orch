@@ -180,18 +180,21 @@ export async function readPendingAttachments(
   return { added, error: refused.length > 0 ? refused.join(" ") : null };
 }
 
-/**
- * The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left.
- * `reading` is true from the moment an add is requested until its files are staged, so a send can wait for them.
- */
-export function usePendingAttachments(): {
+/** The attachments staged for one composer, and what its owner does with them. */
+export interface PendingAttachments {
   attachments: PendingAttachment[];
   reading: boolean;
   addFiles: (files: readonly File[], limits?: AttachmentLimits) => Promise<void>;
   remove: (id: string) => void;
   clear: () => void;
   notice: string | null;
-} {
+}
+
+/**
+ * The attachments staged for a composer. Adds run one at a time, so each one checks the list the previous add left.
+ * `reading` is true from the moment an add is requested until its files are staged, so a send can wait for them.
+ */
+export function usePendingAttachments(): PendingAttachments {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [reads, setReads] = useState(0);

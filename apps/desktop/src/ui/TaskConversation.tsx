@@ -10,6 +10,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
 import { notOk, observation } from "../sources/surfaces/result";
 import type { CliGrantsSnapshot } from "../sources/surfaces/types";
+import { usePendingAttachments } from "./chat/pendingAttachments";
 import { ChatLog } from "./chat/ChatLog";
 import { ChatImages } from "./chat/ChatImages";
 import { Timestamp } from "./chat/Timestamp";
@@ -44,6 +45,7 @@ interface Props {
 
 export function TaskConversation({ taskId, questionId, projectId, state, sessionId, running, agent, agentId, onRetry }: Props) {
   const reply = useTaskReply(taskId, state, questionId);
+  const pictures = usePendingAttachments();
   const [turns, setTurns] = useState<Turn[]>([]);
   // An answered question stays in the thread as a turn, so the open copy of it is hidden once it is one.
   const open = reply.question && !turns.some((turn) => turn.key === reply.question?.id) ? reply.question : undefined;
@@ -81,7 +83,7 @@ export function TaskConversation({ taskId, questionId, projectId, state, session
           {said}
         </SessionThread>
       )}
-      <TaskReply key={reply.question?.id ?? "message"} taskId={taskId} agent={agentId} reply={reply} onTurns={(added) => setTurns((current) => [...current, ...added])} />
+      <TaskReply key={reply.question?.id ?? "message"} taskId={taskId} agent={agentId} reply={reply} pictures={pictures} onTurns={(added) => setTurns((current) => [...current, ...added])} />
     </section>
   );
 }
