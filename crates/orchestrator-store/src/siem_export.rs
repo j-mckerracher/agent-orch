@@ -437,10 +437,8 @@ impl Exporter {
             pending.iter().map(|record| record.event_json.as_slice()),
             &self.key,
         )?;
-        let event_ids: Vec<&str> = pending
-            .iter()
-            .map(|record| record.event_id.as_str())
-            .collect();
+        let wire_ids = wire_event_ids(pending);
+        let event_ids: Vec<&str> = wire_ids.iter().map(String::as_str).collect();
         match self.send(&signed.frame)? {
             Sent::RetryAfter(delay) => Ok(Step::RetryAfter(delay)),
             Sent::Receipt(receipt) => {
@@ -654,6 +652,15 @@ fn retry_after(headers: &ureq::http::HeaderMap) -> Duration {
     Duration::from_secs(seconds.clamp(1, MAX_RETRY_SECONDS))
 }
 
+/// The `event_id` each batch member carries on the wire, in batch order. A receipt names each
+/// member by this value, not by the spool's lineage key (AEC `signed-batch-v2`).
+fn wire_event_ids(pending: &[SpooledEvent]) -> Vec<String> {
+    pending
+        .iter()
+        .map(|record| crate::audit_envelope::activity_event_id(&record.event_id))
+        .collect()
+}
+
 /// The oldest records one batch carries: the leading run written under the configured key. Signing
 /// stops at a run that starts under another key ID, and export pauses at an oldest record that no
 /// batch body can hold. Such a record is never split or skipped. An empty spool carries nothing.
@@ -862,6 +869,16 @@ mod tests {
             .run_once_reporting(false, |_| checks += 1, |_| {})
             .expect("third paced cycle after interval");
         assert_eq!(checks, 2);
+    }
+
+    #[test]
+    fn receipt_names_each_event_by_its_wire_event_id() {
+        let pending = [spooled_record(0, None, 8)];
+        let wire = wire_event_ids(&pending);
+        let wire_id = wire[0].as_str();
+        assert_eq!(wire_id, "audit.activity:event-0");
+        assert!(verify(&receipt(&[(wire_id, "accepted")]), &[wire_id]).is_ok());
+        assert!(verify(&receipt(&[("event-0", "accepted")]), &[wire_id]).is_err());
     }
 
     #[test]
