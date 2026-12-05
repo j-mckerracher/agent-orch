@@ -1380,6 +1380,38 @@ mod tests {
     }
 
     #[test]
+    fn reset_slot_to_checks_out_the_commit_and_not_a_replacement_of_it() {
+        let (_tmp, wts, repo, treehouse) = fixture();
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        git(repo.path(), &["add", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "one"]);
+        let wt = create_task_worktree(
+            &repo,
+            "replaced",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "replaced-workspace-1",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("a.txt"), "two\n").unwrap();
+        git(repo.path(), &["commit", "-am", "two"]);
+        let target = git(repo.path(), &["rev-parse", "HEAD"]);
+        let earlier = git(repo.path(), &["rev-parse", "HEAD~1"]);
+        // The replacement makes the target read as the earlier commit, so only a reset that ignores
+        // replacements checks out "two".
+        git(repo.path(), &["replace", target.as_str(), earlier.as_str()]);
+
+        reset_slot_to(wt.path(), wt.branch(), &target).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(wt.path().join("a.txt")).unwrap(),
+            "two\n"
+        );
+    }
+
+    #[test]
     fn reset_slot_to_refuses_shared_attributes_before_writing() {
         let (_tmp, wts, repo, treehouse) = fixture();
         let wt = create_task_worktree(

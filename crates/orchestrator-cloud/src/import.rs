@@ -1121,6 +1121,11 @@ mod tests {
     #[test]
     fn an_inspection_branch_at_a_commit_with_the_verified_tree_is_accepted() {
         let repos = Repos::with_entries(&[("returned", "100644", "returned\n")]);
+        let bundle = repos.dir.path().join("return.bundle");
+        git(
+            &repos.local,
+            &["fetch", "-q", path_str(&bundle), "refs/heads/run-work"],
+        );
         let spec = format!("{}^{{tree}}", repos.tip);
         let tree = git(&repos.local, &["rev-parse", &spec]);
         let stamped = git(

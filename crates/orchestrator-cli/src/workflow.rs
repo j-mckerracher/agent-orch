@@ -46,7 +46,7 @@ use orchestrator_engine::reconcile::delivery_blocks;
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::reconcile::{reconcile_before_scheduling, reconcile_cancellation_owners};
 use orchestrator_engine::verify::{verify_attempt, Verified};
-use orchestrator_git::commit_trailers::CandidateTrailers;
+use orchestrator_git::commit_trailers::{require_branch, CandidateTrailers};
 use orchestrator_git::github::{GhCli, GitHub};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
@@ -2310,6 +2310,8 @@ fn commit_candidate(
     let correlation_id = store
         .ensure_attempt_correlation_id(task_id, attempt_id)
         .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
+    require_branch(&metadata.worktree, &metadata.branch)
+        .map_err(|error| format!("cannot commit on the task's branch: {error}"))?;
     if !status.stdout.is_empty() {
         git_output(&metadata.worktree, &["add", "--all", "--"])?;
         let staged =
@@ -4307,5 +4309,24 @@ mod candidate_stamp_tests {
         .unwrap();
         assert_eq!(head, candidate.base);
         assert!(candidate.store.stamped_commits(TASK).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_run_on_another_branch_is_refused_before_any_commit() {
+        let candidate = candidate(true);
+        git(&candidate.worktree, &["checkout", "-q", "-b", "elsewhere"]);
+        let result = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        );
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(
+            git(&candidate.worktree, &["rev-parse", "elsewhere"]),
+            candidate.base
+        );
+        assert!(!git(&candidate.worktree, &["status", "--porcelain"]).is_empty());
     }
 }

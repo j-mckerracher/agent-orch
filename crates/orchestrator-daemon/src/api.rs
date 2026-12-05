@@ -2198,10 +2198,15 @@ impl DaemonApi {
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
             .collect();
+        let task_ids: Vec<String> = tasks.iter().map(|task| task.contract.id.clone()).collect();
+        let correlation_ids = self
+            .store
+            .correlation_ids_by_attempt(&task_ids)
+            .map_err(map_store_error)?;
         let rows = tasks
             .iter()
             .map(|task| {
-                let mut row = self.task_json(task)?;
+                let mut row = self.task_json_with(task, &correlation_ids)?;
                 if let Some(stall) = self.stalls.get(&task.contract.id) {
                     row["stalled"] = serde_json::to_value(stall).map_err(|_| RpcError::Internal)?;
                 }
@@ -2214,6 +2219,19 @@ impl DaemonApi {
     /// A task as the desktop reads it: the stored record with its permission and notices, and the
     /// words the user asked with when the user started it (DPES-1220).
     fn task_json(&self, record: &orchestrator_store::TaskRecord) -> Result<Value, RpcError> {
+        let correlation_ids = self
+            .store
+            .correlation_ids_by_attempt(std::slice::from_ref(&record.contract.id))
+            .map_err(map_store_error)?;
+        self.task_json_with(record, &correlation_ids)
+    }
+
+    /// As [`Self::task_json`], with the correlation ids of the task's attempts already read, so a list reads them once.
+    fn task_json_with(
+        &self,
+        record: &orchestrator_store::TaskRecord,
+        correlation_ids: &HashMap<String, String>,
+    ) -> Result<Value, RpcError> {
         let mut value = crate::task_view::task_view(record).map_err(|_| RpcError::Internal)?;
         let request = self
             .store
@@ -2232,10 +2250,6 @@ impl DaemonApi {
                 .and_then(|id| workstream_bytes.get(id));
             attempt["workstream_context_bytes"] = json!(measured);
         }
-        let correlation_ids = self
-            .store
-            .correlation_ids_by_attempt(&record.contract.id)
-            .map_err(map_store_error)?;
         for attempt in value["attempts"].as_array_mut().into_iter().flatten() {
             let correlation = attempt["id"]
                 .as_str()
