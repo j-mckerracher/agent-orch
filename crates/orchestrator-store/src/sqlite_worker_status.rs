@@ -1239,16 +1239,11 @@ async fn raise_worker_question(
     .await?;
     let stance = orchestrator_core::question::QuestionStance::parse(&stance_raw)
         .ok_or_else(|| corrupt(format!("unknown question stance {stance_raw:?}")))?;
-    let has_coordinator: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workstream_tasks WHERE task_id = ?) \
-         OR EXISTS (SELECT 1 FROM tasks t JOIN coordinator_scopes cs \
-                    ON cs.project_id = t.coordinator_project_id AND cs.removed = 0 \
-                    WHERE t.id = ?)",
-    )
-    .bind(task_id)
-    .bind(task_id)
-    .fetch_one(&mut **transaction)
-    .await?;
+    let has_coordinator: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workstream_tasks WHERE task_id = ?)")
+            .bind(task_id)
+            .fetch_one(&mut **transaction)
+            .await?;
     // With monitoring off no orchestrator turn runs, so nothing would answer: the user must see it.
     let routing = if monitoring == "off" {
         orchestrator_core::question::QuestionRouting::User

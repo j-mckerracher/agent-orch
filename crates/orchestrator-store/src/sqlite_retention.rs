@@ -998,7 +998,10 @@ async fn usage(
                 Some(id),
             ),
             ("project", _, Some(id)) => (
-                format!("Project {}", project_name(&mut connection, &id).await?),
+                format!(
+                    "Removed repository coordinator {}",
+                    project_name(&mut connection, &id).await?
+                ),
                 Some(id),
             ),
             _ => ("Global orchestrator".to_owned(), None),
@@ -1120,7 +1123,6 @@ impl SqliteStore {
         let (scope_kind, scope_id) = match target {
             ConversationTarget::Global => ("global", String::new()),
             ConversationTarget::Workstream(id) => ("workstream", id.clone()),
-            ConversationTarget::Project(id) => ("project", id.clone()),
         };
         self.call(move |pool| async move {
             let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(

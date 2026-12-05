@@ -252,7 +252,7 @@ impl ActionProposal {
         self.scope.strip_prefix("conversation:workstream:")
     }
 
-    /// The project id of a proposal a project coordinator made (DPES-1108 phase 7).
+    /// The project id of a proposal scoped to a retired repository conversation (history only).
     pub fn scope_project(&self) -> Option<&str> {
         self.scope.strip_prefix("conversation:project:")
     }
@@ -1165,4 +1165,42 @@ fn decode_event(row: SqliteRow) -> Result<ProposalEvent, StoreError> {
         result_ref: row.try_get("result_ref")?,
         created_at: crate::instant::instant(&row, "created_at")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use orchestrator_core::orchestrator_action::ActionKind;
+
+    use super::{ActionProposal, ProposalState};
+
+    fn proposal(scope: &str) -> ActionProposal {
+        ActionProposal {
+            id: "pr-1".into(),
+            scope: scope.into(),
+            turn_id: "turn-1".into(),
+            idx: 0,
+            kind: ActionKind::WorkstreamCreate,
+            params_json: "{}".into(),
+            digest: String::new(),
+            subject: String::new(),
+            depends_on: None,
+            state: ProposalState::Pending,
+            result_ref: None,
+            error_code: None,
+            denial: None,
+            error_detail: None,
+            why: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn scope_project_reads_a_legacy_project_scope_only() {
+        assert_eq!(
+            proposal("conversation:project:p1").scope_project(),
+            Some("p1")
+        );
+        assert_eq!(proposal("conversation:workstream:w1").scope_project(), None);
+    }
 }

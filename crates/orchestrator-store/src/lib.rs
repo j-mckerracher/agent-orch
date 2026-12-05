@@ -71,8 +71,6 @@ mod sqlite_handoff;
 mod sqlite_history;
 mod sqlite_holds;
 mod sqlite_knowledge;
-#[cfg(feature = "legacy-coordinator-fixtures")]
-mod sqlite_legacy_coordinators;
 mod sqlite_lineage;
 mod sqlite_mcp_servers;
 mod sqlite_memory;
@@ -120,8 +118,8 @@ pub use sqlite_conversations::{
     MAX_THINKING_BYTES_PER_TURN, MAX_TOOL_STARTS, MAX_WORKSTREAM_ID_BYTES,
 };
 pub use sqlite_coordinators::{
-    CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorSummary, CoordinatorTarget,
-    NewCoordinatorFact, RoutedRequest,
+    CoordinatorError, CoordinatorFact, CoordinatorReport, CoordinatorTarget, NewCoordinatorFact,
+    RoutedRequest,
 };
 pub use sqlite_cutover::{InventoryError, ReportInventory};
 pub use sqlite_delivery::{DeliveryOutcome, DeliveryStepRecord};
@@ -130,7 +128,7 @@ pub use sqlite_handoff::{
     HandoffBinding, HandoffClaim, HandoffError, HandoffPullRequest, HandoffReceipt, HandoffState,
     HANDOFF_PAGE_SIZE,
 };
-pub use sqlite_history::{AuditRecord, ClearOutcome, CoordinatorChange, CoordinatorScope};
+pub use sqlite_history::{AuditRecord, ClearOutcome};
 pub use sqlite_holds::{DecisionHold, HoldError, HoldState, HoldSubject};
 pub use sqlite_knowledge::{
     ArchivePage, ArchiveReason, ArchivedDocument, ConfirmOutcome, DocumentIndexEntry,
@@ -159,9 +157,7 @@ pub use sqlite_replace::{ReplaceError, ReplacementTask, TaskReplacement};
 pub use sqlite_reports::{
     ReportScope, TaskReport, TaskReportError, TaskReportSummary, MAX_REPORT_BYTES,
 };
-pub use sqlite_review::{
-    ApprovalDecisionView, ChangeRequest, CoordinatorEntry, ReviewError, MAX_FEEDBACK_BYTES,
-};
+pub use sqlite_review::{ApprovalDecisionView, ChangeRequest, ReviewError, MAX_FEEDBACK_BYTES};
 pub use sqlite_settings::{
     AgentChoice, AwayWindows, DispatchDefaults, LoadPatch, McpPatch, McpSettings,
     OrchestratorSettings, RoleChoices, SettingsPatch, SupervisionPatch, SupervisionSettings,

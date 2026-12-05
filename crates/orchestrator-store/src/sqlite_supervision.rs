@@ -157,14 +157,12 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
     Ok(serde_json::to_string(value)?)
 }
 
-/// The conversation that supervises a task: its linked workstream when present, else its active
-/// project coordinator, else Global. If both exist, workstream owns supervision and the project
-/// coordinator gets no implicit control.
-fn task_scope(coordinator_project_id: Option<String>, workstream_id: Option<String>) -> String {
-    match (workstream_id, coordinator_project_id) {
-        (Some(id), _) => ConversationTarget::Workstream(id).id(),
-        (None, Some(project_id)) => ConversationTarget::Project(project_id).id(),
-        (None, None) => GLOBAL_SCOPE.to_owned(),
+/// The conversation that supervises a task: its linked workstream when present, else Global.
+fn task_scope(workstream_id: Option<String>) -> String {
+    match workstream_id {
+        Some(id) => ConversationTarget::Workstream(id).id(),
+        // Includes the tasks of retired repository coordinators.
+        None => GLOBAL_SCOPE.to_owned(),
     }
 }
 
@@ -198,8 +196,6 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT s.task_id, s.attempt_id, s.id AS session_id, ws.workstream_id, \
-                        (SELECT cs.project_id FROM coordinator_scopes cs WHERE cs.project_id = t.coordinator_project_id \
-                          AND cs.removed = 0) AS coordinator_project_id, \
                         (SELECT CAST(strftime('%s', e.created_at) AS INTEGER) * 1000 \
                            FROM durable_events e \
                           WHERE e.task_id = s.task_id AND e.session_id = s.id \
@@ -224,10 +220,7 @@ impl SqliteStore {
                         task_id: row.try_get("task_id")?,
                         attempt_id: row.try_get("attempt_id")?,
                         session_id: row.try_get("session_id")?,
-                        scope: task_scope(
-                            row.try_get("coordinator_project_id")?,
-                            row.try_get("workstream_id")?,
-                        ),
+                        scope: task_scope(row.try_get("workstream_id")?),
                         started_ms: u64::try_from(started).unwrap_or(0),
                     })
                 })
@@ -241,41 +234,18 @@ impl SqliteStore {
     /// A workstream counts its own running tasks and one unit for each active direct child (a
     /// sub-workstream with running work or a waiting decision). Global counts the running tasks it
     /// supervises directly and one unit for each active top-level workstream: never a sub-workstream's
-    /// tasks or units. A task a coordinator owns counts for that coordinator only (DPES-1108 phase 7),
-    /// so a coordinator with no running owned task is absent and gets no work check, and Global stops
-    /// checking work it routed away.
+    /// tasks or units.
     pub fn supervision_load(&self) -> Result<Vec<ScopeLoad>, StoreError> {
         let running = encode(&TaskState::Running)?;
         self.call(move |pool| async move {
             // scope -> (running tasks, has other activity)
             let mut scopes: BTreeMap<String, (u32, bool)> = BTreeMap::new();
             let mut total = 0_u32;
-            let owned: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT t.coordinator_project_id, COUNT(*) FROM tasks t \
-                 JOIN coordinator_scopes cs ON cs.project_id = t.coordinator_project_id \
-                 WHERE t.state = ? AND cs.removed = 0 \
-                   AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
-                 GROUP BY t.coordinator_project_id",
-            )
-            .bind(&running)
-            .fetch_all(&pool)
-            .await?;
-            let mut coordinators = Vec::new();
-            for (project_id, count) in owned {
-                coordinators.push(ScopeLoad {
-                    scope: ConversationTarget::Project(project_id).id(),
-                    running_tasks: u32::try_from(count).unwrap_or(u32::MAX),
-                    sub_active: true,
-                    work_units: u32::try_from(count).unwrap_or(u32::MAX),
-                });
-            }
             let rows: Vec<(Option<String>, Option<String>, i64)> = sqlx::query_as(
                 "SELECT ws.workstream_id, w.parent_id, COUNT(*) FROM tasks t \
                  LEFT JOIN workstream_tasks ws ON ws.task_id = t.id \
                  LEFT JOIN workstreams w ON w.id = ws.workstream_id \
-                 WHERE t.state = ? AND (ws.workstream_id IS NOT NULL OR NOT EXISTS ( \
-                   SELECT 1 FROM coordinator_scopes cs \
-                   WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0)) \
+                 WHERE t.state = ? \
                  GROUP BY ws.workstream_id",
             )
             .bind(&running)
@@ -371,7 +341,6 @@ impl SqliteStore {
                     work_units: global_units,
                 });
             }
-            loads.extend(coordinators);
             loads.sort_by(|a, b| a.scope.cmp(&b.scope));
             Ok(loads)
         })
@@ -429,8 +398,6 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let row = sqlx::query(
                 "SELECT ws.workstream_id, \
-                        (SELECT cs.project_id FROM coordinator_scopes cs WHERE cs.project_id = t.coordinator_project_id \
-                          AND cs.removed = 0) AS coordinator_project_id, \
                         COALESCE(json_extract(t.contract_json, '$.objective'), '') AS objective, \
                         t.contract_json, p.id AS project_id, p.root_path AS project_root, \
                         p.settings AS project_settings, \
@@ -480,10 +447,7 @@ impl SqliteStore {
                     None => false,
                 };
                 Ok::<_, StoreError>(TaskWakeFacts {
-                    scope: task_scope(
-                        row.try_get("coordinator_project_id")?,
-                        row.try_get("workstream_id")?,
-                    ),
+                    scope: task_scope(row.try_get("workstream_id")?),
                     objective: one_line(&objective),
                     failure_reason: row
                         .try_get::<Option<String>, _>("failure_reason")?
@@ -516,9 +480,8 @@ impl SqliteStore {
     /// items (DPES-1108 Section D). A task is open while it is queued, waiting, failed or failed
     /// verification, unless it is archived or discarded. A proposal is open while pending and for
     /// a day after it failed. A question is open unless it is deferred at `now_ms`. A routed
-    /// request is open until a coordinator answers it, unless its repository coordinator is
-    /// retired. A pull request is open while its checks fail, it conflicts, or its review
-    /// feedback is unhandled.
+    /// request is open until a coordinator answers it. A pull request is open while its checks
+    /// fail, it conflicts, or its review feedback is unhandled.
     pub fn global_open_items(
         &self,
         now_ms: u64,
@@ -662,16 +625,14 @@ impl SqliteStore {
                     since_ms: millis(row.try_get("since_ms")?),
                 });
             }
-            // A request of a retired repository coordinator can never be answered, so it is
-            // history, not open work.
+            // A legacy request can never be answered, so it is history, not open work.
             let requests = sqlx::query(
                 "SELECT r.id, r.target_kind, r.target_id, r.work, \
                         CAST(strftime('%s', r.created_at) AS INTEGER) * 1000 AS since_ms \
                  FROM routed_requests r \
                  WHERE NOT EXISTS (SELECT 1 FROM coordinator_reports c \
                    WHERE c.request_id = r.id AND c.verb = 'answer') \
-                   AND (r.target_kind <> 'project' OR EXISTS (SELECT 1 FROM coordinator_scopes s \
-                     WHERE s.project_id = r.target_id AND s.removed = 0)) \
+                   AND r.target_kind <> 'project' \
                  ORDER BY since_ms LIMIT ?",
             )
             .bind(row_limit)

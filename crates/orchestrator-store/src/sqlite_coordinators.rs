@@ -1,15 +1,14 @@
-//! Project coordinators as domain orchestrators (DPES-1108 phase 7, migration 0071).
+//! Workstream coordinators as domain orchestrators (DPES-1108 phase 7, migration 0071).
 //!
 //! A coordinator owns the tasks made in its conversation and answers to the global orchestrator
 //! only through `coordinator_reports`. Work reaches it as a routed request whose id is the
 //! correlation id. The rules the migration's triggers hold are checked here first, so a refusal
 //! is a typed [`CoordinatorError`] and not a bare database error:
 //!
-//! - work is routed only from the global conversation, to an active coordinator;
+//! - work is routed only from the conversation that may route it, to an active coordinator;
 //! - a coordinator report comes only from that coordinator's own conversation;
 //! - a routed request is open until a report with verb `answer` names it, and has one answer;
-//! - a task's owner is its own project's coordinator, written once;
-//! - a coordinator with open work cannot be removed (see `sqlite_history`).
+//! - a task linked to a workstream serves one routed request of that workstream, written once.
 
 use std::fmt;
 use std::io;
@@ -19,7 +18,6 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::{corrupt, ConversationTarget};
-use crate::sqlite_history::{coordinator_removed, require_project};
 use crate::{SqliteStore, StoreError};
 
 /// Task states that count as open work a coordinator owns, as stored (JSON text). A failed task
@@ -31,18 +29,18 @@ pub(crate) const OPEN_TASK_STATES: &str =
 /// `InvalidInput`; [`CoordinatorError::of`] reads it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoordinatorError {
-    /// The project has no active coordinator.
+    /// The workstream has no active coordinator.
     NotActive,
     /// The coordinator owns unfinished tasks or an unanswered routed request.
     OpenWork,
-    /// The request is unknown, of another project, or already answered.
+    /// The request is unknown, of another workstream, or already answered.
     RequestNotOpen,
     /// The proposal named as the origin is not an approved proposal of the conversation that may
     /// make this record.
     WrongOrigin,
     /// A text field breaks a rule of `orchestrator_core::charter`.
     BadText,
-    /// The task is of another project, or already has another owner.
+    /// The task is of another workstream, or already has another owner.
     WrongOwner,
     /// Global routed work to a sub-workstream. Its parent routes to it, so the parent stays in
     /// the loop.
@@ -52,9 +50,9 @@ pub enum CoordinatorError {
 impl fmt::Display for CoordinatorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::NotActive => "the project has no active coordinator",
+            Self::NotActive => "the workstream has no active coordinator",
             Self::OpenWork => "the coordinator owns unfinished work",
-            Self::RequestNotOpen => "the routed request is not open in this project",
+            Self::RequestNotOpen => "the routed request is not open in this workstream",
             Self::WrongOrigin => "the record does not come from a conversation that may make it",
             Self::BadText => "a coordinator text field is not accepted",
             Self::WrongOwner => "the task cannot be owned by this coordinator",
@@ -124,41 +122,30 @@ impl CoordinatorFact {
 /// Which coordinator owns a routed request, report, or task supervision channel.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoordinatorTarget {
-    Project(String),
     Workstream(String),
 }
 
 impl CoordinatorTarget {
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Project(_) => "project",
             Self::Workstream(_) => "workstream",
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Project(id) | Self::Workstream(id) => id,
-        }
-    }
-
-    pub fn project_id(&self) -> Option<&str> {
-        match self {
-            Self::Project(id) => Some(id.as_str()),
-            Self::Workstream(_) => None,
+            Self::Workstream(id) => id,
         }
     }
 
     pub fn workstream_id(&self) -> Option<&str> {
         match self {
             Self::Workstream(id) => Some(id.as_str()),
-            Self::Project(_) => None,
         }
     }
 
     pub fn conversation_target(&self) -> ConversationTarget {
         match self {
-            Self::Project(id) => ConversationTarget::Project(id.clone()),
             Self::Workstream(id) => ConversationTarget::Workstream(id.clone()),
         }
     }
@@ -169,7 +156,6 @@ impl CoordinatorTarget {
 
     fn decode(kind: &str, id: String) -> Result<Self, StoreError> {
         match kind {
-            "project" => Ok(Self::Project(id)),
             "workstream" => Ok(Self::Workstream(id)),
             other => Err(corrupt(format!("unknown coordinator target_kind {other}"))),
         }
@@ -181,7 +167,6 @@ impl CoordinatorTarget {
 pub struct RoutedRequest {
     pub id: String,
     pub target: CoordinatorTarget,
-    pub project_id: String,
     pub work: String,
     pub origin_proposal_id: String,
     pub answered: bool,
@@ -194,7 +179,6 @@ pub struct RoutedRequest {
 pub struct CoordinatorReport {
     pub id: String,
     pub target: CoordinatorTarget,
-    pub project_id: String,
     pub author: String,
     pub verb: String,
     pub request_id: Option<String>,
@@ -202,16 +186,6 @@ pub struct CoordinatorReport {
     pub key: Option<String>,
     pub note: Option<String>,
     pub created_at: String,
-}
-/// What the global orchestrator may know about one active coordinator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CoordinatorSummary {
-    pub project_id: String,
-    pub scope_sentence: Option<String>,
-    /// Owned tasks that are not finished, failed or cancelled.
-    pub open_tasks: u32,
-    /// Routed requests with no answer yet.
-    pub open_requests: u32,
 }
 
 /// A durable fact to record. `id` is derived from the event that caused it, so recording it
@@ -229,11 +203,9 @@ fn decode_request(row: &SqliteRow) -> Result<RoutedRequest, StoreError> {
     let kind: String = row.try_get("target_kind")?;
     let target_id: String = row.try_get("target_id")?;
     let target = CoordinatorTarget::decode(&kind, target_id)?;
-    let project_id = target.project_id().unwrap_or_default().to_owned();
     Ok(RoutedRequest {
         id: row.try_get("id")?,
         target,
-        project_id,
         work: row.try_get("work")?,
         origin_proposal_id: row.try_get("origin_proposal_id")?,
         answered: row.try_get::<i64, _>("answered")? == 1,
@@ -245,11 +217,9 @@ fn decode_report(row: &SqliteRow) -> Result<CoordinatorReport, StoreError> {
     let kind: String = row.try_get("target_kind")?;
     let target_id: String = row.try_get("target_id")?;
     let target = CoordinatorTarget::decode(&kind, target_id)?;
-    let project_id = target.project_id().unwrap_or_default().to_owned();
     Ok(CoordinatorReport {
         id: row.try_get("id")?,
         target,
-        project_id,
         author: row.try_get("author")?,
         verb: row.try_get("verb")?,
         request_id: row.try_get("request_id")?,
@@ -261,17 +231,20 @@ fn decode_report(row: &SqliteRow) -> Result<CoordinatorReport, StoreError> {
 }
 
 const REQUEST_COLUMNS: &str =
-    "r.id, r.target_kind, r.target_id, r.project_id, r.work, r.origin_proposal_id, r.created_at, \
+    "r.id, r.target_kind, r.target_id, r.work, r.origin_proposal_id, r.created_at, \
      EXISTS (SELECT 1 FROM coordinator_reports c WHERE c.request_id = r.id AND c.verb = 'answer') \
      AS answered";
 
 const REPORT_COLUMNS: &str =
-    "id, target_kind, target_id, project_id, author, verb, request_id, task_id, report_key, note, created_at";
+    "id, target_kind, target_id, author, verb, request_id, task_id, report_key, note, created_at";
 async fn load_request(
     connection: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<RoutedRequest>, StoreError> {
-    let sql = format!("SELECT {REQUEST_COLUMNS} FROM routed_requests r WHERE r.id = ?");
+    let sql = format!(
+        "SELECT {REQUEST_COLUMNS} FROM routed_requests r \
+         WHERE r.id = ? AND r.target_kind = 'workstream'"
+    );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(connection)
@@ -281,17 +254,15 @@ async fn load_request(
         .transpose()
 }
 
-/// The conversation that may route work to `target`: Global for a project or a top-level workstream,
-/// and the parent workstream's own conversation for a sub-workstream. A target that does not exist
+/// The conversation that may route work to `target`: Global for a top-level workstream, and the
+/// parent workstream's own conversation for a sub-workstream. A target that does not exist
 /// reads as Global, so the caller's active check names it.
 async fn route_origin_scope(
     connection: &mut SqliteConnection,
     target: &CoordinatorTarget,
 ) -> Result<String, StoreError> {
     let global = ConversationTarget::Global.id();
-    let CoordinatorTarget::Workstream(workstream_id) = target else {
-        return Ok(global);
-    };
+    let CoordinatorTarget::Workstream(workstream_id) = target;
     let parent: Option<Option<String>> =
         sqlx::query_scalar("SELECT parent_id FROM workstreams WHERE id = ?")
             .bind(workstream_id)
@@ -324,59 +295,20 @@ async fn require_origin(
         .ok_or_else(|| CoordinatorError::WrongOrigin.into())
 }
 
-async fn require_active(
-    connection: &mut SqliteConnection,
-    project_id: &str,
-) -> Result<(), StoreError> {
-    require_project(&mut *connection, project_id).await?;
-    if coordinator_removed(&mut *connection, project_id).await? {
-        return Err(CoordinatorError::NotActive.into());
-    }
-    Ok(())
-}
-
 async fn require_active_target(
     connection: &mut SqliteConnection,
     target: &CoordinatorTarget,
 ) -> Result<(), StoreError> {
-    match target {
-        CoordinatorTarget::Project(project_id) => require_active(connection, project_id).await,
-        CoordinatorTarget::Workstream(workstream_id) => {
-            let state: Option<String> =
-                sqlx::query_scalar("SELECT state FROM workstreams WHERE id = ?")
-                    .bind(workstream_id)
-                    .fetch_optional(&mut *connection)
-                    .await?;
-            match state.as_deref() {
-                Some("archived") => Err(CoordinatorError::NotActive.into()),
-                Some(_) => Ok(()),
-                None => Err(StoreError::NotFound(workstream_id.clone())),
-            }
-        }
-    }
-}
-
-/// Whether the coordinator of `project_id` owns unfinished tasks or an unanswered request. The
-/// same test as the 0103 retirement trigger. A task linked to a workstream is supervised by that
-/// workstream, not the project coordinator.
-pub(crate) async fn coordinator_has_open_work(
-    connection: &mut SqliteConnection,
-    project_id: &str,
-) -> Result<bool, StoreError> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.coordinator_project_id = ?1 \
-                          AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
-                          AND t.state IN {OPEN_TASK_STATES}) \
-             OR EXISTS (SELECT 1 FROM routed_requests r \
-                          WHERE r.target_kind = 'project' AND r.target_id = ?1 \
-                          AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
-                                          WHERE c.request_id = r.id AND c.verb = 'answer'))"
-    );
-    let open: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .fetch_one(connection)
+    let CoordinatorTarget::Workstream(workstream_id) = target;
+    let state: Option<String> = sqlx::query_scalar("SELECT state FROM workstreams WHERE id = ?")
+        .bind(workstream_id)
+        .fetch_optional(&mut *connection)
         .await?;
-    Ok(open == 1)
+    match state.as_deref() {
+        Some("archived") => Err(CoordinatorError::NotActive.into()),
+        Some(_) => Ok(()),
+        None => Err(StoreError::NotFound(workstream_id.clone())),
+    }
 }
 
 /// Whether `workstream_id` owns unfinished tasks, an unanswered routed request, or a
@@ -407,67 +339,7 @@ pub(crate) async fn workstream_has_open_work(
 }
 
 impl SqliteStore {
-    /// Sets or clears the scope sentence of an active coordinator. The text must pass
-    /// [`charter::check_scope_sentence`]; it is stored as given.
-    pub fn set_coordinator_scope_sentence(
-        &self,
-        project_id: &str,
-        sentence: Option<&str>,
-    ) -> Result<(), StoreError> {
-        if sentence.is_some_and(|sentence| !charter::check_scope_sentence(sentence)) {
-            return Err(CoordinatorError::BadText.into());
-        }
-        let (project_id, sentence) = (project_id.to_owned(), sentence.map(str::to_owned));
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            require_active(&mut transaction, &project_id).await?;
-            sqlx::query(
-                "UPDATE coordinator_scopes SET scope_sentence = ?, changed_at = CURRENT_TIMESTAMP \
-                 WHERE project_id = ?",
-            )
-            .bind(&sentence)
-            .bind(&project_id)
-            .execute(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
-            Ok(())
-        })
-    }
-
-    /// The scope sentence of a project's coordinator, active or not. `None` when none is set.
-    pub fn coordinator_scope_sentence(
-        &self,
-        project_id: &str,
-    ) -> Result<Option<String>, StoreError> {
-        let project_id = project_id.to_owned();
-        self.call(move |pool| async move {
-            let sentence: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT scope_sentence FROM coordinator_scopes WHERE project_id = ?",
-            )
-            .bind(&project_id)
-            .fetch_optional(&pool)
-            .await?;
-            Ok(sentence.flatten())
-        })
-    }
-
-    /// Records work routed to a project coordinator.
-    pub fn create_routed_request(
-        &self,
-        id: &str,
-        project_id: &str,
-        work: &str,
-        origin_proposal_id: &str,
-    ) -> Result<RoutedRequest, StoreError> {
-        self.create_routed_request_for_target(
-            id,
-            &CoordinatorTarget::Project(project_id.to_owned()),
-            work,
-            origin_proposal_id,
-        )
-    }
-
-    /// Records work routed to a project or workstream coordinator. `origin_proposal_id` must be an
+    /// Records work routed to a workstream coordinator. `origin_proposal_id` must be an
     /// approved `coordinator.route` proposal of the global conversation, or, for a sub-workstream,
     /// of its parent workstream's conversation. Idempotent on `id`.
     pub fn create_routed_request_for_target(
@@ -510,13 +382,12 @@ impl SqliteStore {
             require_active_target(&mut transaction, &target).await?;
             sqlx::query(
                 "INSERT INTO routed_requests \
-                 (id, target_kind, target_id, project_id, work, origin_proposal_id) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                 (id, target_kind, target_id, work, origin_proposal_id) \
+                 VALUES (?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(target.kind())
             .bind(target.id())
-            .bind(target.project_id())
             .bind(&work)
             .bind(&origin)
             .execute(&mut *transaction)
@@ -536,15 +407,6 @@ impl SqliteStore {
             let mut connection = pool.acquire().await?;
             load_request(&mut connection, &id).await
         })
-    }
-
-    /// The newest `limit` routed requests of a project, newest first, open and answered.
-    pub fn routed_requests(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> Result<Vec<RoutedRequest>, StoreError> {
-        self.routed_requests_for_target(&CoordinatorTarget::Project(project_id.to_owned()), limit)
     }
 
     /// The newest `limit` routed requests of a project or workstream coordinator, newest first.
@@ -570,67 +432,6 @@ impl SqliteStore {
                 .iter()
                 .map(decode_request)
                 .collect()
-        })
-    }
-
-    /// Writes the owner of a task: the coordinator of its own project, and the routed request it
-    /// serves, if any. Idempotent: the same owner again changes nothing; another owner is
-    /// refused. A request must be open and of the same project.
-    pub fn set_task_coordinator(
-        &self,
-        task_id: &str,
-        project_id: &str,
-        request_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        let (task_id, project_id, request_id) = (
-            task_id.to_owned(),
-            project_id.to_owned(),
-            request_id.map(str::to_owned),
-        );
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let row = sqlx::query(
-                "SELECT project_id, coordinator_project_id, routed_request_id FROM tasks \
-                 WHERE id = ?",
-            )
-            .bind(&task_id)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .ok_or_else(|| StoreError::NotFound(task_id.clone()))?;
-            let own: String = row.try_get("project_id")?;
-            let owner: Option<String> = row.try_get("coordinator_project_id")?;
-            let request: Option<String> = row.try_get("routed_request_id")?;
-            if own != project_id
-                || owner.as_ref().is_some_and(|owner| *owner != project_id)
-                || (request.is_some() && request != request_id)
-            {
-                return Err(CoordinatorError::WrongOwner.into());
-            }
-            if owner.is_some() && request == request_id {
-                transaction.commit().await?;
-                return Ok(());
-            }
-            if let Some(id) = &request_id {
-                let open = load_request(&mut transaction, id)
-                    .await?
-                    .is_some_and(|found| {
-                        found.target == CoordinatorTarget::Project(project_id.clone())
-                            && !found.answered
-                    });
-                if !open {
-                    return Err(CoordinatorError::RequestNotOpen.into());
-                }
-            }
-            sqlx::query(
-                "UPDATE tasks SET coordinator_project_id = ?, routed_request_id = ? WHERE id = ?",
-            )
-            .bind(&project_id)
-            .bind(&request_id)
-            .bind(&task_id)
-            .execute(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
-            Ok(())
         })
     }
 
@@ -689,8 +490,8 @@ impl SqliteStore {
         })
     }
 
-    /// The supervising coordinator of a task: its linked workstream if linked, else its active
-    /// project coordinator if set, plus the routed request it serves if any.
+    /// The supervising workstream of a task and the routed request it serves, if any. `None` for a
+    /// task with no workstream: the global orchestrator supervises it.
     pub fn task_supervisor(
         &self,
         task_id: &str,
@@ -702,11 +503,8 @@ impl SqliteStore {
                 Option<String>,
                 Option<String>,
                 Option<String>,
-                Option<String>,
             )> = sqlx::query_as(
                 "SELECT ws.workstream_id, \
-                        (SELECT cs.project_id FROM coordinator_scopes cs \
-                          WHERE cs.project_id = t.coordinator_project_id AND cs.removed = 0), \
                         t.routed_request_id, \
                         r.target_kind, \
                         r.target_id \
@@ -718,50 +516,21 @@ impl SqliteStore {
             .bind(&task_id)
             .fetch_optional(&pool)
             .await?;
-            Ok(
-                row.and_then(|(ws, proj, req, req_kind, req_target)| match (ws, proj) {
-                    (Some(ws_id), _) => {
-                        let matching_req = (req_kind.as_deref() == Some("workstream")
-                            && req_target.as_deref() == Some(ws_id.as_str()))
-                        .then_some(req)
-                        .flatten();
-                        Some((CoordinatorTarget::Workstream(ws_id), matching_req))
-                    }
-                    (None, Some(proj_id)) => {
-                        let matching_req = (req_kind.as_deref() == Some("project")
-                            && req_target.as_deref() == Some(proj_id.as_str()))
-                        .then_some(req)
-                        .flatten();
-                        Some((CoordinatorTarget::Project(proj_id), matching_req))
-                    }
-                    (None, None) => None,
-                }),
-            )
+            Ok(row.and_then(|(ws, req, req_kind, req_target)| {
+                // Global supervises a task with no workstream. There is no project fallback.
+                let workstream_id = ws?;
+                let matching_req = (req_kind.as_deref() == Some("workstream")
+                    && req_target.as_deref() == Some(workstream_id.as_str()))
+                .then_some(req)
+                .flatten();
+                Some((CoordinatorTarget::Workstream(workstream_id), matching_req))
+            }))
         })
     }
 
-    /// The coordinator that owns a task (its project id) and the request it serves. `None` for
-    /// a task the global orchestrator supervises, or an unknown task.
-    pub fn task_coordinator(
-        &self,
-        task_id: &str,
-    ) -> Result<Option<(String, Option<String>)>, StoreError> {
-        let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
-            let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT coordinator_project_id, routed_request_id FROM tasks WHERE id = ?",
-            )
-            .bind(&task_id)
-            .fetch_optional(&pool)
-            .await?;
-            Ok(row.and_then(|(owner, request)| owner.map(|owner| (owner, request))))
-        })
-    }
-
-    /// Records durable facts for owned tasks. Each id is derived from its cause, so a replay
-    /// inserts nothing. A fact for a task with no owner, or whose owner is another project, is
-    /// skipped: only the daemon writes facts, from the task's own record. Returns how many were
-    /// inserted.
+    /// Records durable facts for workstream-owned tasks. Each id is derived from its cause, so a
+    /// replay inserts nothing. A fact for a task not linked to the named workstream is skipped:
+    /// only the daemon writes facts, from the task's own record. Returns how many were inserted.
     pub fn record_coordinator_facts(
         &self,
         facts: &[NewCoordinatorFact],
@@ -771,44 +540,25 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let mut inserted = 0;
             for fact in &facts {
-                let added = match &fact.target {
-                    CoordinatorTarget::Project(project_id) => sqlx::query(
-                        "INSERT INTO coordinator_reports \
-                         (id, target_kind, target_id, project_id, author, verb, request_id, task_id, report_key) \
-                         SELECT ?, 'project', t.coordinator_project_id, t.coordinator_project_id, 'daemon', ?, \
-                                (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
-                                   AND r.target_kind = 'project' AND r.target_id = t.coordinator_project_id), \
-                                t.id, ? \
-                         FROM tasks t WHERE t.id = ? AND t.coordinator_project_id = ? \
-                           AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
-                         ON CONFLICT DO NOTHING",
-                    )
-                    .bind(&fact.id)
-                    .bind(fact.fact.as_str())
-                    .bind(&fact.key)
-                    .bind(&fact.task_id)
-                    .bind(project_id)
-                    .execute(&mut *transaction)
-                    .await?,
-                    CoordinatorTarget::Workstream(workstream_id) => sqlx::query(
-                        "INSERT INTO coordinator_reports \
-                         (id, target_kind, target_id, project_id, author, verb, request_id, task_id, report_key) \
-                         SELECT ?, 'workstream', wt.workstream_id, NULL, 'daemon', ?, \
-                                (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
-                                   AND r.target_kind = 'workstream' AND r.target_id = wt.workstream_id), \
-                                t.id, ? \
-                         FROM tasks t JOIN workstream_tasks wt ON wt.task_id = t.id \
-                         WHERE t.id = ? AND wt.workstream_id = ? \
-                         ON CONFLICT DO NOTHING",
-                    )
-                    .bind(&fact.id)
-                    .bind(fact.fact.as_str())
-                    .bind(&fact.key)
-                    .bind(&fact.task_id)
-                    .bind(workstream_id)
-                    .execute(&mut *transaction)
-                    .await?,
-                };
+                let CoordinatorTarget::Workstream(workstream_id) = &fact.target;
+                let added = sqlx::query(
+                    "INSERT INTO coordinator_reports \
+                     (id, target_kind, target_id, author, verb, request_id, task_id, report_key) \
+                     SELECT ?, 'workstream', wt.workstream_id, 'daemon', ?, \
+                            (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
+                               AND r.target_kind = 'workstream' AND r.target_id = wt.workstream_id), \
+                            t.id, ? \
+                     FROM tasks t JOIN workstream_tasks wt ON wt.task_id = t.id \
+                     WHERE t.id = ? AND wt.workstream_id = ? \
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(&fact.id)
+                .bind(fact.fact.as_str())
+                .bind(&fact.key)
+                .bind(&fact.task_id)
+                .bind(workstream_id)
+                .execute(&mut *transaction)
+                .await?;
                 inserted += usize::try_from(added.rows_affected()).unwrap_or(0);
             }
             transaction.commit().await?;
@@ -816,30 +566,7 @@ impl SqliteStore {
         })
     }
 
-    /// Records a project coordinator's own report.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_coordinator_report(
-        &self,
-        id: &str,
-        project_id: &str,
-        verb: ReportVerb,
-        request_id: Option<&str>,
-        key: Option<&str>,
-        note: &str,
-        origin_proposal_id: &str,
-    ) -> Result<CoordinatorReport, StoreError> {
-        self.record_coordinator_report_for_target(
-            id,
-            &CoordinatorTarget::Project(project_id.to_owned()),
-            verb,
-            request_id,
-            key,
-            note,
-            origin_proposal_id,
-        )
-    }
-
-    /// Records a project or workstream coordinator's own report. `origin_proposal_id` must be an
+    /// Records a workstream coordinator's own report. `origin_proposal_id` must be an
     /// approved `coordinator.report` proposal of that coordinator's conversation. An `answer`
     /// needs an open request of the same target; it closes the request. Idempotent on `id`.
     #[allow(clippy::too_many_arguments)]
@@ -880,20 +607,13 @@ impl SqliteStore {
             }
             let scope = target.scope_id();
             require_origin(&mut transaction, &origin, "coordinator.report", &scope).await?;
-            match &target {
-                CoordinatorTarget::Project(project_id) => {
-                    require_project(&mut transaction, project_id).await?;
-                }
-                CoordinatorTarget::Workstream(workstream_id) => {
-                    let exists: Option<i64> =
-                        sqlx::query_scalar("SELECT 1 FROM workstreams WHERE id = ?")
-                            .bind(workstream_id)
-                            .fetch_optional(&mut *transaction)
-                            .await?;
-                    if exists.is_none() {
-                        return Err(StoreError::NotFound(workstream_id.clone()));
-                    }
-                }
+            let CoordinatorTarget::Workstream(workstream_id) = &target;
+            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM workstreams WHERE id = ?")
+                .bind(workstream_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if exists.is_none() {
+                return Err(StoreError::NotFound(workstream_id.clone()));
             }
             if let Some(request) = &request_id {
                 let found = load_request(&mut transaction, request).await?;
@@ -906,13 +626,12 @@ impl SqliteStore {
             }
             sqlx::query(
                 "INSERT INTO coordinator_reports \
-                 (id, target_kind, target_id, project_id, author, verb, request_id, report_key, note, origin_proposal_id) \
-                 VALUES (?, ?, ?, ?, 'coordinator', ?, ?, ?, ?, ?)",
+                 (id, target_kind, target_id, author, verb, request_id, report_key, note, origin_proposal_id) \
+                 VALUES (?, ?, ?, 'coordinator', ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(target.kind())
             .bind(target.id())
-            .bind(target.project_id())
             .bind(verb.as_str())
             .bind(&request_id)
             .bind(&key)
@@ -933,7 +652,10 @@ impl SqliteStore {
     pub fn coordinator_report(&self, id: &str) -> Result<Option<CoordinatorReport>, StoreError> {
         let id = id.to_owned();
         self.call(move |pool| async move {
-            let sql = format!("SELECT {REPORT_COLUMNS} FROM coordinator_reports WHERE id = ?");
+            let sql = format!(
+                "SELECT {REPORT_COLUMNS} FROM coordinator_reports \
+                 WHERE id = ? AND target_kind = 'workstream'"
+            );
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&id)
                 .fetch_optional(&pool)
@@ -942,18 +664,6 @@ impl SqliteStore {
                 .map(decode_report)
                 .transpose()
         })
-    }
-
-    /// The newest `limit` reports of a project, newest first.
-    pub fn coordinator_reports(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> Result<Vec<CoordinatorReport>, StoreError> {
-        self.coordinator_reports_for_target(
-            &CoordinatorTarget::Project(project_id.to_owned()),
-            limit,
-        )
     }
 
     /// The newest `limit` reports of a project or workstream coordinator, newest first.
@@ -990,8 +700,8 @@ impl SqliteStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.call(move |pool| async move {
             let sql = format!(
-                "SELECT {REPORT_COLUMNS} FROM coordinator_reports WHERE woken = 0 \
-                 ORDER BY rowid LIMIT ?"
+                "SELECT {REPORT_COLUMNS} FROM coordinator_reports \
+                 WHERE woken = 0 AND target_kind = 'workstream' ORDER BY rowid LIMIT ?"
             );
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(limit)
@@ -1008,8 +718,8 @@ impl SqliteStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.call(move |pool| async move {
             let sql = format!(
-                "SELECT {REQUEST_COLUMNS} FROM routed_requests r WHERE r.woken = 0 \
-                 ORDER BY r.rowid LIMIT ?"
+                "SELECT {REQUEST_COLUMNS} FROM routed_requests r \
+                 WHERE r.woken = 0 AND r.target_kind = 'workstream' ORDER BY r.rowid LIMIT ?"
             );
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(limit)
@@ -1045,41 +755,6 @@ impl SqliteStore {
             }
             transaction.commit().await?;
             Ok(())
-        })
-    }
-
-    /// Every active coordinator with its scope sentence and open work, by project id.
-    pub fn coordinator_summaries(&self) -> Result<Vec<CoordinatorSummary>, StoreError> {
-        self.call(|pool| async move {
-            let sql = format!(
-                "SELECT s.project_id, s.scope_sentence, \
-                   (SELECT COUNT(*) FROM tasks t WHERE t.coordinator_project_id = s.project_id \
-                      AND NOT EXISTS (SELECT 1 FROM workstream_tasks wt WHERE wt.task_id = t.id) \
-                      AND t.state IN {OPEN_TASK_STATES}) AS open_tasks, \
-                   (SELECT COUNT(*) FROM routed_requests r \
-                      WHERE r.target_kind = 'project' AND r.target_id = s.project_id \
-                      AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
-                                      WHERE c.request_id = r.id AND c.verb = 'answer')) \
-                     AS open_requests \
-                 FROM coordinator_scopes s JOIN projects p ON p.id = s.project_id \
-                 WHERE s.removed = 0 ORDER BY s.project_id"
-            );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .fetch_all(&pool)
-                .await?;
-            rows.iter()
-                .map(|row| {
-                    let count = |name: &str| -> Result<u32, StoreError> {
-                        Ok(u32::try_from(row.try_get::<i64, _>(name)?).unwrap_or(u32::MAX))
-                    };
-                    Ok(CoordinatorSummary {
-                        project_id: row.try_get("project_id")?,
-                        scope_sentence: row.try_get("scope_sentence")?,
-                        open_tasks: count("open_tasks")?,
-                        open_requests: count("open_requests")?,
-                    })
-                })
-                .collect()
         })
     }
 

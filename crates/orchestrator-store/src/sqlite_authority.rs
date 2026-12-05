@@ -241,7 +241,7 @@ impl SqliteStore {
     /// Records that `task_id`, a coordinator's task, was started on its own for the routed
     /// request `request_id`, by proposal `proposal_id`. Refused with
     /// [`AuthorityError::NotOpenRequest`] unless the task's own `routed_request_id` is that
-    /// request (written by `set_task_coordinator`, which checks the project) and the request has
+    /// request (written by `set_task_workstream_request`) and the request has
     /// no answer yet, and with [`AuthorityError::RequestTaskCap`] once the request is the origin
     /// of [`MAX_AUTONOMOUS_TASKS_PER_REQUEST`] other tasks. The same record again returns it.
     pub fn record_task_routed_origin(
