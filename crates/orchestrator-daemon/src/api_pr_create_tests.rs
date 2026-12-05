@@ -1390,19 +1390,12 @@ fn a_dirty_candidate_worktree_is_refused_and_nothing_is_pushed() {
 }
 
 #[test]
-fn a_candidate_commit_without_a_stamped_record_is_refused_and_nothing_is_pushed() {
+fn a_candidate_commit_without_a_stamped_record_asks_for_no_approval_and_pushes_nothing() {
     let pr = ready_with(false);
-    let approval = pr.request_and_grant();
-    assert_eq!(
-        pr.api.create_pull_request(TASK, &approval),
-        Err("unstamped_candidate")
-    );
+    pr.api.pr_create_pending();
+    assert_eq!(pr.requested_pull_request(), None);
     assert_eq!(pr.remote_head(BRANCH), None);
     assert!(pr.created().is_empty());
-    assert_eq!(
-        pr.receipt().map(|receipt| receipt.state),
-        Some(HandoffState::Failed)
-    );
 }
 
 #[test]

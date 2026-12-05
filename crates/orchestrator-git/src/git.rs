@@ -163,6 +163,8 @@ where
 {
     let mut command = Command::new("git");
     command.current_dir(dir).args(LONG_PATHS).args(args);
+    // A replacement ref must not change what a listing or diff reads: MCAO reads the commits the branch holds.
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let output = command.output().map_err(Error::Io)?;

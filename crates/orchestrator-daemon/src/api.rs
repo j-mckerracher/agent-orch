@@ -2230,7 +2230,7 @@ impl DaemonApi {
     fn task_json_with(
         &self,
         record: &orchestrator_store::TaskRecord,
-        correlation_ids: &HashMap<String, String>,
+        correlation_ids: &HashMap<String, HashMap<String, String>>,
     ) -> Result<Value, RpcError> {
         let mut value = crate::task_view::task_view(record).map_err(|_| RpcError::Internal)?;
         let request = self
@@ -2250,10 +2250,11 @@ impl DaemonApi {
                 .and_then(|id| workstream_bytes.get(id));
             attempt["workstream_context_bytes"] = json!(measured);
         }
+        let by_attempt = correlation_ids.get(&record.contract.id);
         for attempt in value["attempts"].as_array_mut().into_iter().flatten() {
             let correlation = attempt["id"]
                 .as_str()
-                .and_then(|id| correlation_ids.get(id));
+                .and_then(|id| by_attempt.and_then(|attempts| attempts.get(id)));
             attempt["correlation_id"] = json!(correlation);
         }
         Ok(value)

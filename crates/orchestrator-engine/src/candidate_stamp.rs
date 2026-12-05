@@ -72,6 +72,12 @@ pub fn stamp_review_chain(
     Ok(stamp.tip().to_owned())
 }
 
+/// Whether a ref other than the review ref holds the chain `base..head` of a review, read after the review ref exists.
+/// A chain a ref holds is refused, as stamping refuses it before the record.
+pub fn review_chain_held(repo: &Path, base: &str, head: &str) -> Result<bool, StampError> {
+    commit_trailers::chain_held(repo, base, head).map_err(StampError::Trailer)
+}
+
 fn recorded_commits(
     store: &SqliteStore,
     task_id: &str,

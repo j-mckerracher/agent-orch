@@ -27,7 +27,7 @@ use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
-use orchestrator_engine::candidate_stamp::{stamp_review_chain, StampError};
+use orchestrator_engine::candidate_stamp::{review_chain_held, stamp_review_chain, StampError};
 use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
@@ -448,6 +448,21 @@ impl ReviewStamp for CandidateStamper<'_> {
             );
             stamp_reason(&error).to_owned()
         })
+    }
+
+    fn revalidate(&self, repo: &Path, base: &str, head: &str) -> Result<(), String> {
+        match review_chain_held(repo, base, head) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(HELD_REASON.to_owned()),
+            Err(error) => {
+                self.diag.warn(
+                    "cloud",
+                    "cloud_candidate_stamp_refused",
+                    &[("task_id", self.task_id), ("error", &error.to_string())],
+                );
+                Err(stamp_reason(&error).to_owned())
+            }
+        }
     }
 }
 

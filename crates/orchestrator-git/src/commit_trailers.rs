@@ -336,6 +336,29 @@ pub fn ensure_roots_unheld(
     Ok(())
 }
 
+/// Whether a ref other than the review ref holds a root of the chain `base..head`. A ref that holds any chain commit
+/// holds every root of that commit's chain, so the roots decide. Read after the review ref exists: that ref names the
+/// stamped chain, which holds none of the original commits.
+pub fn chain_held(slot: &Path, base: &str, head: &str) -> Result<bool, TrailerError> {
+    let range = format!("{base}..{head}");
+    let listed = text(slot, &["rev-list", "--parents", range.as_str()])?;
+    let rows: Vec<Vec<&str>> = listed
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let members: HashSet<&str> = rows.iter().filter_map(|row| row.first().copied()).collect();
+    for row in &rows {
+        let Some((commit, parents)) = row.split_first() else {
+            continue;
+        };
+        let root = parents.iter().all(|parent| !members.contains(parent));
+        if root && held_elsewhere(slot, None, commit)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The commits a pull request from `head` would add to the target: those `head` reaches and `upstream`, the target's tip
 /// fetched through the pinned endpoint, does not. Oldest first. The caller checks each against the stamped-commit records.
 pub fn delivered_commits(

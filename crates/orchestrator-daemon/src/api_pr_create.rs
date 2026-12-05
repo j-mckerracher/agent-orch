@@ -390,6 +390,15 @@ impl DaemonApi {
         if !head_branch_ok(&workspace.branch) {
             return Err("unsafe_branch");
         }
+        // A candidate whose commits the store does not all record is refused here, before the user is asked to approve
+        // and before the remote read below. The pull request opens only after the same check passes again.
+        stamped_identity(
+            &self.store,
+            task_id,
+            Path::new(&workspace.path),
+            &check.commit,
+            &check.base,
+        )?;
         // Settled and ineligible candidates have returned above, so only a candidate that would read the remote waits here.
         check_sink()?;
         let (_, target) = self.base_target(&task.contract.project_id, true)?;
@@ -827,7 +836,14 @@ impl DaemonApi {
         if head != candidate.commit {
             return Err(fail("sha_mismatch"));
         }
-        let identity = stamped_identity(&self.store, task_id, slot, candidate).map_err(&fail)?;
+        let identity = stamped_identity(
+            &self.store,
+            task_id,
+            slot,
+            &candidate.commit,
+            &candidate.base,
+        )
+        .map_err(&fail)?;
         let endpoint = match branch_push::single_endpoint(repository, "origin") {
             Ok(Some(url)) => url,
             Ok(None) => return Err(fail("remote_push_url")),
@@ -1375,15 +1391,13 @@ fn stamped_identity(
     store: &SqliteStore,
     task_id: &str,
     slot: &Path,
-    candidate: &Candidate,
+    commit: &str,
+    base: &str,
 ) -> Result<StampedCommit, Refusal> {
-    let commits =
-        delivered_commits(slot, &candidate.commit, &candidate.base).map_err(
-            |error| match error {
-                TrailerError::TruncatedHistory => "truncated_history",
-                _ => "worktree_unreadable",
-            },
-        )?;
+    let commits = delivered_commits(slot, commit, base).map_err(|error| match error {
+        TrailerError::TruncatedHistory => "truncated_history",
+        _ => "worktree_unreadable",
+    })?;
     let newest = commits.last().ok_or("no_task_commits")?;
     let recorded = store.stamped_commits(task_id).map_err(|_| "internal")?;
     if commits.iter().any(|commit| !recorded.contains_key(commit)) {

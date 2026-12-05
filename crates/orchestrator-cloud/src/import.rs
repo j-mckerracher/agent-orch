@@ -292,6 +292,18 @@ pub trait ReviewStamp {
     ) -> std::result::Result<bool, String> {
         Ok(existing == tip)
     }
+
+    /// Revalidates the chain `base..head` once the review ref names its stamp. A ref another party made for a chain
+    /// commit after `stamp` ran holds the chain this import writes, so an error refuses the import and takes the review
+    /// ref back. The default accepts.
+    fn revalidate(
+        &self,
+        _repo: &Path,
+        _base: &str,
+        _head: &str,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The stamp of an operator's review branch, which names no task and so carries no trailers. An operator makes such a
@@ -410,6 +422,13 @@ pub fn create_review_ref(
         slot_git_command(repo).args(["update-ref", reference.as_str(), tip.as_str(), ZERO_OID]),
         "update-ref",
     )?;
+    if let Err(reason) = stamp.revalidate(repo, &fetched.base_sha, &fetched.final_sha) {
+        run(
+            slot_git_command(repo).args(["update-ref", "-d", reference.as_str(), tip.as_str()]),
+            "update-ref",
+        )?;
+        return Err(local(&reason));
+    }
     Ok(review)
 }
 
@@ -1137,5 +1156,40 @@ mod tests {
         let review =
             create_review_ref(&repos.local, &repos.fetched(), &Unstamped).expect("the review ref");
         assert_eq!(review.sha, stamped);
+    }
+
+    /// A stamp that stamps nothing, and a chain another ref holds once the review ref exists.
+    struct HeldAfterCreate;
+
+    impl ReviewStamp for HeldAfterCreate {
+        fn stamp(
+            &self,
+            _repo: &Path,
+            _base: &str,
+            tip: &str,
+            _branch: &str,
+        ) -> std::result::Result<String, String> {
+            Ok(tip.to_owned())
+        }
+
+        fn revalidate(
+            &self,
+            _repo: &Path,
+            _base: &str,
+            _head: &str,
+        ) -> std::result::Result<(), String> {
+            Err("held".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_chain_held_after_the_review_ref_is_created_is_refused_and_the_ref_is_taken_back() {
+        let repos = Repos::with_entries(&[("returned", "100644", "returned\n")]);
+        let refused = create_review_ref(&repos.local, &repos.fetched(), &HeldAfterCreate);
+        assert!(
+            matches!(&refused, Err(Error::Local(reason)) if reason == "held"),
+            "{refused:?}"
+        );
+        assert_eq!(review_sha(&repos.local), None);
     }
 }

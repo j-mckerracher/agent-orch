@@ -1019,6 +1019,8 @@ fn slot_read(
 fn run_git(directory: &Path, args: &[&str], step: &'static str) -> Result<Output, Error> {
     let mut command = Command::new("git");
     command.current_dir(directory).args(args);
+    // A replacement ref must not change the diff verification reads: the candidate is the commit it names.
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let output = command.output()?;
@@ -1311,6 +1313,33 @@ mod tests {
             &result.protected_paths,
             CheckOutcome::Failed(detail) if detail.contains("config/ci/verification.yml")
         ));
+    }
+
+    #[test]
+    fn a_replacement_object_cannot_hide_a_protected_change() {
+        let temp = TempDir::new().unwrap();
+        let (repository, worktree) = setup_worktree(&temp, "task-a");
+        let base = worktree.base_sha().to_owned();
+        let candidate = commit_file(
+            worktree.path(),
+            "config/ci/verification.yml",
+            "weakened: true\n",
+        );
+        // The replacement reads the candidate as its base, so a diff that honours replacements shows no change.
+        git(
+            repository.path(),
+            &["replace", candidate.as_str(), base.as_str()],
+        );
+
+        let changed = changed_protected_paths(
+            &repository,
+            &base,
+            &candidate,
+            &["config/**/verification.yml".to_owned()],
+        )
+        .unwrap();
+
+        assert_eq!(changed, vec!["config/ci/verification.yml".to_owned()]);
     }
 
     #[test]
