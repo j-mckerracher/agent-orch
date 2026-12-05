@@ -856,8 +856,15 @@ impl InteractiveAgentHandle for OmpHandle {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
         }
         let id = self.alloc_id("turn");
-        let cmd = prompt_frame(&id, prompt, images);
-        self.stdin.write_line(&cmd.to_string()).await?;
+        let line = prompt_frame(&id, prompt, images).to_string();
+        if line.len() > super::FRAME_BYTES {
+            return Err(AgentError::Protocol(format!(
+                "the prompt and its pictures take {} bytes, more than OMP's {}-byte frame",
+                line.len(),
+                super::FRAME_BYTES
+            )));
+        }
+        self.stdin.write_line(&line).await?;
         self.turn_open = true;
         Ok(())
     }
