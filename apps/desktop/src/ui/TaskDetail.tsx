@@ -356,13 +356,14 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
             label: "Conversation",
             content: (
               <>
-                {record.state === "Queued" && <TaskQueueStatus key={taskId} taskId={taskId} agent={record.contract.agent} />}
+                {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} />}
                 {record.state === "Queued" && record.sessions.length === 0 && (
                   <p role="status">
                     Queued: the daemon has admitted this task but no agent has been launched and no session is recorded.
                   </p>
                 )}
                 <TaskConversation
+                  key={`conversation:${taskId}`}
                   taskId={taskId}
                   questionId={questionId}
                   projectId={projectId}
@@ -370,6 +371,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
                   sessionId={sessionId}
                   running={running}
                   agent={agentDisplayName(record.contract.agent)}
+                  agentId={record.contract.agent}
                   onRetry={canRetry ? retryTask : undefined}
                 />
               </>

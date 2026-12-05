@@ -23,7 +23,7 @@ import { useGate, useServices, useStore, useSurface, type SurfaceState } from ".
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
-import { CHAT_IMAGE_TYPES, usePendingAttachments } from "../../chat/pendingAttachments";
+import { CHAT_IMAGE_TYPES, formatBytes, imageTextBudgetFor, usePendingAttachments } from "../../chat/pendingAttachments";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -290,12 +290,16 @@ function Conversation({
     pendingAttachments.clear();
     setAttachmentRefusal(null);
   }, [option.key]);
+  // The model choice each message is sent with; null means the daemon default (DPES-1105).
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const addAttachments = (files: File[]) => {
     // An older daemon rejects the `images` field, so no image is staged for it and the reason shows under the composer.
     const images = imagesUnsupported ? files.filter(isChatImage) : [];
     setAttachmentRefusal(images.length > 0 ? IMAGES_REQUIRE_NEWER_DAEMON : null);
     const accepted = imagesUnsupported ? files.filter((file) => !isChatImage(file)) : files;
-    if (accepted.length > 0) void pendingAttachments.addFiles(accepted);
+    if (accepted.length > 0) {
+      void pendingAttachments.addFiles(accepted, { imageTextBudget: imageTextBudgetFor(choice?.agent) });
+    }
   };
   const removeAttachment = (id: string) => {
     setAttachmentRefusal(null);
@@ -307,8 +311,6 @@ function Conversation({
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
   const [busy, setBusy] = useState(false);
-  // The model choice each message is sent with; null means the daemon default (DPES-1105).
-  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [choiceBlocked, setChoiceBlocked] = useState<string | null>(null);
   // The modes each agent was set to in this session (DPES-1105). Until one is set, the agent's saved choice applies.
   const [modesByAgent, setModesByAgent] = useState<Record<string, ModeSelection>>({});
@@ -604,6 +606,12 @@ function Conversation({
 
   const draftBytes = utf8.encode(draft).length;
   const staged = pendingAttachments.attachments;
+  // The pictures' text, checked against the budget of the agent the message would go to.
+  const pictureBudget = imageTextBudgetFor(choice?.agent);
+  const imageText = staged.reduce(
+    (sum, attachment) => sum + (attachment.kind === "image" ? attachment.base64.length : 0),
+    0,
+  );
   let blocked: string | null = null;
   if (live) {
     const id = targetId(target);
@@ -625,6 +633,9 @@ function Conversation({
       blocked = staged.every((attachment) => attachment.kind === "image")
         ? "Images send when this conversation is idle."
         : "Attachments send when this conversation is idle.";
+    // The agent that reads the message is the one chosen now, so pictures staged for another may be too large for it.
+    else if (pictureBudget !== undefined && imageText > pictureBudget)
+      blocked = `The pictures take ${formatBytes(imageText)}, more than the ${formatBytes(pictureBudget)} the chosen agent reads in one message. Remove some, or choose another agent.`;
     // The daemon needs words with files, so a message of files alone waits for some text.
     else if (
       draft.trim() === "" &&

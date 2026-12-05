@@ -2362,6 +2362,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
 #[test]
 fn the_git_guard_is_for_tasks_below_full_only() {
     let job = |permission| Job {
+        images: Arc::from(Vec::new()),
         task_id: "t".into(),
         project_id: "p".into(),
         attempt_id: "a".into(),
@@ -2424,6 +2425,7 @@ fn an_owner_granted_gh_lists_it_once() {
 #[test]
 fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
     let owner = |permission| Job {
+        images: Arc::from(Vec::new()),
         task_id: "t".into(),
         project_id: "p".into(),
         attempt_id: "a".into(),
@@ -4375,6 +4377,7 @@ mod usage_paths {
         owner: &CancellationOwner,
     ) -> Result<MonitorOutcome, String> {
         let job = Job {
+            images: Arc::from(Vec::new()),
             task_id: owner.task_id.clone(),
             project_id: "p".into(),
             attempt_id: owner.attempt_id.clone(),
@@ -4601,6 +4604,7 @@ mod usage_paths {
     #[test]
     fn only_codex_falls_back_to_the_requested_model() {
         let job = |agent: &str, model: Option<&str>| Job {
+            images: Arc::from(Vec::new()),
             task_id: "t".into(),
             project_id: "p".into(),
             attempt_id: "a".into(),
@@ -5824,6 +5828,7 @@ mod steer_paths {
             let task_id = task_id.to_owned();
             thread::spawn(move || {
                 let job = Job {
+                    images: Arc::from(Vec::new()),
                     task_id: owner.task_id.clone(),
                     project_id: String::new(),
                     attempt_id: owner.attempt_id.clone(),
@@ -7307,4 +7312,81 @@ fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
 
     assert_eq!(changed, None);
     assert_eq!(stdout_of_git(&slot, &["rev-parse", "HEAD"]), base);
+}
+
+#[test]
+fn the_notes_number_each_pictured_reply_in_the_order_its_pictures_follow_the_prompt() {
+    let reply = |id: i64| orchestrator_store::PendingReply {
+        id,
+        kind: orchestrator_store::ReplyKind::UserMessage,
+        question: None,
+        text: "text".to_owned(),
+    };
+    let picture = |message: i64| {
+        (
+            message,
+            orchestrator_store::TaskMessageImage {
+                mime_type: "image/png".to_owned(),
+                data: vec![0; 16],
+            },
+        )
+    };
+    let replies = [reply(1), reply(2), reply(3)];
+    // Reply 2 carries two pictures and reply 3 one, so the turn numbers them 1 to 3 in reply order.
+    let pictures = [picture(2), picture(2), picture(3)];
+    assert_eq!(
+        picture_notes(&replies, &pictures),
+        vec![
+            None,
+            Some("Attached to this message: pictures 1 to 2 of this turn.".to_owned()),
+            Some("Attached to this message: picture 3 of this turn.".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_launch_carries_only_the_pictures_of_its_messages_and_only_to_omp() {
+    let picture = |message: i64, bytes: usize| {
+        (
+            message,
+            orchestrator_store::TaskMessageImage {
+                mime_type: "image/png".to_owned(),
+                data: vec![0; bytes],
+            },
+        )
+    };
+    let waiting = vec![picture(1, 16), picture(2, 16), picture(2, 16), picture(3, 16)];
+    // A retry that delivers messages 1 and 2 carries their three pictures, in message order. Message 3 stays out.
+    let sent = pictures_for_delivery(OMP_AGENT, &[1, 2], waiting.clone()).unwrap();
+    assert_eq!(
+        sent.iter().map(|(message, _)| *message).collect::<Vec<_>>(),
+        vec![1, 2, 2]
+    );
+    // A launch on another agent cannot carry them, so it is refused rather than sent as text alone.
+    assert_eq!(
+        pictures_for_delivery("claude", &[1, 2], waiting.clone()).err(),
+        Some(PICTURES_NEED_OMP)
+    );
+    // With no picture of a delivered message waiting, any agent may launch.
+    assert!(pictures_for_delivery("claude", &[], waiting.clone())
+        .unwrap()
+        .is_empty());
+    // Pictures past the frame budget are refused.
+    let large = vec![picture(1, 600 * 1024), picture(2, 600 * 1024)];
+    assert_eq!(
+        pictures_for_delivery(OMP_AGENT, &[1, 2], large).err(),
+        Some(PICTURES_TOO_LARGE)
+    );
+}
+
+#[test]
+fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
+    let empty_len = orchestrator_agents::omp::prompt_command("", &[])
+        .to_string()
+        .len();
+    let max_body = orchestrator_agents::omp::FRAME_BYTES
+        - empty_len
+        - orchestrator_agents::omp::COMMAND_ID_OVERHEAD;
+    assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
+    assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
 }

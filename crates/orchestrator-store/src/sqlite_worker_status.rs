@@ -131,6 +131,23 @@ pub struct PendingReply {
     pub text: String,
 }
 
+/// One picture a user's message to a task carries: its declared type and its decoded bytes. Stored once,
+/// with the message, and read back only to deliver it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TaskMessageImage {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+impl fmt::Debug for TaskMessageImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskMessageImage")
+            .field("mime_type", &self.mime_type)
+            .field("bytes", &self.data.len())
+            .finish()
+    }
+}
+
 /// Why the store refused a wait or reply write. Carried inside a `StoreError::Io` of kind
 /// `InvalidInput`; [`WaitError::of`] reads it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +171,12 @@ pub enum WaitError {
     /// The task's record was pruned by retention (DPES-1220). Its agent session is gone, so it
     /// cannot be continued; a new task carries the work on.
     TaskPruned,
+    /// A message with pictures reached a task that takes none in its state: a running, unstarted, verifying or
+    /// pruned task takes its messages text-only. Nothing is written.
+    PicturesNotQueueable,
+    /// The pictures waiting for the task, with the ones in this message, would take more than one OMP frame's
+    /// budget. Nothing is written.
+    PicturesFull,
 }
 
 impl fmt::Display for WaitError {
@@ -167,6 +190,10 @@ impl fmt::Display for WaitError {
             Self::BadLine => "a status line or a worker question is not accepted",
             Self::NoSession => "the task has no agent session to continue",
             Self::TaskPruned => "the task was pruned by retention and cannot be continued",
+            Self::PicturesNotQueueable => "pictures go only to a task waiting for its next message",
+            Self::PicturesFull => {
+                "the pictures waiting for the task would take more than one frame's budget"
+            }
         })
     }
 }
@@ -591,8 +618,26 @@ impl SqliteStore {
         author: MessageAuthor,
         slot_returned: bool,
     ) -> Result<(), StoreError> {
+        self.queue_message_with_images(task_id, key, text, author, slot_returned, Vec::new(), 0)
+    }
+
+    /// [`Self::queue_message`] for a message that carries pictures. They are written with the message, in its
+    /// transaction. A message with pictures may have no text. The task's state and the pictures waiting for it
+    /// plus these are checked in the same transaction, so a concurrent resume cannot slip past either check.
+    pub fn queue_message_with_images(
+        &self,
+        task_id: &str,
+        key: &str,
+        text: &str,
+        author: MessageAuthor,
+        slot_returned: bool,
+        images: Vec<TaskMessageImage>,
+        picture_budget: usize,
+    ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
-        check_message_text(author, text)?;
+        if images.is_empty() || !text.is_empty() {
+            check_message_text(author, text)?;
+        }
         if !(1..=160).contains(&key.len()) {
             return Err(WaitError::BadLine.into());
         }
@@ -612,6 +657,9 @@ impl SqliteStore {
                 return Err(WaitError::TaskPruned.into());
             }
             let state = current_task_state(&mut transaction, &task_id).await?;
+            if !images.is_empty() && !takes_pictures(&state) {
+                return Err(WaitError::PicturesNotQueueable.into());
+            }
             let attempt_id = match state {
                 TaskState::Waiting => waiting_attempt(&mut transaction, &task_id).await?,
                 // Both user and coordinator/global orchestrator messages can target a running
@@ -676,7 +724,22 @@ impl SqliteStore {
             if queued >= MAX_QUEUED_MESSAGES {
                 return Err(WaitError::QueueFull.into());
             }
-            insert_message(
+            if !images.is_empty() {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM((LENGTH(i.data) + 2) / 3 * 4), 0) FROM task_message_images i \
+                     JOIN task_messages m ON m.id = i.message_id \
+                     WHERE m.task_id = ? AND m.delivered_session_id IS NULL",
+                )
+                .bind(&task_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+                let waiting = usize::try_from(waiting).unwrap_or(usize::MAX);
+                let incoming: usize = images.iter().map(|image| base64_len(image.data.len())).sum();
+                if waiting.saturating_add(incoming) > picture_budget {
+                    return Err(WaitError::PicturesFull.into());
+                }
+            }
+            let message_id = insert_message(
                 &mut transaction,
                 &task_id,
                 attempt_id.as_deref(),
@@ -685,6 +748,7 @@ impl SqliteStore {
                 author,
             )
             .await?;
+            insert_images(&mut transaction, message_id, &images).await?;
             bump_task_version(&mut transaction, &task_id).await?;
             transaction.commit().await?;
             Ok(())
@@ -714,6 +778,37 @@ impl SqliteStore {
             .fetch_one(&pool)
             .await?;
             Ok(exists)
+        })
+    }
+
+    /// The pictures of the task's undelivered messages, by message id and in the order sent. A resume reads them
+    /// before it plans its batch, so a picture travels only with a message that batch delivers.
+    pub fn undelivered_message_images(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<(i64, TaskMessageImage)>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT i.message_id, i.mime_type, i.data FROM task_message_images i \
+                 JOIN task_messages m ON m.id = i.message_id \
+                 WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
+                 ORDER BY i.message_id, i.position",
+            )
+            .bind(&task_id)
+            .fetch_all(&pool)
+            .await?;
+            rows.into_iter()
+                .map(|row| -> Result<(i64, TaskMessageImage), StoreError> {
+                    Ok((
+                        row.try_get::<i64, _>("message_id")?,
+                        TaskMessageImage {
+                            mime_type: row.try_get::<String, _>("mime_type")?,
+                            data: row.try_get::<Vec<u8>, _>("data")?,
+                        },
+                    ))
+                })
+                .collect()
         })
     }
 
@@ -759,6 +854,21 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             Ok(ids.into_iter().collect())
+        })
+    }
+
+    /// Whether a message was marked delivered to this session. A launch whose prompt the agent refused leaves its
+    /// messages delivered and unread, so the failure must say they need sending again.
+    pub fn messages_delivered_to_session(&self, session_id: &str) -> Result<bool, StoreError> {
+        let session_id = session_id.to_owned();
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM task_messages WHERE delivered_session_id = ?)",
+            )
+            .bind(&session_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
         })
     }
 
@@ -1109,7 +1219,7 @@ pub(crate) fn check_message_text(author: MessageAuthor, text: &str) -> Result<()
     Ok(())
 }
 
-/// Writes one `message` row. The caller holds the transaction and decides the limits.
+/// Writes one `message` row and returns its id. The caller holds the transaction and decides the limits.
 pub(crate) async fn insert_message(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
@@ -1117,8 +1227,8 @@ pub(crate) async fn insert_message(
     key: &str,
     text: &str,
     author: MessageAuthor,
-) -> Result<(), StoreError> {
-    sqlx::query(
+) -> Result<i64, StoreError> {
+    let result = sqlx::query(
         "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author) \
          VALUES (?, ?, 'message', ?, ?, ?)",
     )
@@ -1129,6 +1239,44 @@ pub(crate) async fn insert_message(
     .bind(author.as_str())
     .execute(&mut **transaction)
     .await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// The base64 text of `bytes` bytes of data, padding included.
+fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// Whether a message may carry pictures in this state: a waiting task, or a finished one that reopens to resume.
+fn takes_pictures(state: &TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Waiting
+            | TaskState::Succeeded
+            | TaskState::Failed
+            | TaskState::VerificationFailed
+            | TaskState::Cancelled
+    )
+}
+
+/// Writes the pictures of one message, numbered from one in the order sent.
+async fn insert_images(
+    transaction: &mut Transaction<'_, Sqlite>,
+    message_id: i64,
+    images: &[TaskMessageImage],
+) -> Result<(), StoreError> {
+    for (position, image) in (1_i64..).zip(images) {
+        sqlx::query(
+            "INSERT INTO task_message_images (message_id, position, mime_type, data) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(message_id)
+        .bind(position)
+        .bind(image.mime_type.as_str())
+        .bind(image.data.as_slice())
+        .execute(&mut **transaction)
+        .await?;
+    }
     Ok(())
 }
 

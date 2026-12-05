@@ -99,6 +99,8 @@ export const IMAGES_REQUIRE_NEWER_DAEMON = "Update the daemon to send images.";
 const ATTACHMENT_REFUSAL_PREFIXES = [
   "images_unsupported: ",
   "images_not_queueable: ",
+  "images_too_large: ",
+  "images_invalid: ",
   "files_unsupported: ",
   "files_not_queueable: ",
 ];
