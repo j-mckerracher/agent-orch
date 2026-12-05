@@ -194,9 +194,9 @@ One plan, one trust record write, one proxy, one driver run, one read. The helpe
 
 ```sh
 # 1. Plan, no cloud I/O: keys, siem-export.json, manifest.json. Prints the manifest sha256.
-python3 make_run.py runs/live live 18741 https://us-central1-d-dataapi-vhsnosd6zq-uc.a.run.app/v1/ingest/audit-batches 600 200 90 mckerracher.joshua@mayo.edu <driver binary>
+python3 make_run.py runs/live live 18741 https://us-central1-d-dataapi-vhsnosd6zq-uc.a.run.app/v1/ingest/audit-batches 600 200 90 <expected principal> <driver binary>
 # 2. Cross-check, plan mode only, same run id, no I/O.
-audit-qualify --mode=plan --event-type=audit.activity --run-id=aq-dpes740-p95-202612051810 --run-start-utc=<UTC> --expected-principal=mckerracher.joshua@mayo.edu --receiver-auth=none
+audit-qualify --mode=plan --event-type=audit.activity --run-id=aq-dpes740-p95-202612051810 --run-start-utc=<UTC> --expected-principal=<expected principal> --receiver-auth=none
 # 3. Trust record: one create-only Firestore document under ADC. Refuses a manifest whose sha256 differs from the reviewed value, or an ADC principal other than the expected one.
 python3 create_trust_doc.py runs/live/manifest.json <manifest sha256>
 # 4. Recording proxy: stops on the first non-200, on a receipt that does not accept every member, or on attempt 41.
