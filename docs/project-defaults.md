@@ -4,11 +4,10 @@ Each repository has defaults that apply to its tasks. Edit them on the repositor
 
 ## Open a repository's defaults
 
-Use any of these paths:
+Use either of these paths:
 
 - Click Repositories in the sidebar, click Open on the repository, then click the Defaults tab.
 - Click Settings in the sidebar, choose Repositories, then click Defaults on the repository's row.
-- In the Orchestrator Workspace, choose the repository's coordinator, if it has one, and click Repository settings under its name.
 
 On the Repositories page, a filter box appears when more than 10 repositories are registered. It matches the repository name or any part of its path.
 
