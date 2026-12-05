@@ -78,10 +78,10 @@ Status: **NOT RUN.** The manual macOS and Windows runs are still owed. No row be
 - Steps: Use a debug build of the bundled app (`npm run tauri -- build --debug`), where Tauri enables developer tools by default. A release build has no developer tools, because this repo does not enable Tauri's devtools feature; if you can only run a release build, record C-12 as BLOCKED. Open the developer tools with the platform shortcut (macOS: Cmd+Option+I; Windows: Ctrl+Shift+I or F12) and open the Console tab. Run C-04 through C-11 with it open. Filter the console for "Content Security Policy" or "violates".
 - Expected: No CSP violation messages. Keep one console capture per platform.
 
-### C-13 Known gap: the task window has no picture control
+### C-13 Task window pictures (OMP)
 
-- Steps: Open a task window (a task's chat) and look at its reply box.
-- Expected: No attach control, and pasting a picture does nothing. The PR states this gap: task-window images need a persisted task-message log and `tasks.message` support for images, which are not in this change. A `PASS` here means the gap is still exactly as described.
+- Steps: Open the task window of an OMP task that is waiting for a reply. Paste `small.png` into its reply box, type "Describe it.", and send. Then open the task window of a Codex task and look at its reply box. Then stage a picture in a task that is running, and read the reply box.
+- Expected: The OMP reply box shows a `Remove small.png` thumbnail, and the sent message shows the text with the picture inline under it. The Codex reply box offers no attach control. The running task's reply box says that pictures send when the agent is waiting, and its Queue button is disabled. After a restart or a window reopen the picture is not shown: task messages are not read back from the daemon yet, so the restart check of C-11 does not apply to task windows.
 
 ## 3. Windows only
 

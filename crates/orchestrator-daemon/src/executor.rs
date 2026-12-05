@@ -1991,6 +1991,7 @@ impl Inner {
         let owns_pull_request =
             worker_environment::owns_pull_request_for(&self.store, &task.contract, &agent);
         let job = Job {
+            images: Arc::from(Vec::new()),
             task_id: task_id.clone(),
             project_id: task.contract.project_id.clone(),
             attempt_id: format!("{task_id}-attempt-{number}"),
@@ -2231,32 +2232,49 @@ impl Inner {
         let (checkout, status_file, launch, workstream) = match prepared {
             Ok(prepared) => prepared,
             Err((reason, detail)) => {
-                // No process exists yet: take the attempt through Running so
-                // it can end Failed, and fail the task so it can be retried.
-                store
-                    .transition(&task_id, TaskEvent::ExecutionStarted)
-                    .map_err(|e| format!("cannot start task: {e}"))?;
-                store
-                    .update_attempt_state(&task_id, &job.attempt_id, AttemptState::Running)
-                    .map_err(|e| format!("cannot start attempt: {e}"))?;
-                store
-                    .record_attempt_failure(&task_id, &job.attempt_id, reason)
-                    .map_err(|e| format!("cannot fail attempt: {e}"))?;
-                store
-                    .transition(&task_id, TaskEvent::ExecutionFailed)
-                    .map_err(|e| format!("cannot fail task: {e}"))?;
+                // No process exists yet, so the attempt ends Failed and the task can be retried.
+                fail_unstarted_attempt(store, &task_id, &job.attempt_id, reason)?;
                 return Err(detail);
             }
         };
         job.worktree = checkout.path.clone();
         job.base_commit = checkout.base_commit.clone();
         job.slot = launch.slot;
+        // Record the workspace as soon as the checkout is leased, so any later refusal still leaves
+        // its ownership recorded for cleanup and never strands a worktree slot.
+        let path = checkout.path.display().to_string();
+        let workspace = if in_place {
+            Workspace::in_place(workspace_id, task_id.clone(), path)
+        } else {
+            Workspace {
+                id: workspace_id,
+                task_id: task_id.clone(),
+                path,
+                branch: checkout.branch,
+                base_commit: checkout.base_commit,
+            }
+        };
+        store
+            .add_workspace(&workspace)
+            .map_err(|error| format!("cannot record worktree: {error}"))?;
         let plugin_dir = job.status_dir.join(worker_environment::PLUGIN_DIR);
         // What the user wrote before the task started goes with its first instructions.
         let early = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
+        // The pictures of those messages go with the launch's first prompt, so a launch that delivers a message
+        // delivers its pictures too. A launch that cannot carry them fails here, before any message is marked delivered.
+        let waiting = store
+            .undelivered_message_images(&task_id)
+            .map_err(|error| format!("cannot read the pictures: {error}"))?;
+        let pictures = match pictures_for_delivery(&job.agent, &early_ids, waiting) {
+            Ok(pictures) => pictures,
+            Err(reason) => {
+                fail_unstarted_attempt(store, &task_id, &job.attempt_id, reason)?;
+                return Err(reason.to_owned());
+            }
+        };
         let cli_guard = cli_guard_for_task_launch(store, &job);
         let pull_request_base = job
             .owns_pull_request
@@ -2292,24 +2310,22 @@ impl Inner {
             .record_attempt_workstream_bytes(&task_id, &job.attempt_id, workstream_bytes as u64)
             .map_err(|error| format!("cannot record the workstream context size: {error}"))?;
         job.objective = objective;
-        let early = replies_for_worker(&early, &job.project_id, &job.status_dir);
-        job.objective
-            .push_str(&orchestrator_core::brief::render_launch_messages(&early));
-        let path = checkout.path.display().to_string();
-        let workspace = if in_place {
-            Workspace::in_place(workspace_id, task_id.clone(), path)
-        } else {
-            Workspace {
-                id: workspace_id,
-                task_id: task_id.clone(),
-                path,
-                branch: checkout.branch,
-                base_commit: checkout.base_commit,
+        let mut early_replies = replies_for_worker(&early, &job.project_id, &job.status_dir);
+        for (reply, note) in early_replies.iter_mut().zip(picture_notes(&early, &pictures)) {
+            if let Some(note) = note {
+                reply.text.push_str("\n\n");
+                reply.text.push_str(&note);
             }
-        };
-        store
-            .add_workspace(&workspace)
-            .map_err(|error| format!("cannot record worktree: {error}"))?;
+        }
+        job.objective
+            .push_str(&orchestrator_core::brief::render_launch_messages(&early_replies));
+        let images: Vec<orchestrator_agents::ImageInput> =
+            pictures.into_iter().map(|(_, image)| image).collect();
+        if !images.is_empty() && !prompt_fits_frame(&job.objective, &images) {
+            fail_unstarted_attempt(store, &task_id, &job.attempt_id, PROMPT_TOO_LARGE)?;
+            return Err(PROMPT_TOO_LARGE.to_owned());
+        }
+        job.images = Arc::from(images);
         store
             .transition(&task_id, TaskEvent::ExecutionStarted)
             .map_err(|error| format!("cannot start task: {error}"))?;
@@ -2489,27 +2505,53 @@ impl Inner {
             &task_id,
             target.status_attempt_number,
         );
-        let rendered = replies_for_worker(&replies, &contract.project_id, &status);
+        let mut rendered = replies_for_worker(&replies, &contract.project_id, &status);
         let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
             .flatten();
-        let batch = if target.follow_up {
-            orchestrator_core::brief::render_follow_up_batch(
-                &rendered,
-                owns_pull_request,
-                pull_request_base.as_deref(),
-            )
-        } else {
-            orchestrator_core::brief::render_resume_batch(
-                &rendered,
-                owns_pull_request,
-                pull_request_base.as_deref(),
-            )
+        let render = |replies: &[orchestrator_core::brief::Reply]| {
+            if target.follow_up {
+                orchestrator_core::brief::render_follow_up_batch(
+                    replies,
+                    owns_pull_request,
+                    pull_request_base.as_deref(),
+                )
+            } else {
+                orchestrator_core::brief::render_resume_batch(
+                    replies,
+                    owns_pull_request,
+                    pull_request_base.as_deref(),
+                )
+            }
         };
-        let Some((prompt, delivered_count)) = batch else {
+        // The pictures of the messages this resume delivers go with its prompt. A refusal here fails the task before
+        // any message is marked delivered.
+        let delivered_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+        let waiting = store
+            .undelivered_message_images(&task_id)
+            .map_err(|error| format!("cannot read the pictures: {error}"))?;
+        let pictures = match pictures_for_delivery(&agent, &delivered_ids, waiting) {
+            Ok(pictures) => pictures,
+            Err(reason) => return fail(reason),
+        };
+        for (reply, note) in rendered.iter_mut().zip(picture_notes(&replies, &pictures)) {
+            if let Some(note) = note {
+                reply.text.push_str("\n\n");
+                reply.text.push_str(&note);
+            }
+        }
+        let Some((prompt, delivered_count)) = render(rendered.as_slice()) else {
             return fail("the replies are too long to send in one turn");
         };
+        if delivered_count != replies.len() {
+            return fail("the replies are too long to send in one turn");
+        }
+        let pictures: Vec<orchestrator_agents::ImageInput> =
+            pictures.into_iter().map(|(_, image)| image).collect();
+        if !pictures.is_empty() && !prompt_fits_frame(&prompt, &pictures) {
+            return fail(PROMPT_TOO_LARGE);
+        }
         let number = target.attempt_number;
         // A missing worktree is permanent, so it fails the task instead of being planned again
         // on every pass. Only a store read that failed is retried.
@@ -2541,6 +2583,7 @@ impl Inner {
             }
         }
         let mut job = Job {
+            images: Arc::from(pictures),
             task_id: task_id.clone(),
             project_id: contract.project_id.clone(),
             attempt_id: target.attempt_id.clone(),
@@ -2604,6 +2647,123 @@ impl Inner {
         self.start_supervisor(job)
     }
 }
+
+/// The note each reply with pictures gets: the turn's picture numbers for it. The pictures follow the prompt in
+/// the order of the replies, so the notes let the agent match each picture to its message.
+fn picture_notes<T>(
+    replies: &[orchestrator_store::PendingReply],
+    pictures: &[(i64, T)],
+) -> Vec<Option<String>> {
+    let mut next = 1;
+    replies
+        .iter()
+        .map(|reply| {
+            let count = pictures
+                .iter()
+                .filter(|(message, _)| *message == reply.id)
+                .count();
+            if count == 0 {
+                return None;
+            }
+            let first = next;
+            next += count;
+            let last = next - 1;
+            Some(if first == last {
+                format!("Attached to this message: picture {first} of this turn.")
+            } else {
+                format!("Attached to this message: pictures {first} to {last} of this turn.")
+            })
+        })
+        .collect()
+}
+
+/// The length of `bytes` as standard base64 text, padding included.
+fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// Takes an attempt that has no process yet through Running, so it ends Failed, and fails its task so it can be
+/// retried. The messages it did not deliver stay waiting.
+fn fail_unstarted_attempt(
+    store: &SqliteStore,
+    task_id: &str,
+    attempt_id: &str,
+    reason: &str,
+) -> Result<(), String> {
+    store
+        .transition(task_id, TaskEvent::ExecutionStarted)
+        .map_err(|e| format!("cannot start task: {e}"))?;
+    store
+        .update_attempt_state(task_id, attempt_id, AttemptState::Running)
+        .map_err(|e| format!("cannot start attempt: {e}"))?;
+    store
+        .record_attempt_failure(task_id, attempt_id, reason)
+        .map_err(|e| format!("cannot fail attempt: {e}"))?;
+    store
+        .transition(task_id, TaskEvent::ExecutionFailed)
+        .map_err(|e| format!("cannot fail task: {e}"))?;
+    Ok(())
+}
+
+/// The waiting pictures a launch or a resume delivers with the messages it marks delivered, each tagged with its
+/// message. Pictures go only to OMP, and their text must fit the budget the pictures share with the prompt.
+fn pictures_for_delivery(
+    agent: &str,
+    delivered: &[i64],
+    waiting: Vec<(i64, orchestrator_store::TaskMessageImage)>,
+) -> Result<Vec<(i64, orchestrator_agents::ImageInput)>, &'static str> {
+    let mine: Vec<_> = waiting
+        .into_iter()
+        .filter(|(message, _)| delivered.contains(message))
+        .collect();
+    if mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    if agent != OMP_AGENT {
+        return Err(PICTURES_NEED_OMP);
+    }
+    let text: usize = mine
+        .iter()
+        .map(|(_, picture)| base64_len(picture.data.len()))
+        .sum();
+    if text > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
+        return Err(PICTURES_TOO_LARGE);
+    }
+    Ok(mine
+        .into_iter()
+        .map(|(message, picture)| {
+            (
+                message,
+                orchestrator_agents::ImageInput {
+                    mime_type: picture.mime_type,
+                    data: picture.data,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Whether a prompt with its pictures fits one OMP frame. The frame is what OMP reads in one line.
+fn prompt_fits_frame(prompt: &str, images: &[orchestrator_agents::ImageInput]) -> bool {
+    orchestrator_agents::omp::prompt_command(prompt, images)
+        .to_string()
+        .len()
+        .saturating_add(orchestrator_agents::omp::COMMAND_ID_OVERHEAD)
+        <= orchestrator_agents::omp::FRAME_BYTES
+}
+
+/// The reason a refused launch shows when no message of it was delivered.
+pub(crate) const PROMPT_REFUSED: &str =
+    "The agent did not read the task's prompt. The daemon log has the reason. Retry the task.";
+/// The reason a refused launch shows when it carried messages. They are marked delivered, so Retry does not send them
+/// again; the user sends them in a new message.
+pub(crate) const PROMPT_REFUSED_AFTER_MESSAGES: &str = "The agent did not read the prompt that carried the messages sent to this task. They are marked delivered, so Retry does not send them again. Send them again in a new message.";
+/// The reason a failed launch shows when queued messages were already marked delivered to this session, or when that
+/// delivery state could not be read.
+pub(crate) const LAUNCH_FAILED_AFTER_MESSAGES: &str = "The daemon could not confirm that the agent read the messages sent to this task. They may already be marked delivered, so Retry will not resend them. Check whether the agent received them before sending them again in a new message; see the daemon log for details.";
+const PICTURES_NEED_OMP: &str = "The pictures waiting for this task go only to OMP, and this attempt would run on another agent. Retry once OMP can run the task.";
+const PICTURES_TOO_LARGE: &str = "The pictures waiting for this task are too large to send in one turn.";
+const PROMPT_TOO_LARGE: &str = "The messages and their pictures are too large to send in one turn.";
 
 /// The stored replies as the worker reads them. A user message that invokes a skill points the
 /// worker at a copy staged in `status_dir`. Skill folders are read only when some user message
@@ -2707,6 +2867,9 @@ struct Job {
     session: JobSession,
     diag: Diagnostics,
     output: Arc<OutputStore>,
+    /// The pictures the run's first prompt carries, in the order sent: those of the replies a resume delivers. A
+    /// launch carries none.
+    images: Arc<[orchestrator_agents::ImageInput]>,
 }
 
 impl Job {
@@ -3276,6 +3439,9 @@ async fn spawn_copilot(
 enum LaunchFailure {
     Compatibility(CompatibilityError),
     Other(String),
+    /// The launch's prompt was refused before the agent read it: the agent or its launcher rejected it, or it was
+    /// too large for one frame. Run agent turns this into the reason the task shows.
+    Prompt(String),
 }
 
 impl From<CompatibilityError> for LaunchFailure {
@@ -3403,6 +3569,7 @@ pub(crate) async fn launch_harness_check(
 ) -> Result<Box<dyn AgentHandle>, String> {
     let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
     let job = Job {
+        images: Arc::from(Vec::new()),
         task_id: "harness-check".to_owned(),
         project_id: String::new(),
         attempt_id: session_id.clone(),
@@ -3425,6 +3592,7 @@ pub(crate) async fn launch_harness_check(
         Ok((handle, _support)) => Ok(handle),
         Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
         Err(LaunchFailure::Other(detail)) => Err(detail),
+        Err(LaunchFailure::Prompt(detail)) => Err(detail),
     }
 }
 
@@ -3512,13 +3680,28 @@ async fn spawn_omp(
         .perform_handshake()
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
-    let _ = handle
-        .send_command(serde_json::json!({
-            "type": "prompt",
-            "message": job.objective,
-        }))
+    let payload = orchestrator_agents::omp::prompt_command(&job.objective, &job.images);
+    if payload
+        .to_string()
+        .len()
+        .saturating_add(orchestrator_agents::omp::COMMAND_ID_OVERHEAD)
+        > orchestrator_agents::omp::FRAME_BYTES
+    {
+        return Err(LaunchFailure::Prompt(format!(
+            "the prompt and its pictures take more than OMP's {}-byte frame",
+            orchestrator_agents::omp::FRAME_BYTES
+        )));
+    }
+    let response = handle
+        .send_command(payload)
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
+    if !response.success {
+        let reason = response
+            .error
+            .unwrap_or_else(|| "no reason given".to_owned());
+        return Err(LaunchFailure::Prompt(format!("OMP rejected the prompt: {reason}")));
+    }
     Ok((
         Box::new(handle),
         ChannelSupport {
@@ -3563,7 +3746,43 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     let detail = error.to_string();
                     (format!("{} task at {} permission did not start. {detail}", job.agent, job.permission.as_str()), detail)
                 }
-                LaunchFailure::Other(detail) => ("The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details.".to_owned(), detail),
+                LaunchFailure::Other(detail) => {
+                    let delivered = match store.messages_delivered_to_session(&job.session_id) {
+                        Ok(delivered) => Some(delivered),
+                        Err(error) => {
+                            job.diag.error(
+                                LOG,
+                                "delivered_messages_unreadable",
+                                &job.event_fields(&[("error", &error.to_string())]),
+                            );
+                            None
+                        }
+                    };
+                    let reason = match delivered {
+                        Some(false) => "The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details.",
+                        Some(true) | None => LAUNCH_FAILED_AFTER_MESSAGES,
+                    };
+                    (reason.to_owned(), detail)
+                }
+                LaunchFailure::Prompt(detail) => {
+                    let delivered = match store.messages_delivered_to_session(&job.session_id) {
+                        Ok(delivered) => Some(delivered),
+                        Err(error) => {
+                            job.diag.error(
+                                LOG,
+                                "delivered_messages_unreadable",
+                                &job.event_fields(&[("error", &error.to_string())]),
+                            );
+                            None
+                        }
+                    };
+                    let reason = match delivered {
+                        Some(false) => PROMPT_REFUSED,
+                        Some(true) => PROMPT_REFUSED_AFTER_MESSAGES,
+                        None => LAUNCH_FAILED_AFTER_MESSAGES,
+                    };
+                    (reason.to_owned(), detail)
+                }
             };
             fail_before_agent_exit(store, job, Some(&reason));
             let (worktree, uncommitted) = preserved_work(job);

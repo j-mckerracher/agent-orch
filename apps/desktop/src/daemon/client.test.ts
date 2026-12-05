@@ -4,7 +4,7 @@ import { DaemonError, isMissingFeature } from "./errors";
 import { IdempotencyTracker } from "./idempotency";
 import { DaemonSession } from "./session";
 import { M5_03_CAPABILITIES, type DaemonEvent } from "./types";
-import { FakeDaemon, mkEvent, until } from "../test/fakeDaemon";
+import { FakeDaemon, mkEvent, mkTask, until } from "../test/fakeDaemon";
 
 async function open(fake: FakeDaemon, requestTimeoutMs = 1000) {
   return new DaemonSession(await fake.open(M5_03_CAPABILITIES), { requestTimeoutMs });
@@ -356,5 +356,20 @@ describe("IdempotencyTracker", () => {
   it("keeps scopes independent", () => {
     const tracker = make();
     expect(tracker.keyFor("cancel:1", "x")).not.toBe(tracker.keyFor("cancel:2", "x"));
+  });
+});
+
+describe("DaemonApi task message images", () => {
+  it("sends a message's pictures with it only when there are some", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t-w", "p", { state: "Waiting" })];
+    const api = new DaemonApi(await open(fake));
+    fake.stub("tasks.message", { task_id: "t-w", queued: true });
+    const image = { mime_type: "image/png", data: "AAAA" };
+    await api.tasksMessage("t-w", "look", "k1", undefined, [image]);
+    await api.tasksMessage("t-w", "plain", "k2");
+    const [withImage, plain] = fake.callsTo("tasks.message").map((c) => c.params as Record<string, unknown>);
+    expect(withImage).toMatchObject({ text: "look", idempotency_key: "k1", images: [image] });
+    expect(plain).not.toHaveProperty("images");
   });
 });
