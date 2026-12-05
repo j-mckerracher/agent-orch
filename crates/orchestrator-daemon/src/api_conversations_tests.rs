@@ -1056,8 +1056,6 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     let ws = json!({"kind": "workstream", "workstream_id": "ws-keep"});
     send(&api, global(), "GLOBAL-MESSAGE-4421", "k1").unwrap();
     send(&api, ws.clone(), "WS-MESSAGE-9988", "k-ws").unwrap();
-    assert!(on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
-    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
 
     let cleared = clear(&api, global(), "k2").unwrap();
     assert_eq!(cleared["cleared"], true);
@@ -1074,6 +1072,9 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     assert!(ws_entries
         .iter()
         .any(|entry| entry["body"] == "WS-MESSAGE-9988"));
+    // Release the SQLite connection before scanning files on disk so Windows does not fail with
+    // sharing/lock errors on store.sqlite-shm / store.sqlite-wal.
+    drop(api);
     assert!(!on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
     assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
     assert!(on_disk(directory.path(), "REPLY-MARKER-4421"));
