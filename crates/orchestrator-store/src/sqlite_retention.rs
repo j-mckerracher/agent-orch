@@ -596,6 +596,10 @@ async fn prune_task(
         .bind(task_id)
         .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM task_message_images WHERE message_id IN (SELECT id FROM task_messages WHERE task_id = ?)")
+        .bind(task_id)
+        .execute(&mut *transaction)
+        .await?;
     sqlx::query("DELETE FROM task_messages WHERE task_id = ?")
         .bind(task_id)
         .execute(&mut *transaction)

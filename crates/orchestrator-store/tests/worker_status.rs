@@ -18,8 +18,8 @@ use orchestrator_core::worker_status::{PullRequestReport, StatusLine, StatusVerb
 use orchestrator_core::Project;
 use orchestrator_store::{
     MessageAuthor, PullRequestChange, PullRequestClaim, PullRequestSeen, QuestionError,
-    QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError, WaitError, WorkerQuestion,
-    MAX_QUEUED_MESSAGES,
+    QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError, TaskMessageImage, WaitError,
+    WorkerQuestion, MAX_QUEUED_MESSAGES,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -1432,4 +1432,42 @@ fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that
         )
         .unwrap());
     assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
+}
+
+#[test]
+fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    finished_task(&store, "t1");
+    let picture = TaskMessageImage {
+        mime_type: "image/png".to_owned(),
+        data: vec![0x89, b'P', b'N', b'G'],
+    };
+    // A message may have no text when it carries a picture. A blank message without one is still refused.
+    assert!(store
+        .queue_message_with_images("t1", "k0", "", MessageAuthor::User, false, Vec::new())
+        .is_err());
+    store
+        .queue_message_with_images(
+            "t1",
+            "k1",
+            "",
+            MessageAuthor::User,
+            false,
+            vec![picture.clone()],
+        )
+        .unwrap();
+    let replies = store.pending_replies("t1").unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "");
+    assert_eq!(
+        store.undelivered_message_images("t1").unwrap(),
+        vec![(replies[0].id, picture)]
+    );
+
+    let ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+    store
+        .begin_resume("t1", &resumed_session("t1", 2), "abc-123", &ids)
+        .unwrap();
+    assert!(store.undelivered_message_images("t1").unwrap().is_empty());
 }

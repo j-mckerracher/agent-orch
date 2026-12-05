@@ -176,8 +176,8 @@ pub use sqlite_wake::{
     WakeOutcome, WakeRecord, WakeState, WAKE_PAGE_SIZE,
 };
 pub use sqlite_worker_status::{
-    MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
-    MAX_QUEUED_MESSAGES,
+    MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, TaskMessageImage, WaitError,
+    WorkerQuestion, MAX_QUEUED_MESSAGES,
 };
 pub use sqlite_workstream_transfer::{TransferOutcome, TransferRefusal};
 pub use sqlite_workstreams::{
