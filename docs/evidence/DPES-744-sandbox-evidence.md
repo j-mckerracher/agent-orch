@@ -93,7 +93,7 @@ Clock: the sender clock is offset from Google by a median of minus 273.6 ms. The
 3. Receiver cost scales with batch size. About 50 ms per member, from the 303 and 54 member POSTs. Exporter batches are capped at 500 members, so a full batch is an estimated 25 s at the receiver.
 4. The refused batch is the only event over five minutes. Seq 0 was receipted at 305.2 s and reached Cloud Logging at 306.8 s, as the 429 pause predicts. The other 599 events met the budget.
 5. Task lifecycle rows do not reach the SIEM. Of the 605 journal rows in the plan, 600 are session-scoped and projected. The five task-level rows were walked past, because those kinds have no reviewed mapping.
-6. No product defect was found. The exporter behaved to spec in every phase: the 429 pause, the 503 retries, the replay after SIGKILL, and the chain. Two harness defects were found in rehearsal and fixed in the scratch tooling. Phases ended on fixed sleeps, and the proxy's upstream timeout (25 s) was shorter than the exporter's request timeout (30 s). Neither is a product change, so this PR has no code commit.
+6. No product defect was found. The exporter behaved to spec in every phase: the 429 pause, the 503 retries, the replay after SIGKILL, and the chain. Two harness defects were found in rehearsal only and fixed in the scratch tooling before the live run: rehearsal phases initially ended on fixed sleeps (changed to end on delivery evidence for the live run), and the rehearsal proxy's upstream timeout (25 s) was shorter than the exporter's request timeout (30 s) (raised to 45 s for the live run). Neither is a product change, so this PR has no code commit.
 
 ## Rehearsals (harness validation, not evidence)
 
