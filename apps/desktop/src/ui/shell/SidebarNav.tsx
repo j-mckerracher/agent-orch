@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { GlobalView, Route } from "../router";
 import { NavLink } from "./NavLink";
+import { SidebarWorkstreams } from "./SidebarWorkstreams";
 
 interface NavItem {
   label: string;
@@ -32,12 +33,6 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
       icon: "▤",
       to: { name: "projects" },
       isCurrent: (current) => current.name !== "global",
-    },
-    {
-      label: "Workstreams",
-      icon: "☰",
-      to: { name: "global", view: "workstreams" },
-      isCurrent: globalItem("workstreams"),
     },
     {
       label: "Agents",
@@ -75,13 +70,17 @@ export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; 
   return (
     <nav aria-label="Primary views" className="shell-nav">
       {items.map((item) => (
-        <NavLink key={item.label} to={item.to} current={item.isCurrent(route)} className="shell-nav-link">
-          <span className="shell-nav-icon" aria-hidden="true">
-            {item.icon}
-          </span>
-          <span className="shell-nav-label">{item.label}</span>
-          {item.trailing}
-        </NavLink>
+        <Fragment key={item.label}>
+          {/* Workstreams is an expandable group of its own, listed just before Agents. */}
+          {item.label === "Agents" && <SidebarWorkstreams route={route} />}
+          <NavLink to={item.to} current={item.isCurrent(route)} className="shell-nav-link">
+            <span className="shell-nav-icon" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span className="shell-nav-label">{item.label}</span>
+            {item.trailing}
+          </NavLink>
+        </Fragment>
       ))}
     </nav>
   );

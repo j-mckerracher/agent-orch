@@ -69,6 +69,8 @@ const GATE_TONE = { pending: "warn", verified: "ok", failed: "bad" } as const;
 const GATE_LABEL = { pending: "pending", verified: "verified", failed: "failed" } as const;
 
 export const ARCHIVED_REASON = "Disabled: an archived workstream is read-only.";
+export const STALE_REASON = "Disabled: the connection was lost. Changes resume when the daemon is reachable again.";
+export const UNREAD_REASON = "Disabled: this workstream's details could not be read. Use Refresh to read them again.";
 
 interface Controls {
   run: Run;
@@ -273,7 +275,7 @@ export function AddObjectiveForm({ group, locked }: { group: WsGroup; locked: st
 }
 
 /**
- * The detail header's Actions menu. Suspend and the list order are advisory (the scheduler ignores
+ * The workstream Actions menu: the detail header's, or the sidebar row's with `compact`. Suspend and the list order are advisory (the scheduler ignores
  * both); archive is terminal and confirmed in a dialog. `fixtureReason` disables every item on placeholder data.
  * Suspend and Prioritize are minor and clear themselves; Archive stays until the next change.
  */
@@ -282,11 +284,20 @@ export function WorkstreamActions({
   first,
   locked,
   fixtureReason,
+  compact = false,
+  label = "Workstream actions",
+  trigger = <>Actions <span aria-hidden="true">⌄</span></>,
+  triggerClassName,
 }: {
   group: WsGroup;
   first: boolean;
   locked: string | null;
   fixtureReason: string | null;
+  /** The sidebar row's form: its two status messages sit in one compact block. */
+  compact?: boolean;
+  label?: string;
+  trigger?: ReactNode;
+  triggerClassName?: string;
 }) {
   const { surfaces } = useServices();
   const [confirming, setConfirming] = useState(false);
@@ -316,12 +327,17 @@ export function WorkstreamActions({
     },
     { label: "Archive workstream", onSelect: () => setConfirming(true), reason },
   ];
-  return (
+  const statuses = (
     <>
-      <ActionMenu label="Workstream actions" trigger={<>Actions <span aria-hidden="true">⌄</span></>} items={items} />
-      {/* Beside the trigger, outside the menu: the menu closes when an item is chosen. */}
       <ActionStatus action={minor} />
       <ActionStatus action={archive} />
+    </>
+  );
+  return (
+    <>
+      <ActionMenu label={label} trigger={trigger} triggerClassName={triggerClassName} items={items} />
+      {/* Beside the trigger, outside the menu: the menu closes when an item is chosen. */}
+      {compact ? <div className="shell-ws-status">{statuses}</div> : statuses}
       {confirming && (
         <Dialog
           title={`Archive "${group.title}"?`}

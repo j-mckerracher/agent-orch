@@ -28,12 +28,19 @@ export function normalizeFilter(value: string): TaskFilter {
 export const GLOBAL_VIEWS = ["workspace", "workstreams", "agents", "skills", "review", "mcp", "settings"] as const;
 export type GlobalView = (typeof GLOBAL_VIEWS)[number];
 
+/** The tabs of one workstream's detail, in the order its "+" menu lists them. Hash value of `tab`. */
+export const WORKSTREAM_TABS = ["overview", "tasks", "objectives", "dependencies", "activity", "knowledge"] as const;
+export type WorkstreamTab = (typeof WORKSTREAM_TABS)[number];
+export function isWorkstreamTab(value: string | null | undefined): value is WorkstreamTab {
+  return WORKSTREAM_TABS.some((tab) => tab === value);
+}
+
 const isGlobalView = (segment: string | undefined): segment is GlobalView =>
   GLOBAL_VIEWS.includes(segment as GlobalView);
 
 export type Route =
   // `proposalId` is the id of the card Ask about this opened the chat for: a proposal's or a question's.
-  | { name: "global"; view: GlobalView; workstreamId?: string; taskId?: string; projectId?: string; settingsPage?: string; proposalId?: string }
+  | { name: "global"; view: GlobalView; workstreamId?: string; tab?: WorkstreamTab; taskId?: string; projectId?: string; settingsPage?: string; proposalId?: string }
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "tasks"; projectId: string; filter: TaskFilter }
@@ -52,7 +59,9 @@ export function formatRoute(route: Route): string {
   switch (route.name) {
     case "global":
       // The selected workstream, task, settings page and proposal are only meaningful on their own views (DPES-1105, DPES-1044).
-      if (route.workstreamId !== undefined && route.view === "workstreams") return `#/workstreams?workstream=${enc(route.workstreamId)}`;
+      if (route.workstreamId !== undefined && route.view === "workstreams") {
+        return `#/workstreams?workstream=${enc(route.workstreamId)}${route.tab === undefined ? "" : `&tab=${route.tab}`}`;
+      }
       if (route.taskId !== undefined && (route.view === "agents" || route.view === "review")) return `#/${route.view}?task=${enc(route.taskId)}`;
       if (route.view === "review" && route.projectId !== undefined) return `#/review?project=${enc(route.projectId)}`;
       if (route.settingsPage !== undefined && route.view === "settings") return `#/settings?page=${enc(route.settingsPage)}`;
@@ -94,7 +103,11 @@ export function parseRoute(hash: string): Route {
       return projectId ? { name: "global", view: "review", projectId } : { name: "global", view: "review" };
     }
     const workstreamId = parts[0] === "workstreams" ? params.get("workstream") : null;
-    if (workstreamId) return { name: "global", view: parts[0], workstreamId };
+    if (workstreamId) {
+      // A tab must name one of the detail's tabs and needs a workstream; anything else opens the Overview tab.
+      const tab = params.get("tab");
+      return isWorkstreamTab(tab) ? { name: "global", view: parts[0], workstreamId, tab } : { name: "global", view: parts[0], workstreamId };
+    }
     const proposalId = parts[0] === "workspace" ? params.get("proposal") : null;
     if (proposalId) return { name: "global", view: parts[0], proposalId };
     const taskId = parts[0] === "agents" ? params.get("task") : null;

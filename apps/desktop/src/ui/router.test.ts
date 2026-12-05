@@ -64,6 +64,20 @@ describe("global routes", () => {
     expect(formatRoute({ name: "global", view: "workspace", workstreamId: "ws-1" })).toBe("#/workspace");
   });
 
+  it("formats and parses the tab of a workstream's detail, and drops a tab that is not one of the six", () => {
+    const route: Route = { name: "global", view: "workstreams", workstreamId: "ws-1", tab: "knowledge" };
+    expect(formatRoute(route)).toBe("#/workstreams?workstream=ws-1&tab=knowledge");
+    expect(parseRoute(formatRoute(route))).toEqual(route);
+    const unknown = parseRoute("#/workstreams?workstream=ws-1&tab=nonsense");
+    expect(unknown).toEqual({ name: "global", view: "workstreams", workstreamId: "ws-1" });
+    expect(unknown).not.toHaveProperty("tab");
+  });
+
+  it("drops a tab that names no workstream, both when parsed and when formatted", () => {
+    expect(parseRoute("#/workstreams?tab=tasks")).toEqual({ name: "global", view: "workstreams" });
+    expect(formatRoute({ name: "global", view: "workstreams", tab: "tasks" })).toBe("#/workstreams");
+  });
+
   it("formats and parses a settings page, and keeps the old bare link opening the first page", () => {
     const route: Route = { name: "global", view: "settings", settingsPage: "limits" };
     expect(formatRoute(route)).toBe("#/settings?page=limits");

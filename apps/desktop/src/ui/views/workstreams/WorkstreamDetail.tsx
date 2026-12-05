@@ -28,6 +28,7 @@ import { PlanEditing } from "./PlanEditing";
 import { KnowledgeSection } from "./KnowledgeSection";
 import { workstreamOwner } from "../../../sources/surfaces/knowledge";
 import { useServices } from "../../services";
+import { isWorkstreamTab, type WorkstreamTab } from "../../router";
 import { STATE_TONE } from "./tone";
 import { CapHitNote, CapHitsDetail, ParentLink, ParentReporting, SubWorkstreamsPanel } from "./SubWorkstreams";
 import { WsTabs } from "./WsTabs";
@@ -338,6 +339,8 @@ export function WorkstreamDetail({
   parent,
   subWorkstreams,
   onOpenWorkstream,
+  tab,
+  onTab,
 }: {
   group: WsGroup;
   /** The first open workstream: Prioritize has nothing left to do for it. */
@@ -356,6 +359,9 @@ export function WorkstreamDetail({
   /** The non-archived sub-workstreams of this workstream, in list order. */
   subWorkstreams: readonly WsGroup[];
   onOpenWorkstream: (id: string) => void;
+  /** The tab on screen: the route's, or Overview. */
+  tab: WorkstreamTab;
+  onTab: (tab: WorkstreamTab) => void;
 }) {
   const reasonId = useId();
   const { router } = useServices();
@@ -486,6 +492,10 @@ export function WorkstreamDetail({
 
       <WsTabs
         label={`Views of ${group.title}`}
+        activeId={tab}
+        onSelect={(id) => {
+          if (isWorkstreamTab(id)) onTab(id);
+        }}
         tabs={[
           {
             id: "overview",

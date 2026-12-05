@@ -299,6 +299,17 @@ describe("live data", () => {
     expect(screen.getByTestId("task-row")).toHaveTextContent("None until dispatched");
   });
 
+  it("opens the tab the route names, writes tab choices back to the route, and Back clears the route", async () => {
+    const { services, user } = await mount(daemon(), {
+      route: { name: "global", view: "workstreams", workstreamId: "ws-a", tab: "knowledge" },
+    });
+    expect(await screen.findByRole("tab", { name: "Knowledge" })).toHaveAttribute("aria-selected", "true");
+    await openTab(user, "Tasks");
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams", workstreamId: "ws-a", tab: "tasks" });
+    await backToList(user);
+    expect(services.router.getSnapshot()).toEqual(VIEW);
+  });
+
   it("shows why a queued task has not started in the task table and the activity list", async () => {
     const fake = daemon();
     fake.queue.dispatch_blocked = true;
@@ -1227,7 +1238,7 @@ describe("fixture mode", () => {
     expect(screen.getByRole("button", { name: "+ Add objective" })).toBeDisabled();
     await openTab(user, "Tasks");
     expect(within(view).queryAllByRole("link", { name: /Rotate signing keys/ })).toHaveLength(0);
-    expect(document.querySelector('a[href*="fixture"]')).toBeNull();
+    expect(view.querySelector('a[href*="fixture"]')).toBeNull();
     for (const name of ["Add task", "Remove task"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }

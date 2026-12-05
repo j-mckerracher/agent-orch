@@ -9,15 +9,35 @@ export interface WsTab {
 /**
  * Tablist for one workstream's detail (OX-W3). Roving tab stop with arrow, Home and End keys,
  * as in the decision filters. Inactive panels stay mounted and hidden, so their text is kept.
+ * With `activeId` the caller owns the selection: a choice calls `onSelect` and the route can hold it.
  */
-export function WsTabs({ label, tabs, actions }: { label: string; tabs: readonly WsTab[]; actions?: ReactNode }) {
+export function WsTabs({
+  label,
+  tabs,
+  actions,
+  activeId,
+  onSelect,
+}: {
+  label: string;
+  tabs: readonly WsTab[];
+  actions?: ReactNode;
+  /** Controlled mode: the selected tab id. Without it the tabs keep their own selection. */
+  activeId?: string;
+  onSelect?: (id: string) => void;
+}) {
   const baseId = useId();
   const [active, setActive] = useState<string | undefined>(tabs[0]?.id);
   const refs = useRef(new Map<string, HTMLButtonElement>());
-  const current = tabs.some((tab) => tab.id === active) ? active : tabs[0]?.id;
+  const selected = activeId === undefined ? active : activeId;
+  const current = tabs.some((tab) => tab.id === selected) ? selected : tabs[0]?.id;
+
+  const choose = (id: string) => {
+    if (activeId === undefined) setActive(id);
+    else onSelect?.(id);
+  };
 
   const select = (id: string) => {
-    setActive(id);
+    choose(id);
     refs.current.get(id)?.focus();
   };
 
@@ -52,7 +72,7 @@ export function WsTabs({ label, tabs, actions }: { label: string; tabs: readonly
               aria-controls={`${baseId}-panel-${tab.id}`}
               tabIndex={tab.id === current ? 0 : -1}
               className="ws-tab"
-              onClick={() => setActive(tab.id)}
+              onClick={() => choose(tab.id)}
             >
               {tab.label}
             </button>
