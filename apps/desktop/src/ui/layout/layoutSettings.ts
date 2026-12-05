@@ -1,11 +1,12 @@
 /**
  * Persisted shell layout: the sidebar width the user dragged to, whether it is collapsed (DPES-1102), and
- * whether the connection strip shows its explanatory notes (DPES-1105).
+ * whether the connection strip shows its explanatory notes (DPES-1105), and whether the sidebar's Workstreams list is open.
  *
  * Contract:
  * - Stored as one versioned JSON value. A missing key, unreadable store, corrupt JSON or a width outside
  *   `SIDEBAR_MIN`-`SIDEBAR_MAX` falls back to the defaults (`sidebarWidth: null` means "use the CSS default").
  *   A missing `connectionStripExpanded` reads as expanded, so values stored before DPES-1105 keep working.
+ * - A missing `workstreamsExpanded` reads as expanded, as `connectionStripExpanded` does.
  * - Storage may be missing or may throw (blocked profile, quota). The layout then applies for the current
  *   page only and `persisted` reports false.
  * - The saved width is kept raw. `shell.css` clamps it against the live viewport, so shrinking the window
@@ -33,6 +34,8 @@ interface StoredLayout {
   sidebarCollapsed: boolean;
   /** False when the user folded the connection strip's explanatory notes. */
   connectionStripExpanded: boolean;
+  /** False when the user collapsed the sidebar's Workstreams list. */
+  workstreamsExpanded: boolean;
 }
 
 export interface LayoutSnapshot extends StoredLayout {
@@ -46,7 +49,8 @@ export interface LayoutSettings {
   setSidebarWidth(width: number): void;
   setSidebarCollapsed(collapsed: boolean): void;
   setConnectionStripExpanded(expanded: boolean): void;
-  /** Back to the CSS default width, expanded. The connection strip choice is kept. */
+  setWorkstreamsExpanded(expanded: boolean): void;
+  /** Back to the CSS default width, expanded. The connection strip and Workstreams list choices are kept. */
   reset(): void;
 }
 
@@ -63,19 +67,20 @@ function defaultStorage(): LayoutStorage | null {
 }
 
 function read(storage: LayoutStorage | null): StoredLayout {
-  const fallback: StoredLayout = { sidebarWidth: null, sidebarCollapsed: false, connectionStripExpanded: true };
+  const fallback: StoredLayout = { sidebarWidth: null, sidebarCollapsed: false, connectionStripExpanded: true, workstreamsExpanded: true };
   if (!storage) return fallback;
   try {
     const raw = storage.getItem(LAYOUT_STORAGE_KEY);
     if (raw === null) return fallback;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null) return fallback;
-    const { sidebarWidth, sidebarCollapsed, connectionStripExpanded } = value as Record<string, unknown>;
+    const { sidebarWidth, sidebarCollapsed, connectionStripExpanded, workstreamsExpanded } = value as Record<string, unknown>;
     return {
       sidebarWidth:
         typeof sidebarWidth === "number" && sidebarWidth >= SIDEBAR_MIN && sidebarWidth <= SIDEBAR_MAX ? sidebarWidth : null,
       sidebarCollapsed: sidebarCollapsed === true,
       connectionStripExpanded: connectionStripExpanded !== false,
+      workstreamsExpanded: workstreamsExpanded !== false,
     };
   } catch {
     return fallback;
@@ -100,6 +105,7 @@ export function createLayoutSettings(storage: LayoutStorage | null = defaultStor
     sidebarWidth: snapshot.sidebarWidth,
     sidebarCollapsed: snapshot.sidebarCollapsed,
     connectionStripExpanded: snapshot.connectionStripExpanded,
+    workstreamsExpanded: snapshot.workstreamsExpanded,
   });
   const update = (next: StoredLayout) => {
     snapshot = { ...next, persisted: write(storage, next) };
@@ -114,6 +120,7 @@ export function createLayoutSettings(storage: LayoutStorage | null = defaultStor
     setSidebarWidth: (width) => update({ ...current(), sidebarWidth: clampSidebarWidth(width), sidebarCollapsed: false }),
     setSidebarCollapsed: (collapsed) => update({ ...current(), sidebarCollapsed: collapsed }),
     setConnectionStripExpanded: (expanded) => update({ ...current(), connectionStripExpanded: expanded }),
+    setWorkstreamsExpanded: (expanded) => update({ ...current(), workstreamsExpanded: expanded }),
     reset: () => update({ ...current(), sidebarWidth: null, sidebarCollapsed: false }),
   };
 }
@@ -135,6 +142,7 @@ export function useLayoutSettings(
     setSidebarWidth: settings.setSidebarWidth,
     setSidebarCollapsed: settings.setSidebarCollapsed,
     setConnectionStripExpanded: settings.setConnectionStripExpanded,
+    setWorkstreamsExpanded: settings.setWorkstreamsExpanded,
     reset: settings.reset,
   };
 }

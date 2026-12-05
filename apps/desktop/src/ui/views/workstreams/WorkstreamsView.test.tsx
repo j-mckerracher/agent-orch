@@ -299,6 +299,17 @@ describe("live data", () => {
     expect(screen.getByTestId("task-row")).toHaveTextContent("None until dispatched");
   });
 
+  it("opens the tab the route names, writes tab choices back to the route, and Back clears the route", async () => {
+    const { services, user } = await mount(daemon(), {
+      route: { name: "global", view: "workstreams", workstreamId: "ws-a", tab: "knowledge" },
+    });
+    expect(await screen.findByRole("tab", { name: "Knowledge" })).toHaveAttribute("aria-selected", "true");
+    await openTab(user, "Tasks");
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams", workstreamId: "ws-a", tab: "tasks" });
+    await backToList(user);
+    expect(services.router.getSnapshot()).toEqual(VIEW);
+  });
+
   it("shows why a queued task has not started in the task table and the activity list", async () => {
     const fake = daemon();
     fake.queue.dispatch_blocked = true;

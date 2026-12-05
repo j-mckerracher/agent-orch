@@ -19,11 +19,17 @@ export function ActionMenu({
   trigger,
   items,
   triggerClassName = "ws-actions-trigger",
+  triggerTitle,
+  header,
 }: {
   label: string;
   trigger: ReactNode;
   items: readonly MenuItem[];
   triggerClassName?: string;
+  /** Tooltip on the trigger. */
+  triggerTitle?: string;
+  /** Rendered first inside the menu, above the items. */
+  header?: ReactNode;
 }) {
   const ids = useId();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -59,11 +65,13 @@ export function ActionMenu({
         aria-expanded={popover.open}
         aria-controls={`${ids}-menu`}
         aria-label={label}
+        title={triggerTitle}
         onClick={() => popover.setOpen((value) => !value)}
       >
         {trigger}
       </button>
       <div ref={menuRef} id={`${ids}-menu`} role="menu" aria-label={label} className="ws-actions-menu" hidden={!popover.open}>
+        {header}
         {items.map((item) => (
           <button
             key={item.label}
