@@ -78,9 +78,9 @@ struct Pr {
     allowlist: orchestrator_core::approval::ApproverAllowlist,
 }
 
-/// A project whose main branch is `base` on the remote, and a granted cloud candidate of `candidate`
-/// checked out in a worktree on `BRANCH`.
-fn ready() -> Pr {
+/// A project whose main branch is `base` on the remote, and a cloud candidate of `candidate` checked out
+/// in a worktree on `BRANCH`. Its candidate check is requested, not granted.
+fn candidate_requested() -> Pr {
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
@@ -156,6 +156,13 @@ fn ready() -> Pr {
         actor,
         allowlist,
     };
+    request_candidate_check(&pr);
+    pr
+}
+
+/// `candidate_requested`, with the user's grant of the candidate check.
+fn ready() -> Pr {
+    let pr = candidate_requested();
     grant_candidate_check(&pr);
     pr
 }
@@ -253,8 +260,8 @@ fn cloud_task(api: &DaemonApi, project: &str, base: &str, candidate: &str, works
         .unwrap();
 }
 
-/// The user's grant of the candidate check, as `approvals.resolve` records it.
-fn grant_candidate_check(pr: &Pr) {
+/// The candidate check the import requests. It stays pending until the user grants it.
+fn request_candidate_check(pr: &Pr) {
     let check = authorization::candidate_check(
         TASK,
         RUN,
@@ -281,6 +288,10 @@ fn grant_candidate_check(pr: &Pr) {
             &serde_json::to_value(&check).unwrap(),
         )
         .unwrap();
+}
+
+/// The user's grant of the candidate check, as `approvals.resolve` records it.
+fn grant_candidate_check(pr: &Pr) {
     pr.api
         .store
         .approve_approval(CHECK_APPROVAL, &pr.actor, &pr.allowlist)
@@ -359,6 +370,65 @@ fn the_landing_pass_requests_one_pull_request_approval_for_a_granted_candidate()
 }
 
 #[test]
+fn a_pull_request_that_is_not_granted_is_neither_pushed_nor_opened() {
+    let pr = ready();
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+
+    let id = pr
+        .requested_pull_request()
+        .expect("the landing pass requested the pull request approval");
+    let state = pr
+        .store()
+        .approval_records_for_task(TASK)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.id == id)
+        .map(|record| record.state);
+    assert!(matches!(
+        state,
+        Some(orchestrator_core::approval::ApprovalState::Requested)
+    ));
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_candidate_whose_check_is_not_granted_is_neither_requested_pushed_nor_opened() {
+    let pr = candidate_requested();
+    pr.api.pr_create_pending();
+    pr.api.pr_create_pending();
+
+    assert_eq!(pr.requested_pull_request(), None);
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
+fn a_candidate_whose_newest_check_failed_is_not_offered_a_pull_request() {
+    let pr = ready();
+    pr.store()
+        .record_verification_result(
+            &orchestrator_core::records::VerificationRun {
+                id: format!("{TASK}-verification-2"),
+                task_id: TASK.to_owned(),
+                commit: pr.candidate.clone(),
+                status: "failed".to_owned(),
+                log_path: None,
+            },
+            3,
+            4,
+            &json!({"commands": [{"program": "cargo", "status": "Failed", "exit_code": 1, "duration_ms": 5}]}),
+        )
+        .unwrap();
+    pr.api.pr_create_pending();
+
+    assert_eq!(pr.requested_pull_request(), None);
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
+}
+
+#[test]
 fn a_granted_pull_request_pushes_create_only_opens_it_and_records_its_facts() {
     let pr = ready();
     let approval = pr.request_and_grant();
@@ -412,6 +482,30 @@ fn the_pull_request_body_names_the_task_and_the_approval() {
     assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
     assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
     assert!(body.contains(JIRA), "{body}");
+}
+
+#[test]
+fn the_pull_request_body_names_the_cloud_run_and_the_checks_it_passed() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let created = pr.created();
+    let body = &created[0].body;
+    assert!(
+        body.contains(&format!("cloud run `{RUN}`, attempt 1")),
+        "{body}"
+    );
+    assert!(body.contains("Import status: verified."), "{body}");
+    assert!(
+        body.contains("Overall verification result: passed."),
+        "{body}"
+    );
+    assert!(
+        body.contains("Verification commands recorded: 1. All are listed."),
+        "{body}"
+    );
+    assert!(body.contains("- cargo - passed, exit 0, 5 ms"), "{body}");
 }
 
 #[test]
