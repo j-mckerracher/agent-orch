@@ -367,7 +367,15 @@ impl OmpHandle {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("id".to_owned(), Value::String(id.clone()));
         }
-        self.stdin.write_line(&payload.to_string()).await?;
+        let line = payload.to_string();
+        if line.len() > super::FRAME_BYTES {
+            return Err(AgentError::Protocol(format!(
+                "the command takes {} bytes, more than OMP's {}-byte frame",
+                line.len(),
+                super::FRAME_BYTES
+            )));
+        }
+        self.stdin.write_line(&line).await?;
         self.wait_for_response(&id).await
     }
 
@@ -925,7 +933,6 @@ pub fn prompt_frame(id: &str, message: &str, images: &[ImageInput]) -> Value {
     }
     frame
 }
-
 /// The `prompt` command for one turn, without a correlation id: `send_command` adds one.
 pub fn prompt_command(message: &str, images: &[ImageInput]) -> Value {
     let mut command = json!({"type": "prompt", "message": message});
@@ -934,6 +941,9 @@ pub fn prompt_command(message: &str, images: &[ImageInput]) -> Value {
     }
     command
 }
+
+/// Byte allowance for the `"id":"cmd-<u64>",` field that `send_command` adds when serializing a command.
+pub const COMMAND_ID_OVERHEAD: usize = 32;
 
 fn prompt_images(images: &[ImageInput]) -> Value {
     Value::Array(
