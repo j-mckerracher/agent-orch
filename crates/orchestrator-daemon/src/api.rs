@@ -331,11 +331,36 @@ struct TaskMessageParams {
     images: Option<Vec<conversation_images::ImageParam>>,
 }
 
+/// The agent a message's pictures reach: the saved session's agent for a waiting or finished task. After a provider
+/// failover it can differ from the contract's, and the resume and the reopen run it, so the check reads it too.
+fn picture_agent(
+    store: &SqliteStore,
+    task: &orchestrator_store::TaskRecord,
+) -> Result<String, RpcError> {
+    let id = task.contract.id.as_str();
+    let saved = match task.state {
+        TaskState::Waiting => store
+            .resume_target(id)
+            .map_err(map_store_error)?
+            .and_then(|target| target.agent),
+        TaskState::Succeeded
+        | TaskState::Failed
+        | TaskState::VerificationFailed
+        | TaskState::Cancelled => store
+            .continuable_session(id)
+            .map_err(map_store_error)?
+            .map(|(_, agent)| agent),
+        _ => None,
+    };
+    Ok(saved.unwrap_or_else(|| task.contract.agent.clone()))
+}
+
 /// Checks that `images` can go to `task` now, and decodes them. Pictures travel only to a task waiting for its next
-/// message, and only on the agent whose task route carries them, which is OMP. Each refusal names its rule.
+/// message, and only on the agent that will run it, which must be OMP. Each refusal names its rule.
 fn task_pictures(
     task: &orchestrator_store::TaskRecord,
     delivery: TaskMessageDelivery,
+    run_agent: &str,
     images: &[conversation_images::ImageParam],
 ) -> Result<Vec<orchestrator_store::TaskMessageImage>, RpcError> {
     let finished = matches!(
@@ -350,9 +375,9 @@ fn task_pictures(
             conversation_images::task_images_not_queueable_message(),
         ));
     }
-    if task.contract.agent != orchestrator_agents::omp::OMP_AGENT {
+    if run_agent != orchestrator_agents::omp::OMP_AGENT {
         return Err(RpcError::InvalidParamsDetail(
-            conversation_images::task_images_unsupported_message(&task.contract.agent),
+            conversation_images::task_images_unsupported_message(run_agent),
         ));
     }
     let pictures = conversation_images::validate_task_images(images)?;
@@ -2602,7 +2627,10 @@ impl DaemonApi {
             || {
                 let task = self.store.get(&request.task_id).map_err(map_store_error)?;
                 let pictures = match request.images.as_deref() {
-                    Some(images) => Some(task_pictures(&task, delivery, images)?),
+                    Some(images) => {
+                        let run_agent = picture_agent(&self.store, &task)?;
+                        Some(task_pictures(&task, delivery, &run_agent, images)?)
+                    }
                     None => None,
                 };
                 if delivery == TaskMessageDelivery::Steer {
@@ -2672,6 +2700,7 @@ impl DaemonApi {
                         MessageAuthor::User,
                         slot_returned,
                         pictures,
+                        orchestrator_agents::omp::IMAGE_TEXT_BUDGET,
                     ),
                     None => self.store.queue_message(
                         &request.task_id,
@@ -3517,6 +3546,12 @@ fn map_wait_error(error: StoreError) -> RpcError {
             | WaitError::TaskPruned,
         ) => RpcError::Conflict,
         Some(WaitError::BadLine) => RpcError::InvalidParams,
+        Some(WaitError::PicturesNotQueueable) => {
+            RpcError::InvalidParamsDetail(conversation_images::task_images_not_queueable_message())
+        }
+        Some(WaitError::PicturesFull) => {
+            RpcError::InvalidParamsDetail(conversation_images::task_images_full_message())
+        }
         _ => map_store_error(error),
     }
 }

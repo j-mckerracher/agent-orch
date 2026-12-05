@@ -2491,7 +2491,7 @@ impl Inner {
             &task_id,
             target.status_attempt_number,
         );
-        let rendered = replies_for_worker(&replies, &contract.project_id, &status);
+        let mut rendered = replies_for_worker(&replies, &contract.project_id, &status);
         let owns_pull_request = worker_environment::owns_pull_request_for(store, contract, &agent);
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
@@ -2511,34 +2511,35 @@ impl Inner {
                 )
             }
         };
-        let Some((prompt, count)) = render(rendered.as_slice()) else {
+        // The pictures waiting for the task, in the order of their replies. The queue keeps them within one frame, so
+        // every undelivered reply goes in this turn: the store refuses a resume that delivers only some of them.
+        let pictures: Vec<_> = store
+            .undelivered_message_images(&task_id)
+            .map_err(|error| format!("cannot read the pictures: {error}"))?
+            .into_iter()
+            .filter(|(message, _)| replies.iter().any(|reply| reply.id == *message))
+            .collect();
+        for (reply, note) in rendered.iter_mut().zip(picture_notes(&replies, &pictures)) {
+            if let Some(note) = note {
+                reply.text.push_str("\n\n");
+                reply.text.push_str(&note);
+            }
+        }
+        let Some((prompt, delivered_count)) = render(rendered.as_slice()) else {
             return fail("the replies are too long to send in one turn");
         };
-        // A picture travels with its message, so the batch stops before the first reply whose pictures would
-        // overflow the frame beside the prompt.
-        let pictures = store
-            .undelivered_message_images(&task_id)
-            .map_err(|error| format!("cannot read the pictures: {error}"))?;
-        let fitting = replies_within_picture_budget(&replies, &pictures, count);
-        let (prompt, delivered_count) = if fitting == count {
-            (prompt, count)
-        } else {
-            match render(&rendered[..fitting]) {
-                Some(batch) => batch,
-                None => return fail("the replies are too long to send in one turn"),
-            }
-        };
-        if delivered_count == 0 {
-            return fail("the pictures of its waiting message are too large to send in one turn");
+        if delivered_count != replies.len() {
+            return fail("the replies are too long to send in one turn");
         }
-        let delivered_ids: Vec<i64> = replies
+        let picture_bytes: usize = pictures
             .iter()
-            .take(delivered_count)
-            .map(|reply| reply.id)
-            .collect();
+            .map(|(_, picture)| base64_len(picture.data.len()))
+            .sum();
+        if picture_bytes > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
+            return fail("the pictures waiting for this task are too large to send in one turn");
+        }
         let pictures: Vec<orchestrator_agents::ImageInput> = pictures
             .into_iter()
-            .filter(|(message, _)| delivered_ids.contains(message))
             .map(|(_, picture)| orchestrator_agents::ImageInput {
                 mime_type: picture.mime_type,
                 data: picture.data,
@@ -2643,26 +2644,33 @@ impl Inner {
     }
 }
 
-/// How many of the first `count` replies a resume delivers with their pictures. The batch stops before the first
-/// reply whose pictures would take the pictures past the frame's budget beside the prompt. A reply's pictures travel
-/// with it, so none rides a turn that cannot carry it.
-fn replies_within_picture_budget(
+/// The note each reply with pictures gets: the turn's picture numbers for it. The pictures follow the prompt in
+/// the order of the replies, so the notes let the agent match each picture to its message.
+fn picture_notes(
     replies: &[orchestrator_store::PendingReply],
     pictures: &[(i64, orchestrator_store::TaskMessageImage)],
-    count: usize,
-) -> usize {
-    let mut used = 0;
-    for (index, reply) in replies.iter().take(count).enumerate() {
-        used += pictures
-            .iter()
-            .filter(|(message, _)| *message == reply.id)
-            .map(|(_, picture)| base64_len(picture.data.len()))
-            .sum::<usize>();
-        if used > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
-            return index;
-        }
-    }
-    count
+) -> Vec<Option<String>> {
+    let mut next = 1;
+    replies
+        .iter()
+        .map(|reply| {
+            let count = pictures
+                .iter()
+                .filter(|(message, _)| *message == reply.id)
+                .count();
+            if count == 0 {
+                return None;
+            }
+            let first = next;
+            next += count;
+            let last = next - 1;
+            Some(if first == last {
+                format!("Attached to this message: picture {first} of this turn.")
+            } else {
+                format!("Attached to this message: pictures {first} to {last} of this turn.")
+            })
+        })
+        .collect()
 }
 
 /// The length of `bytes` as standard base64 text, padding included.
@@ -3581,13 +3589,25 @@ async fn spawn_omp(
         .perform_handshake()
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
-    let _ = handle
-        .send_command(orchestrator_agents::omp::prompt_command(
-            &job.objective,
-            &job.images,
-        ))
+    let payload = orchestrator_agents::omp::prompt_command(&job.objective, &job.images);
+    if payload.to_string().len() > orchestrator_agents::omp::FRAME_BYTES {
+        return Err(LaunchFailure::Other(format!(
+            "the prompt and its pictures take more than OMP's {}-byte frame",
+            orchestrator_agents::omp::FRAME_BYTES
+        )));
+    }
+    let response = handle
+        .send_command(payload)
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
+    if !response.success {
+        let reason = response
+            .error
+            .unwrap_or_else(|| "no reason given".to_owned());
+        return Err(LaunchFailure::Other(format!(
+            "OMP rejected the prompt: {reason}. The message is recorded and the agent did not read it; send it again."
+        )));
+    }
     Ok((
         Box::new(handle),
         ChannelSupport {

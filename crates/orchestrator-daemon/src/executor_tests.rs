@@ -7311,38 +7311,31 @@ fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
 }
 
 #[test]
-fn a_resume_batch_stops_before_the_reply_whose_pictures_overflow_the_frame() {
+fn the_notes_number_each_pictured_reply_in_the_order_its_pictures_follow_the_prompt() {
     let reply = |id: i64| orchestrator_store::PendingReply {
         id,
         kind: orchestrator_store::ReplyKind::UserMessage,
         question: None,
         text: "text".to_owned(),
     };
-    let picture = |message: i64, bytes: usize| {
+    let picture = |message: i64| {
         (
             message,
             orchestrator_store::TaskMessageImage {
                 mime_type: "image/png".to_owned(),
-                data: vec![0; bytes],
+                data: vec![0; 16],
             },
         )
     };
     let replies = [reply(1), reply(2), reply(3)];
-    // 600 KiB is about 800 KiB of base64: the first picture fits the frame beside its prompt, the second does not.
-    let pictures = [
-        picture(1, 600 * 1024),
-        picture(2, 600 * 1024),
-        picture(3, 1024),
-    ];
-    assert_eq!(replies_within_picture_budget(&replies, &pictures, 3), 1);
+    // Reply 2 carries two pictures and reply 3 one, so the turn numbers them 1 to 3 in reply order.
+    let pictures = [picture(2), picture(2), picture(3)];
     assert_eq!(
-        replies_within_picture_budget(&replies, &[], 3),
-        3,
-        "text alone is never cut"
-    );
-    assert_eq!(
-        replies_within_picture_budget(&replies, &pictures, 1),
-        1,
-        "the count the text batch chose is never raised"
+        picture_notes(&replies, &pictures),
+        vec![
+            None,
+            Some("Attached to this message: pictures 1 to 2 of this turn.".to_owned()),
+            Some("Attached to this message: picture 3 of this turn.".to_owned()),
+        ]
     );
 }

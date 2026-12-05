@@ -164,7 +164,7 @@ pub(crate) fn validate_task_images(images: &[ImageParam]) -> Result<Vec<ImageInp
     let text: usize = images.iter().map(|image| image.data.len()).sum();
     if text > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
         return Err(invalid(format!(
-            "images: together they are larger than {} KiB, the most OMP takes in one message",
+            "images_too_large: together they are larger than {} KiB, the most OMP takes in one message",
             orchestrator_agents::omp::IMAGE_TEXT_BUDGET / 1024
         )));
     }
@@ -184,6 +184,15 @@ pub(crate) fn task_images_unsupported_message(agent: &str) -> String {
     format!(
         "{IMAGES_UNSUPPORTED}: {agent} cannot take pictures for a task message. Remove the pictures \
          to send the text."
+    )
+}
+
+/// The message of pictures that would take more than one OMP frame's budget together with the pictures already
+/// waiting for the task. The message is refused, and nothing is written.
+pub(crate) fn task_images_full_message() -> String {
+    format!(
+        "images_too_large: the pictures waiting for this task and these would take more than {} KiB together, the most OMP takes in one message. Wait for the agent to read the waiting message, then send these.",
+        orchestrator_agents::omp::IMAGE_TEXT_BUDGET / 1024
     )
 }
 

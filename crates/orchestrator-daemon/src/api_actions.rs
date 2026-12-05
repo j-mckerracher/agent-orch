@@ -709,11 +709,14 @@ impl Execution {
                             }
                         }
                         let qid = question_id(&format!("conflict:{}", request.idempotency_key));
-                        let existing_excerpt: String = existing.text.chars().take(120).collect();
+                        let existing_excerpt: String = conflict_order_label(&existing.text)
+                            .chars()
+                            .take(120)
+                            .collect();
                         let incoming_excerpt: String = request.text.chars().take(120).collect();
                         let conflict_options = vec![
                             orchestrator_core::question::QuestionOption::simple(
-                                existing.text.clone(),
+                                conflict_order_label(&existing.text),
                             ),
                             orchestrator_core::question::QuestionOption::simple(
                                 request.text.clone(),
@@ -3456,4 +3459,14 @@ fn action_decision_summary(action: &Action) -> String {
         full.push('…');
     }
     full
+}
+
+/// The words a conflict question shows for an order. A picture-only order has no text, so it is named for its
+/// pictures: an option needs a nonempty label.
+fn conflict_order_label(text: &str) -> String {
+    if text.trim().is_empty() {
+        "the pictures sent earlier (no text)".to_owned()
+    } else {
+        text.to_owned()
+    }
 }
