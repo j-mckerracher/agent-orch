@@ -171,6 +171,12 @@ pub enum WaitError {
     /// The task's record was pruned by retention (DPES-1220). Its agent session is gone, so it
     /// cannot be continued; a new task carries the work on.
     TaskPruned,
+    /// A message with pictures reached a task that takes none in its state: a running, unstarted, verifying or
+    /// pruned task takes its messages text-only. Nothing is written.
+    PicturesNotQueueable,
+    /// The pictures waiting for the task, with the ones in this message, would take more than one OMP frame's
+    /// budget. Nothing is written.
+    PicturesFull,
 }
 
 impl fmt::Display for WaitError {
@@ -184,6 +190,10 @@ impl fmt::Display for WaitError {
             Self::BadLine => "a status line or a worker question is not accepted",
             Self::NoSession => "the task has no agent session to continue",
             Self::TaskPruned => "the task was pruned by retention and cannot be continued",
+            Self::PicturesNotQueueable => "pictures go only to a task waiting for its next message",
+            Self::PicturesFull => {
+                "the pictures waiting for the task would take more than one frame's budget"
+            }
         })
     }
 }
@@ -608,11 +618,12 @@ impl SqliteStore {
         author: MessageAuthor,
         slot_returned: bool,
     ) -> Result<(), StoreError> {
-        self.queue_message_with_images(task_id, key, text, author, slot_returned, Vec::new())
+        self.queue_message_with_images(task_id, key, text, author, slot_returned, Vec::new(), 0)
     }
 
     /// [`Self::queue_message`] for a message that carries pictures. They are written with the message, in its
-    /// transaction, and a message with pictures may have no text.
+    /// transaction. A message with pictures may have no text. The task's state and the pictures waiting for it
+    /// plus these are checked in the same transaction, so a concurrent resume cannot slip past either check.
     pub fn queue_message_with_images(
         &self,
         task_id: &str,
@@ -621,6 +632,7 @@ impl SqliteStore {
         author: MessageAuthor,
         slot_returned: bool,
         images: Vec<TaskMessageImage>,
+        picture_budget: usize,
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
         if images.is_empty() || !text.is_empty() {
@@ -645,6 +657,9 @@ impl SqliteStore {
                 return Err(WaitError::TaskPruned.into());
             }
             let state = current_task_state(&mut transaction, &task_id).await?;
+            if !images.is_empty() && !takes_pictures(&state) {
+                return Err(WaitError::PicturesNotQueueable.into());
+            }
             let attempt_id = match state {
                 TaskState::Waiting => waiting_attempt(&mut transaction, &task_id).await?,
                 // Both user and coordinator/global orchestrator messages can target a running
@@ -708,6 +723,21 @@ impl SqliteStore {
             .await?;
             if queued >= MAX_QUEUED_MESSAGES {
                 return Err(WaitError::QueueFull.into());
+            }
+            if !images.is_empty() {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(SUM((LENGTH(i.data) + 2) / 3 * 4), 0) FROM task_message_images i \
+                     JOIN task_messages m ON m.id = i.message_id \
+                     WHERE m.task_id = ? AND m.delivered_session_id IS NULL",
+                )
+                .bind(&task_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+                let waiting = usize::try_from(waiting).unwrap_or(usize::MAX);
+                let incoming: usize = images.iter().map(|image| base64_len(image.data.len())).sum();
+                if waiting.saturating_add(incoming) > picture_budget {
+                    return Err(WaitError::PicturesFull.into());
+                }
             }
             let message_id = insert_message(
                 &mut transaction,
@@ -1195,6 +1225,23 @@ pub(crate) async fn insert_message(
     .execute(&mut **transaction)
     .await?;
     Ok(result.last_insert_rowid())
+}
+
+/// The base64 text of `bytes` bytes of data, padding included.
+fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// Whether a message may carry pictures in this state: a waiting task, or a finished one that reopens to resume.
+fn takes_pictures(state: &TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Waiting
+            | TaskState::Succeeded
+            | TaskState::Failed
+            | TaskState::VerificationFailed
+            | TaskState::Cancelled
+    )
 }
 
 /// Writes the pictures of one message, numbered from one in the order sent.

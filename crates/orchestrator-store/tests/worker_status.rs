@@ -1434,6 +1434,9 @@ fn a_closed_pull_request_fails_a_pull_request_wait_with_its_reason_and_only_that
     assert_eq!(store.get("t2").unwrap().state, TaskState::Waiting);
 }
 
+/// The pictures one message may carry into a task, base64 included: the OMP frame's budget for a turn.
+const PICTURE_BUDGET: usize = 960 * 1024;
+
 #[test]
 fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
     let directory = tempfile::tempdir().unwrap();
@@ -1445,7 +1448,15 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
     };
     // A message may have no text when it carries a picture. A blank message without one is still refused.
     assert!(store
-        .queue_message_with_images("t1", "k0", "", MessageAuthor::User, false, Vec::new())
+        .queue_message_with_images(
+            "t1",
+            "k0",
+            "",
+            MessageAuthor::User,
+            false,
+            Vec::new(),
+            PICTURE_BUDGET,
+        )
         .is_err());
     store
         .queue_message_with_images(
@@ -1455,6 +1466,7 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
             MessageAuthor::User,
             false,
             vec![picture.clone()],
+            PICTURE_BUDGET,
         )
         .unwrap();
     let replies = store.pending_replies("t1").unwrap();
@@ -1474,8 +1486,42 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
         adapter: "codex".into(),
         state: SessionState::Spawning,
     };
-    store
-        .begin_resume("t1", &session, "abc-123", &ids)
-        .unwrap();
+    store.begin_resume("t1", &session, "abc-123", &ids).unwrap();
     assert!(store.undelivered_message_images("t1").unwrap().is_empty());
+}
+
+#[test]
+fn pictures_waiting_for_a_task_must_fit_one_frame_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    finished_task(&store, "t1");
+    // 600 KiB of data is about 800 KiB of base64: one such picture fits the budget and two do not.
+    let picture = || TaskMessageImage {
+        mime_type: "image/png".to_owned(),
+        data: vec![0; 600 * 1024],
+    };
+    store
+        .queue_message_with_images(
+            "t1",
+            "k1",
+            "",
+            MessageAuthor::User,
+            false,
+            vec![picture()],
+            PICTURE_BUDGET,
+        )
+        .unwrap();
+    let refused = store
+        .queue_message_with_images(
+            "t1",
+            "k2",
+            "",
+            MessageAuthor::User,
+            false,
+            vec![picture()],
+            PICTURE_BUDGET,
+        )
+        .unwrap_err();
+    assert_eq!(WaitError::of(&refused), Some(WaitError::PicturesFull));
+    assert_eq!(store.pending_replies("t1").unwrap().len(), 1);
 }
