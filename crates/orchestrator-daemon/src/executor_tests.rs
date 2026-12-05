@@ -7378,3 +7378,15 @@ fn a_launch_carries_only_the_pictures_of_its_messages_and_only_to_omp() {
         Some(PICTURES_TOO_LARGE)
     );
 }
+
+#[test]
+fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
+    let empty_len = orchestrator_agents::omp::prompt_command("", &[])
+        .to_string()
+        .len();
+    let max_body = orchestrator_agents::omp::FRAME_BYTES
+        - empty_len
+        - orchestrator_agents::omp::COMMAND_ID_OVERHEAD;
+    assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
+    assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
+}

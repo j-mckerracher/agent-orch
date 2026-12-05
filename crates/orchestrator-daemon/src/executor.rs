@@ -2240,6 +2240,23 @@ impl Inner {
         job.worktree = checkout.path.clone();
         job.base_commit = checkout.base_commit.clone();
         job.slot = launch.slot;
+        // Record the workspace as soon as the checkout is leased, so any later refusal still leaves
+        // its ownership recorded for cleanup and never strands a worktree slot.
+        let path = checkout.path.display().to_string();
+        let workspace = if in_place {
+            Workspace::in_place(workspace_id, task_id.clone(), path)
+        } else {
+            Workspace {
+                id: workspace_id,
+                task_id: task_id.clone(),
+                path,
+                branch: checkout.branch,
+                base_commit: checkout.base_commit,
+            }
+        };
+        store
+            .add_workspace(&workspace)
+            .map_err(|error| format!("cannot record worktree: {error}"))?;
         let plugin_dir = job.status_dir.join(worker_environment::PLUGIN_DIR);
         // What the user wrote before the task started goes with its first instructions.
         let early = store
@@ -2309,21 +2326,6 @@ impl Inner {
             return Err(PROMPT_TOO_LARGE.to_owned());
         }
         job.images = Arc::from(images);
-        let path = checkout.path.display().to_string();
-        let workspace = if in_place {
-            Workspace::in_place(workspace_id, task_id.clone(), path)
-        } else {
-            Workspace {
-                id: workspace_id,
-                task_id: task_id.clone(),
-                path,
-                branch: checkout.branch,
-                base_commit: checkout.base_commit,
-            }
-        };
-        store
-            .add_workspace(&workspace)
-            .map_err(|error| format!("cannot record worktree: {error}"))?;
         store
             .transition(&task_id, TaskEvent::ExecutionStarted)
             .map_err(|error| format!("cannot start task: {error}"))?;
@@ -2746,6 +2748,7 @@ fn prompt_fits_frame(prompt: &str, images: &[orchestrator_agents::ImageInput]) -
     orchestrator_agents::omp::prompt_command(prompt, images)
         .to_string()
         .len()
+        .saturating_add(orchestrator_agents::omp::COMMAND_ID_OVERHEAD)
         <= orchestrator_agents::omp::FRAME_BYTES
 }
 
@@ -2755,6 +2758,9 @@ pub(crate) const PROMPT_REFUSED: &str =
 /// The reason a refused launch shows when it carried messages. They are marked delivered, so Retry does not send them
 /// again; the user sends them in a new message.
 pub(crate) const PROMPT_REFUSED_AFTER_MESSAGES: &str = "The agent did not read the prompt that carried the messages sent to this task. They are marked delivered, so Retry does not send them again. Send them again in a new message.";
+/// The reason a failed launch shows when queued messages were already marked delivered to this session, or when that
+/// delivery state could not be read.
+pub(crate) const LAUNCH_FAILED_AFTER_MESSAGES: &str = "The daemon could not confirm that the agent read the messages sent to this task. They may already be marked delivered, so Retry will not resend them. Check whether the agent received them before sending them again in a new message; see the daemon log for details.";
 const PICTURES_NEED_OMP: &str = "The pictures waiting for this task go only to OMP, and this attempt would run on another agent. Retry once OMP can run the task.";
 const PICTURES_TOO_LARGE: &str = "The pictures waiting for this task are too large to send in one turn.";
 const PROMPT_TOO_LARGE: &str = "The messages and their pictures are too large to send in one turn.";
@@ -3675,7 +3681,12 @@ async fn spawn_omp(
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
     let payload = orchestrator_agents::omp::prompt_command(&job.objective, &job.images);
-    if payload.to_string().len() > orchestrator_agents::omp::FRAME_BYTES {
+    if payload
+        .to_string()
+        .len()
+        .saturating_add(orchestrator_agents::omp::COMMAND_ID_OVERHEAD)
+        > orchestrator_agents::omp::FRAME_BYTES
+    {
         return Err(LaunchFailure::Prompt(format!(
             "the prompt and its pictures take more than OMP's {}-byte frame",
             orchestrator_agents::omp::FRAME_BYTES
@@ -3735,23 +3746,40 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     let detail = error.to_string();
                     (format!("{} task at {} permission did not start. {detail}", job.agent, job.permission.as_str()), detail)
                 }
-                LaunchFailure::Other(detail) => ("The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details.".to_owned(), detail),
-                LaunchFailure::Prompt(detail) => {
+                LaunchFailure::Other(detail) => {
                     let delivered = match store.messages_delivered_to_session(&job.session_id) {
-                        Ok(delivered) => delivered,
+                        Ok(delivered) => Some(delivered),
                         Err(error) => {
                             job.diag.error(
                                 LOG,
                                 "delivered_messages_unreadable",
                                 &job.event_fields(&[("error", &error.to_string())]),
                             );
-                            false
+                            None
                         }
                     };
-                    let reason = if delivered {
-                        PROMPT_REFUSED_AFTER_MESSAGES
-                    } else {
-                        PROMPT_REFUSED
+                    let reason = match delivered {
+                        Some(false) => "The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details.",
+                        Some(true) | None => LAUNCH_FAILED_AFTER_MESSAGES,
+                    };
+                    (reason.to_owned(), detail)
+                }
+                LaunchFailure::Prompt(detail) => {
+                    let delivered = match store.messages_delivered_to_session(&job.session_id) {
+                        Ok(delivered) => Some(delivered),
+                        Err(error) => {
+                            job.diag.error(
+                                LOG,
+                                "delivered_messages_unreadable",
+                                &job.event_fields(&[("error", &error.to_string())]),
+                            );
+                            None
+                        }
+                    };
+                    let reason = match delivered {
+                        Some(false) => PROMPT_REFUSED,
+                        Some(true) => PROMPT_REFUSED_AFTER_MESSAGES,
+                        None => LAUNCH_FAILED_AFTER_MESSAGES,
                     };
                     (reason.to_owned(), detail)
                 }
