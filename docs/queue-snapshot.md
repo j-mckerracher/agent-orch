@@ -110,10 +110,10 @@ launch.
 
 Task lists show a short wait reason beside each Queued task's state, so the
 explanation does not depend on opening the task or finding the activity
-sidebar: the repository task list, the Coordinator's related tasks, the
-Workstreams task table and **Activity** tab, and the **Queued** tab of Agents &
-Sessions. Examples are "Waiting for disk space (89% used)", "All 2 worker slots
-in use", "Waiting for t-q" and "Restart gate blocking launches". A list reads
+sidebar: the repository page's Tasks tab, the Workstreams task table and
+**Activity** tab, and the **Queued** tab of Agents & Sessions. Examples are
+"Waiting for disk space (89% used)", "All 2 worker slots in use", "Waiting
+for t-q" and "Restart gate blocking launches". A list reads
 `queue.snapshot` only while it shows a Queued row and never for fixture data,
 and re-reads on the same triggers as task details. A failed or disconnected
 read removes the summaries rather than leaving a stale reason, and a daemon
