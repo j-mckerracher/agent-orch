@@ -34,7 +34,7 @@ Everything a run creates outside the repository goes under one folder, `$HOME/ag
 | --- | --- |
 | `$HOME/agent-orch-manual-test/data` | The daemon data directory |
 | `$HOME/agent-orch-manual-test/projects/manual-test-project` | The main test repository |
-| `$HOME/agent-orch-manual-test/projects/other-project` | A second repository, for TC-C-04 |
+| `$HOME/agent-orch-manual-test/projects/other-project` | A second repository |
 | `$HOME/agent-orch-manual-test/logs` | The prompt log (section 7) |
 
 Create both repositories with the fixture command. It deletes and recreates them with the same file and the same commit every time.
@@ -113,7 +113,7 @@ A task run's prompt is also in Claude Code's own session record. Find it with `g
 
 Each test gives the exact message to send. The messages name the action and every field, so the orchestrator has nothing to choose. The orchestrator reads repository codes from its own Repositories list, so a message can name `manual-test-project`. A step that needs the orchestrator to propose an action is **Model-dependent** (RUNNER.md rule 8).
 
-With **Let the orchestrator act on its own** on, the daemon runs the actions it may run by itself just after the turn, at most 5 per reply, and their cards read "Done on its own". A turn the app started (a wake or a report relay) may only retry, message, ask, or (a coordinator) report and start tasks for a request routed to it. Everything else waits for **Approve** (`07-authority.md`). With the switch off, every action waits for **Approve** unless a standing approval covers it. A card can show "Pending approval" for a moment before it reads "Done on its own"; wait the 30 seconds of RUNNER.md rule 7.
+With **Let the orchestrator act on its own** on, the daemon runs the actions it may run by itself just after the turn, at most 5 per reply, and their cards read "Done on its own". A turn the app started (a wake or a report relay) may only retry, message, or ask. Everything else waits for **Approve** (`07-authority.md`). With the switch off, every action waits for **Approve** unless a standing approval covers it. A card can show "Pending approval" for a moment before it reads "Done on its own"; wait the 30 seconds of RUNNER.md rule 7.
 
 ### 8b. Worker objectives
 

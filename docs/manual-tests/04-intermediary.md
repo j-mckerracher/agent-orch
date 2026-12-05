@@ -57,16 +57,6 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 
 **Expected:** The message and a reply appear in the workstream conversation. Nothing appears in the Global conversation.
 
-## TC-I-03 An existing repository coordinator answers
-
-**Source:** `docs/chat.md` "Choose who you talk to" ("Repository coordinators answer through the same agent runtime"); `docs/chat.md` "Work with a repository coordinator" ("A message you send in its conversation is answered there").
-**Real agent:** Sonnet (alias), medium. Cost: low.
-**Preconditions:** TC-I-01, and an existing repository coordinator from before DPES-1108. If the picker does not list `manual-test-project coordinator`, mark this test `BLOCKED` and say why.
-
-1. Choose `manual-test-project coordinator`. Send `Status? Reply in one sentence and propose no action.` with the send button (glyph `↑`, labelled "Send message to manual-test-project coordinator").
-
-**Expected:** A reply appears in the coordinator's conversation. No card appears. Nothing appears in the Global conversation. If the reply proposed a card anyway, count a miss (RUNNER.md rule 8).
-
 ## TC-I-04 A ready scout report wakes Global
 
 **Source:** `docs/m7-08-conversation-service.md` "Project defaults, reports and holds (DPES-1105, phase 4)" (**Relay** item).
