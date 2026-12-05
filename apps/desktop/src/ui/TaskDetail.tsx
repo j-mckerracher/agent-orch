@@ -370,6 +370,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
                   sessionId={sessionId}
                   running={running}
                   agent={agentDisplayName(record.contract.agent)}
+                  agentId={record.contract.agent}
                   onRetry={canRetry ? retryTask : undefined}
                 />
               </>

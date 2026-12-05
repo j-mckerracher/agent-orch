@@ -348,18 +348,21 @@ export class DaemonApi {
   /**
    * DPES-1106. Queues the user's message for the task's next run; a finished task is reopened and resumes its session. `delivery: "steer"` steers a running task instead (DPES-1133). User-only.
    * Conflict when the task is being verified, a question is open, the task cannot be resumed, or it already holds the most messages.
+   * `images` (J2-01) are the pictures the message carries. They go only to a task waiting for its next message.
    */
   async tasksMessage(
     taskId: string,
     text: string,
     idempotencyKey: string,
     delivery?: TaskMessageDelivery,
+    images?: readonly { mime_type: string; data: string }[],
   ): Promise<TaskMessageWire> {
     return this.session.request("tasks.message", {
       task_id: realId(taskId),
       text,
       idempotency_key: idempotencyKey,
       ...(delivery === undefined ? {} : { delivery }),
+      ...(images === undefined || images.length === 0 ? {} : { images }),
     });
   }
 

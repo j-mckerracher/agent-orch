@@ -24,7 +24,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
-import { CHAT_IMAGE_TYPES, usePendingAttachments } from "../../chat/pendingAttachments";
+import { CHAT_IMAGE_TYPES, imageTextBudgetFor, usePendingAttachments } from "../../chat/pendingAttachments";
 import { ActivityLog } from "../../activity/ActivityLog";
 import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
@@ -414,12 +414,16 @@ function Conversation({
     pendingAttachments.clear();
     setAttachmentRefusal(null);
   }, [option.key]);
+  // The model choice each message is sent with; null means the daemon default (DPES-1105).
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const addAttachments = (files: File[]) => {
     // An older daemon rejects the `images` field, so no image is staged for it and the reason shows under the composer.
     const images = imagesUnsupported ? files.filter(isChatImage) : [];
     setAttachmentRefusal(images.length > 0 ? IMAGES_REQUIRE_NEWER_DAEMON : null);
     const accepted = imagesUnsupported ? files.filter((file) => !isChatImage(file)) : files;
-    if (accepted.length > 0) void pendingAttachments.addFiles(accepted);
+    if (accepted.length > 0) {
+      void pendingAttachments.addFiles(accepted, { imageTextBudget: imageTextBudgetFor(choice?.agent) });
+    }
   };
   const removeAttachment = (id: string) => {
     setAttachmentRefusal(null);
@@ -431,8 +435,6 @@ function Conversation({
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
   const [busy, setBusy] = useState(false);
-  // The model choice each message is sent with; null means the daemon default (DPES-1105).
-  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [choiceBlocked, setChoiceBlocked] = useState<string | null>(null);
   // The modes each agent was set to in this session (DPES-1105). Until one is set, the agent's saved choice applies.
   const [modesByAgent, setModesByAgent] = useState<Record<string, ModeSelection>>({});

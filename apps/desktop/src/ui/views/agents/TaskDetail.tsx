@@ -145,6 +145,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
                   sessionId={session?.id ?? null}
                   running={running}
                   agent={agentDisplayName(row.agent)}
+                  agentId={row.agent}
                 />
               </>
             ) : (

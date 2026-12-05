@@ -25,6 +25,7 @@ export type Capability =
   | "conversation_history"
   | "conversation_selection"
   | "conversation_images"
+  | "task_images"
   | "project_conversations"
   | "permission_levels"
   | "chat_modes"
@@ -57,6 +58,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "conversation_history",
   "conversation_selection",
   "conversation_images",
+  "task_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",
@@ -87,6 +89,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "conversation_history",
   "conversation_selection",
   "conversation_images",
+  "task_images",
   "project_conversations",
   "permission_levels",
   "chat_modes",

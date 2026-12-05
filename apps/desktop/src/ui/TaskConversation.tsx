@@ -6,16 +6,17 @@
  * Sending goes to the task (`tasks.message`, or `decisions.answer` for an open question): the daemon refuses a message
  * while the task is being verified, queues one while it runs, and cannot address one session of several.
  */
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import type { OutputLine, TaskState } from "../daemon/types";
 import { notOk, observation } from "../sources/surfaces/result";
 import type { CliGrantsSnapshot } from "../sources/surfaces/types";
 import { ChatLog } from "./chat/ChatLog";
+import { ChatImages } from "./chat/ChatImages";
 import { Timestamp } from "./chat/Timestamp";
 import { basename } from "./format";
 import { useGate, useServices, useSurface } from "./services";
 import { Bubble, CopyButton, EmptyState, Markdown } from "./theme";
-import { type Turn, TaskReply, useTaskReply } from "./TaskReply";
+import { type Turn, type TurnImage, TaskReply, useTaskReply } from "./TaskReply";
 import { ActivityLog } from "./activity/ActivityLog";
 import { ActivityStatus } from "./activity/ActivityStatus";
 import { type OutputTailState, useOutputTail } from "./views/agents/useOutputTail";
@@ -36,10 +37,12 @@ interface Props {
   running: boolean;
   /** The agent's name, shown on its bubbles. */
   agent: string;
+  /** The agent's id, which decides whether this task's messages may carry pictures. */
+  agentId: string;
   onRetry?: () => void;
 }
 
-export function TaskConversation({ taskId, questionId, projectId, state, sessionId, running, agent, onRetry }: Props) {
+export function TaskConversation({ taskId, questionId, projectId, state, sessionId, running, agent, agentId, onRetry }: Props) {
   const reply = useTaskReply(taskId, state, questionId);
   const [turns, setTurns] = useState<Turn[]>([]);
   // An answered question stays in the thread as a turn, so the open copy of it is hidden once it is one.
@@ -78,7 +81,7 @@ export function TaskConversation({ taskId, questionId, projectId, state, session
           {said}
         </SessionThread>
       )}
-      <TaskReply key={reply.question?.id ?? "message"} taskId={taskId} reply={reply} onTurns={(added) => setTurns((current) => [...current, ...added])} />
+      <TaskReply key={reply.question?.id ?? "message"} taskId={taskId} agent={agentId} reply={reply} onTurns={(added) => setTurns((current) => [...current, ...added])} />
     </section>
   );
 }
@@ -92,8 +95,21 @@ function TurnBubble({ turn, agent }: { turn: Turn; agent: string }) {
       actions={<CopyButton text={turn.text} />}
     >
       <Markdown text={turn.text} />
+      {turn.images && turn.images.length > 0 && <TurnPictures images={turn.images} />}
     </Bubble>
   );
+}
+
+/** The pictures a message in this window carried. Their bytes are already here, so they are served from the turn. */
+function TurnPictures({ images }: { images: readonly TurnImage[] }) {
+  const fetchAttachment = useCallback(
+    (id: string) => {
+      const image = images.find((item) => item.id === id);
+      return image ? Promise.resolve(image.base64) : Promise.reject(new Error(`No picture ${id} in this message.`));
+    },
+    [images],
+  );
+  return <ChatImages attachments={images} fetchAttachment={fetchAttachment} />;
 }
 
 /** The session's activity (thinking and tool calls) and retained output as thread entries, then `children` (what was said in this window). */
@@ -107,7 +123,7 @@ function SessionThread({
   scrollKey,
   onRetry,
   children,
-}: Omit<Props, "state"> & { sessionId: string; label: string; scrollKey: string; children: ReactNode }) {
+}: Omit<Props, "state" | "agentId"> & { sessionId: string; label: string; scrollKey: string; children: ReactNode }) {
   const { surfaces } = useServices();
   const gate = useGate();
   const tail = useOutputTail(taskId, sessionId, running);

@@ -2,8 +2,10 @@
 import { useEffect, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, type DaemonError } from "../daemon/errors";
 import type { SkillSummary, TaskState } from "../daemon/types";
+import { attachmentRefusalOf } from "../sources/surfaces/conversationLive";
 import type { QuestionItem } from "../sources/surfaces/types";
 import { ChatComposer } from "./chat/ChatComposer";
+import { imageTextBudgetFor, usePendingAttachments } from "./chat/pendingAttachments";
 import { type Gate, useGate, useServices, useStore } from "./services";
 import { Button } from "./theme";
 import { ErrorNotice, Notice } from "./widgets";
@@ -15,7 +17,20 @@ export interface Turn {
   from: "agent" | "you";
   text: string;
   at: string;
+  /** The pictures the message carried. Their bytes stay in this window, so they show without a daemon read. */
+  images?: readonly TurnImage[];
 }
+
+/** A picture a message in this window carried (J2-01). `base64` is standard base64 without a `data:` prefix. */
+export interface TurnImage {
+  id: string;
+  mimeType: string;
+  byteSize: number;
+  base64: string;
+}
+
+/** The agents whose task route carries a message's pictures. The daemon refuses a message's pictures for any other agent. */
+export const TASK_IMAGE_AGENTS: readonly string[] = ["omp"];
 
 /** What the reply box can do right now: why it is off, the open question it answers, the question list, and the task's state. */
 export interface TaskReplyModel {
@@ -70,10 +85,24 @@ let nextMessage = 0;
 
 /**
  * The chat composer for one task. With an open question the text is the answer and the options only fill the box;
- * otherwise it is a free-form message. Either way the words go exactly as typed.
+ * otherwise it is a free-form message. Either way the words go exactly as typed. A message may carry pictures when
+ * its agent's task route takes them, and they go only to a task waiting for its next message.
  */
-export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: TaskReplyModel; onTurns: (turns: Turn[]) => void }) {
+export function TaskReply({
+  taskId,
+  agent,
+  reply,
+  onTurns,
+}: {
+  taskId: string;
+  /** The agent the task runs on, which decides whether its messages may carry pictures. */
+  agent: string;
+  reply: TaskReplyModel;
+  onTurns: (turns: Turn[]) => void;
+}) {
   const { data, drafts, history } = useServices();
+  const gate = useGate();
+  const { connected } = gate;
   const { reason, question, questions, state } = reply;
   const historyKey = `task:${taskId}`;
   const historyEntries = useStore(history).byTarget[historyKey] ?? [];
@@ -85,14 +114,27 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
   const [interrupting, setInterrupting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
+  const pictures = usePendingAttachments();
+  const staged = pictures.attachments;
   const running = state === "Running" && !question;
   const busy = question ? questions.busy !== null : sending;
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
-  const canSend = reason === null && !busy && text.trim() !== "";
+  const offerPictures = !question && TASK_IMAGE_AGENTS.includes(agent) && gate.can("task_images");
+  // Pictures go only with a message that starts a run: the daemon refuses them with `queue` or `steer`. An answer is text.
+  let pictureBlock: string | null = null;
+  if (staged.length > 0 && !gate.can("task_images")) {
+    pictureBlock = "This daemon cannot receive pictures on a task message. Remove them, or update the daemon.";
+  } else if (staged.length > 0 && question) {
+    pictureBlock = "An answer is text only. Remove the pictures to answer.";
+  } else if (staged.length > 0 && running) {
+    pictureBlock = "Pictures send when the agent is waiting for you. Wait for it to finish, or remove them.";
+  } else if (pictures.reading) {
+    pictureBlock = "Pictures are still being read. Send once they appear under the message.";
+  }
+  const canSend = reason === null && !busy && (text.trim() !== "" || staged.length > 0) && pictureBlock === null;
   // The skills a message can invoke with `/name`, read each time the draft starts with `/` and again when the daemon
   // connects. An answer invokes none.
-  const { connected } = useGate();
   const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
   const slashDraft = !question && text.startsWith("/");
   useEffect(() => setSkills([]), [taskId]);
@@ -125,12 +167,32 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
     setSending(true);
     setSent(null);
     setError(null);
-    const result = await data.messageTask(taskId, text, running ? "queue" : undefined);
+    const images =
+      staged.length === 0
+        ? undefined
+        : staged.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
+    const result = await data.messageTask(taskId, text, running ? "queue" : undefined, images);
     setSending(false);
     if (result.ok) {
-      history.push(historyKey, text);
-      onTurns([{ key: `message-${nextMessage++}`, from: "you", text, at: new Date().toISOString() }]);
+      if (text !== "") history.push(historyKey, text);
+      const pictured = staged.map((image) => ({
+        id: image.id,
+        mimeType: image.mimeType,
+        byteSize: image.byteSize,
+        base64: image.base64,
+      }));
+      onTurns([
+        {
+          key: `message-${nextMessage++}`,
+          from: "you",
+          text,
+          at: new Date().toISOString(),
+          ...(pictured.length > 0 ? { images: pictured } : {}),
+        },
+      ]);
       setText("");
+      // The pictures went with this message. Any staged since the send began stay.
+      for (const image of staged) pictures.remove(image.id);
       setSent(sentNotice(state));
     } else {
       setError(result.error);
@@ -196,13 +258,22 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
         canSend={canSend}
         busy={busy}
         disabled={reason !== null || locked}
-        blocked={reason}
+        blocked={reason ?? pictureBlock}
         history={historyEntries}
         skills={question ? undefined : skills}
         running={running}
         onSteer={running ? () => void steer() : undefined}
         onInterrupt={running ? () => void interrupt() : undefined}
         interrupting={interrupting}
+        attachments={staged}
+        onAddAttachments={
+          offerPictures
+            ? (files) =>
+                void pictures.addFiles(files, { imagesOnly: true, imageTextBudget: imageTextBudgetFor(agent) })
+            : undefined
+        }
+        onRemoveAttachment={pictures.remove}
+        attachmentNotice={pictures.notice}
       />
       <div aria-live="polite" className="ws-feedback">
         {sent && <p role="status">{sent}</p>}
@@ -222,6 +293,8 @@ export function TaskReply({ taskId, reply, onTurns }: { taskId: string; reply: T
 
 /** Plain words for a refused message; each says nothing was changed. Other failures use the shared notice. */
 function SendError({ error }: { error: DaemonError }) {
+  const picture = attachmentRefusalOf(error);
+  if (picture !== null) return <p role="alert">{`${picture} Nothing was changed.`}</p>;
   switch (error.kind) {
     case "invalid-params":
       return (
