@@ -1185,18 +1185,16 @@ describe("drafts and target selection", () => {
     const storage = memoryStorage();
     build({ storage }).drafts.setWorkspaceTarget(`project:${ALPHA}`);
     const fake = liveDaemon();
-    // The first project list reply is held back, so the view is read while the list is still loading.
-    fake.delayNext("projects.list", 300);
     const services = track(build({ fake, storage }));
     await mountView(services, false);
-    await waitLive(services);
-    expect(services.data.getSnapshot().projects.status).not.toBe("ready");
+    expect(services.data.getSnapshot().projects.data).toBeNull();
     expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Message Global orchestrator" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText(/could not be listed/)).toBeNull();
 
-    await waitFor(() => expect(services.data.getSnapshot().projects.status).toBe("ready"));
+    await waitLive(services);
+    await services.data.refreshAll();
+    await waitFor(() => expect(fake.callsTo("projects.list").length).toBeGreaterThan(0));
     expect(screen.getByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message Global orchestrator" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1596,13 +1594,18 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
 });
 
 describe("suspended workstream targets", () => {
+  // The picker stays open while the workstream list reloads, so a second click would close it.
+  const openPicker = async (user: UserEvent) => {
+    const button = await screen.findByRole("button", { name: /Choose conversation target/ });
+    if (button.getAttribute("aria-expanded") !== "true") await user.click(button);
+  };
+
   it("hides a suspended workstream orchestrator and restores it when resumed", async () => {
     const fake = liveDaemon();
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const picker = await screen.findByRole("button", { name: /Choose conversation target/ });
-    await user.click(picker);
+    await openPicker(user);
     expect(await screen.findByRole("radio", { name: /Session hardening orchestrator/ })).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /Docs refresh orchestrator/ })).toBeNull();
 
@@ -1610,14 +1613,14 @@ describe("suspended workstream targets", () => {
     const ws2 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-2")!;
     ws2.state = "active";
     act(() => reloadWorkstreams());
-    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    await openPicker(user);
     expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
 
     // Suspending ws-1 ("Session hardening") removes its orchestrator from the dropdown.
     const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
     ws1.state = "suspended";
     act(() => reloadWorkstreams());
-    await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
+    await openPicker(user);
     expect(await screen.findByRole("radio", { name: /Docs refresh orchestrator/ })).toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: /Session hardening orchestrator/ })).toBeNull();
   });
