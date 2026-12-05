@@ -1,4 +1,4 @@
-20:00:24Z +    0.0s run start identifier=com.agent-orch.desktop.smoke app=/Users/mckerracher.joshua/cargo-target/motif-mcao/release/bundle/macos/MCAO.app data-dir=/tmp/mcao-d856/r1
+20:00:24Z +    0.0s run start identifier=com.agent-orch.desktop.smoke app=$HOME/cargo-target/motif-mcao/release/bundle/macos/MCAO.app data-dir=/tmp/mcao-d856/r1
 20:00:28Z +    4.1s daemon started pid=26122 (IPC accepting)
 20:00:28Z +    4.1s approver handshake=True approvals.list count=0
 20:00:28Z +    4.2s before app launch (no settings file yet): state-file=absent | badge=not-registered-in-launchservices

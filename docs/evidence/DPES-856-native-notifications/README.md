@@ -25,7 +25,7 @@ No banner was produced because the app sends nothing until macOS has answered fo
 
 | Item | Why | What is needed |
 | --- | --- | --- |
-| macOS authorization prompt (TC-ST-20B steps 1–2, TC-ST-20C) | Only a person can answer the OS prompt for this identifier | A person clicks **Enable notifications** and **Allow** on this Mac, then the reminder phases are rerun |
+| macOS authorization prompt (TC-ST-20B steps 1–2, TC-ST-20C) | Only a person can answer the OS prompt for an unanswered identifier | For TC-ST-20B (granted): a person clicks **Turn on notifications** and **Allow** on this Mac, then reruns the reminder phases. For TC-ST-20C (denied): on a fresh unanswered identifier, click **Turn on notifications** and choose **Don't Allow** and verify the denied state without running reminder delivery |
 | Banner for a new approval (criterion 1) | Needs an OS permission of granted | As above |
 | Reminders at the configured interval (criterion 2) | Needs an OS permission of granted. Only the state was observed, at a 5-minute interval | As above, plus a 5-minute observation window |
 | Acknowledge reminders and Defer 60 minutes (criterion 3, local) | UI buttons. The logic is covered by unit tests, which run in CI and were not run here | A person in the app, following TC-ST-20 |
