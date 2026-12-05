@@ -1,6 +1,6 @@
 # SIEM export
 
-MCAO can export its audit events to a SIEM receiver. Export is off by default. Events are projected into `mcao.siem.event/v1` records, held in a durable local spool, and sent in signed `motif.audit.signed-batch/v2` batches. If the receiver is down, the records stay in the spool and are resent in order.
+MCAO can export its audit events to a SIEM receiver. Export is off by default. Session-scoped events are projected into `mcao.siem.event/v1` records; task-only approval decisions, policy changes and task stalls are projected into `mcao.siem.event/v2` records with `data.scope` `task` (see [Audit envelope v1](audit-envelope/mcao.audit-envelope.v1.md)). Both are held in a durable local spool and sent in signed `motif.audit.signed-batch/v2` batches. If the receiver is down, the records stay in the spool and are resent in order.
 
 ## Turn it on
 
