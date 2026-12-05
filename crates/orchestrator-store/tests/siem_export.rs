@@ -2360,7 +2360,7 @@ fn read_request_body(reader: &mut BufReader<TcpStream>) -> Vec<u8> {
 /// covers the canonical members, written out by hand so the test does not depend on map ordering.
 fn receipt(batch: &[u8], result: &str) -> Vec<u8> {
     let (payload, _signature) = signing_payload(batch).expect("unsigned batch payload");
-    let results: Vec<String> = event_ids(batch)
+    let results: Vec<String> = wire_event_ids(batch)
         .iter()
         .map(|event_id| {
             format!(
@@ -2417,6 +2417,14 @@ fn event_ids(body: &[u8]) -> Vec<String> {
                 .expect("event_id")
                 .to_owned()
         })
+        .collect()
+}
+
+/// The `event_id` each member carries on the wire. A receipt names each member by this value.
+fn wire_event_ids(body: &[u8]) -> Vec<String> {
+    events(body)
+        .iter()
+        .map(|event| event["event_id"].as_str().expect("event_id").to_owned())
         .collect()
 }
 

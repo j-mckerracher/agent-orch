@@ -27,6 +27,12 @@ pub const SOURCE_ROUTE: &str = "mcao.audit-envelope.v1";
 const EVENT_TYPE: &str = "audit.activity";
 const PLATFORM: &str = "mcao";
 
+/// The wire `event_id` of a projected `audit.activity` event. Receipts name each batch member by
+/// this value, so the exporter expects it too.
+pub(crate) fn activity_event_id(lineage_id: &str) -> String {
+    format!("{EVENT_TYPE}:{lineage_id}")
+}
+
 /// Agent roles the released activity contract accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -293,7 +299,7 @@ pub fn project_session_activity(
     Ok(AuditActivity {
         schema: SCHEMA,
         event_type: EVENT_TYPE,
-        event_id: format!("{EVENT_TYPE}:{}", writer.event_id),
+        event_id: activity_event_id(&writer.event_id),
         occurred_at_utc: writer.ts.clone(),
         source_route: SOURCE_ROUTE,
         data: ActivityData {
@@ -343,7 +349,7 @@ pub fn project_task_activity(
     Ok(TaskAuditActivity {
         schema: SCOPED_SCHEMA,
         event_type: EVENT_TYPE,
-        event_id: format!("{EVENT_TYPE}:{}", writer.event_id),
+        event_id: activity_event_id(&writer.event_id),
         occurred_at_utc: writer.ts.clone(),
         source_route: SOURCE_ROUTE,
         data: TaskActivityData {
