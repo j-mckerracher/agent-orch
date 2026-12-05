@@ -8,8 +8,7 @@
 //!   conversation write them; a write from any other conversation is refused
 //!   ([`MemoryDenial::SharedReadOnly`]) and the agent is told to report it up instead.
 //! - **Local preferences** (`preference` in a `workstream:` or `project:` scope): the same for one
-//!   workstream conversation or one project coordinator. The user and that conversation write
-//!   them.
+//!   workstream conversation or one project. The user and that scope's conversation write them.
 //! - **Learnings** (`learning` in any scope): operational facts the orchestrator of that scope
 //!   recorded. Data, not the user's wishes. They go stale when unconfirmed for
 //!   [`LEARNING_STALE_AFTER_DAYS`] days; a stale entry is listed for the user, never deleted.
@@ -114,8 +113,8 @@ impl std::str::FromStr for MemoryKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownMemoryKind;
 
-/// Whose document: the global scope, one workstream conversation or one project coordinator.
-/// The text form is the conversation's scope: `global`, `workstream:<id>` or `project:<id>`.
+/// Whose document: the global scope, one workstream conversation or one project.
+/// The text form is `global`, `workstream:<id>` or `project:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryScope {
     Global,
@@ -794,7 +793,7 @@ mod tests {
             resolve(MemoryDocument::Shared, &global),
             Ok((MemoryKind::Preference, MemoryScope::Global))
         );
-        // A coordinator or a workstream conversation is refused, with the denial that tells
+        // A project or a workstream conversation is refused, with the denial that tells
         // it to report the preference up.
         for writer in [&workstream, &project] {
             assert_eq!(

@@ -1,9 +1,9 @@
-//! The charter of a project coordinator, and the text rules of its parent channel (DPES-1108
+//! The charter of a workstream coordinator, and the text rules of its parent channel (DPES-1108
 //! phase 7).
 //!
-//! A coordinator is a persistent orchestrator for one project, below the global orchestrator.
+//! A coordinator is a persistent orchestrator for one workstream, below the global orchestrator.
 //! The charter is the coordinator's identity and operating rules. It is rendered from the
-//! project's scope sentence and handed to every coordinator turn outside the app state, so the
+//! workstream's scope sentence and handed to every coordinator turn outside the app state, so the
 //! model reads it as instructions, not data. Pure text, no I/O.
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub const MAX_SCOPE_SENTENCE_BYTES: usize = 300;
 pub const MAX_ROUTED_WORK_BYTES: usize = 4096;
 /// Longest note of a coordinator report, in bytes.
 pub const MAX_REPORT_NOTE_BYTES: usize = 1024;
-/// Longest project label the charter names, in bytes.
+/// Longest label the charter names, in bytes: a workstream's name or its permitted projects.
 pub const MAX_LABEL_BYTES: usize = 160;
 /// Largest rendered charter, in bytes. It shares the command line with the preamble and the
 /// snapshot, so it has its own ceiling. Raised from 3 KiB to 3.5 KiB for the sub-workstream rules
@@ -29,15 +29,6 @@ pub const MAX_REQUEST_ID_CHARS: usize = 64;
 pub const CHARTER_BEGIN: &str = "=== COORDINATOR CHARTER ===";
 /// The last line of the charter block.
 pub const CHARTER_END: &str = "=== END COORDINATOR CHARTER ===";
-
-const IDENTITY: &str = "You are the coordinator of one project in MCAO. This charter replaces \
-the identity in the instructions above; their rules still hold. You are a persistent \
-orchestrator for this project only. The global orchestrator is your parent.";
-
-const OPERATING_MODEL: &str = "Operating model: you do not do project work yourself. Every \
-change is a task you propose in this project. You act only inside this project: its tasks, its \
-questions and its merges. You never create workstreams, remove the project or route work to a \
-coordinator.";
 
 const IDLE: &str = "Idle by default: you do not generate your own work. Act only on a request \
 routed to you or on a message from the user in this conversation. An empty queue is a resting \
@@ -70,23 +61,6 @@ const NO_SCOPE: &str = "not set yet. The user sets it in the Orchestrator Worksp
 Coordinator scope and work panel of this conversation. Until then, take only what the user or a \
 routed request names.";
 
-const FIXED_BYTES: usize = CHARTER_BEGIN.len()
-    + IDENTITY.len()
-    + OPERATING_MODEL.len()
-    + IDLE.len()
-    + REQUESTS.len()
-    + PARENT_CHANNEL.len()
-    + USER.len()
-    + DONE.len()
-    + CHARTER_END.len()
-    + "Project: \nScope: \n".len()
-    + 16;
-
-// The largest label and scope sentence still fit the ceiling.
-const _: () = assert!(
-    FIXED_BYTES + MAX_LABEL_BYTES + MAX_SCOPE_SENTENCE_BYTES + NO_SCOPE.len() <= MAX_CHARTER_BYTES
-);
-
 /// What a coordinator adds to its parent channel. The daemon writes every durable fact itself;
 /// these are the coordinator's judgment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -108,31 +82,6 @@ impl ReportVerb {
             Self::Blocked => "blocked",
         }
     }
-}
-
-/// Renders the charter of the coordinator of the project `label` names (its folder name and
-/// code). `scope_sentence` is the project's stored sentence. The label is cut to
-/// [`MAX_LABEL_BYTES`] and flattened to one line; the sentence was checked when it was stored.
-pub fn render(label: &str, scope_sentence: Option<&str>) -> String {
-    let label = one_line(label, MAX_LABEL_BYTES);
-    let scope = scope_sentence
-        .map(|sentence| one_line(sentence, MAX_SCOPE_SENTENCE_BYTES))
-        .filter(|sentence| !sentence.is_empty())
-        .unwrap_or_else(|| NO_SCOPE.to_owned());
-    [
-        CHARTER_BEGIN,
-        IDENTITY,
-        &format!("Project: {label}"),
-        &format!("Scope: {scope}"),
-        OPERATING_MODEL,
-        IDLE,
-        REQUESTS,
-        PARENT_CHANNEL,
-        USER,
-        DONE,
-        CHARTER_END,
-    ]
-    .join("\n")
 }
 
 const WORKSTREAM_IDENTITY: &str =
@@ -185,9 +134,9 @@ const _: () = assert!(
         <= MAX_CHARTER_BYTES
 );
 
-/// Renders the charter of a workstream coordinator, substituting scope and permitted projects for
-/// the single-project identity while keeping the same idle-by-default, parent identity, routed
-/// work and report contract. `is_sub` is true for a sub-workstream, which may not split further.
+/// Renders the charter of a workstream coordinator: its scope and permitted projects, and the
+/// same idle-by-default, parent identity, routed work and report contract. `is_sub` is true for a
+/// sub-workstream, which may not split further.
 pub fn render_workstream(
     label: &str,
     scope_sentence: Option<&str>,
@@ -284,38 +233,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_charter_has_every_fixed_section_in_order_and_names_the_scope() {
-        let charter = render("billing (p-3fa9c1d2)", Some("Payments and invoices."));
-        let order = [
-            CHARTER_BEGIN,
-            "You are the coordinator of one project",
-            "Project: billing (p-3fa9c1d2)",
-            "Scope: Payments and invoices.",
-            "Operating model:",
-            "Idle by default:",
-            "Requests from the orchestrator:",
-            "Parent channel:",
-            "The user:",
-            "Definition of done:",
-            CHARTER_END,
-        ];
-        let mut from = 0;
-        for part in order {
-            let at = charter[from..]
-                .find(part)
-                .unwrap_or_else(|| panic!("{part} missing or out of order"));
-            from += at + part.len();
-        }
-        assert!(charter.contains("Never start a survey, an audit or a cleanup on your own."));
-        assert!(charter.contains("An empty queue is a resting state"));
-        assert!(charter.contains("when you have nothing left you can do"));
-        assert!(charter.contains("tracks your work through durable facts and reports"));
-        assert!(charter.contains("A request stays open until you answer it."));
-        assert!(charter.contains("persistent and have no final state"));
-        assert!(!charter.to_lowercase().contains("captain"));
-    }
-
-    #[test]
     fn workstream_charter_includes_idle_and_blocked_reporting_contract() {
         let charter = render_workstream(
             "Board (ws-1)",
@@ -340,23 +257,6 @@ mod tests {
         assert!(sub.contains("ask your parent in a coordinator.report to split sideways"));
         assert!(!sub.contains("workstream.transfer_work"));
         assert!(!top.contains("You never create workstreams"));
-    }
-
-    #[test]
-    fn a_missing_scope_sentence_says_so_and_a_long_label_is_cut_to_one_line() {
-        let charter = render("a\nb", None);
-        assert!(charter.contains("Project: a b\n"));
-        assert!(charter.contains("Scope: not set yet."));
-        // The scope is set where the desktop shows it, not in a project view.
-        assert!(charter
-            .contains("in the Orchestrator Workspace, in the Coordinator scope and work panel"));
-        assert!(!charter.contains("project view"));
-        let label = "x".repeat(MAX_LABEL_BYTES * 2);
-        let charter = render(&label, Some(&"y".repeat(MAX_SCOPE_SENTENCE_BYTES)));
-        assert!(charter.contains(&format!("Project: {}\n", "x".repeat(MAX_LABEL_BYTES))));
-        assert!(charter.len() <= MAX_CHARTER_BYTES);
-        // A sentence that is only whitespace is no sentence.
-        assert!(render("p", Some(" ")).contains("Scope: not set yet."));
     }
 
     #[test]

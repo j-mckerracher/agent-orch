@@ -135,8 +135,8 @@ pub enum Denial {
     /// A `delivery.merge` that would be refused now. The key is the refusal's code, such as
     /// `checks_red`.
     Merge(MergeRefusal),
-    /// A `memory.set` naming a document this conversation may not write, such as the shared
-    /// preferences from a project coordinator (DPES-1108 phase 6). The key is the denial's own.
+    /// A `memory.set` naming a document this conversation may not write (DPES-1108 phase 6).
+    /// The key is the denial's own.
     Memory(crate::memory::MemoryDenial),
     /// The project has no usable repository at its root: the folder is gone, or it is not a Git
     /// repository. A task there could not run, so it is refused at card time (DPES-1106).

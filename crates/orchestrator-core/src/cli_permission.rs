@@ -15,7 +15,6 @@ pub const GUARDED_CLIS: &[&str] = &["gh", "az", "gcloud", "aws", "kubectl", "ter
 pub enum CliRole {
     Global,
     WorkstreamCoordinator,
-    ProjectCoordinator,
     Worker,
     Reviewer,
 }
@@ -25,7 +24,6 @@ impl CliRole {
         match self {
             Self::Global => "global",
             Self::WorkstreamCoordinator => "workstream_coordinator",
-            Self::ProjectCoordinator => "project_coordinator",
             Self::Worker => "worker",
             Self::Reviewer => "reviewer",
         }
@@ -310,7 +308,7 @@ impl CliGuardPolicy {
 
     /// Projects explicit CLI access for a specific role (firstmate cutover step 7).
     /// - `Reviewer` always denies all guarded CLIs regardless of machine/project grants.
-    /// - `Global`, `WorkstreamCoordinator`, `ProjectCoordinator`, and `Worker` only receive
+    /// - `Global`, `WorkstreamCoordinator` and `Worker` only receive
     ///   guarded CLIs explicitly covered by an active, unrevoked grant in their scope.
     pub fn project_for_role(
         &self,
@@ -327,7 +325,7 @@ impl CliGuardPolicy {
         }
         let scoped_code = match role {
             CliRole::Global | CliRole::WorkstreamCoordinator => None,
-            CliRole::ProjectCoordinator | CliRole::Worker => project_code,
+            CliRole::Worker => project_code,
             CliRole::Reviewer => None,
         };
         self.project(grants, scoped_code, now_ms)
@@ -443,6 +441,15 @@ mod tests {
             expires_at_ms: duration.expires_at_ms(created_at_ms),
             revoked_at_ms,
         }
+    }
+
+    #[test]
+    fn cli_role_as_str_names_the_worker_and_the_workstream_coordinator() {
+        assert_eq!(CliRole::Worker.as_str(), "worker");
+        assert_eq!(
+            CliRole::WorkstreamCoordinator.as_str(),
+            "workstream_coordinator"
+        );
     }
 
     #[test]
