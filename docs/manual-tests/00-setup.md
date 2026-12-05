@@ -34,7 +34,7 @@ Everything a run creates outside the repository goes under one folder, `$HOME/ag
 | --- | --- |
 | `$HOME/agent-orch-manual-test/data` | The daemon data directory |
 | `$HOME/agent-orch-manual-test/projects/manual-test-project` | The main test repository |
-| `$HOME/agent-orch-manual-test/projects/other-project` | A second repository, for TC-C-04 |
+| `$HOME/agent-orch-manual-test/projects/other-project` | A second repository |
 | `$HOME/agent-orch-manual-test/logs` | The prompt log (section 7) |
 
 Create both repositories with the fixture command. It deletes and recreates them with the same file and the same commit every time.
@@ -67,7 +67,7 @@ The daemon inherits the app environment and exits about a minute after it goes i
 
 If the first-run dialog for notifications appears on macOS, the runner clicks **Not now**, which records the answer, leaves notifications as they were saved, and does not ask macOS, or **Turn on notifications** when the scenario needs notifications, and then continues. The dialog returns on each launch until it is answered.
 
-Expected: the app window opens. The sidebar has Workspace, Workstreams, Agents, Review, and Settings. No page shows "Fixture data".
+Expected: the app window opens. The sidebar has Workspace, Repositories, an expandable Workstreams group, Agents, Skills, Review, MCP, and Settings, in that order. No page shows "Fixture data".
 
 ## 5. Register the repositories
 
@@ -113,7 +113,7 @@ A task run's prompt is also in Claude Code's own session record. Find it with `g
 
 Each test gives the exact message to send. The messages name the action and every field, so the orchestrator has nothing to choose. The orchestrator reads repository codes from its own Repositories list, so a message can name `manual-test-project`. A step that needs the orchestrator to propose an action is **Model-dependent** (RUNNER.md rule 8).
 
-With **Let the orchestrator act on its own** on, the daemon runs the actions it may run by itself just after the turn, at most 5 per reply, and their cards read "Done on its own". A turn the app started (a wake or a report relay) may only retry, message, ask, or (a coordinator) report and start tasks for a request routed to it. Everything else waits for **Approve** (`07-authority.md`). With the switch off, every action waits for **Approve** unless a standing approval covers it. A card can show "Pending approval" for a moment before it reads "Done on its own"; wait the 30 seconds of RUNNER.md rule 7.
+With **Let the orchestrator act on its own** on, the daemon runs the actions it may run by itself just after the turn, at most 5 per reply, and their cards read "Done on its own". On a turn the app started (a wake or a report relay), the daemon still runs the autonomous actions that target is allowed to take (for example, workstream wakes can start tasks and emit `coordinator.report`, and Global wakes can route work), while everything outside that autonomous policy waits for **Approve** (`07-authority.md`). With the switch off, every action waits for **Approve** unless a standing approval covers it. A card can show "Pending approval" for a moment before it reads "Done on its own"; wait the 30 seconds of RUNNER.md rule 7.
 
 ### 8b. Worker objectives
 

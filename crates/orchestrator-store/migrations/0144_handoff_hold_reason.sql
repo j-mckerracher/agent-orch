@@ -1,4 +1,4 @@
--- DPES-880: a retained reason on an open handoff receipt (migration 0143).
+-- DPES-880: a retained reason on an open handoff receipt (migration 0144).
 --
 -- A receipt that a guard holds keeps its state and binding and records why it waits: a host that
 -- does not admit the delivery, a worktree another task now holds, or a checkout the user attends.

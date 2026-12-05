@@ -103,10 +103,6 @@ impl ApproverSecret {
 /// `tasks.message` (DPES-1106) is the user's own words to a waiting worker, queued as the user's
 /// and not the orchestrator's.
 ///
-/// `coordinator.set_scope` (DPES-1108 phase 7) writes the sentence a coordinator's charter is
-/// rendered from and the global orchestrator routes by: persistent text every later prompt
-/// carries, like a note.
-///
 /// `sessions.attach`, `sessions.detach` and `sessions.steer` (DPES-1095) take the operator's
 /// single steer claim on a running session and send the operator's words into it. An agent
 /// session must never steer another session.
@@ -160,7 +156,6 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "tasks.message",
     "tasks.recover",
     "tasks.force_start",
-    "coordinator.set_scope",
     "sessions.attach",
     "sessions.detach",
     "sessions.steer",

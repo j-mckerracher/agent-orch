@@ -25,8 +25,7 @@ use tempfile::TempDir;
 const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
-/// `ConversationHistory` routes `coordinator.set_scope` (DPES-1108 phase 7).
-const NEGOTIATED: [Capability; 17] = [
+const NEGOTIATED: [Capability; 16] = [
     Capability::Health,
     Capability::Tasks,
     Capability::Agents,
@@ -39,7 +38,6 @@ const NEGOTIATED: [Capability; 17] = [
     Capability::Holds,
     Capability::StandingApprovals,
     Capability::Coordinator,
-    Capability::ConversationHistory,
     Capability::Sessions,
     Capability::CliPermissions,
     Capability::McpServers,
@@ -645,7 +643,6 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "tasks.message",
             "tasks.recover",
             "tasks.force_start",
-            "coordinator.set_scope",
             "sessions.attach",
             "sessions.detach",
             "sessions.steer",

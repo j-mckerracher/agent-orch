@@ -1034,38 +1034,6 @@ fn clear(api: &DaemonApi, target: Value, key: &str) -> Result<Value, RpcError> {
     )
 }
 
-/// Registers a project and adds its coordinator, which registration alone does not do.
-fn register_coordinator_project(api: &DaemonApi, id: &str) {
-    api.store
-        .register_project(&orchestrator_core::records::Project {
-            id: id.into(),
-            root_path: format!("/work/{id}"),
-            settings: json!({}),
-        })
-        .unwrap();
-    api.store.thaw_repository_coordination().unwrap();
-    api.store.restore_coordinator(id).unwrap();
-}
-
-fn coordinator_note(
-    api: &DaemonApi,
-    project: &str,
-    text: &str,
-    key: &str,
-) -> Result<Value, RpcError> {
-    api.dispatch(
-        "coordinator.send_message",
-        json!({"project_id": project, "text": text, "idempotency_key": key}),
-    )
-}
-
-fn coordinator_clear(api: &DaemonApi, project: &str, key: &str) -> Result<Value, RpcError> {
-    api.dispatch(
-        "coordinator.clear",
-        json!({"project_id": project, "idempotency_key": key}),
-    )
-}
-
 /// True when any file under `directory` contains `needle` as bytes.
 fn on_disk(directory: &std::path::Path, needle: &str) -> bool {
     std::fs::read_dir(directory).unwrap().any(|entry| {
@@ -1084,11 +1052,12 @@ fn on_disk(directory: &std::path::Path, needle: &str) -> bool {
 #[test]
 fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     let runtime = TestRuntime::new(Mode::Reply(vec!["REPLY-MARKER-4421".into()]));
-    let (directory, api) = pinned(runtime);
-    register_coordinator_project(&api, "project-1");
-    send(&api, global(), "MESSAGE-MARKER-4421", "k1").unwrap();
-    coordinator_note(&api, "project-1", "NOTE-MARKER-4421", "n1").unwrap();
-    assert!(on_disk(directory.path(), "MESSAGE-MARKER-4421"));
+    let (directory, api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
+    let ws = json!({"kind": "workstream", "workstream_id": "ws-keep"});
+    send(&api, global(), "GLOBAL-MESSAGE-4421", "k1").unwrap();
+    send(&api, ws.clone(), "WS-MESSAGE-9988", "k-ws").unwrap();
+    assert!(on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
 
     let cleared = clear(&api, global(), "k2").unwrap();
     assert_eq!(cleared["cleared"], true);
@@ -1100,14 +1069,14 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
         .unwrap()
         .is_empty());
 
-    assert!(!on_disk(directory.path(), "MESSAGE-MARKER-4421"));
-    assert!(!on_disk(directory.path(), "REPLY-MARKER-4421"));
-    // The coordinator's note is another conversation, so it stays on disk and in the log.
-    assert!(on_disk(directory.path(), "NOTE-MARKER-4421"));
-    let notes = api
-        .dispatch("coordinator.get", json!({"project_id": "project-1"}))
-        .unwrap();
-    assert_eq!(notes["entries"].as_array().unwrap().len(), 1);
+    let ws_entries = get(&api, ws, 0)["entries"].as_array().unwrap().clone();
+    assert_eq!(ws_entries.len(), 3);
+    assert!(ws_entries
+        .iter()
+        .any(|entry| entry["body"] == "WS-MESSAGE-9988"));
+    assert!(!on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
+    assert!(on_disk(directory.path(), "REPLY-MARKER-4421"));
 }
 
 #[test]
@@ -1196,87 +1165,23 @@ fn a_clear_moves_the_generation_and_a_stale_cursor_is_a_replay_gap() {
     assert_eq!(get(&api, global(), 0)["clear_generation"], 1);
 }
 
+/// A project is no conversation target any more: it is refused as invalid params and writes nothing.
 #[test]
-fn a_cleared_coordinator_message_replays_as_cleared_and_leaves_no_text_on_disk() {
-    let (directory, api) = pinned(TestRuntime::new(Mode::Hold));
-    register_coordinator_project(&api, "project-1");
-    let note = coordinator_note(&api, "project-1", "NOTE-REPLAY-MARKER", "n1").unwrap();
-    api.dispatch(
-        "coordinator.propose",
-        json!({"project_id": "project-1", "proposal": "PROPOSAL-REPLAY-MARKER", "idempotency_key": "p1"}),
-    )
-    .unwrap();
-    assert!(on_disk(directory.path(), "NOTE-REPLAY-MARKER"));
-
-    let cleared = coordinator_clear(&api, "project-1", "c1").unwrap();
-    assert_eq!(cleared["entries_deleted"], 2);
-    assert_eq!(cleared["clear_generation"], 1);
-
-    let replay = coordinator_note(&api, "project-1", "NOTE-REPLAY-MARKER", "n1").unwrap();
-    assert_eq!(replay["id"], note["id"]);
-    assert_eq!(replay["cleared"], true);
-    assert!(replay.get("body").is_none());
-    let proposal_replay = api
-        .dispatch(
-            "coordinator.propose",
-            json!({"project_id": "project-1", "proposal": "PROPOSAL-REPLAY-MARKER", "idempotency_key": "p1"}),
-        )
-        .unwrap();
-    assert_eq!(proposal_replay["cleared"], true);
-
-    assert!(!on_disk(directory.path(), "NOTE-REPLAY-MARKER"));
-    assert!(!on_disk(directory.path(), "PROPOSAL-REPLAY-MARKER"));
-    assert!(api
-        .dispatch("coordinator.get", json!({"project_id": "project-1"}))
-        .unwrap()["entries"]
+fn a_project_target_is_refused_as_invalid_params() {
+    let (_directory, api) = pinned(TestRuntime::new(Mode::Hold));
+    let project = json!({"kind": "project", "project_id": "p1"});
+    assert_eq!(
+        api.dispatch("conversations.get", json!({"target": project.clone()})),
+        Err(RpcError::InvalidParams)
+    );
+    assert_eq!(
+        send(&api, project, "hi", "k1"),
+        Err(RpcError::InvalidParams)
+    );
+    assert!(get(&api, global(), 0)["entries"]
         .as_array()
         .unwrap()
         .is_empty());
-}
-
-#[test]
-fn removing_a_coordinator_hides_it_and_persists_across_a_restart() {
-    let (directory, api) = pinned(TestRuntime::new(Mode::Hold));
-    register_coordinator_project(&api, "project-1");
-    coordinator_note(&api, "project-1", "a note", "n1").unwrap();
-
-    let removed = api
-        .dispatch(
-            "coordinator.remove",
-            json!({"project_id": "project-1", "idempotency_key": "r1"}),
-        )
-        .unwrap();
-    assert_eq!(removed["changed"], true);
-    assert_eq!(removed["entries_deleted"], 1);
-    let listed = json!([{"id": "project-1", "code": super::super::actions::project_code("project-1"), "coordinator_active": false}]);
-    assert_eq!(api.dispatch("projects.list", Value::Null).unwrap(), listed);
-    assert_eq!(
-        api.dispatch("coordinator.get", json!({"project_id": "project-1"})),
-        Err(RpcError::NotFound)
-    );
-    assert_eq!(
-        coordinator_note(&api, "project-1", "again", "n2"),
-        Err(RpcError::NotFound)
-    );
-    // The project is still registered; only its coordinator is hidden.
-    assert!(api.store.get_project("project-1").is_ok());
-    drop(api);
-
-    let api = DaemonApi::new(directory.path()).unwrap();
-    assert_eq!(api.dispatch("projects.list", Value::Null).unwrap(), listed);
-    // A removed coordinator is never added back (DPES-1108 E0), so it stays hidden across restarts.
-    assert!(matches!(
-        api.dispatch(
-            "coordinator.restore",
-            json!({"project_id": "project-1", "idempotency_key": "r2"}),
-        ),
-        Err(RpcError::InvalidParamsDetail(_))
-    ));
-    assert_eq!(api.dispatch("projects.list", Value::Null).unwrap(), listed);
-    assert_eq!(
-        api.dispatch("coordinator.get", json!({"project_id": "project-1"})),
-        Err(RpcError::NotFound)
-    );
 }
 
 #[test]

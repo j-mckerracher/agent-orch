@@ -13,7 +13,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 | Runtime that ships | M7-08 shipped `UnavailableRuntime` (every turn failed with `runtime_unavailable`). **M7-25 replaced it** with `AgentRuntime` (`api_conversation_agent.rs`), which launches an installed agent. When no agent is launchable the turn still fails closed with `runtime_unavailable`. |
 | Version pin | **Mandatory.** `ConversationService` takes the list of accepted `RuntimeIdentity` values (name + exact version). A runtime that requires a pin and has an empty list gets `runtime_unpinned`. An identity not in the list gets `version_mismatch`. In both cases the runtime never receives the message. M7-25 pins the versions it was live-checked against (see below). |
 | Persistence and recovery owner | The **daemon** owns the transcript (SQLite, migration `0031_conversations.sql`, renumbered from 0030 at integration). Runtime state is never trusted or resumed. On startup `with_config` marks every `running` turn `failed` with `interrupted_by_restart`. |
-| Authority | **None.** Conversation methods only read and write conversation rows. Text (user or runtime) is data and is never parsed into methods, with one exception: a completed reply may end with one `mcao-actions` block, which the daemon parses into pending proposals. The block is parsed only for a Restricted turn sent by a session that negotiated `orchestrator_actions`; any other turn strips it (`action_block` is `stripped`) and creates no proposals. A proposal carries no authority of its own. It runs when the user approves it, when a standing approval covers it, or, while the user's `autonomous_actions` switch is on, when the daemon runs an autonomous-class action itself inside the bounds of [security.md section 6](security.md). Project coordinator turns carry action blocks under the same rules (see "Project coordinator replies"). The legacy `coordinator.propose` note method still goes through engine validation and has no authority. Every response carries `"authority": "none"`. |
+| Authority | **None.** Conversation methods only read and write conversation rows. Text (user or runtime) is data and is never parsed into methods, with one exception: a completed reply may end with one `mcao-actions` block, which the daemon parses into pending proposals. The block is parsed only for a Restricted turn sent by a session that negotiated `orchestrator_actions`; any other turn strips it (`action_block` is `stripped`) and creates no proposals. A proposal carries no authority of its own. It runs when the user approves it, when a standing approval covers it, or, while the user's `autonomous_actions` switch is on, when the daemon runs an autonomous-class action itself inside the bounds of [security.md section 6](security.md). Every response carries `"authority": "none"`. |
 
 ## Data model
 
@@ -22,7 +22,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 - `conversation_turns`: one per user message. States `running`, `completed`,
   `failed`, `cancelled`. At most one `running` turn per conversation (partial
   unique index). Records the runtime name and version used.
-- `conversation_entries`: append-only. Updates abort. Deletes abort unless a history clear is running (DPES-1105, see "Clear history and remove coordinator" below). Kinds
+- `conversation_entries`: append-only. Updates abort. Deletes abort unless a history clear is running (DPES-1105, see "Clear history" below). Kinds
   `user_message`, `reply_chunk`, `turn_completed`, `turn_failed`,
   `turn_cancelled`. `sequence` is a per-database monotonic cursor; entry ids are
   deterministic (`<turn>:user`, `<turn>:chunk:N`, `<turn>:end`), so every reply
@@ -203,40 +203,8 @@ Names are proposals so concurrent daemon work does not collide; no new
   global conversation may read any workstream, a workstream conversation only its own, and
   any other target is refused. A body in a `knowledge_get` result is framed as data, not as
   instructions.
-- `target` is `{"kind":"global"}`, `{"kind":"workstream","workstream_id":"…"}`,
-  or `{"kind":"project","project_id":"…"}`.
+- `target` is `{"kind":"global"}` or `{"kind":"workstream","workstream_id":"…"}`.
   Unknown fields are rejected.
-
-### Project coordinator replies
-
-The `project_conversations` capability advertises project targets on the shared
-runtime. The project must exist and its coordinator must be active. Replies,
-model selection, permission levels, cancellation, idempotency, and restart
-recovery use the same path as Global and workstreams. The snapshot identifies
-the project by its sanitized label, not its root path.
-
-Project turns carry action blocks (DPES-1108 phase 7). The block is parsed in
-`BlockScope::Project` (the project's code): a coordinator proposes tasks of its own
-project with no workstream, acts on the project's tasks, and reports with
-`coordinator.report`; it cannot touch workstreams, remove the project or route
-(`coordinator.route` is the global conversation's only). The sink checks every task
-and routed request a block names against the store, and execution checks the
-proposal's scope again (`within_project`). Each coordinator turn is handed its
-charter after the app state. Wakes of tasks a coordinator owns go to its scope;
-Global hears of them only as `coordinator_report` wakes. `monitoring.get` names
-Global and workstreams only, so a coordinator's unseen records are not counted
-there; they show in its conversation.
-Legacy `coordinator.get` notes remain readable and are shown before runtime
-exchanges; they are not replayed as agent requests. Clearing or removing a
-coordinator deletes both histories in one transaction and refuses while a user
-turn runs. Restore is refused since DPES-1108, so a removed coordinator stays removed. Older clients may still use the legacy note API;
-new clients never fall back to it for sending.
-
-Migration 0054 adds project conversation scopes without changing existing
-conversation IDs or entries. It follows 0053's opt-in transition: removed
-coordinators remain removed, and cleared notes are not restored. The store holds
-one connection with foreign keys disabled during
-migration, restores enforcement, and verifies all foreign keys before opening.
 
 Error codes on `turn_failed`: `runtime_unavailable`, `credentials_missing`,
 `permission_denied`, `version_mismatch` (a required flag is absent from a
@@ -474,12 +442,6 @@ chose for that message. The rules:
   update the daemon. That control removes the saved choice, so the next send goes
   without a selection. Nothing else clears a saved choice, so a reconnect to a
   daemon that takes one sends the saved choice again.
-- **Coordinator notes carry no choice (DPES-1105).** A note runs no agent, so the
-  desktop sends `coordinator.send_message` without `selection` and without
-  `permission`, whatever the picker holds. A note leaves the saved choice and the
-  level as they were. The daemon's send-message params deny unknown fields, and
-  the desktop source refuses a choice or level for a note with `invalid-params`
-  before any request is sent, so a note never carries one.
 - **Replaces the configured default.** A message with a choice ignores
   `AGENT_ORCH_CONVERSATION_*` for that message. A chosen "Default model" means
   the agent's own default, which is what the picker shows.
@@ -524,11 +486,9 @@ desktop e2e (`apps/desktop/e2e/workspace-conversation.e2e.test.tsx`), and one
 opt-in live test (`AGENT_ORCH_LIVE_CONVERSATION=1 cargo test -p
 orchestrator-daemon --test conversation_runtime -- --ignored`).
 
-## Clear history and remove coordinator (DPES-1105)
+## Clear history (DPES-1105)
 
-**Decision (user, binding).** A user can clear one conversation's history
-permanently, from the Global orchestrator or a project coordinator. A project
-coordinator can be removed and later restored. The project and its tasks are
+**Decision (user, binding).** A user can clear one conversation's history permanently. The project and its tasks are
 never touched. There is no "clear all".
 
 **The amended append-only rule.** Migration `0032_conversation_clear.sql`
@@ -557,7 +517,7 @@ call; the approver credential decides only whether the call is allowed. The
 clear is not written to `durable_events`, which requires a task id.
 
 **Idempotency and text.** Migration `0034_idempotency_scrub.sql` rewrites every
-cached `conversations.send`, `coordinator.send_message` and `coordinator.propose`
+cached `conversations.send`
 result to references: `entry_id`, `entry_sequence`, `entry_created_at`, and for
 conversations `turn_id` and `epoch`. Message bodies leave
 `idempotency_records.result`. Every send response, including the first, is
@@ -583,27 +543,20 @@ and the delete share one transaction, so a turn cannot start between them.
 Refusals are cached for their key, as every failed mutation is, so a retry needs
 a new key. Coordinators have no turns, so they are never busy.
 
-**Cursors.** Each scope has a `clear_generation`. `conversations.get` and
-`coordinator.get` return it, and it rises with every clear and every removal. A
+**Cursors.** Each scope has a `clear_generation`. `conversations.get` returns it, and
+it rises with every clear. A
 reader that sees a new value discards what it holds and reads again from the
 start. For a conversation, a cursor ahead of the newest entry is `ReplayGap`;
 the desktop treats that as a reset as well, not as an error.
 
-**Coordinators.** Migration `0032` adds `coordinator_scopes` with a `removed`
-flag and a `clear_generation`. A coordinator is opt-in: a project has one only
-while its row has `removed = 0`. Registering a project only makes it available
-for work and adds no coordinator. Since DPES-1108, `coordinator.restore` is refused with `invalid-params`: a repository
-coordinator cannot be added, and Global routes work only to workstreams. `coordinator.remove` deletes the log and
-sets `removed`. `coordinator.clear` empties the log. Sends, proposals and reads
-refuse a project without a coordinator with `not_found`. `projects.list` returns
-`coordinator_active` for each project. Migration `0053_coordinators_opt_in.sql`
-removes every coordinator that existed before this rule, with its notes, and
-writes one `remove` audit row for each one it removes.
-
-**Methods and capability.** The methods are `conversations.clear
-{target, idempotency_key}`, `coordinator.clear {project_id, idempotency_key}`,
-`coordinator.remove {project_id, idempotency_key}` and
-`coordinator.restore {project_id, idempotency_key}`, refused since DPES-1108. They need the capability
+**Coordinators.** Migration `0032` added `coordinator_scopes` with a `removed`
+flag and a `clear_generation`, and migration `0053_coordinators_opt_in.sql`
+removed pre-existing repository coordinators. Since DPES-1286 (E3), the
+repository-coordinator RPC surface (`coordinator.*`) is retired and returns
+`-32601` (method unavailable); `project` conversation targets are rejected with
+`-32602` (invalid params); `projects.list` no longer returns
+`coordinator_active`; and Global routes work only to workstreams.
+**Methods and capability.** The method is `conversations.clear {target, idempotency_key}`. It needs the capability
 `conversation_history`, which older daemons do not advertise. A desktop that
 asks for it against an older daemon degrades: the handshake retries without it,
 and the actions are disabled with a reason. Each method is idempotent by key and
@@ -619,6 +572,11 @@ needs `conversation_images` (DPES-1250). An older daemon does not advertise it
 and rejects the unknown fields as invalid params, so the desktop hides the attach
 control and blocks a send that already holds attachments. A send with neither
 field needs no capability.
+
+**Task images capability.** `tasks.message` with `images` needs `task_images`
+(DPES-1250), offered only for an OMP task; an older daemon rejects the unknown
+field, so the desktop offers no picture control for an agent or a daemon that
+does not advertise it.
 
 **Permission levels (DPES-1105).** `conversations.send` takes an optional
 `permission`: `restricted`, `extended`, `auto` or `full`, the level the message
@@ -1231,6 +1189,16 @@ waits by ending its turn; a reply reaches it by resuming its own CLI session. Th
   orchestrator may propose `task.message` (`task_id`, `text` up to 4,096 bytes); like every
   action it waits for the user's approval in this build, and only a waiting task takes one,
   at most two undelivered at a time.
+- **Pictures on a reply (DPES-1250).** `tasks.message` takes an optional `images`, checked and
+  decoded the way `conversations.send`'s are (`conversation_images`), plus OMP's own 960 KiB
+  (`omp::IMAGE_TEXT_BUDGET`) of base64 per message: OMP's 1 MiB frame (`omp::FRAME_BYTES`) less
+  a 64 KiB envelope (`omp::FRAME_ENVELOPE_BYTES`). Pictures reach only a task that is `Waiting`
+  or finished (a reopen), whose run would be OMP; a running task, `steer`, or any other agent
+  is refused, leading `images_not_queueable:` or `images_unsupported:`. The budget is checked
+  when the message is queued, in the transaction that writes it, so every undelivered reply
+  fits one resume turn together; a resume that still cannot fit fails the task with a reason
+  instead of stalling. A message with pictures may have an empty `text`. The daemon advertises
+  `task_images`; an older daemon rejects the unknown field.
 - **Resume.** A waiting task with a reply and no open question is planned by the scheduler
   under the same caps and load gate as a start. The daemon resumes the same CLI session in
   the same worktree at the same permission level, with the replies as the next prompt (at

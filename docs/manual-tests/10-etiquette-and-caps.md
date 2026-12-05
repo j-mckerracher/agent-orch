@@ -107,4 +107,4 @@ Purpose: periodic checks cannot spend the cap that outcome events need.
 - Step 5: the second failure still shows its notice, but no reply. The header reads "Monitoring paused: limit reached" (it may end with ", resumes about" and a time).
 
 **Reset:** release `HOLD-1` (setup section 8c), then click **Cancel** on the task page (open it from the card's **Open task**). In **Settings > Limits**, set **Replies per hour, per conversation** to `20`, **Replies per day, per conversation** to `160` and **Check interval with one task running (minutes)** to `10`, then click **Save changes**.
-**Known limitations:** caps are counted per conversation. Each workstream and each active coordinator has its own 20 and 160.
+**Known limitations:** caps are counted per conversation. Each workstream has its own 20 and 160.
