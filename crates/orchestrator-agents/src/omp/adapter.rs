@@ -367,7 +367,15 @@ impl OmpHandle {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("id".to_owned(), Value::String(id.clone()));
         }
-        self.stdin.write_line(&payload.to_string()).await?;
+        let line = payload.to_string();
+        if line.len() > super::FRAME_BYTES {
+            return Err(AgentError::Protocol(format!(
+                "the command takes {} bytes, more than OMP's {}-byte frame",
+                line.len(),
+                super::FRAME_BYTES
+            )));
+        }
+        self.stdin.write_line(&line).await?;
         self.wait_for_response(&id).await
     }
 
@@ -856,8 +864,15 @@ impl InteractiveAgentHandle for OmpHandle {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
         }
         let id = self.alloc_id("turn");
-        let cmd = prompt_frame(&id, prompt, images);
-        self.stdin.write_line(&cmd.to_string()).await?;
+        let line = prompt_frame(&id, prompt, images).to_string();
+        if line.len() > super::FRAME_BYTES {
+            return Err(AgentError::Protocol(format!(
+                "the prompt and its pictures take {} bytes, more than OMP's {}-byte frame",
+                line.len(),
+                super::FRAME_BYTES
+            )));
+        }
+        self.stdin.write_line(&line).await?;
         self.turn_open = true;
         Ok(())
     }
@@ -914,16 +929,35 @@ impl InteractiveAgentHandle for OmpHandle {
 pub fn prompt_frame(id: &str, message: &str, images: &[ImageInput]) -> Value {
     let mut frame = json!({"id": id, "type": "prompt", "message": message});
     if !images.is_empty() {
-        let images = images.iter().map(|image| {
-            json!({
-                "type": "image",
-                "data": encode_base64(&image.data),
-                "mimeType": image.mime_type,
-            })
-        });
-        frame["images"] = Value::Array(images.collect());
+        frame["images"] = prompt_images(images);
     }
     frame
+}
+/// The `prompt` command for one turn, without a correlation id: `send_command` adds one.
+pub fn prompt_command(message: &str, images: &[ImageInput]) -> Value {
+    let mut command = json!({"type": "prompt", "message": message});
+    if !images.is_empty() {
+        command["images"] = prompt_images(images);
+    }
+    command
+}
+
+/// Byte allowance for the `"id":"cmd-<u64>",` field that `send_command` adds when serializing a command.
+pub const COMMAND_ID_OVERHEAD: usize = 32;
+
+fn prompt_images(images: &[ImageInput]) -> Value {
+    Value::Array(
+        images
+            .iter()
+            .map(|image| {
+                json!({
+                    "type": "image",
+                    "data": encode_base64(&image.data),
+                    "mimeType": image.mime_type,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {

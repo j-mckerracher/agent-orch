@@ -70,6 +70,8 @@ export interface ChatComposerProps {
   /** Gets files of any type from the attach button or a paste. Without it there is no attachment UI and paste is untouched. */
   onAddAttachments?: (files: File[]) => void;
   onRemoveAttachment?: (id: string) => void;
+  /** Whether the staged attachments are locked: their removal waits until the send that carries them settles. */
+  attachmentsLocked?: boolean;
   /** Outcome of the last add or send, such as a refused file. Announced politely. */
   attachmentNotice?: string | null;
 }
@@ -98,6 +100,7 @@ export function ChatComposer({
   attachments,
   onAddAttachments,
   onRemoveAttachment,
+  attachmentsLocked = false,
   attachmentNotice,
 }: ChatComposerProps) {
   const blockedId = useId();
@@ -330,6 +333,7 @@ export function ChatComposer({
                   type="button"
                   className="ws-composer-file-remove"
                   aria-label={`Remove ${attachment.name}`}
+                  disabled={attachmentsLocked}
                   onClick={() => onRemoveAttachment?.(attachment.id)}
                 >
                   ×
@@ -342,6 +346,7 @@ export function ChatComposer({
                   type="button"
                   className="ws-composer-image-remove"
                   aria-label={`Remove ${attachment.name}`}
+                  disabled={attachmentsLocked}
                   onClick={() => onRemoveAttachment?.(attachment.id)}
                 >
                   ×

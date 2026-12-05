@@ -5,6 +5,7 @@ import {
   CHAT_ATTACHMENT_MAX_TOTAL_BYTES,
   CHAT_FILE_MAX_BYTES,
   CHAT_IMAGE_MAX_BYTES,
+  imageTextBudgetFor,
   readPendingAttachments,
   usePendingAttachments,
   type PendingAttachment,
@@ -267,5 +268,40 @@ describe("usePendingAttachments", () => {
 
     await act(() => pending);
     expect(result.current.reading).toBe(false);
+  });
+});
+
+describe("pictures for a task message", () => {
+  const bigPicture = (name: string) => new File([new Uint8Array(600 * 1024)], name, { type: "image/png" });
+
+  it("takes only pictures", async () => {
+    const { added, error } = await readPendingAttachments([png("shot.png"), board("board.json")], [], {
+      imagesOnly: true,
+    });
+    expect(added.map((attachment) => attachment.name)).toEqual(["shot.png"]);
+    expect(error).toBe('"board.json" was not added: a task message takes only pictures.');
+  });
+
+  it("refuses a picture that takes the message past the frame budget, and keeps the pictures already in it", async () => {
+    // 600 KiB of picture is 800 KiB of base64 text: one fits OMP's budget, and a second would take it past.
+    const limits = { imagesOnly: true, imageTextBudget: imageTextBudgetFor("omp") };
+    const first = await readPendingAttachments([bigPicture("first.png")], [], limits);
+    expect(first.added.map((attachment) => attachment.name)).toEqual(["first.png"]);
+
+    const second = await readPendingAttachments([bigPicture("second.png")], first.added, limits);
+    expect(second.added).toEqual([]);
+    expect(second.error).toBe(
+      '"second.png" was not added: with the pictures already in the message it would take more than the 960 KB this agent reads in one message.',
+    );
+  });
+
+  it("applies no frame budget to an agent the app has no limit for", async () => {
+    const { added, error } = await readPendingAttachments(
+      [bigPicture("first.png"), bigPicture("second.png")],
+      [],
+      { imageTextBudget: imageTextBudgetFor("codex") },
+    );
+    expect(added.map((attachment) => attachment.name)).toEqual(["first.png", "second.png"]);
+    expect(error).toBeNull();
   });
 });

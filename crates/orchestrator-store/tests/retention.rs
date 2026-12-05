@@ -1060,3 +1060,31 @@ fn repository_document_versions_beyond_the_newest_ten_go_and_removed_documents_n
         0
     );
 }
+
+#[test]
+fn a_pruned_task_takes_its_message_pictures_and_counts_their_bytes_as_freed() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = store_with_project(directory.path());
+    let long_ago = "strftime('%Y-%m-%d %H:%M:%S', 'now', '-200 days')";
+    let statements = [
+        format!("INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, archived_at) VALUES ('t-old', 'p1', NULL, '\"Succeeded\"', '{{}}', 1, {long_ago})"),
+        "INSERT INTO attempts (id, task_id, attempt_number, state, changed_files) VALUES ('a-old', 't-old', 1, '\"Succeeded\"', 0)".to_owned(),
+        // A user's message with no text and one 1000-byte picture.
+        "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author) VALUES ('t-old', 'a-old', 'message', '', 'k-picture', 'user')".to_owned(),
+        "INSERT INTO task_message_images (message_id, position, mime_type, data) VALUES ((SELECT id FROM task_messages WHERE message_key = 'k-picture'), 1, 'image/png', zeroblob(1000))".to_owned(),
+    ];
+    execute_all(&path, &statements);
+    let now = db_now_ms(&path);
+
+    let report = store.storage_cleanup(now, &[]).unwrap();
+    assert_eq!(report.tasks_pruned, 1);
+    assert!(report.freed_task_status_bytes >= 1000);
+    assert_eq!(scalar(&path, "SELECT COUNT(*) FROM task_message_images"), 0);
+    assert_eq!(
+        scalar(
+            &path,
+            "SELECT COUNT(*) FROM task_messages WHERE task_id = 't-old'"
+        ),
+        0
+    );
+}

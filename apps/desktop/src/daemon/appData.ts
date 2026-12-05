@@ -12,7 +12,7 @@ import type { SessionClaim, SessionSteer } from "./api";
 import { DaemonError, asDaemonError, isMissingFeature } from "./errors";
 import { mapHold } from "../sources/surfaces/holds";
 import { mapQuestion } from "../sources/surfaces/questions";
-import type { HoldItem, QuestionItem } from "../sources/surfaces/types";
+import type { HoldItem, QuestionItem, SendImage } from "../sources/surfaces/types";
 import { IdempotencyTracker } from "./idempotency";
 import { Store } from "./store";
 import type {
@@ -645,11 +645,29 @@ export class AppData extends Store<AppDataSnapshot> {
   }
 
   /** Sends the user's message to a task: queued for its next run (a finished task is reopened), or steered when delivery="steer" (DPES-1106, DPES-1133). User-only; the key is reused only while the outcome is unknown. */
-  async messageTask(taskId: string, text: string, delivery?: TaskMessageDelivery): Promise<MutationResult<boolean>> {
+  async messageTask(
+    taskId: string,
+    text: string,
+    delivery?: TaskMessageDelivery,
+    images?: readonly SendImage[],
+  ): Promise<MutationResult<boolean>> {
     const scope = `message:${taskId}`;
-    const key = this.tracker.keyFor(scope, delivery ? `${delivery}\0${text}` : text);
+    // The pictures are part of the request, so a retry with other pictures is a different request.
+    const material =
+      images && images.length > 0
+        ? [delivery ?? "", text, ...images.map((image) => image.id)].join("\0")
+        : delivery
+          ? `${delivery}\0${text}`
+          : text;
+    const key = this.tracker.keyFor(scope, material);
     try {
-      const result = await this.connection.api().tasksMessage(taskId, text, key, delivery);
+      const result = await this.connection.api().tasksMessage(
+        taskId,
+        text,
+        key,
+        delivery,
+        images?.map((image) => ({ mime_type: image.mimeType, data: image.data })),
+      );
       this.tracker.settle(scope, null);
       // Reopening or steering a task starts a new run lifecycle, so any retained committed cancel
       // key from a prior run must retire so a future cancel on the new run is not replayed away.

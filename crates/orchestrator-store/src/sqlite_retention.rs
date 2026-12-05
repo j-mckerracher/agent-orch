@@ -163,7 +163,9 @@ const TASK_PAYLOAD_BYTES: &str = "SELECT (SELECT COALESCE(SUM(LENGTH(CAST(a.body
     FROM session_activity a JOIN sessions s ON s.id = a.session_id WHERE s.task_id = ?1) \
     + (SELECT COALESCE(SUM(LENGTH(CAST(note AS BLOB))), 0) FROM task_status_events \
         WHERE task_id = ?1) \
-    + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM task_messages WHERE task_id = ?1)";
+    + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM task_messages WHERE task_id = ?1) \
+    + (SELECT COALESCE(SUM(LENGTH(i.data)), 0) FROM task_message_images i \
+        JOIN task_messages m ON m.id = i.message_id WHERE m.task_id = ?1)";
 
 /// The bytes and rows of one worktree project, measured by the caller: the store does not walk
 /// the disk. `deps_bytes` is the part of `total_bytes` in dependency directories.
@@ -596,6 +598,10 @@ async fn prune_task(
         .bind(task_id)
         .execute(&mut *transaction)
         .await?;
+    sqlx::query("DELETE FROM task_message_images WHERE message_id IN (SELECT id FROM task_messages WHERE task_id = ?)")
+        .bind(task_id)
+        .execute(&mut *transaction)
+        .await?;
     sqlx::query("DELETE FROM task_messages WHERE task_id = ?")
         .bind(task_id)
         .execute(&mut *transaction)
@@ -963,12 +969,14 @@ async fn usage(
         Some(map) => {
             map.get("task_status_events").copied().unwrap_or(0)
                 + map.get("task_messages").copied().unwrap_or(0)
+                + map.get("task_message_images").copied().unwrap_or(0)
         }
         None => {
             let bytes: i64 = sqlx::query_scalar(
                 "SELECT (SELECT COALESCE(SUM(LENGTH(CAST(note AS BLOB))), 0) \
                  FROM task_status_events) \
-                 + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM task_messages)",
+                 + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM task_messages) \
+                 + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM task_message_images)",
             )
             .fetch_one(&mut *connection)
             .await?;
