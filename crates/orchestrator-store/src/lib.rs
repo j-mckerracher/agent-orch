@@ -172,8 +172,8 @@ pub use sqlite_supervision::{
 };
 pub use sqlite_turn_links::{PullRequestLink, MAX_TURN_LINKS};
 pub use sqlite_wake::{
-    NewWakeRecord, Settle, SkipReason, StaleProposal, WakeFailure, WakeKind, WakeOutcome,
-    WakeRecord, WakeState, WAKE_PAGE_SIZE,
+    FailedProposalWake, NewWakeRecord, Settle, SkipReason, StaleProposal, WakeFailure, WakeKind,
+    WakeOutcome, WakeRecord, WakeState, WAKE_PAGE_SIZE,
 };
 pub use sqlite_worker_status::{
     MessageAuthor, PendingReply, ReplyKind, ResumeTarget, StatusEvent, WaitError, WorkerQuestion,
