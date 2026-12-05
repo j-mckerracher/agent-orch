@@ -5,6 +5,35 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.108](https://github.com/mc-innersource/motif-mcao/compare/v0.1.107...v0.1.108) (2026-12-05)
+
+
+### Features
+
+* **daemon:** DPES-1106 - Warn once when tasks.list reaches 1,000 tasks ([2e0a54e](https://github.com/mc-innersource/motif-mcao/commit/2e0a54eebe65575d816a0c7929830b77d3401927))
+* **daemon:** DPES-1106 - Warn once when tasks.list reaches 1,000 tasks ([c7faac6](https://github.com/mc-innersource/motif-mcao/commit/c7faac6af1812280315d6757f03656fb620bf2ac))
+
+
+### Bug Fixes
+
+* **pr:** DPES-741 - Adopt an open pull request without the requester ([55dbe7e](https://github.com/mc-innersource/motif-mcao/commit/55dbe7e599369fe003e23574cbfe754bd6ea0fc4))
+* **pr:** DPES-741 - Adopt an open pull request without the requester ([e415c67](https://github.com/mc-innersource/motif-mcao/commit/e415c678899e4ac6905c0f67840f14b12600e21a))
+
+
+### Documentation
+
+* **desktop:** DPES-856 - Record native macOS notification run ([d7c7a9b](https://github.com/mc-innersource/motif-mcao/commit/d7c7a9bba9d9fe19e0531a57930cb36ca5af1649))
+* **desktop:** DPES-856 - Record native macOS notification run ([d8314cb](https://github.com/mc-innersource/motif-mcao/commit/d8314cbd33e509b2df66853d42dd211ecbdfe156))
+* **desktop:** DPES-856 - Redact home path in log and document TC-ST-20C denied branch ([1359f0d](https://github.com/mc-innersource/motif-mcao/commit/1359f0d4353f4822d9bd34182d095e6825354898))
+* **siem-export:** DPES-740 - Record sandbox delivery latency ([2d9a50a](https://github.com/mc-innersource/motif-mcao/commit/2d9a50a681d4f6bfad709d5bcbfd9d879dcc38d9))
+* **siem-export:** DPES-744 - Format image tag to avoid gitleaks api-key false positive ([c6af51f](https://github.com/mc-innersource/motif-mcao/commit/c6af51f7f7e304f9e05fb8041fb79e857cc7b4b7))
+* **siem-export:** DPES-744 - Label 25 s proxy timeout and fixed sleeps as rehearsal-only ([d573612](https://github.com/mc-innersource/motif-mcao/commit/d5736127f770f35d26b5338cbe0d1953415255b0))
+* **siem-export:** DPES-744 - Record sandbox evidence for the audit gate ([01769da](https://github.com/mc-innersource/motif-mcao/commit/01769daeb7ba5251ded190c598c362ac640fe154))
+* **siem-export:** DPES-744 - Record sandbox evidence for the audit gate ([561bc18](https://github.com/mc-innersource/motif-mcao/commit/561bc18b25af6dda25fa763ec3e4e6325bf3b382))
+* **siem-export:** DPES-744 - Record v2 sandbox evidence for the gate ([a2c3fff](https://github.com/mc-innersource/motif-mcao/commit/a2c3fffe6d81bc7f28599a6b7f4494e8ccd9b952))
+* **siem-export:** DPES-744 - Record v2 sandbox evidence for the gate ([8c7a0df](https://github.com/mc-innersource/motif-mcao/commit/8c7a0df8379e6d6b9deaa961ead9d9c1599f38af))
+* **tasks:** DPES-1106 - Clarify negotiated IPC frame limit and warning timing ([4976291](https://github.com/mc-innersource/motif-mcao/commit/49762910141be7a15b9df11f77f20557805ee386))
+
 ## [0.1.107](https://github.com/mc-innersource/motif-mcao/compare/v0.1.106...v0.1.107) (2026-12-05)
 
 
