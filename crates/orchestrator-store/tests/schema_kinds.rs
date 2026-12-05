@@ -20,7 +20,7 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 /// Every wake kind. The match below has no wildcard, so a new kind does not compile until it is
 /// listed here too.
-const WAKE_KINDS: [WakeKind; 14] = [
+const WAKE_KINDS: [WakeKind; 15] = [
     WakeKind::TaskFailed,
     WakeKind::TaskStalled,
     WakeKind::DeliveryWaiting,
@@ -35,6 +35,7 @@ const WAKE_KINDS: [WakeKind; 14] = [
     WakeKind::WorkerBlocked,
     WakeKind::RoutedRequest,
     WakeKind::CoordinatorReport,
+    WakeKind::ActionFailed,
 ];
 
 #[allow(dead_code)]
@@ -53,7 +54,8 @@ fn listed(kind: WakeKind) {
         | WakeKind::WorkerNeedsDecision
         | WakeKind::WorkerBlocked
         | WakeKind::RoutedRequest
-        | WakeKind::CoordinatorReport => {}
+        | WakeKind::CoordinatorReport
+        | WakeKind::ActionFailed => {}
     }
 }
 

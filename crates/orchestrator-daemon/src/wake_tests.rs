@@ -4231,6 +4231,238 @@ fn cutover_05_detect_drift_and_recover_live_worker_without_discarding_changes() 
     );
 }
 
+fn insert_failed_proposal(f: &Fixture, turn_id: &str, code: &str, detail: Option<&str>) -> String {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::{ActionOutcome, TurnBlock};
+    let block = parse_block(
+        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Retry target\"}]}\n```",
+        BlockScope::Global,
+    )
+    .unwrap();
+    let proposals = f
+        .api
+        .store
+        .complete_conversation_turn(turn_id, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let id = proposals[0].clone();
+    f.api.store.approve_action_proposal(&id, "agent").unwrap();
+    f.api
+        .store
+        .record_action_outcome(
+            &id,
+            ActionOutcome::Failed {
+                error_code: code,
+                error_detail: detail,
+            },
+            "agent",
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn failed_action_proposal_wakes_orchestrator_in_session_and_marks_woken() {
+    let f = fixture();
+    assert_eq!(wake_route(WakeKind::ActionFailed), WakeRoute::Session);
+
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-1", "run it", "codex", "1")
+        .unwrap();
+    let proposal_id = insert_failed_proposal(
+        &f,
+        "u-1",
+        "forbidden",
+        Some("This conversation does not hold that question now."),
+    );
+
+    let first = tick(&f);
+    assert_eq!(first.recorded, 1);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, WakeState::Pending);
+    assert_eq!(records[0].subject, proposal_id);
+    assert!(records[0].notice.contains("forbidden"));
+    assert!(f.api.store.unwoken_failed_proposals(10).unwrap().is_empty());
+
+    // Debounce elapses -> starts one Session wake turn.
+    advance(&f, DEBOUNCE_MS);
+    let started = tick(&f);
+    assert_eq!(started.started, 1);
+    assert_eq!(f.probe.started(), 1);
+    let seen = f.probe.last();
+    assert!(seen.wake);
+    assert!(seen.actions);
+    assert!(seen.prompt.contains("Procedure, a failed action"));
+
+    // Subsequent ticks do not re-wake for the same failed proposal.
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).recorded, 0);
+}
+
+#[test]
+fn parent_failed_and_pause_refusals_do_not_wake_for_action_failure() {
+    use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
+    use orchestrator_store::TurnBlock;
+    let f = fixture();
+
+    // Real policy denials go through `deny_action_proposal`, storing `ALWAYS_DECIDE_REFUSED`
+    // in `denial` (not `error_code`).
+    for (idx, detail) in [WORK_PAUSED_DETAIL, AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL]
+        .into_iter()
+        .enumerate()
+    {
+        let turn_id = format!("u-deny-{idx}");
+        f.api
+            .store
+            .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
+            .unwrap();
+        let block = parse_block(
+            "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Policy blocked\"}]}\n```",
+            BlockScope::Global,
+        )
+        .unwrap();
+        let proposals = f
+            .api
+            .store
+            .complete_conversation_turn(&turn_id, TurnBlock::Accepted(block))
+            .unwrap()
+            .unwrap();
+        f.api
+            .store
+            .deny_action_proposal(&proposals[0], ALWAYS_DECIDE_REFUSED, Some(detail), "agent")
+            .unwrap();
+    }
+
+    // Real dependency cascade: rejecting the parent fails the dependent with
+    // `DEPENDENCY_NOT_EXECUTED`.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-cascade", "go", "codex", "1")
+        .unwrap();
+    let cascade_block = parse_block(
+        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+            {\"kind\": \"workstream.create\", \"ref\": \"w1\", \"title\": \"Parent\"},\
+            {\"kind\": \"objective.add\", \"workstream_ref\": \"w1\", \"title\": \"Child\"}\
+        ]}\n```",
+        BlockScope::Global,
+    )
+    .unwrap();
+    let cascade_ids = f
+        .api
+        .store
+        .complete_conversation_turn("u-cascade", TurnBlock::Accepted(cascade_block))
+        .unwrap()
+        .unwrap();
+    f.api
+        .store
+        .reject_action_proposal(&cascade_ids[0], "user")
+        .unwrap();
+
+    // Any failure from a web-marked turn is excluded regardless of its error code.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-web", "go", "codex", "1")
+        .unwrap();
+    f.api.store.mark_turn_read_web("u-web").unwrap();
+    insert_failed_proposal(&f, "u-web", "invalid", Some("bad field"));
+
+    assert_eq!(tick(&f).recorded, 0);
+    assert!(records_of(&f, WakeKind::ActionFailed).is_empty());
+    assert!(f.api.store.unwoken_failed_proposals(10).unwrap().is_empty());
+}
+
+#[test]
+fn action_failed_wakes_stop_after_consecutive_limit_and_reset_on_user_turn() {
+    let f = fixture();
+
+    // User turn 1 fails an action -> wake retry #1.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-1", "try", "codex", "1")
+        .unwrap();
+    insert_failed_proposal(&f, "u-1", "invalid", Some("missing target"));
+    tick(&f);
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    let retry_1 = records_of(&f, WakeKind::ActionFailed)[0]
+        .turn_id
+        .clone()
+        .unwrap();
+
+    // Wake retry #1 also fails an action -> wake retry #2.
+    insert_failed_proposal(&f, &retry_1, "invalid", Some("still wrong"));
+    tick(&f);
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    let retry_2 = records_of(&f, WakeKind::ActionFailed)[1]
+        .turn_id
+        .clone()
+        .unwrap();
+
+    // Wake retry #2 also fails an action -> limit reached, notice-only (no 3rd wake turn).
+    insert_failed_proposal(&f, &retry_2, "invalid", Some("third failure"));
+    tick(&f);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2].state, WakeState::Noticed);
+    assert!(!records[2].needs_model);
+    assert!(records[2].notice.contains("Automatic retry limit reached"));
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 0);
+
+    // A new user turn resets the consecutive retry counter.
+    f.api
+        .store
+        .begin_conversation_turn(&ConversationTarget::Global, "u-2", "again", "codex", "1")
+        .unwrap();
+    insert_failed_proposal(&f, "u-2", "invalid", Some("new error"));
+    tick(&f);
+    let records = records_of(&f, WakeKind::ActionFailed);
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[3].state, WakeState::Pending);
+    assert!(records[3].needs_model);
+}
+
+#[test]
+fn action_failed_burst_exceeding_max_batch_stops_at_retry_limit() {
+    let f = fixture();
+
+    // Queue 41 failed proposals while streak is 0 (exceeding `MAX_BATCH = 20` across 3 batches).
+    for idx in 0..41 {
+        let turn_id = format!("u-burst-{idx}");
+        f.api
+            .store
+            .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
+            .unwrap();
+        insert_failed_proposal(&f, &turn_id, "invalid", Some("bad params"));
+    }
+    assert_eq!(tick(&f).recorded, 41);
+
+    // Batch 1 (20 records) starts wake #1; the remaining 21 records are already due.
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(tick(&f).started, 1);
+    f.probe.finish(0, "fixed batch 1");
+
+    // Settling batch 1 immediately starts batch 2 (next 20 due records) as wake #2.
+    assert_eq!(tick(&f).started, 1);
+    f.probe.finish(1, "fixed batch 2");
+
+    // Settling batch 2 evaluates the final due record, which hits the start-time streak cap
+    // and is retired without launching a 3rd wake turn.
+    let third = tick(&f);
+    assert_eq!(third.started, 0);
+    assert_eq!(third.skipped, 1);
+    assert_eq!(f.probe.started(), 2);
+    let notices: Vec<_> = records_of(&f, WakeKind::ActionFailed)
+        .into_iter()
+        .filter(|r| r.state == WakeState::Noticed)
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].notice.contains("Automatic retry limit reached"));
+}
+
 #[test]
 fn an_idle_parent_moves_a_question_up_once_and_a_restart_does_not_move_it_again() {
     use orchestrator_core::question::{QuestionRouting, QuestionStance};

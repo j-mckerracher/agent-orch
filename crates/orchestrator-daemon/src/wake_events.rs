@@ -44,6 +44,11 @@ fn safe_id(id: &str) -> String {
     plain_id(id, ID_BYTES)
 }
 
+/// A proposal id as a wake record's subject: plain, and whole up to the schema's subject cap.
+pub(crate) fn proposal_id_text(id: &str) -> String {
+    plain_id(id, WAKE_SUBJECT_CHARS)
+}
+
 /// A task id as a notice names it: plain, and whole unless it is longer than any daemon id.
 fn task_id_text(id: &str) -> String {
     plain_id(id, TASK_ID_BYTES)
@@ -491,6 +496,38 @@ pub(crate) fn proposal_notice(kind: &str) -> String {
         .take(ID_BYTES)
         .collect();
     format!("A {label} proposal is waiting for your decision.")
+}
+
+/// Longest failure detail quoted in an action-failed wake notice, in bytes.
+const ACTION_ERROR_BYTES: usize = 240;
+
+/// The notice that wakes an orchestrator when an action it proposed failed. The error detail is
+/// sanitized, redacted, put on one line and cut so the notice stays under the 512-byte limit.
+pub(crate) fn action_failed_notice(
+    kind: &str,
+    error_code: &str,
+    denial: Option<&str>,
+    error_detail: Option<&str>,
+    exhausted: bool,
+) -> String {
+    let kind_label = safe_id(kind);
+    let code_label = safe_id(error_code);
+    let denial_label = denial.map(safe_id).filter(|value| !value.is_empty());
+    let detail = error_detail
+        .map(reason_text)
+        .filter(|value| !value.is_empty())
+        .map(|value| cut(&value, ACTION_ERROR_BYTES));
+    let reason = match (denial_label, detail) {
+        (Some(denial), Some(detail)) => format!("{code_label}: {denial}; {detail}"),
+        (Some(denial), None) => format!("{code_label}: {denial}"),
+        (None, Some(detail)) => format!("{code_label}: {detail}"),
+        (None, None) => code_label,
+    };
+    if exhausted {
+        format!("Action {kind_label} failed ({reason}). Automatic retry limit reached.")
+    } else {
+        format!("Action {kind_label} failed ({reason}).")
+    }
 }
 
 /// Longest reason and summary of an open item a turn is shown, in bytes, after redaction.
@@ -1094,5 +1131,38 @@ mod tests {
             "Fix the login bug (urgent)"
         );
         assert_eq!(redact("see /tmp/x now"), "see [path] now");
+    }
+
+    #[test]
+    fn action_failed_notice_formats_redacts_and_bounds_length() {
+        assert_eq!(
+            action_failed_notice(
+                "decision.answer",
+                "forbidden",
+                None,
+                Some("This conversation does not hold that question now."),
+                false,
+            ),
+            "Action decision.answer failed (forbidden: This conversation does not hold that question now.)."
+        );
+        assert_eq!(
+            action_failed_notice(
+                "task.propose",
+                "action_denied",
+                Some("missing_execution_target"),
+                Some("See /tmp/secret.txt for details"),
+                true,
+            ),
+            "Action task.propose failed (action_denied: missing_execution_target; See [path] for details). Automatic retry limit reached."
+        );
+        let long_detail = "x".repeat(1000);
+        let bounded = action_failed_notice(
+            "task.propose",
+            "invalid",
+            Some("bad_param"),
+            Some(&long_detail),
+            true,
+        );
+        assert!(bounded.len() <= 512, "len={}", bounded.len());
     }
 }

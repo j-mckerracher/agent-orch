@@ -981,6 +981,8 @@ fn migration_0038_applies_to_a_0037_database_with_proposals_and_keeps_them() {
             "action_proposals_grant_untried",
             "action_proposals_one_pending_digest",
             "action_proposals_pending_subject",
+            // Added by 0141 for action-failure wake scans.
+            "action_proposals_unwoken_failed",
         ]
     );
 
