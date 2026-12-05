@@ -1,0 +1,7 @@
+# Probe 1: smoke tool socket guard (dry run; nothing built or launched)
+$ CARGO_TARGET_DIR="$HOME/cargo-target/motif-mcao" node scripts/smoke/local-instance.mjs --dry-run --data-dir <data dir whose socket path is 162 bytes>
+error: daemon socket path is 162 bytes; this platform allows at most 103. Use a shorter data directory.
+
+# Probe 2: bundled daemon with a 114-byte socket path (stdout, JSON lines; exit 1)
+{"component":"daemon","event":"daemon_start","level":"info","pid":"32340","ts":"2026-12-05T20:00:49Z","version":"0.1.107"}
+{"component":"daemon","error":"daemon IPC failed: daemon socket path is 114 bytes; this platform allows at most 103. Use a shorter data directory.","event":"daemon_failed","level":"error","ts":"2026-12-05T20:00:49Z"}
