@@ -620,6 +620,11 @@ and rejects the unknown fields as invalid params, so the desktop hides the attac
 control and blocks a send that already holds attachments. A send with neither
 field needs no capability.
 
+**Task images capability.** `tasks.message` with `images` needs `task_images`
+(DPES-1250), offered only for an OMP task; an older daemon rejects the unknown
+field, so the desktop offers no picture control for an agent or a daemon that
+does not advertise it.
+
 **Permission levels (DPES-1105).** `conversations.send` takes an optional
 `permission`: `restricted`, `extended`, `auto` or `full`, the level the message
 runs at. Rules:
@@ -1231,6 +1236,16 @@ waits by ending its turn; a reply reaches it by resuming its own CLI session. Th
   orchestrator may propose `task.message` (`task_id`, `text` up to 4,096 bytes); like every
   action it waits for the user's approval in this build, and only a waiting task takes one,
   at most two undelivered at a time.
+- **Pictures on a reply (DPES-1250).** `tasks.message` takes an optional `images`, checked and
+  decoded the way `conversations.send`'s are (`conversation_images`), plus OMP's own 960 KiB
+  (`omp::IMAGE_TEXT_BUDGET`) of base64 per message: OMP's 1 MiB frame (`omp::FRAME_BYTES`) less
+  a 64 KiB envelope (`omp::FRAME_ENVELOPE_BYTES`). Pictures reach only a task that is `Waiting`
+  or finished (a reopen), whose run would be OMP; a running task, `steer`, or any other agent
+  is refused, leading `images_not_queueable:` or `images_unsupported:`. The budget is checked
+  when the message is queued, in the transaction that writes it, so every undelivered reply
+  fits one resume turn together; a resume that still cannot fit fails the task with a reason
+  instead of stalling. A message with pictures may have an empty `text`. The daemon advertises
+  `task_images`; an older daemon rejects the unknown field.
 - **Resume.** A waiting task with a reply and no open question is planned by the scheduler
   under the same caps and load gate as a start. The daemon resumes the same CLI session in
   the same worktree at the same permission level, with the replies as the next prompt (at

@@ -132,6 +132,8 @@ Open a task in Agents and it lands on the Chat tab, the first of Chat, Output, A
 
 The thread shows activity first, then output, then what you said in this window, with the live status line last. The daemon gives activity and output no times, so the app cannot interleave them. When a task has more than one session, the Session picker above the tabs chooses which session's thread Chat shows. A message goes to the task, not to the session the picker shows, so the picker does not change who receives it.
 
+For a task whose agent is OMP (DPES-1250), the reply box also takes pictures: paste one or use the attach control, and each staged picture shows a thumbnail with a Remove button before you send. A picture-only message is allowed. A sent picture renders inline under its message as "Attached image N". A picture is refused, with the draft and the staged pictures left in place, when the task is running, when it is not OMP's, or when the pictures would not fit OMP's frame. Other agents and running tasks offer no picture control; see [Worker status, waits and steering](m7-08-conversation-service.md#worker-status-waits-and-steering-dpes-1108-phase-4) for the daemon side.
+
 ## Live activity
 
 Open a task and stay on Chat. While the session runs, the thread shows its thinking and a timeline of its tool calls, and a status line such as "Running Bash · 12 s" or "No activity for 30 s". It refreshes every second. Once the session ends the thread shows the recorded history and no status line. It is the same activity as in [the Orchestrator Workspace chat](chat.md#live-activity), including the tool call marks and the result preview. Jump to latest returns you to the newest line after you scroll up. Copy thinking copies the full text.
