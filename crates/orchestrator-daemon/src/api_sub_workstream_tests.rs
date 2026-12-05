@@ -678,7 +678,7 @@ fn conversations_and_reports_serve_global_workstreams_and_sub_workstreams() {
             .unwrap()
             .iter()
             .filter(|entry| entry["kind"] == "user_message")
-            .filter_map(|entry| entry["text"].as_str())
+            .filter_map(|entry| entry["body"].as_str())
             .collect();
         assert_eq!(user_messages, vec![expected], "{page}");
     }
