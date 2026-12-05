@@ -298,6 +298,10 @@ fn server_gates_each_method_on_its_own_capability() {
 
 #[test]
 fn removed_coordinator_methods_are_unknown_methods() {
+    use crate::client::read_token;
+    use crate::protocol::{self, RpcId, RpcRequest, RpcResponse};
+    use crate::transport::connect as connect_local;
+
     let dir = TempDir::new().unwrap();
     let handler = Recorder::new(vec![
         Capability::Health,
@@ -306,17 +310,38 @@ fn removed_coordinator_methods_are_unknown_methods() {
         Capability::Review,
     ]);
     let daemon = serve(dir.path(), &handler);
-    let mut client = connect(
-        dir.path(),
-        &[
-            Capability::Health,
-            Capability::Coordinator,
-            Capability::ConversationHistory,
-        ],
-    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        match connect_local(dir.path()) {
+            Ok(stream) => break stream,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "daemon not ready");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    stream.set_timeouts(STREAM_TIMEOUT).unwrap();
+    let handshake = RpcRequest {
+        jsonrpc: "2.0".into(),
+        id: RpcId::Number(1.into()),
+        method: "handshake".into(),
+        params: json!({
+            "token": read_token(dir.path()).unwrap(),
+            "versions": [1],
+            "capabilities": [
+                Capability::Health.as_str(),
+                Capability::Coordinator.as_str(),
+                Capability::ConversationHistory.as_str(),
+            ],
+        }),
+    };
+    protocol::write(&mut stream, &handshake).unwrap();
+    let welcome = protocol::read::<RpcResponse>(&mut stream).unwrap();
+    assert!(welcome.error.is_none(), "handshake refused");
+
     // Each removed name is an unknown method, as `no.such.method` is: the server answers -32601
     // before any capability gate, so the handler never sees the call.
-    for method in [
+    for (index, method) in [
         "coordinator.send_message",
         "coordinator.propose",
         "coordinator.get",
@@ -325,14 +350,24 @@ fn removed_coordinator_methods_are_unknown_methods() {
         "coordinator.restore",
         "coordinator.set_scope",
         "no.such.method",
-    ] {
-        assert!(
-            matches!(client.call(method, json!({})), Err(IpcError::Operation)),
-            "{method} must be an unknown method"
-        );
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: RpcId::Number(((index + 2) as u64).into()),
+            method: method.into(),
+            params: json!({}),
+        };
+        protocol::write(&mut stream, &request).unwrap();
+        let response = protocol::read::<RpcResponse>(&mut stream).unwrap();
+        let error = response.error.expect("expected JSON-RPC error response");
+        assert_eq!(error.code, -32601, "{method} must return -32601");
     }
     assert!(handler.calls.lock().unwrap().is_empty());
 
-    client.shutdown().unwrap();
+    drop(stream);
+    connect(dir.path(), &[Capability::Health]).shutdown().unwrap();
     daemon.join().unwrap();
 }

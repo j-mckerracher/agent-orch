@@ -651,31 +651,36 @@ fn conversations_and_reports_serve_global_workstreams_and_sub_workstreams() {
     let global = json!({"kind": "global"});
     let parent = json!({"kind": "workstream", "workstream_id": "ws-top"});
     let child = json!({"kind": "workstream", "workstream_id": "kid"});
-    for (target, key) in [
-        (&global, "k-global"),
-        (&parent, "k-parent"),
-        (&child, "k-child"),
+    for (target, key, text) in [
+        (&global, "k-global", "GLOBAL-ISOLATION-MSG"),
+        (&parent, "k-parent", "PARENT-ISOLATION-MSG"),
+        (&child, "k-child", "CHILD-ISOLATION-MSG"),
     ] {
         api.dispatch(
             "conversations.send",
-            json!({"target": target, "text": WORDS, "idempotency_key": key, "permission": "restricted"}),
+            json!({"target": target, "text": text, "idempotency_key": key, "permission": "restricted"}),
         )
         .unwrap();
     }
-    for target in [&global, &parent, &child] {
+    for (target, expected) in [
+        (&global, "GLOBAL-ISOLATION-MSG"),
+        (&parent, "PARENT-ISOLATION-MSG"),
+        (&child, "CHILD-ISOLATION-MSG"),
+    ] {
         let page = api
             .dispatch(
                 "conversations.get",
                 json!({"target": target, "after_sequence": 0}),
             )
             .unwrap();
-        let user_messages = page["entries"]
+        let user_messages: Vec<&str> = page["entries"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|entry| entry["kind"] == "user_message")
-            .count();
-        assert_eq!(user_messages, 1, "{page}");
+            .filter_map(|entry| entry["text"].as_str())
+            .collect();
+        assert_eq!(user_messages, vec![expected], "{page}");
     }
     let reports = api.dispatch("reports.list", json!({})).unwrap();
     assert!(reports["reports"].is_array(), "{reports}");

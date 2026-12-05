@@ -1052,9 +1052,12 @@ fn on_disk(directory: &std::path::Path, needle: &str) -> bool {
 #[test]
 fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     let runtime = TestRuntime::new(Mode::Reply(vec!["REPLY-MARKER-4421".into()]));
-    let (directory, api) = pinned(runtime);
-    send(&api, global(), "MESSAGE-MARKER-4421", "k1").unwrap();
-    assert!(on_disk(directory.path(), "MESSAGE-MARKER-4421"));
+    let (directory, api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
+    let ws = json!({"kind": "workstream", "workstream_id": "ws-keep"});
+    send(&api, global(), "GLOBAL-MESSAGE-4421", "k1").unwrap();
+    send(&api, ws.clone(), "WS-MESSAGE-9988", "k-ws").unwrap();
+    assert!(on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
 
     let cleared = clear(&api, global(), "k2").unwrap();
     assert_eq!(cleared["cleared"], true);
@@ -1066,8 +1069,14 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
         .unwrap()
         .is_empty());
 
-    assert!(!on_disk(directory.path(), "MESSAGE-MARKER-4421"));
-    assert!(!on_disk(directory.path(), "REPLY-MARKER-4421"));
+    let ws_entries = get(&api, ws, 0)["entries"].as_array().unwrap().clone();
+    assert_eq!(ws_entries.len(), 3);
+    assert!(ws_entries
+        .iter()
+        .any(|entry| entry["text"] == "WS-MESSAGE-9988"));
+    assert!(!on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
+    assert!(on_disk(directory.path(), "REPLY-MARKER-4421"));
 }
 
 #[test]

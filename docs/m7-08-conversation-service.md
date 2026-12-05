@@ -549,17 +549,13 @@ reader that sees a new value discards what it holds and reads again from the
 start. For a conversation, a cursor ahead of the newest entry is `ReplayGap`;
 the desktop treats that as a reset as well, not as an error.
 
-**Coordinators.** Migration `0032` adds `coordinator_scopes` with a `removed`
-flag and a `clear_generation`. A coordinator is opt-in: a project has one only
-while its row has `removed = 0`. Registering a project only makes it available
-for work and adds no coordinator. Since DPES-1108, a repository
-coordinator cannot be added, and Global routes work only to workstreams.
-Sends, proposals and reads
-refuse a project without a coordinator with `not_found`. `projects.list` returns
-`coordinator_active` for each project. Migration `0053_coordinators_opt_in.sql`
-removes every coordinator that existed before this rule, with its notes, and
-writes one `remove` audit row for each one it removes.
-
+**Coordinators.** Migration `0032` added `coordinator_scopes` with a `removed`
+flag and a `clear_generation`, and migration `0053_coordinators_opt_in.sql`
+removed pre-existing repository coordinators. Since DPES-1286 (E3), the
+repository-coordinator RPC surface (`coordinator.*`) is retired and returns
+`-32601` (method unavailable); `project` conversation targets are rejected with
+`-32602` (invalid params); `projects.list` no longer returns
+`coordinator_active`; and Global routes work only to workstreams.
 **Methods and capability.** The method is `conversations.clear {target, idempotency_key}`. It needs the capability
 `conversation_history`, which older daemons do not advertise. A desktop that
 asks for it against an older daemon degrades: the handshake retries without it,
