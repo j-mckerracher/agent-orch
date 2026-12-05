@@ -108,9 +108,9 @@ pub fn render_all(
     }
     for (label, rules) in projects {
         if label.is_empty() {
-            sections.push(format!("Project rules:\n{rules}"));
+            sections.push(format!("Repository rules:\n{rules}"));
         } else {
-            sections.push(format!("Project rules ({label}):\n{rules}"));
+            sections.push(format!("Repository rules ({label}):\n{rules}"));
         }
     }
     if !directives.is_empty() {
@@ -166,17 +166,17 @@ mod tests {
         assert!(global_only.starts_with(RULES_BEGIN));
         assert!(global_only.ends_with(RULES_END));
         assert!(global_only.contains("Global rules:\nAlways use tabs."));
-        assert!(!global_only.contains("Project rules"));
+        assert!(!global_only.contains("Repository rules"));
 
         let project_only = render(None, Some(("motif-mcao", "Run clippy."))).unwrap();
         assert!(project_only.starts_with(RULES_BEGIN));
         assert!(project_only.ends_with(RULES_END));
         assert!(!project_only.contains("Global rules:"));
-        assert!(project_only.contains("Project rules (motif-mcao):\nRun clippy."));
+        assert!(project_only.contains("Repository rules (motif-mcao):\nRun clippy."));
 
         let both = render(Some("Global A"), Some(("repo", "Project B"))).unwrap();
         let global_idx = both.find("Global rules:\nGlobal A").unwrap();
-        let project_idx = both.find("Project rules (repo):\nProject B").unwrap();
+        let project_idx = both.find("Repository rules (repo):\nProject B").unwrap();
         assert!(global_idx < project_idx);
     }
 }

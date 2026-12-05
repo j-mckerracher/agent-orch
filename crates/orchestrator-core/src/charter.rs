@@ -16,7 +16,7 @@ pub const MAX_SCOPE_SENTENCE_BYTES: usize = 300;
 pub const MAX_ROUTED_WORK_BYTES: usize = 4096;
 /// Longest note of a coordinator report, in bytes.
 pub const MAX_REPORT_NOTE_BYTES: usize = 1024;
-/// Longest label the charter names, in bytes: a workstream's name or its permitted projects.
+/// Longest label the charter names, in bytes: a workstream's name or its permitted repositories.
 pub const MAX_LABEL_BYTES: usize = 160;
 /// Largest rendered charter, in bytes. It shares the command line with the preamble and the
 /// snapshot, so it has its own ceiling. Raised from 3 KiB to 3.5 KiB for the sub-workstream rules
@@ -57,9 +57,9 @@ const DONE: &str = "Definition of done: you are persistent and have no final sta
 done when each open request has its tasks proposed or its answer reported, and the user's \
 message is answered.";
 
-const NO_SCOPE: &str = "not set yet. The user sets it in the Orchestrator Workspace, in the \
-Coordinator scope and work panel of this conversation. Until then, take only what the user or a \
-routed request names.";
+const NO_SCOPE: &str = "not set yet. The user can set it as the Summary when creating the \
+workstream in the Workstreams view. Until then, take only what the user or a routed request \
+names.";
 
 /// What a coordinator adds to its parent channel. The daemon writes every durable fact itself;
 /// these are the coordinator's judgment.
@@ -92,7 +92,7 @@ orchestrator for this workstream only. The global orchestrator is your parent.";
 const WORKSTREAM_OPERATING_MODEL: &str =
     "Operating model: you do not do repository work yourself. \
 Every change is a task you propose linked to this workstream. You act only inside this workstream: \
-its objectives, its tasks, its questions and its merges. You never remove a project.";
+its objectives, its tasks, its questions and its merges. You never remove a repository.";
 
 /// What a top-level workstream's coordinator may do beyond its own tasks (sub-workstreams, I2).
 const WORKSTREAM_SPLITTING: &str =
@@ -115,7 +115,7 @@ const WORKSTREAM_FIXED_BYTES: usize = CHARTER_BEGIN.len()
     + USER.len()
     + DONE.len()
     + CHARTER_END.len()
-    + "Workstream: \nScope: \nPermitted projects: \n".len()
+    + "Workstream: \nScope: \nPermitted repositories: \n".len()
     + 16;
 
 // The largest label, scope sentence and project list still fit the ceiling, with either addition.
@@ -134,9 +134,9 @@ const _: () = assert!(
         <= MAX_CHARTER_BYTES
 );
 
-/// Renders the charter of a workstream coordinator: its scope and permitted projects, and the
-/// same idle-by-default, parent identity, routed work and report contract. `is_sub` is true for a
-/// sub-workstream, which may not split further.
+/// Renders the charter of a workstream coordinator, substituting scope and permitted repositories
+/// while keeping the same idle-by-default, parent identity, routed work and report contract.
+/// `is_sub` is true for a sub-workstream, which may not split further.
 pub fn render_workstream(
     label: &str,
     scope_sentence: Option<&str>,
@@ -149,7 +149,7 @@ pub fn render_workstream(
         .filter(|sentence| !sentence.is_empty())
         .unwrap_or_else(|| NO_SCOPE.to_owned());
     let projects = if permitted_projects.is_empty() {
-        "registered projects in scope".to_owned()
+        "none declared yet".to_owned()
     } else {
         one_line(&permitted_projects.join(", "), MAX_LABEL_BYTES)
     };
@@ -158,7 +158,7 @@ pub fn render_workstream(
         WORKSTREAM_IDENTITY,
         &format!("Workstream: {label}"),
         &format!("Scope: {scope}"),
-        &format!("Permitted projects: {projects}"),
+        &format!("Permitted repositories: {projects}"),
         WORKSTREAM_OPERATING_MODEL,
         if is_sub {
             SUB_WORKSTREAM_LIMIT
@@ -241,10 +241,21 @@ mod tests {
             false,
         );
         assert!(charter.contains("Workstream: Board (ws-1)"));
-        assert!(charter.contains("Permitted projects: alpha (p-1)"));
+        assert!(charter.contains("Permitted repositories: alpha (p-1)"));
         assert!(charter.contains("send coordinator.report with verb blocked"));
         assert!(charter.contains("when you have nothing left you can do"));
         assert!(charter.len() <= MAX_CHARTER_BYTES);
+    }
+
+    #[test]
+    fn permitted_line_says_none_declared_when_no_repository_is_declared() {
+        let charter = render_workstream("alpha (ws-1)", None, &[], false);
+        assert!(charter.contains("Permitted repositories: none declared yet\n"));
+        assert!(charter.contains(
+            "Scope: not set yet. The user can set it as the Summary when creating the workstream in the Workstreams view. Until then, take only what the user or a routed request names.\n"
+        ));
+        assert!(!charter.contains("Coordinator scope"));
+        assert!(!charter.contains("panel"));
     }
 
     #[test]

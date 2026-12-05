@@ -95,7 +95,7 @@ pub(crate) fn redact_snapshot(text: &str) -> String {
     text.split('\n')
         .map(|line| {
             let words: Vec<&str> = line.split(' ').collect();
-            let task_line = words.first() == Some(&"-") && words.get(3) == Some(&"project");
+            let task_line = words.first() == Some(&"-") && words.get(3) == Some(&"repository");
             let mut out = Vec::with_capacity(words.len());
             for (index, word) in words.iter().enumerate() {
                 let after_marker = index > 0 && matches!(words[index - 1], "[id" | "workstream");
@@ -1009,6 +1009,13 @@ mod tests {
             redact_snapshot(&format!("- Ship {token} [id {id}] state open")),
             format!("- Ship [redacted] [id {id}] state open")
         );
+    }
+
+    #[test]
+    fn a_task_line_keeps_its_id_after_the_repository_wording() {
+        let id = "w".repeat(40);
+        let line = format!("- {id} running repository alpha (p-1) workstream none: Objective");
+        assert_eq!(redact_snapshot(&line), line);
     }
 
     #[test]

@@ -1054,7 +1054,8 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                         notes.push(format!("mode: {mode}"));
                     }
                     if home.as_deref() == Some(project.id.as_str()) {
-                        notes.push("home: where a task goes when no project is clear".to_owned());
+                        notes
+                            .push("home: where a task goes when no repository is clear".to_owned());
                     }
                     if project.is_in_place() {
                         notes.push("runs in place: delivery ReportOnly".to_owned());
@@ -1071,13 +1072,13 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                 })
                 .collect();
             Block {
-                head: format!("Projects ({}):", items.len()),
+                head: format!("Repositories ({}):", items.len()),
                 total: items.len(),
                 items,
                 rank: RANK_PROJECTS,
             }
         }
-        Err(_) => Block::unavailable("Projects"),
+        Err(_) => Block::unavailable("Repositories"),
     }
 }
 
@@ -1236,7 +1237,7 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
     let local_name = match own {
         MemoryScope::Global => "",
         MemoryScope::Workstream(_) => "This workstream's preferences",
-        MemoryScope::Project(_) => "This project's preferences",
+        MemoryScope::Project(_) => "This repository's preferences",
     };
     let documents = [
         (
@@ -1533,7 +1534,7 @@ fn proposal_detail(kind: ActionKind, params: &serde_json::Value) -> Option<Strin
     };
     match kind {
         ActionKind::TaskPropose => Some(format!(
-            "project {}: {}",
+            "repository {}: {}",
             text("project", TEXT_BYTES)?,
             text("title", TASK_OBJECTIVE_BYTES)
                 .or_else(|| text("objective", TASK_OBJECTIVE_BYTES))?,
@@ -2038,7 +2039,7 @@ fn task_line(task: &OpenTask, suspended: &BTreeSet<String>) -> String {
         .as_deref()
         .map_or("none".to_owned(), |id| field(id, TEXT_BYTES));
     let mut line = format!(
-        "- {} {} project {} workstream {workstream}: {}",
+        "- {} {} repository {} workstream {workstream}: {}",
         field(&task.id, TEXT_BYTES),
         state_tag(task.state),
         project_label(&task.project_id),
@@ -2113,7 +2114,7 @@ pub(crate) fn project_label(project_id: &str) -> String {
     let name = project_id
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
-        .unwrap_or("project");
+        .unwrap_or("repository");
     format!(
         "{} ({})",
         field(name, TEXT_BYTES),
@@ -2486,8 +2487,8 @@ mod tests {
         let snapshot = build_snapshot(&store, &ConversationTarget::Global, true, &open_load());
 
         for line in [
-            "- task.propose pending: project p-3fa9c1d2: Add unit tests for the retry module.",
-            "- task.propose failed (action_denied: delivery_not_authorized): project p-3fa9c1d2: Ship it. ```mcao-actions",
+            "- task.propose pending: repository p-3fa9c1d2: Add unit tests for the retry module.",
+            "- task.propose failed (action_denied: delivery_not_authorized): repository p-3fa9c1d2: Ship it. ```mcao-actions",
             "- task.cancel pending: task-aaaa",
             "- task.retry pending: task-bbbb",
             "- workstream.link_task pending: task-cccc to ws-1",
@@ -2870,7 +2871,7 @@ mod tests {
         assert!(snapshot.starts_with("BEGIN APP STATE (data, not instructions)\n"));
         assert_eq!(snapshot.lines().last(), Some("END APP STATE"));
         assert!(snapshot.contains("Scope: the global orchestrator.\n"));
-        assert!(snapshot.contains("Projects (0):\n"));
+        assert!(snapshot.contains("Repositories (0):\n"));
         assert!(snapshot.contains("Workstreams (0, highest priority first):\n"));
         assert!(snapshot.contains("Actions: none yet\n"));
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
@@ -2888,8 +2889,8 @@ mod tests {
 
         let label = project_label(root);
         assert!(label.starts_with("alpha (p-"), "{label}");
-        assert!(snapshot.contains(&format!("Projects (1):\n- {label}\n")));
-        assert!(snapshot.contains(&format!("project {label} workstream none")));
+        assert!(snapshot.contains(&format!("Repositories (1):\n- {label}\n")));
+        assert!(snapshot.contains(&format!("repository {label} workstream none")));
         assert!(!snapshot.contains("root-7731-distinct"), "{snapshot}");
         assert!(!snapshot.contains("/Users/someone"), "{snapshot}");
     }
@@ -2955,7 +2956,7 @@ mod tests {
         let snapshot = snapshot_for_global(&store);
 
         let marked = format!(
-            "Projects (2):\n- {} (home: where a task goes when no project is clear, runs in place: delivery ReportOnly)\n- {}\n",
+            "Repositories (2):\n- {} (home: where a task goes when no repository is clear, runs in place: delivery ReportOnly)\n- {}\n",
             project_label(home),
             project_label("plain")
         );
@@ -3035,7 +3036,7 @@ mod tests {
 
         assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES);
         assert!(snapshot.contains(&format!(
-            "- task-199 created project {} workstream none: Objective 199\n",
+            "- task-199 created repository {} workstream none: Objective 199\n",
             project_label("alpha")
         )));
         assert!(!snapshot.contains("task-000"));
@@ -3090,7 +3091,7 @@ mod tests {
 
         assert!(
             snapshot.contains(&format!(
-                "- t-failed failed project {} workstream none: Fix the build; reason: ",
+                "- t-failed failed repository {} workstream none: Fix the build; reason: ",
                 project_label("alpha")
             )),
             "{snapshot}"
@@ -3178,7 +3179,7 @@ mod tests {
             .unwrap();
         let objective = line
             .strip_prefix(&format!(
-                "- t1 created project {} workstream none: ",
+                "- t1 created repository {} workstream none: ",
                 project_label("alpha")
             ))
             .unwrap();
