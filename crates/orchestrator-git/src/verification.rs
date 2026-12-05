@@ -794,6 +794,9 @@ fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     EnvPolicy::for_launch(TOOLCHAIN_ENV).apply(&mut command);
+    // Replacement objects are off for validation, as for the verifier's own reads: a replacement ref must not change
+    // what a gate validates. The policy clears the environment, so this is set after it.
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     if let Some((name, value)) = extra_env {
         command.env(name, value);
     }
@@ -1448,6 +1451,45 @@ mod tests {
         assert_eq!(result.commands[0].status, CommandStatus::Passed);
         assert_eq!(result.commands[0].exit_code, Some(0));
         assert!(result.commands[0].stdout.starts_with("git version"));
+    }
+
+    #[test]
+    fn a_trusted_gate_reads_the_candidate_not_a_replacement_of_it() {
+        let temp = TempDir::new().unwrap();
+        let (repository, worktree) = setup_worktree(&temp, "task-a");
+        let base = worktree.base_sha().to_owned();
+        let candidate = commit_file(
+            worktree.path(),
+            "config/ci/verification.yml",
+            "weakened: true\n",
+        );
+        // The replacement reads the candidate as its base, so a gate that honours replacements sees no change.
+        git(repository.path(), &["replace", candidate.as_str(), base.as_str()]);
+        let command = CommandSpec {
+            program: "git".into(),
+            args: vec![
+                "diff".into(),
+                "--name-only".into(),
+                base.clone(),
+                candidate.clone(),
+            ],
+        };
+        let mut execution_trust = ExecutionTrustPolicy::default();
+        execution_trust
+            .trust_command(&repository, command.clone())
+            .unwrap();
+        let policy = VerificationPolicy {
+            validation_commands: vec![ValidationCommand {
+                command,
+                timeout: Duration::from_secs(2),
+            }],
+            execution_trust,
+            ..VerificationPolicy::default()
+        };
+
+        let result = verify_owned(&repository, "task-a", &worktree, &candidate, &policy);
+
+        assert_eq!(result.commands[0].stdout.trim(), "config/ci/verification.yml");
     }
 
     #[test]
