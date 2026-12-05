@@ -70,7 +70,7 @@ use project_root::ProjectRoots;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const EVENT_PAGE_SIZE: usize = 256;
-const LOCAL_USER: &str = "local-user";
+const LOCAL_USER: &str = orchestrator_store::audit_identity::LOCAL_USER;
 
 /// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
 /// allowlist that admits it. No other identity may approve.

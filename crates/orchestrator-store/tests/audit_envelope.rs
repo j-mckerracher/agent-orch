@@ -26,8 +26,9 @@ use orchestrator_store::audit_batch::{
     build_signed_batch, verify_signed_batch, BatchError, BatchHeader,
 };
 use orchestrator_store::audit_envelope::{
-    project_session_activity, ActorType, AgentRole, AuditActivity, IdentitySource, ProjectionError,
-    ResolvedIdentity, TrustedContext, WriterFields,
+    project_activity, project_session_activity, project_task_activity, ActorType, AgentRole,
+    AuditActivity, IdentitySource, ProjectedActivity, ProjectionError, ResolvedIdentity,
+    TrustedContext, WriterFields,
 };
 use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::{
@@ -627,7 +628,7 @@ fn relaunch_projects_as_supervision_with_the_local_account_as_requester() {
 }
 
 #[test]
-fn policy_change_is_journaled_on_the_replaced_task_and_refuses_projection() {
+fn policy_change_is_journaled_on_the_replaced_task_and_projects_task_scoped() {
     let (_directory, store) = new_store();
     record_task_stream(&store);
     replace_task_by_policy(&store, TASK, "task-3");
@@ -650,28 +651,82 @@ fn policy_change_is_journaled_on_the_replaced_task_and_refuses_projection() {
             kind: "policy.changed".into()
         })
     );
+    let projected = serde_json::to_value(
+        project_activity(change, &task_contract(TASK), &trusted_context(), &fields)
+            .expect("policy change projects task-scoped"),
+    )
+    .expect("serialize policy change");
+    assert_eq!(projected["schema"], "mcao.siem.event/v2");
+    assert_eq!(projected["data"]["scope"], "task");
+    assert_eq!(projected["data"]["task_id"], TASK);
+    assert_eq!(projected["data"]["category"], "supervision");
+    assert!(projected["data"].get("session_id").is_none());
+}
+
+/// How a journal kind projects, as reviewed for DPES-739. `Session` and `Task` name the released
+/// category, and `Task` also names the outcome. `Unprojected` kinds are walked past by the spool.
+#[derive(Debug)]
+enum Reviewed {
+    Session(&'static str),
+    Task(&'static str, &'static str),
+    Unprojected,
 }
 
 /// Every journal kind the driven lifecycle flows write, in sorted order, with its reviewed
-/// projection: `Some` is the released category of a session-scoped row, `None` marks a task-only
-/// fact that projection refuses with `SessionRequired`.
-const REVIEWED_KINDS: &[(&str, Option<&str>)] = &[
-    ("approval.approved", None),
-    ("approval.rejected", None),
-    ("approval.requested", None),
-    ("approval.superseded", None),
-    ("attempt.created", None),
-    ("attempt.state_changed", None),
-    ("cancellation.owner_manually_released", Some("supervision")),
-    ("delivery.review_ref_created", None),
-    ("policy.changed", None),
-    ("session.created", Some("lifecycle")),
-    ("session.relaunch_requested", Some("supervision")),
-    ("session.state_changed", Some("lifecycle")),
-    ("task.created", None),
-    ("task.stalled", None),
-    ("task.transition", None),
+/// projection.
+const REVIEWED_KINDS: &[(&str, Reviewed)] = &[
+    (
+        "approval.approved",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    (
+        "approval.rejected",
+        Reviewed::Task("supervision", "rejected"),
+    ),
+    (
+        "approval.requested",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    (
+        "approval.superseded",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    ("attempt.created", Reviewed::Unprojected),
+    ("attempt.state_changed", Reviewed::Unprojected),
+    (
+        "cancellation.owner_manually_released",
+        Reviewed::Session("supervision"),
+    ),
+    ("delivery.review_ref_created", Reviewed::Unprojected),
+    (
+        "policy.changed",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    ("session.created", Reviewed::Session("lifecycle")),
+    (
+        "session.relaunch_requested",
+        Reviewed::Session("supervision"),
+    ),
+    ("session.state_changed", Reviewed::Session("lifecycle")),
+    ("task.created", Reviewed::Unprojected),
+    (
+        "task.stalled",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    ("task.transition", Reviewed::Unprojected),
 ];
+
+fn scoped_validator() -> jsonschema::Validator {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/audit-envelope/fixtures/aec-v2.0.0/schemas/v2/event.schema.json"
+    ))
+    .expect("released v2 event schema parses");
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .expect("released v2 event schema compiles")
+}
 
 #[test]
 fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
@@ -708,6 +763,7 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
     assert_eq!(kinds, reviewed);
     let contract = task_contract(TASK);
     let context = trusted_context();
+    let validator = scoped_validator();
     let fields = writer_fields(
         SESSION_CREATED_EVENT_ID,
         "2026-01-03T04:05:06.789Z",
@@ -721,10 +777,24 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
             .expect("journal kind is reviewed");
         match (
             expected,
-            project_session_activity(row, &contract, &context, &fields),
+            project_activity(row, &contract, &context, &fields),
         ) {
-            (Some(category), Ok(activity)) => assert_eq!(activity.data.category, *category),
-            (None, Err(ProjectionError::SessionRequired { kind })) => assert_eq!(kind, row.kind),
+            (Reviewed::Session(category), Ok(ProjectedActivity::Session(activity))) => {
+                assert_eq!(activity.data.category, *category);
+            }
+            (Reviewed::Task(category, outcome), Ok(projected @ ProjectedActivity::Task(_))) => {
+                let value = serde_json::to_value(projected).expect("serialize task activity");
+                assert!(
+                    validator.is_valid(&value),
+                    "{} violates the released v2 schema: {value}",
+                    row.kind
+                );
+                assert_eq!(value["data"]["category"], *category);
+                assert_eq!(value["data"]["outcome"], *outcome);
+            }
+            (Reviewed::Unprojected, Err(ProjectionError::UnmappedKind(kind))) => {
+                assert_eq!(kind, row.kind);
+            }
             (expected, actual) => panic!("{} expected {expected:?}, got {actual:?}", row.kind),
         }
     }
@@ -747,6 +817,39 @@ const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 15] = [
     AuditEvent::FollowUpQueued,
     AuditEvent::PullRequestMerged,
 ];
+
+/// Position of each audit event in `LIFECYCLE_AUDIT_EVENTS`. A new variant fails to compile here
+/// until the coverage list names it.
+fn listed_position(event: AuditEvent) -> usize {
+    match event {
+        AuditEvent::TaskAdmitted => 0,
+        AuditEvent::ExecutionStarted => 1,
+        AuditEvent::CandidateRecorded => 2,
+        AuditEvent::VerificationPassed => 3,
+        AuditEvent::VerificationFailed => 4,
+        AuditEvent::ExecutionFailed => 5,
+        AuditEvent::RetryScheduled => 6,
+        AuditEvent::TaskCancelled => 7,
+        AuditEvent::VerificationCancelled => 8,
+        AuditEvent::WorkerNeedsDecision => 9,
+        AuditEvent::WorkerBlocked => 10,
+        AuditEvent::WorkerAwaitingPullRequest => 11,
+        AuditEvent::ExecutionResumed => 12,
+        AuditEvent::FollowUpQueued => 13,
+        AuditEvent::PullRequestMerged => 14,
+    }
+}
+
+#[test]
+fn lifecycle_coverage_list_names_every_audit_event_once() {
+    for (position, event) in LIFECYCLE_AUDIT_EVENTS.iter().enumerate() {
+        assert_eq!(
+            listed_position(*event),
+            position,
+            "{event:?} is listed out of place"
+        );
+    }
+}
 
 const VERIFICATION_FAILS_THEN_RETRY: [TaskEvent; 5] = [
     TaskEvent::Admit,
@@ -1105,6 +1208,73 @@ fn signed_batch_of_released_rows_verifies_and_carries_no_credentials() {
 }
 
 #[test]
+fn mixed_profile_batch_carries_each_event_on_its_released_schema_and_verifies() {
+    let (_directory, store) = new_store();
+    let rows = record_task_stream(&store);
+    let session = &rows[5];
+    let approval = &rows[7];
+    assert_eq!(session.kind, "session.created");
+    assert_eq!(approval.kind, "approval.requested");
+    let session_writer = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let approval_writer = writer_fields(
+        CANCELLATION_EVENT_ID,
+        "2026-01-03T04:05:07.000Z",
+        1,
+        Some(PREV_HASH_0123),
+    );
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let header = BatchHeader {
+        batch_id: "01J00000000000000000000002",
+        created_at_utc: "2026-01-03T04:06:00Z",
+        signing_principal_id: "service:synthetic-recorder-v2",
+        signing_key_id: "synthetic-ed25519-v1",
+    };
+    let batch = build_signed_batch(
+        &task_contract(TASK),
+        &trusted_context(),
+        &header,
+        &[(session, &session_writer), (approval, &approval_writer)],
+        &key,
+    )
+    .expect("build mixed-profile signed batch");
+    verify_signed_batch(&batch, &key.verifying_key()).expect("mixed-profile batch verifies");
+    let frame: Value = serde_json::from_slice(&batch).expect("parse signed batch");
+    let events = frame["events"].as_array().expect("events array");
+    assert_eq!(events[0]["schema"], "mcao.siem.event/v1");
+    assert_eq!(events[1]["schema"], "mcao.siem.event/v2");
+    assert!(
+        released_validator("schemas/v1/event.schema.json").is_valid(&events[0]),
+        "session event violates the released v1 schema: {}",
+        events[0]
+    );
+    assert!(
+        released_validator("schemas/v2/event.schema.json").is_valid(&events[1]),
+        "task event violates the released v2 schema: {}",
+        events[1]
+    );
+}
+
+/// Validator for one schema of the vendored motif-audit-event-contracts v2.0.0 tree.
+fn released_validator(schema: &str) -> jsonschema::Validator {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/audit-envelope/fixtures/aec-v2.0.0")
+        .join(schema);
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("read released schema"))
+            .expect("released schema parses");
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .expect("released schema compiles")
+}
+
+#[test]
 fn empty_source_task_id_projects_to_null_that_the_released_schema_accepts() {
     let (_directory, store) = new_store();
     let rows = record_task_stream(&store);
@@ -1246,4 +1416,110 @@ fn a_repeated_tool_call_start_or_finish_journals_once() {
         .map(|row| row.kind)
         .collect();
     assert_eq!(kinds, ["tool.call_started", "tool.call_finished"]);
+}
+
+#[test]
+fn approval_decisions_project_task_scoped_with_the_requester_identity() {
+    let (_directory, store) = new_store();
+    record_task_stream(&store);
+    supersede_and_reject_approvals(&store);
+    let rows = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal");
+    let contract = task_contract(TASK);
+    let context = trusted_context();
+    let validator = scoped_validator();
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let mut outcomes = Vec::new();
+    for row in rows.iter().filter(|row| row.kind.starts_with("approval.")) {
+        let projected = project_activity(row, &contract, &context, &fields)
+            .expect("approval decision projects");
+        let value = serde_json::to_value(projected).expect("serialize approval decision");
+        assert!(
+            validator.is_valid(&value),
+            "{} violates the released v2 schema: {value}",
+            row.kind
+        );
+        assert_eq!(value["data"]["scope"], "task");
+        assert_eq!(value["data"]["task_id"], TASK);
+        assert!(value["data"].get("session_id").is_none());
+        assert_eq!(value["data"]["user"]["id"], USER_ID);
+        assert_eq!(value["data"]["user"]["identity_source"], "github_login");
+        let text = value.to_string();
+        assert!(
+            !text.contains("user-1") && !text.contains("reviewer-1"),
+            "approver name reached the envelope: {text}"
+        );
+        outcomes.push((row.kind.clone(), value["data"]["outcome"].clone()));
+    }
+    let expected = vec![
+        ("approval.requested".to_owned(), json!("not_applicable")),
+        ("approval.approved".to_owned(), json!("not_applicable")),
+        ("approval.superseded".to_owned(), json!("not_applicable")),
+        ("approval.requested".to_owned(), json!("not_applicable")),
+        ("approval.rejected".to_owned(), json!("rejected")),
+    ];
+    assert_eq!(outcomes, expected);
+}
+
+#[test]
+fn refused_approval_attempt_projects_as_a_rejected_task_event() {
+    let (_directory, store) = new_store();
+    let mut row = record_task_stream(&store).swap_remove(7);
+    assert_eq!(row.kind, "approval.requested");
+    row.kind = "approval.refused".into();
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let value = serde_json::to_value(
+        project_activity(&row, &task_contract(TASK), &trusted_context(), &fields)
+            .expect("refused approval attempt projects"),
+    )
+    .expect("serialize refusal");
+    assert_eq!(value["data"]["event"], "approval.refused");
+    assert_eq!(value["data"]["outcome"], "rejected");
+    assert_eq!(value["data"]["scope"], "task");
+}
+
+#[test]
+fn task_scoped_projection_refuses_a_session_an_empty_task_and_an_unmapped_kind() {
+    let (_directory, store) = new_store();
+    let rows = record_task_stream(&store);
+    let context = trusted_context();
+    let fields = writer_fields(
+        SESSION_CREATED_EVENT_ID,
+        "2026-01-03T04:05:06.789Z",
+        0,
+        None,
+    );
+    let mut with_session = rows[7].clone();
+    with_session.session_id = Some(SESSION.into());
+    assert_eq!(
+        project_task_activity(&with_session, &task_contract(TASK), &context, &fields),
+        Err(ProjectionError::SessionNotAllowed {
+            kind: "approval.requested".into()
+        })
+    );
+    let mut untasked = rows[7].clone();
+    untasked.task_id = String::new();
+    assert_eq!(
+        project_task_activity(&untasked, &task_contract(""), &context, &fields),
+        Err(ProjectionError::TaskRequired {
+            kind: "approval.requested".into()
+        })
+    );
+    let mut unmapped = rows[5].clone();
+    unmapped.session_id = None;
+    assert_eq!(
+        project_activity(&unmapped, &task_contract(TASK), &context, &fields),
+        Err(ProjectionError::UnmappedKind("session.created".into()))
+    );
 }

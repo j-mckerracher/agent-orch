@@ -1,4 +1,4 @@
-//! Per-home SIEM spool: projects session-scoped journal rows into `mcao.siem.event/v1` records,
+//! Per-home SIEM spool: projects activity journal rows into released `mcao.siem.event` records,
 //! gives each record the next contiguous `seq`, chains it to the previous record's canonical
 //! bytes, and holds it until the receiver acknowledges it. Each record carries the signing key ID
 //! configured when it was written, so the exporter can refuse to sign it under a different key.
@@ -25,11 +25,11 @@ use sqlx::Row;
 
 use crate::audit_batch::canonical_activity;
 use crate::audit_envelope::{
-    is_activity_row, project_session_activity, ActorType, ProjectionError, TrustedContext,
-    WriterFields,
+    is_activity_row, project_activity, ActorType, ProjectionError, TrustedContext, WriterFields,
 };
+use crate::audit_identity::LOCAL_USER;
 use crate::sqlite_events::{journal_rows_after, JournalRow};
-use crate::{SqliteStore, StoreError};
+use crate::{SqliteStore, StoreError, TaskDurableEvent};
 
 /// Journal rows walked per transaction, so a backlog never holds the write lock for long.
 const PROJECT_PAGE: i64 = 500;
@@ -660,7 +660,7 @@ async fn project_row(
         .clone()
         .ok_or_else(|| refuse("journal row has no observed_at"))?;
     let seq = u64::try_from(state.next_seq).map_err(|_| refuse("spool seq is negative"))?;
-    let (actor_type, actor_id) = actor_for(&journal.event.kind, context);
+    let (actor_type, actor_id) = actor_for(&journal.event, context);
     let writer = WriterFields {
         event_id: event_id.clone(),
         seq,
@@ -671,7 +671,7 @@ async fn project_row(
     };
     let contract = load_contract(transaction, &journal.event.task_id).await?;
     let activity =
-        project_session_activity(&journal.event, &contract, context, &writer).map_err(|error| {
+        project_activity(&journal.event, &contract, context, &writer).map_err(|error| {
             match error {
                 // The shared spool state is inconsistent, not this row, so skipping it would not repair it.
                 ProjectionError::InvalidPrevHash(_) => RowFailure::Store(refused(sequence, error)),
@@ -733,11 +733,46 @@ async fn load_contract(
     })
 }
 
-/// The journal records no actor, so user-driven rows are attributed by kind: a manual release to
-/// the resolved user, and every other lifecycle transition to the daemon.
-fn actor_for(kind: &str, context: &TrustedContext) -> (ActorType, String) {
-    match (kind, context.identity.as_ref()) {
-        (MANUAL_RELEASE_KIND, Some(identity)) => (ActorType::User, identity.user_id.clone()),
+/// The actor a journal row names, when the envelope can carry it.
+enum JournaledActor {
+    /// The daemon's local account, the only user its approval policy admits.
+    LocalAccount,
+    /// The agent that requested an approval.
+    Agent(String),
+}
+
+/// Reads the actor an approval row records. A decision or request carries `event.by` as `{kind, id}`.
+/// A refusal carries only the raw actor id in `by`, so its kind is unknown and only the local
+/// account is recognised.
+fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
+    if !row.kind.starts_with("approval.") {
+        return None;
+    }
+    let (kind, id) = match row.payload.pointer("/event/by") {
+        Some(by) => (by.get("kind")?.as_str()?, by.get("id")?.as_str()?),
+        None => ("", row.payload.get("by")?.as_str()?),
+    };
+    match kind {
+        "user" | "" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),
+        "agent" if !id.is_empty() => Some(JournaledActor::Agent(id.to_owned())),
+        _ => None,
+    }
+}
+
+/// Who performed a journaled row. The daemon's local account decides approvals, so its decisions carry
+/// the home's trusted pseudonym, and an agent request names the agent. Every other row is recorded by
+/// the daemon. A raw approver name is never emitted.
+fn actor_for(row: &TaskDurableEvent, context: &TrustedContext) -> (ActorType, String) {
+    match (
+        row.kind.as_str(),
+        journaled_actor(row),
+        context.identity.as_ref(),
+    ) {
+        (MANUAL_RELEASE_KIND, _, Some(identity))
+        | (_, Some(JournaledActor::LocalAccount), Some(identity)) => {
+            (ActorType::User, identity.user_id.clone())
+        }
+        (_, Some(JournaledActor::Agent(agent)), _) => (ActorType::Agent, agent),
         _ => (ActorType::System, DAEMON_ACTOR_ID.to_owned()),
     }
 }
@@ -766,7 +801,11 @@ fn decode_spooled(row: SqliteRow) -> Result<SpooledEvent, StoreError> {
 mod tests {
     use std::path::Path;
 
+    use orchestrator_core::approval::{
+        Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+    };
     use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::authorization::ActionKind;
     use orchestrator_core::contract::{
         AutonomyPolicy, DeliveryPolicy, TaskKind, VerificationPolicy,
     };
@@ -1415,5 +1454,76 @@ mod tests {
         assert_eq!(read(1000, 3 * MIB - 1), vec![0, 1]);
         assert_eq!(read(1000, 0), vec![0]);
         assert_eq!(read(2, usize::MAX), vec![0, 1]);
+    }
+
+    #[test]
+    fn approval_decisions_spool_as_task_scoped_events_under_the_requester_identity() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let action = ApprovalAction::new(
+            ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
+            ParameterDigest::from_sha256([7; 32]),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "task-a",
+        )
+        .expect("valid delivery action");
+        let allowlist =
+            ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        store
+            .request_approval(
+                "approval-1",
+                &action,
+                &Actor::Agent("agent-1".into()),
+                &allowlist,
+            )
+            .expect("request approval");
+        store
+            .approve_approval("approval-1", &Actor::User(LOCAL_USER.into()), &allowlist)
+            .expect("approve");
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the approval rows");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let decisions: Vec<Value> = records
+            .iter()
+            .map(stored_json)
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        assert_eq!(decisions.len(), 2);
+        for decision in &decisions {
+            assert_eq!(decision["schema"], "mcao.siem.event/v2");
+            assert_eq!(decision["data"]["scope"], "task");
+            assert_eq!(decision["data"]["task_id"], "task-a");
+            assert!(decision["data"].get("session_id").is_none());
+            assert_eq!(decision["data"]["user"]["id"], USER_ID);
+            assert!(
+                !decision.to_string().contains(LOCAL_USER),
+                "the local account's raw name reached the envelope: {decision}"
+            );
+        }
+        let actor_of = |kind: &str| {
+            decisions
+                .iter()
+                .find(|decision| decision["data"]["event"].as_str() == Some(kind))
+                .map(|decision| decision["data"]["actor"].clone())
+                .expect("decision of this kind is spooled")
+        };
+        assert_eq!(
+            actor_of("approval.requested"),
+            json!({"type": "agent", "id": "agent-1"})
+        );
+        assert_eq!(
+            actor_of("approval.approved"),
+            json!({"type": "user", "id": USER_ID})
+        );
     }
 }
