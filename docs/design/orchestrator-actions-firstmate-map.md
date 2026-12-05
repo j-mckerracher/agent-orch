@@ -1,6 +1,6 @@
 # Firstmate capability map (DPES-1105)
 
-Companion to [orchestrator-actions.md](orchestrator-actions.md). It lists every firstmate capability found and maps each one to MCAO as of `motif-mcao/main` at `347c7ab`. Refreshed from `89bfc8b2d`; rows D16, D17, F8, W1 and I6 are new. Rows H2 and D11 were updated by DPES-1108 phase 3 and phase 4 (worker status, waits, steering by resume). Rows D2, D12, H4, H8 and R4 were updated by phase 5 (authority model); H4 moved from PARTIAL to HAVE. Rows F1, F3, F7 and F8 were updated by DPES-1108 phase 7 (coordinators), and rows H1, H6, D16 and S4 by phase 8 (etiquette, pull request links, wake caps). Rows D12, H8 and R4 were updated again by DPES-1220, which moved `task.cancel` to the autonomous class. Row F7 was updated again by DPES-1108 sub-workstreams step I2, which lets a top-level workstream split off its own sub-workstream, and again by step I4, which gives a sub-workstream's worker its own context ahead of its parent's and shows each coordinator's snapshot its children or its parent. The firstmate behavior plan is [firstmate-behavior-plan.md](firstmate-behavior-plan.md).
+Companion to [orchestrator-actions.md](orchestrator-actions.md). It lists every firstmate capability found and maps each one to MCAO as of `motif-mcao/main` at `347c7ab`. Refreshed from `89bfc8b2d`; rows D16, D17, F8, W1 and I6 are new. Rows H2 and D11 were updated by DPES-1108 phase 3 and phase 4 (worker status, waits, steering by resume). Rows D2, D12, H4, H8 and R4 were updated by phase 5 (authority model); H4 moved from PARTIAL to HAVE. Rows F1, F3, F7 and F8 were updated by DPES-1108 phase 7 (coordinators), and rows H1, H6, D16 and S4 by phase 8 (etiquette, pull request links, wake caps). Rows D12, H8 and R4 were updated again by DPES-1220, which moved `task.cancel` to the autonomous class. Row F7 was updated again by DPES-1108 sub-workstreams step I2, which lets a top-level workstream split off its own sub-workstream, and again by step I4, which gives a sub-workstream's worker its own context ahead of its parent's and shows each coordinator's snapshot its children or its parent. Rows F1, F7 and F8 were updated again by DPES-1286/DPES-1287, which removed the per-project repository coordinator entirely; F1 and F8 moved from HAVE to REMOVED. The firstmate behavior plan is [firstmate-behavior-plan.md](firstmate-behavior-plan.md).
 
 ## Source and method
 
@@ -21,9 +21,10 @@ Phases are the ones in the main document: 1 context and workstream proposals, 2 
 
 | Status | Count |
 | --- | --- |
-| HAVE | 53 |
+| HAVE | 51 |
 | PARTIAL | 13 |
 | GAP | 7 |
+| REMOVED | 2 |
 | Total | 73 |
 
 ## Dispatch and supervision
@@ -117,14 +118,14 @@ Phases are the ones in the main document: 1 context and workstream proposals, 2 
 
 | ID | Firstmate capability | Status | MCAO mechanism |
 | --- | --- | --- | --- |
-| F1 | Persistent secondmates with a written scope | HAVE | A project coordinator has a charter rendered from its scope sentence (`orchestrator-core/src/charter.rs`, `coordinator_scopes.scope_sentence`, `coordinator.set_scope`) and acts only inside its project (`BlockScope::Project`). It is idle by default: no work check while it owns no running task. Workstream conversations act inside their workstream. |
+| F1 | Persistent secondmates with a written scope | REMOVED | Built as a per-project coordinator with a charter rendered from its scope sentence. The repository coordinator (`ConversationTarget::Project`, `BlockScope::Project`, `charter.rs`'s project render, `coordinator_scopes`) was retired by DPES-1286/DPES-1287: a repository holds facts, not an agent. Workstream conversations are now the only secondmate, and still act only inside their workstream. |
 | F2 | Route work to the secondmate whose scope fits | HAVE | Global `task.propose` with `workstream_id` and `objective_id`, and `workstream.link_task`. Routing is the model's judgment, not a code router. |
-| F3 | A secondmate reports up through a parent channel | HAVE | `coordinator_reports` (migration 0071): the daemon writes the facts of owned tasks (ready, done, failed, blocked, question raised or answered, merged); the coordinator adds `coordinator.report` (answer, caveat, blocked). Each report wakes Global (`coordinator_report`). Global's prompt holds reports, never coordinator chat. A routed request stays open until its answer. |
+| F3 | A secondmate reports up through a parent channel | HAVE | `coordinator_reports` (migration 0071, generalized to workstreams by migration 0103): the daemon writes the facts of owned tasks (ready, done, failed, blocked, question raised or answered, merged); the owning workstream adds `coordinator.report` (answer, caveat, blocked). Each report wakes Global (`coordinator_report`). Global's prompt holds reports, never coordinator chat. A routed request stays open until its answer. |
 | F4 | Remote secondmates on an SSH host | GAP | Phase 6, design only. The IPC is a local socket with a token handshake. A remote daemon needs an authenticated network transport and a new threat model. |
 | F5 | Quota-aware dispatch across accounts and CLIs | PARTIAL | Assignment profile policy v1, `usage.localTools`, catalog sign-in states. Missing: selection that reads remaining quota. Not planned: removed from phase 6 by the user (DPES-1105). |
 | F6 | Refresh local clones after a merge (fleet sync) | GAP | Phase 4: fast-forward the registered project after a landed merge, refusing on local changes. |
-| F7 | Flat command structure, depth capped | HAVE | Global, then a workstream or a project coordinator, then task. Global routes to any active top-level workstream; a top-level workstream may also create its own sub-workstream (depth capped at 3 levels, at most 8 open at once) and route or transfer work to it (`coordinator.route`, `workstream.transfer_work`). A sub-workstream cannot create, route or transfer, in the parser, at execution and in the store (DPES-1108, sub-workstreams I2). |
-| F8 | Per-project coordinator conversation | HAVE | `ConversationTarget::Project`, opt-in. It proposes actions in its project, owns the tasks it makes (`tasks.coordinator_project_id`, `tasks.routed_request_id`), and gets the wakes of those tasks in its own scope (`routed_request`, task wakes). |
+| F7 | Flat command structure, depth capped | HAVE | Global, then a workstream, then task; a repository coordinator level was removed by DPES-1286/DPES-1287. Global routes to any active top-level workstream; a top-level workstream may also create its own sub-workstream (depth capped at 3 levels, at most 8 open at once) and route or transfer work to it (`coordinator.route`, `workstream.transfer_work`). A sub-workstream cannot create, route or transfer, in the parser, at execution and in the store (DPES-1108, sub-workstreams I2). |
+| F8 | Per-project coordinator conversation | REMOVED | `ConversationTarget::Project` was retired by DPES-1286/DPES-1287. A legacy `conversation:project:` scope resolves to no wake target and is never decoded; the app shows its history, labelled "Removed repository coordinator (name)", with no chat to open. |
 
 ## Backlog
 

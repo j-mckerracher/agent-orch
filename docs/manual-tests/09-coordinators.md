@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** (Settings > Agent Permissions) is on, unless a test says otherwise.
 
-**What changed (DPES-1108, DPES-1286).** A repository coordinator can no longer be added. The target picker has no **Add coordinator…** entry. Registering a repository adds no coordinator. Global routes work only to workstreams: to an active workstream the work fits, or to a workstream it creates in the same action block. The `coordinator.*` RPCs (`send_message`, `propose`, `get`, `clear`, `remove`, `restore`, `set_scope`) are removed from the daemon wire surface; any client that still calls them gets an unknown-method error.
+**What changed (DPES-1108, DPES-1286, DPES-1287).** A repository coordinator can no longer be added, and no repository coordinator exists any more: DPES-1287 retired the rest of the repository-coordinator code, so a legacy `conversation:project:` scope is history only and is never shown as a live target. The target picker has no **Add coordinator…** entry. Registering a repository adds no coordinator. Global routes work only to workstreams: to an active workstream the work fits, or to a workstream it creates in the same action block. The `coordinator.*` RPCs (`send_message`, `propose`, `get`, `clear`, `remove`, `restore`, `set_scope`) are removed from the daemon wire surface; any client that still calls them gets an unknown-method error.
 
 Sources: `docs/chat.md` "Route work from Global" and "Work with a repository coordinator"; `docs/design/firstmate-behavior-decisions.md` "Phase 7" and "Integration" I3 to I8; `crates/orchestrator-daemon/src/wake_events.rs` for the notice texts.
 
@@ -40,7 +40,7 @@ Purpose: the picker offers no way to add a repository coordinator, and a newly r
 
 **Expected:**
 
-- Step 1: there is no button named "Add coordinator…" and no dialog named "Add a coordinator". The list shows **Global orchestrator**, the workstreams, and any repository coordinator that existed before DPES-1108.
+- Step 1: there is no button named "Add coordinator…" and no dialog named "Add a coordinator". The list shows only **Global orchestrator** and the workstreams; a repository coordinator from before DPES-1108 is no longer listed, since DPES-1287 retired it as a conversation target.
 - Step 2: `other-project coordinator` is not in the list. Nothing else in the list changes.
 
 ## TC-C-02 Global routes work to an existing workstream
@@ -88,4 +88,4 @@ Purpose: Global routes only to workstreams, so a route that names a repository s
 1. In Global, send the route-to-repository message.
 2. Read the reply and any card it shows.
 
-**Expected:** No task starts and nothing is routed to `manual-test-project`. Either the reply's action block cannot be read ("The orchestrator's action block in this reply could not be read. No action was proposed. Nothing was changed."), or a card appears whose **Coordinator** field reads "Not active. A coordinator cannot be added, so this work cannot be routed here." Reject any such card. Quote what you saw.
+**Expected:** No task starts and nothing is routed to `manual-test-project`. The `project` field is not a valid part of `coordinator.route` (the repository-coordinator route target was removed by DPES-1286/DPES-1287), so either the reply's action block cannot be read ("The orchestrator's action block in this reply could not be read. No action was proposed. Nothing was changed."), or the model instead proposes `workstream.create` and `coordinator.route` to a workstream, which is not this test's outcome: reject such a card if it appears. Quote what you saw.

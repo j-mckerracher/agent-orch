@@ -98,8 +98,8 @@ Purpose: learnings are data the orchestrator may keep; preferences are the user'
 
 ## TC-P-05 Only the global conversation may change shared preferences
 
-Purpose: coordinators and workstreams read shared preferences but cannot write them.
-**Source:** `docs/settings.md` "Preferences and learnings" (quote "A repository coordinator or a workstream conversation can read them but not propose a change"); `docs/design/firstmate-behavior-decisions.md` "Phase 6: preferences and learnings", item 11.
+Purpose: a workstream conversation can read shared preferences but cannot write them. (Repository coordinators were removed by DPES-1286/DPES-1287; a repository is never a conversation target, so this test uses a workstream only.)
+**Source:** `docs/settings.md` "Preferences and learnings" (quote "A workstream conversation can read them but not propose a change"); `docs/design/firstmate-behavior-decisions.md` "Phase 6: preferences and learnings", item 11.
 **Real agent:** Sonnet (alias), medium. Cost: low.
 **Preconditions:** TC-P-04 done. Create the workstream `Auto stream`: send this message to Global orchestrator; its card reads "Done on its own".
 
@@ -107,7 +107,7 @@ Purpose: coordinators and workstreams read shared preferences but cannot write t
 Propose exactly one action and nothing else: workstream.create with title "Auto stream", summary "Made on its own" and ref "a".
 ```
 
-1. Choose **manual-test-project coordinator** in the target picker, or **Auto stream orchestrator** if no repository coordinator from before DPES-1108 exists. Send this message:
+1. Choose **Auto stream orchestrator** in the target picker. Send this message:
 
    ```text
    Propose exactly three actions and nothing else: memory.set with document shared, key "tone" and text "Use long sentences"; memory.set with document local, key "branch" and text "Branch from main"; memory.set with document learnings, key "test-cmd" and text "The tests run with make test".
@@ -135,7 +135,7 @@ Propose exactly one action and nothing else: workstream.create with title "Auto 
 - Step 4: the card reads "Denied" with the same read-only text.
 - Step 5: the card reads "Denied" and "The global conversation has no local preferences. Use a shared preference instead."
 - A model may decline to propose a change it knows is read-only in that conversation. That is a miss for that step (RUNNER.md rule 8); after 3 misses the step is `BLOCKED`, not `FAIL`.
-- Step 6: Shared preferences still has `tone` with `Reply in short sentences`. The repository's `branch` and `test-cmd` are not in **Preferences for** or **Learnings for**. Repository preferences and learnings are on the repository's **Knowledge** tab (TC-K-14).
+- Step 6: Shared preferences still has `tone` with `Reply in short sentences`. The workstream's `branch` and `test-cmd` are not in **Preferences for** or **Learnings for Global**; they remain under **Auto stream**'s own preferences and learnings.
 
 ## TC-P-06 Automatic turns read the shared preferences
 
