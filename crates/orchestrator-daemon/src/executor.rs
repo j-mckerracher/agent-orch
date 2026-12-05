@@ -1992,6 +1992,7 @@ impl Inner {
         let owns_pull_request =
             worker_environment::owns_pull_request_for(&self.store, &task.contract, &agent);
         let job = Job {
+            images: Arc::from(Vec::new()),
             task_id: task_id.clone(),
             project_id: task.contract.project_id.clone(),
             attempt_id: format!("{task_id}-attempt-{number}"),
@@ -2495,22 +2496,57 @@ impl Inner {
         let pull_request_base = owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &contract.project_id))
             .flatten();
-        let batch = if target.follow_up {
-            orchestrator_core::brief::render_follow_up_batch(
-                &rendered,
-                owns_pull_request,
-                pull_request_base.as_deref(),
-            )
-        } else {
-            orchestrator_core::brief::render_resume_batch(
-                &rendered,
-                owns_pull_request,
-                pull_request_base.as_deref(),
-            )
+        let render = |replies: &[orchestrator_core::brief::Reply]| {
+            if target.follow_up {
+                orchestrator_core::brief::render_follow_up_batch(
+                    replies,
+                    owns_pull_request,
+                    pull_request_base.as_deref(),
+                )
+            } else {
+                orchestrator_core::brief::render_resume_batch(
+                    replies,
+                    owns_pull_request,
+                    pull_request_base.as_deref(),
+                )
+            }
         };
-        let Some((prompt, delivered_count)) = batch else {
+        let Some((prompt, count)) = render(rendered.as_slice()) else {
             return fail("the replies are too long to send in one turn");
         };
+        // A picture travels with its message, so the batch stops before the first reply whose pictures would
+        // overflow the frame beside the prompt.
+        let pictures = store
+            .undelivered_message_images(&task_id)
+            .map_err(|error| format!("cannot read the pictures: {error}"))?;
+        let fitting = replies_within_picture_budget(&replies, &pictures, count);
+        let (prompt, delivered_count) = if fitting == count {
+            (prompt, count)
+        } else {
+            match render(&rendered[..fitting]) {
+                Some(batch) => batch,
+                None => return fail("the replies are too long to send in one turn"),
+            }
+        };
+        if delivered_count == 0 {
+            return fail("the pictures of its waiting message are too large to send in one turn");
+        }
+        let delivered_ids: Vec<i64> = replies
+            .iter()
+            .take(delivered_count)
+            .map(|reply| reply.id)
+            .collect();
+        let pictures: Vec<orchestrator_agents::ImageInput> = pictures
+            .into_iter()
+            .filter(|(message, _)| delivered_ids.contains(message))
+            .map(|(_, picture)| orchestrator_agents::ImageInput {
+                mime_type: picture.mime_type,
+                data: picture.data,
+            })
+            .collect();
+        if !pictures.is_empty() && agent != OMP_AGENT {
+            return fail("its agent cannot take the message's pictures");
+        }
         let number = target.attempt_number;
         // A missing worktree is permanent, so it fails the task instead of being planned again
         // on every pass. Only a store read that failed is retried.
@@ -2542,6 +2578,7 @@ impl Inner {
             }
         }
         let mut job = Job {
+            images: Arc::from(pictures),
             task_id: task_id.clone(),
             project_id: contract.project_id.clone(),
             attempt_id: target.attempt_id.clone(),
@@ -2604,6 +2641,33 @@ impl Inner {
         );
         self.start_supervisor(job)
     }
+}
+
+/// How many of the first `count` replies a resume delivers with their pictures. The batch stops before the first
+/// reply whose pictures would take the pictures past the frame's budget beside the prompt. A reply's pictures travel
+/// with it, so none rides a turn that cannot carry it.
+fn replies_within_picture_budget(
+    replies: &[orchestrator_store::PendingReply],
+    pictures: &[(i64, orchestrator_store::TaskMessageImage)],
+    count: usize,
+) -> usize {
+    let mut used = 0;
+    for (index, reply) in replies.iter().take(count).enumerate() {
+        used += pictures
+            .iter()
+            .filter(|(message, _)| *message == reply.id)
+            .map(|(_, picture)| base64_len(picture.data.len()))
+            .sum::<usize>();
+        if used > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
+            return index;
+        }
+    }
+    count
+}
+
+/// The length of `bytes` as standard base64 text, padding included.
+fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
 }
 
 /// The stored replies as the worker reads them. A user message that invokes a skill points the
@@ -2708,6 +2772,9 @@ struct Job {
     session: JobSession,
     diag: Diagnostics,
     output: Arc<OutputStore>,
+    /// The pictures the run's first prompt carries, in the order sent: those of the replies a resume delivers. A
+    /// launch carries none.
+    images: Arc<[orchestrator_agents::ImageInput]>,
 }
 
 impl Job {
@@ -3404,6 +3471,7 @@ pub(crate) async fn launch_harness_check(
 ) -> Result<Box<dyn AgentHandle>, String> {
     let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
     let job = Job {
+        images: Arc::from(Vec::new()),
         task_id: "harness-check".to_owned(),
         project_id: String::new(),
         attempt_id: session_id.clone(),
@@ -3514,10 +3582,10 @@ async fn spawn_omp(
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
     let _ = handle
-        .send_command(serde_json::json!({
-            "type": "prompt",
-            "message": job.objective,
-        }))
+        .send_command(orchestrator_agents::omp::prompt_command(
+            &job.objective,
+            &job.images,
+        ))
         .await
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
     Ok((

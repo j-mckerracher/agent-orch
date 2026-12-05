@@ -2358,6 +2358,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
 #[test]
 fn the_git_guard_is_for_tasks_below_full_only() {
     let job = |permission| Job {
+        images: Arc::from(Vec::new()),
         task_id: "t".into(),
         project_id: "p".into(),
         attempt_id: "a".into(),
@@ -2420,6 +2421,7 @@ fn an_owner_granted_gh_lists_it_once() {
 #[test]
 fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
     let owner = |permission| Job {
+        images: Arc::from(Vec::new()),
         task_id: "t".into(),
         project_id: "p".into(),
         attempt_id: "a".into(),
@@ -4371,6 +4373,7 @@ mod usage_paths {
         owner: &CancellationOwner,
     ) -> Result<MonitorOutcome, String> {
         let job = Job {
+            images: Arc::from(Vec::new()),
             task_id: owner.task_id.clone(),
             project_id: "p".into(),
             attempt_id: owner.attempt_id.clone(),
@@ -4597,6 +4600,7 @@ mod usage_paths {
     #[test]
     fn only_codex_falls_back_to_the_requested_model() {
         let job = |agent: &str, model: Option<&str>| Job {
+            images: Arc::from(Vec::new()),
             task_id: "t".into(),
             project_id: "p".into(),
             attempt_id: "a".into(),
@@ -5820,6 +5824,7 @@ mod steer_paths {
             let task_id = task_id.to_owned();
             thread::spawn(move || {
                 let job = Job {
+                    images: Arc::from(Vec::new()),
                     task_id: owner.task_id.clone(),
                     project_id: String::new(),
                     attempt_id: owner.attempt_id.clone(),
@@ -7303,4 +7308,41 @@ fn a_read_only_investigation_on_a_detached_base_commits_nothing() {
 
     assert_eq!(changed, None);
     assert_eq!(stdout_of_git(&slot, &["rev-parse", "HEAD"]), base);
+}
+
+#[test]
+fn a_resume_batch_stops_before_the_reply_whose_pictures_overflow_the_frame() {
+    let reply = |id: i64| orchestrator_store::PendingReply {
+        id,
+        kind: orchestrator_store::ReplyKind::UserMessage,
+        question: None,
+        text: "text".to_owned(),
+    };
+    let picture = |message: i64, bytes: usize| {
+        (
+            message,
+            orchestrator_store::TaskMessageImage {
+                mime_type: "image/png".to_owned(),
+                data: vec![0; bytes],
+            },
+        )
+    };
+    let replies = [reply(1), reply(2), reply(3)];
+    // 600 KiB is about 800 KiB of base64: the first picture fits the frame beside its prompt, the second does not.
+    let pictures = [
+        picture(1, 600 * 1024),
+        picture(2, 600 * 1024),
+        picture(3, 1024),
+    ];
+    assert_eq!(replies_within_picture_budget(&replies, &pictures, 3), 1);
+    assert_eq!(
+        replies_within_picture_budget(&replies, &[], 3),
+        3,
+        "text alone is never cut"
+    );
+    assert_eq!(
+        replies_within_picture_budget(&replies, &pictures, 1),
+        1,
+        "the count the text batch chose is never raised"
+    );
 }

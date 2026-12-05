@@ -12,7 +12,7 @@ pub mod modes;
 pub mod transport;
 pub mod usage;
 
-pub use adapter::{LoginProgress, OmpAdapter, OmpHandle};
+pub use adapter::{prompt_command, LoginProgress, OmpAdapter, OmpHandle};
 pub use args::{build_argv, AUTO_V1_CONFIG_YAML, RESTRICTED_TOOLS};
 pub use catalog::{
     build_omp_catalog, filter_models_by_providers, parse_login_providers, parse_omp_models,
@@ -38,6 +38,13 @@ pub const OMP_AGENT: &str = "omp";
 
 /// Minimum supported OMP CLI version (semver major, minor, patch).
 pub const MIN_OMP_VERSION: (u64, u64, u64) = (19, 3, 0);
+
+/// The most bytes one OMP RPC frame may carry: 1 MiB, the frame OMP reads for one command.
+pub const FRAME_BYTES: usize = 1024 * 1024;
+/// The bytes a frame keeps for its envelope and its text, so the pictures of a message cannot fill it.
+pub const FRAME_ENVELOPE_BYTES: usize = 64 * 1024;
+/// The base64 text the pictures of one message may take in OMP: what a frame has beside its envelope.
+pub const IMAGE_TEXT_BUDGET: usize = FRAME_BYTES - FRAME_ENVELOPE_BYTES;
 
 /// Required OMP RPC protocol version (v2 supports chunked responses).
 pub const REQUIRED_PROTOCOL_VERSION: u32 = 2;

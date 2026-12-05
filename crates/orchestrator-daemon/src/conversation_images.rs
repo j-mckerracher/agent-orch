@@ -157,6 +157,36 @@ pub(crate) fn images_not_queueable_message() -> String {
         .to_owned()
 }
 
+/// Checks a task message's pictures and decodes them. Their base64 text must fit the frame OMP reads with the
+/// message beside it, so the pictures of one message take at most `IMAGE_TEXT_BUDGET` between them.
+pub(crate) fn validate_task_images(images: &[ImageParam]) -> Result<Vec<ImageInput>, RpcError> {
+    let decoded = validate_images(images)?;
+    let text: usize = images.iter().map(|image| image.data.len()).sum();
+    if text > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
+        return Err(invalid(format!(
+            "images: together they are larger than {} KiB, the most OMP takes in one message",
+            orchestrator_agents::omp::IMAGE_TEXT_BUDGET / 1024
+        )));
+    }
+    Ok(decoded)
+}
+
+/// The message of pictures sent to a task that is not waiting for its next message. A running task keeps its
+/// messages text-only, so the pictures travel only to a task that starts a run with them.
+pub(crate) fn task_images_not_queueable_message() -> String {
+    "images_not_queueable: pictures can only be sent to a task that is waiting for a message. Wait for \
+     the agent to finish, or remove the pictures."
+        .to_owned()
+}
+
+/// The message of pictures sent to a task whose agent cannot take them on its task route.
+pub(crate) fn task_images_unsupported_message(agent: &str) -> String {
+    format!(
+        "{IMAGES_UNSUPPORTED}: {agent} cannot take pictures for a task message. Remove the pictures \
+         to send the text."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +382,23 @@ mod tests {
             paths[1].file_name().and_then(|name| name.to_str()),
             Some("image-2.jpeg")
         );
+    }
+
+    #[test]
+    fn task_pictures_together_must_fit_the_frame_omp_reads_beside_their_message() {
+        let picture = || {
+            let mut bytes = PNG.to_vec();
+            bytes.resize(400 * 1024, 0);
+            image("image/png", &bytes)
+        };
+        // One picture of 400 KiB is about 533 KiB of base64, which fits the budget. Two take about 1 MiB.
+        assert!(validate_task_images(&[picture()]).is_ok());
+        match validate_task_images(&[picture(), picture()]) {
+            Err(RpcError::InvalidParamsDetail(message)) => {
+                assert!(message.contains("together"), "{message}");
+            }
+            Err(other) => panic!("not a validation refusal: {other:?}"),
+            Ok(_) => panic!("two pictures past the frame budget were accepted"),
+        }
     }
 }

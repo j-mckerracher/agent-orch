@@ -914,16 +914,33 @@ impl InteractiveAgentHandle for OmpHandle {
 pub fn prompt_frame(id: &str, message: &str, images: &[ImageInput]) -> Value {
     let mut frame = json!({"id": id, "type": "prompt", "message": message});
     if !images.is_empty() {
-        let images = images.iter().map(|image| {
-            json!({
-                "type": "image",
-                "data": encode_base64(&image.data),
-                "mimeType": image.mime_type,
-            })
-        });
-        frame["images"] = Value::Array(images.collect());
+        frame["images"] = prompt_images(images);
     }
     frame
+}
+
+/// The `prompt` command for one turn, without a correlation id: `send_command` adds one.
+pub fn prompt_command(message: &str, images: &[ImageInput]) -> Value {
+    let mut command = json!({"type": "prompt", "message": message});
+    if !images.is_empty() {
+        command["images"] = prompt_images(images);
+    }
+    command
+}
+
+fn prompt_images(images: &[ImageInput]) -> Value {
+    Value::Array(
+        images
+            .iter()
+            .map(|image| {
+                json!({
+                    "type": "image",
+                    "data": encode_base64(&image.data),
+                    "mimeType": image.mime_type,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn ensure_omp_mode(args: &mut Vec<String>, mode: OmpMode) -> Result<()> {
