@@ -290,10 +290,13 @@ impl CloudRunSettings {
         if !is_toolchain_profile(&toolchain_profile) {
             return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV));
         }
-        let attribution = match std::env::var(CLOUD_ATTRIBUTION_ENV).ok().as_deref() {
-            None | Some("" | "0") => false,
-            Some("1") => true,
-            Some(_) => return Err(CloudRunSettingsError::Invalid(CLOUD_ATTRIBUTION_ENV)),
+        let attribution = match std::env::var(CLOUD_ATTRIBUTION_ENV) {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "0" => false,
+            Ok(value) if value == "1" => true,
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(CloudRunSettingsError::Invalid(CLOUD_ATTRIBUTION_ENV))
+            }
         };
         Ok(Self {
             target,
