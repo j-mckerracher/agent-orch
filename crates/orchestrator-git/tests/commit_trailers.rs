@@ -10,7 +10,8 @@ use std::path::Path;
 use std::process::Command;
 
 use orchestrator_git::commit_trailers::{
-    delivered_commits, finish_stamp, is_ancestor, prepare_stamp, CandidateTrailers, TrailerError,
+    delivered_commits, finish_stamp, is_ancestor, prepare_commit_stamp, prepare_stamp,
+    CandidateTrailers, TrailerError, Writer,
 };
 
 const TASK: &str = "task-trailers";
@@ -1122,4 +1123,146 @@ fn a_commit_under_the_size_limit_whose_trailers_would_push_it_over_is_refused_an
         Err(TrailerError::Oversized)
     ));
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+}
+
+/// The message the cloud worker writes on the commit it returns for a run that names `requester` (DPES-741).
+fn cloud_written(task: &str, requester: &str, correlation: &str) -> String {
+    format!("mao-cloud: returned work\n\nTask: {task}\nRequester: {requester}\nCorrelation-Id: {correlation}")
+}
+
+#[test]
+fn a_commit_the_cloud_worker_wrote_for_this_candidate_is_kept_as_written() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(
+        path,
+        "returned.txt",
+        &cloud_written(TASK, REQUESTER, CORRELATION),
+    );
+    let head = git(path, &["rev-parse", "HEAD"]);
+
+    let stamp = prepare_commit_stamp(
+        path,
+        &base,
+        &head,
+        "main",
+        &trailers(REQUESTER),
+        &HashSet::new(),
+        Writer::CloudWorker,
+    )
+    .unwrap();
+
+    assert!(stamp.rewrites().is_empty());
+    assert_eq!(stamp.attested(), std::slice::from_ref(&head));
+    assert_eq!(stamp.tip(), head.as_str());
+}
+
+#[test]
+fn a_cloud_written_commit_whose_trailers_name_another_candidate_is_refused() {
+    let cases = [
+        cloud_written("some-other-task", REQUESTER, CORRELATION),
+        cloud_written(TASK, "someone-else", CORRELATION),
+        cloud_written(TASK, REQUESTER, OTHER_CORRELATION),
+        format!("mao-cloud: returned work\n\nTask: {TASK}\nRequester: {REQUESTER}"),
+        format!(
+            "{}\nTask: {TASK}",
+            cloud_written(TASK, REQUESTER, CORRELATION)
+        ),
+    ];
+    for message in cases {
+        let (dir, base) = repository();
+        let path = dir.path();
+        write_and_commit(path, "returned.txt", &message);
+        let head = git(path, &["rev-parse", "HEAD"]);
+
+        let refused = prepare_commit_stamp(
+            path,
+            &base,
+            &head,
+            "main",
+            &trailers(REQUESTER),
+            &HashSet::new(),
+            Writer::CloudWorker,
+        );
+
+        assert!(
+            matches!(refused, Err(TrailerError::MismatchedTrailers)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_commit_without_trailers_is_stamped_when_the_cloud_worker_writes_the_candidate() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "returned.txt", "mao-cloud: returned work");
+    let head = git(path, &["rev-parse", "HEAD"]);
+
+    let stamp = prepare_commit_stamp(
+        path,
+        &base,
+        &head,
+        "main",
+        &trailers(REQUESTER),
+        &HashSet::new(),
+        Writer::CloudWorker,
+    )
+    .unwrap();
+
+    assert!(stamp.attested().is_empty());
+    let [rewrite] = stamp.rewrites() else {
+        panic!("the one commit is rewritten");
+    };
+    assert!(rewrite.fresh);
+    assert_eq!(rewrite.previous, head);
+    assert_eq!(stamp.tip(), rewrite.commit.as_str());
+    let stamped = git(path, &["log", "-1", "--format=%B", &rewrite.commit]);
+    assert!(
+        stamped
+            .lines()
+            .any(|line| line == format!("Requester: {REQUESTER}")),
+        "{stamped}"
+    );
+    assert!(
+        stamped
+            .lines()
+            .any(|line| line == format!("Correlation-Id: {CORRELATION}")),
+        "{stamped}"
+    );
+}
+
+#[test]
+fn a_cloud_written_commit_re_pointed_by_a_restamped_parent_keeps_its_message() {
+    let (dir, base) = repository();
+    let path = dir.path();
+    write_and_commit(path, "agent.txt", "agent work");
+    write_and_commit(
+        path,
+        "returned.txt",
+        &cloud_written(TASK, REQUESTER, CORRELATION),
+    );
+    let head = git(path, &["rev-parse", "HEAD"]);
+
+    let stamp = prepare_commit_stamp(
+        path,
+        &base,
+        &head,
+        "main",
+        &trailers(REQUESTER),
+        &HashSet::new(),
+        Writer::CloudWorker,
+    )
+    .unwrap();
+
+    assert!(stamp.attested().is_empty());
+    let rewrites = stamp.rewrites();
+    assert_eq!(rewrites.len(), 2);
+    assert_eq!(rewrites[1].previous, head);
+    assert!(rewrites[1].fresh);
+    assert_eq!(stamp.tip(), rewrites[1].commit.as_str());
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%B", &rewrites[1].commit]),
+        git(path, &["log", "-1", "--format=%B", &head])
+    );
 }

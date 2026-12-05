@@ -8,7 +8,8 @@
 //!
 //! Stamping touches only the commits the candidate alone holds: reachable from the task's branch, from neither `base`
 //! nor any other ref, and not recorded already. A commit that carries one of the three trailer keys without a record was
-//! not written by MCAO, so the candidate is refused. Which lines form a trailer block is decided by Git's own parser
+//! not written by MCAO, so the candidate is refused, unless the cloud worker wrote this candidate's three trailers on it:
+//! that commit is then kept as written (`Writer::CloudWorker`). Which lines form a trailer block is decided by Git's own parser
 //! (`git interpret-trailers --parse --no-divider`), so every trailer Git reads before a stamp is still read after it. The checked-out
 //! branch must be the task's own, and the branch moves only from the head the stamp prepared, by compare-and-swap on that
 //! branch's ref, so nothing else is rewritten. Every Git read and write here ignores replacement objects, so the history
@@ -57,6 +58,15 @@ pub struct CandidateTrailers<'a> {
     pub correlation_id: &'a str,
 }
 
+/// Who wrote the trailer keys a commit carries when MCAO did not record that commit (DPES-741). An agent writes any text,
+/// so its commit is refused. The cloud worker writes this candidate's three trailers on the commit it returns, and that
+/// commit is kept as written when they match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    Agent,
+    CloudWorker,
+}
+
 /// Why a stamp or a delivery read did not complete. No variant carries a trailer value.
 #[derive(Debug, Error)]
 pub enum TrailerError {
@@ -88,6 +98,8 @@ pub enum TrailerError {
     SignedCommit,
     #[error("the candidate adds more than {limit} commits, which MCAO stamps in one pass, so it is refused")]
     TooManyCommits { limit: usize },
+    #[error("a commit this candidate adds names a task, requester or audit id other than the candidate's, so it is refused")]
+    MismatchedTrailers,
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -100,6 +112,8 @@ pub struct Stamp {
     rewrites: Vec<Rewrite>,
     /// The rewritten commits none of whose parents is rewritten. A ref holding any rewritten commit holds one of these.
     roots: Vec<String>,
+    /// Commits the cloud worker wrote for this candidate, kept as written. The caller records each one.
+    attested: Vec<String>,
 }
 
 impl Stamp {
@@ -111,6 +125,11 @@ impl Stamp {
     /// The commit the branch names once the stamp is applied.
     pub fn tip(&self) -> &str {
         &self.tip
+    }
+
+    /// The cloud worker's commits the stamp keeps as they are. The caller records each before it names the branch.
+    pub fn attested(&self) -> &[String] {
+        &self.attested
     }
 }
 
@@ -167,8 +186,17 @@ pub fn prepare_stamp(
     trailers.check()?;
     require_branch(slot, branch)?;
     let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
-    stamp_chain(slot, base, branch, &head, excluded, trailers, known)
+    let mut excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
+    excluded.push(base.to_owned());
+    stamp_chain(
+        slot,
+        branch,
+        &head,
+        &excluded,
+        trailers,
+        known,
+        Writer::Agent,
+    )
 }
 
 /// Computes the stamp for the commits from `head` back to `base`, for `branch`, which does not exist yet: the caller
@@ -181,6 +209,7 @@ pub fn prepare_commit_stamp(
     branch: &str,
     trailers: &CandidateTrailers<'_>,
     known: &HashSet<String>,
+    writer: Writer,
 ) -> Result<Stamp, TrailerError> {
     trailers.check()?;
     if !is_ancestor(slot, base, head)? {
@@ -189,27 +218,35 @@ pub fn prepare_commit_stamp(
             detail: "the candidate does not descend from its base".to_owned(),
         });
     }
-    stamp_chain(slot, base, branch, head, Vec::new(), trailers, known)
+    stamp_chain(
+        slot,
+        branch,
+        head,
+        &[base.to_owned()],
+        trailers,
+        known,
+        writer,
+    )
 }
 
 /// Writes the trailers onto each commit `head` reaches that neither `base` nor a commit in `excluded` reaches, parents
 /// first. A commit `known` to MCAO keeps its id unless one of its parents moved.
 fn stamp_chain(
     slot: &Path,
-    base: &str,
     branch: &str,
     head: &str,
-    mut excluded: Vec<String>,
+    excluded: &[String],
     trailers: &CandidateTrailers<'_>,
     known: &HashSet<String>,
+    writer: Writer,
 ) -> Result<Stamp, TrailerError> {
     refuse_truncated(slot)?;
     let lines = trailers.lines();
     let subject = format!("agent-orch candidate {}", trailers.task_id);
-    excluded.push(base.to_owned());
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
-    let range = commits_between(slot, head, &excluded)?;
+    let mut attested = Vec::new();
+    let range = commits_between(slot, head, excluded)?;
     if range.len() > MAX_STAMPED_COMMITS {
         return Err(TrailerError::TooManyCommits {
             limit: MAX_STAMPED_COMMITS,
@@ -225,8 +262,16 @@ fn stamp_chain(
         }
         let object = CommitObject::parse(&run(slot, &["cat-file", "commit", &commit], None)?)?;
         let fresh = !known.contains(&commit);
-        if fresh && has_our_keys(slot, &object.message)? {
-            return Err(TrailerError::ForeignTrailers);
+        // A fresh commit that already carries MCAO's keys was written by someone else. Only the cloud worker may
+        // keep them, and only when they name this candidate exactly.
+        let accepted = fresh && has_our_keys(slot, &object.message)?;
+        if accepted {
+            if writer == Writer::Agent {
+                return Err(TrailerError::ForeignTrailers);
+            }
+            if !names_candidate(slot, &object.message, &lines)? {
+                return Err(TrailerError::MismatchedTrailers);
+            }
         }
         let parent_moved = object
             .parents
@@ -242,6 +287,10 @@ fn stamp_chain(
         if !fresh && !parent_moved {
             continue;
         }
+        if accepted && !parent_moved {
+            attested.push(commit);
+            continue;
+        }
         if !parent_moved {
             roots.push(commit.clone());
         }
@@ -250,7 +299,7 @@ fn stamp_chain(
             .iter()
             .map(|parent| rewritten.get(parent).unwrap_or(parent).clone())
             .collect();
-        let message = if fresh {
+        let message = if fresh && !accepted {
             with_trailers(slot, &object.message, &subject, &lines)?
         } else {
             object.message.clone()
@@ -264,7 +313,7 @@ fn stamp_chain(
             &["hash-object", "-t", "commit", "-w", "--stdin"],
             &rendered,
         )?;
-        if fresh && !trailers_read_back(slot, &written, &lines)? {
+        if fresh && !accepted && !trailers_read_back(slot, &written, &lines)? {
             return Err(TrailerError::Unreadable);
         }
         rewritten.insert(commit.clone(), written.clone());
@@ -284,6 +333,7 @@ fn stamp_chain(
         tip,
         rewrites,
         roots,
+        attested,
     })
 }
 
@@ -556,7 +606,7 @@ fn optional(slot: &Path, args: &[&str]) -> Result<Option<String>, TrailerError> 
 
 /// A requester as `pr_evidence` admits one: a GitHub login, or the `hmac-sha256:` pseudonym of an account, and never a
 /// token-shaped value.
-fn valid_requester(value: &str) -> bool {
+pub fn valid_requester(value: &str) -> bool {
     let login = (1..=MAX_LOGIN_BYTES).contains(&value.len())
         && !value.starts_with('-')
         && !value.ends_with('-')
@@ -681,14 +731,30 @@ fn git_trailers(slot: &Path, message: &[u8]) -> Result<Vec<String>, TrailerError
         .collect())
 }
 
-/// Whether Git's parser reads one of MCAO's trailer keys in the message, compared as Git compares keys.
+/// Whether one `Key: value` line Git's parser read is one of MCAO's trailers, compared as Git compares keys.
+fn is_our_line(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(key, _)| {
+        let key = key.to_ascii_lowercase();
+        OUR_KEYS.contains(&key.as_str())
+    })
+}
+
+/// Whether Git's parser reads one of MCAO's trailer keys in the message.
 fn has_our_keys(slot: &Path, message: &[u8]) -> Result<bool, TrailerError> {
-    Ok(git_trailers(slot, message)?.iter().any(|line| {
-        line.split_once(':').is_some_and(|(key, _)| {
-            let key = key.to_ascii_lowercase();
-            OUR_KEYS.contains(&key.as_str())
-        })
-    }))
+    Ok(git_trailers(slot, message)?
+        .iter()
+        .any(|line| is_our_line(line)))
+}
+
+/// Whether the MCAO trailers Git's parser reads in the message are exactly `lines`, each once. The cloud worker writes
+/// that set for the candidate it ran, so any other set, including one naming another task, requester or audit id, does
+/// not match.
+fn names_candidate(slot: &Path, message: &[u8], lines: &[String]) -> Result<bool, TrailerError> {
+    let ours: Vec<String> = git_trailers(slot, message)?
+        .into_iter()
+        .filter(|line| is_our_line(line))
+        .collect();
+    Ok(ours.len() == lines.len() && lines.iter().all(|line| ours.contains(line)))
 }
 
 /// Whether Git's commit trailer reader, under this repository's configuration, reads each line MCAO wrote as the trailer it

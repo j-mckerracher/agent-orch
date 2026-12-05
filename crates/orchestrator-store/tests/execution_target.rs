@@ -501,3 +501,34 @@ fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
         Some("uuid-first")
     );
 }
+
+const REQUEST_UUID: &str = "0190d6e1-7c2a-7f00-8a00-000000000004";
+
+#[test]
+fn an_attributed_cloud_start_binds_its_attempt_to_the_request_uuid() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    admit(
+        &store,
+        &cloud_contract("cloud-1", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("cloud-1", REQUEST_UUID).unwrap();
+    store.start_attributed_cloud_run("cloud-1", RUN_ID).unwrap();
+    assert_eq!(
+        store.task_for_correlation_id(REQUEST_UUID).unwrap(),
+        Some("cloud-1".to_owned())
+    );
+}
+
+#[test]
+fn a_plain_cloud_start_leaves_its_attempt_without_the_request_uuid() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    admit(
+        &store,
+        &cloud_contract("cloud-1", Some(ExecutionTarget::Cloud)),
+    );
+    store.ensure_cloud_request("cloud-1", REQUEST_UUID).unwrap();
+    store.start_cloud_run("cloud-1", RUN_ID).unwrap();
+    assert_eq!(store.task_for_correlation_id(REQUEST_UUID).unwrap(), None);
+}

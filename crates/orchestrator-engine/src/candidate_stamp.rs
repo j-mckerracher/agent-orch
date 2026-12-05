@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use orchestrator_git::commit_trailers::{self, CandidateTrailers, Stamp, TrailerError};
+use orchestrator_git::commit_trailers::{self, CandidateTrailers, Stamp, TrailerError, Writer};
 use orchestrator_store::{SqliteStore, StampedCommit};
 use thiserror::Error;
 
@@ -55,6 +55,7 @@ pub fn stamp_review_chain(
     head: &str,
     branch: &str,
     trailers: &CandidateTrailers<'_>,
+    writer: Writer,
 ) -> Result<String, StampError> {
     let recorded = recorded_commits(store, trailers.task_id)?;
     let known = known_commits(&recorded);
@@ -63,7 +64,8 @@ pub fn stamp_review_chain(
         requester: first.as_deref().unwrap_or(trailers.requester),
         ..*trailers
     };
-    let stamp = commit_trailers::prepare_commit_stamp(repo, base, head, branch, &trailers, &known)?;
+    let stamp =
+        commit_trailers::prepare_commit_stamp(repo, base, head, branch, &trailers, &known, writer)?;
     commit_trailers::ensure_roots_unheld(repo, &stamp, None).map_err(|error| match error {
         TrailerError::ConcurrentRef => StampError::HeldElsewhere,
         other => StampError::Trailer(other),
@@ -126,7 +128,7 @@ fn record(
     stamp: &Stamp,
     recorded: &HashMap<String, StampedCommit>,
 ) -> Result<(), StampError> {
-    let mut records = Vec::with_capacity(stamp.rewrites().len());
+    let mut records = Vec::with_capacity(stamp.rewrites().len() + stamp.attested().len());
     for rewrite in stamp.rewrites() {
         let (requester, correlation_id) = if rewrite.fresh {
             (
@@ -146,6 +148,13 @@ fn record(
             commit: rewrite.commit.clone(),
             requester,
             correlation_id,
+        });
+    }
+    for commit in stamp.attested() {
+        records.push(StampedCommit {
+            commit: commit.clone(),
+            requester: trailers.requester.to_owned(),
+            correlation_id: trailers.correlation_id.to_owned(),
         });
     }
     store
