@@ -63,10 +63,11 @@ impl RunPort for Client {
     ) -> Result<ReviewRef, ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
-            // Creation, revalidation and any rollback run under the review checkout lock, so no checkout leases the
-            // branch while it is created or taken back.
+            // Verifying and stamping write objects and records, never a ref, so they run outside the review checkout lock.
+            let prepared = import::prepare_review_ref(repo, &fetched, stamp)?;
+            // Only the ref writes run under the review checkout lock: their revalidation and rollback go with them.
             let _guard = crate::executor::lock(&super::REVIEW_CHECKOUTS);
-            Ok(import::create_review_ref(repo, &fetched, stamp)?)
+            Ok(import::commit_review_ref(repo, &prepared, stamp)?)
         })
     }
 }

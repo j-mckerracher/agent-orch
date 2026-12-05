@@ -334,15 +334,24 @@ impl ReviewStamp for Unstamped {
     }
 }
 
-/// Creates `refs/heads/cloud-review/<run_id>-a<attempt>` at the verified commit that `stamp` returns. Create-only: a
-/// branch already at that commit is returned as it is, and one at another commit is refused. A branch this call creates
-/// is taken back when `stamp` refuses the chain once the branch exists, so a caller that shares review branches with
-/// checkouts holds its lock across the call.
-pub fn create_review_ref(
+/// A verified result, stamped, whose review ref is not yet written: the output of [`prepare_review_ref`], which
+/// [`commit_review_ref`] writes.
+#[derive(Debug)]
+pub struct PreparedReview {
+    branch: String,
+    reference: String,
+    base_sha: String,
+    final_sha: String,
+    tip: String,
+}
+
+/// Verifies and stamps a fetched result without moving any ref. It writes objects and, through `stamp`, the task's
+/// records; it never writes a ref, so a caller need not hold the review checkout lock for it.
+pub fn prepare_review_ref(
     repo: &Path,
     fetched: &FetchedResult,
     stamp: &dyn ReviewStamp,
-) -> Result<ReviewRef> {
+) -> Result<PreparedReview> {
     if !is_run_id(&fetched.run_id)
         || fetched.attempt == 0
         || !is_oid(&fetched.base_sha)
@@ -397,14 +406,32 @@ pub fn create_review_ref(
     let tip = stamp
         .stamp(repo, &fetched.base_sha, &fetched.final_sha, &branch)
         .map_err(|reason| local(&reason))?;
-    let review = ReviewRef {
+    Ok(PreparedReview {
         branch,
-        sha: tip.clone(),
+        reference,
         base_sha: fetched.base_sha.clone(),
+        final_sha: fetched.final_sha.clone(),
+        tip,
+    })
+}
+
+/// Creates the prepared review's ref at its stamped tip, or accepts the branch that already names it. Create-only: a
+/// branch at another commit is refused. A branch this call creates is taken back when `stamp` refuses the chain once it
+/// exists. Callers hold the review checkout lock across this call and no longer: it is the ref writes, their
+/// revalidation and their rollback.
+pub fn commit_review_ref(
+    repo: &Path,
+    prepared: &PreparedReview,
+    stamp: &dyn ReviewStamp,
+) -> Result<ReviewRef> {
+    let review = ReviewRef {
+        branch: prepared.branch.clone(),
+        sha: prepared.tip.clone(),
+        base_sha: prepared.base_sha.clone(),
     };
-    if let Some(current) = ref_sha(repo, &reference)? {
+    if let Some(current) = ref_sha(repo, &prepared.reference)? {
         let accepted = stamp
-            .accepts_existing(repo, &current, &tip)
+            .accepts_existing(repo, &current, &prepared.tip)
             .map_err(|reason| local(&reason))?;
         if !accepted {
             return Err(refused(
@@ -413,7 +440,12 @@ pub fn create_review_ref(
         }
         // The branch predates this call, so a refused chain leaves it where it is.
         stamp
-            .revalidate(repo, &fetched.base_sha, &fetched.final_sha, &review.branch)
+            .revalidate(
+                repo,
+                &prepared.base_sha,
+                &prepared.final_sha,
+                &prepared.branch,
+            )
             .map_err(|reason| local(&reason))?;
         return Ok(ReviewRef {
             sha: current,
@@ -425,19 +457,42 @@ pub fn create_review_ref(
     // unreferenced objects and no ref, and a rerun repairs it, so upgrade before the import writes
     // a worktree or a receipt.
     run(
-        slot_git_command(repo).args(["update-ref", reference.as_str(), tip.as_str(), ZERO_OID]),
+        slot_git_command(repo).args([
+            "update-ref",
+            prepared.reference.as_str(),
+            prepared.tip.as_str(),
+            ZERO_OID,
+        ]),
         "update-ref",
     )?;
-    if let Err(reason) =
-        stamp.revalidate(repo, &fetched.base_sha, &fetched.final_sha, &review.branch)
-    {
+    if let Err(reason) = stamp.revalidate(
+        repo,
+        &prepared.base_sha,
+        &prepared.final_sha,
+        &prepared.branch,
+    ) {
         run(
-            slot_git_command(repo).args(["update-ref", "-d", reference.as_str(), tip.as_str()]),
+            slot_git_command(repo).args([
+                "update-ref",
+                "-d",
+                prepared.reference.as_str(),
+                prepared.tip.as_str(),
+            ]),
             "update-ref",
         )?;
         return Err(local(&reason));
     }
     Ok(review)
+}
+
+/// [`prepare_review_ref`] then [`commit_review_ref`], for a caller that holds no lock of its own across the two.
+pub fn create_review_ref(
+    repo: &Path,
+    fetched: &FetchedResult,
+    stamp: &dyn ReviewStamp,
+) -> Result<ReviewRef> {
+    let prepared = prepare_review_ref(repo, fetched, stamp)?;
+    commit_review_ref(repo, &prepared, stamp)
 }
 
 /// Reads a service reply or document into its typed view. A shape mismatch is a refusal.
@@ -1211,6 +1266,19 @@ mod tests {
             matches!(&refused, Err(Error::Local(reason)) if reason == "held"),
             "{refused:?}"
         );
+        assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
+    }
+
+    #[test]
+    fn preparing_a_review_moves_no_ref_and_committing_it_writes_the_review_ref() {
+        let repos = Repos::with_entries(&[("returned", "100644", "returned\n")]);
+        let prepared = prepare_review_ref(&repos.local, &repos.fetched(), &Unstamped)
+            .expect("the prepared review");
+        // The prepare step runs outside the review checkout lock, so it must leave every ref where it was.
+        assert_eq!(review_sha(&repos.local), None);
+        let review =
+            commit_review_ref(&repos.local, &prepared, &Unstamped).expect("the review ref");
+        assert_eq!(review.sha, repos.tip);
         assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
 }

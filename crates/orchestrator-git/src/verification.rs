@@ -1464,7 +1464,10 @@ mod tests {
             "weakened: true\n",
         );
         // The replacement reads the candidate as its base, so a gate that honours replacements sees no change.
-        git(repository.path(), &["replace", candidate.as_str(), base.as_str()]);
+        git(
+            repository.path(),
+            &["replace", candidate.as_str(), base.as_str()],
+        );
         let command = CommandSpec {
             program: "git".into(),
             args: vec![
@@ -1489,7 +1492,10 @@ mod tests {
 
         let result = verify_owned(&repository, "task-a", &worktree, &candidate, &policy);
 
-        assert_eq!(result.commands[0].stdout.trim(), "config/ci/verification.yml");
+        assert_eq!(
+            result.commands[0].stdout.trim(),
+            "config/ci/verification.yml"
+        );
     }
 
     #[test]
