@@ -157,7 +157,7 @@ impl McpServerRefusal {
             Self::KeyValueTooLong => "A header or variable value is at most 4096 characters.",
             Self::InvalidKeyValue => "A value contains a character that is not allowed.",
             Self::TooManyKeys => "At most 32 headers, or 64 variables, per server.",
-            Self::InvalidProjectCode => "Project code: 1-128 characters, trimmed, no controls.",
+            Self::InvalidProjectCode => "Repository code: 1-128 characters, trimmed, no controls.",
         }
     }
 }

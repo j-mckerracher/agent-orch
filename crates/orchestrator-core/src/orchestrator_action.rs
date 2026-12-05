@@ -659,7 +659,7 @@ pub struct ProposeTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promote_from: Option<String>,
     /// The routed request this task serves (DPES-1108 phase 7). Only a coordinator conversation
-    /// may name one, and only an open request of its own project. Left out of the canonical
+    /// may name one, and only an open request of its own workstream. Left out of the canonical
     /// form when absent, so a stored digest stays valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,

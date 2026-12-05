@@ -1096,24 +1096,28 @@ impl ReplySink {
     }
 }
 
-/// The charter of a workstream coordinator, substituting scope and permitted projects.
+/// The charter of a workstream coordinator, substituting scope and permitted repositories.
 fn workstream_charter(store: &SqliteStore, workstream_id: &str) -> String {
-    let (label, scope, is_sub) = match store.get_workstream(workstream_id) {
+    let (label, scope, is_sub, declared) = match store.get_workstream(workstream_id) {
         Ok(ws) => {
             let is_sub = ws.parent_id.is_some();
             let scope = (!ws.summary.trim().is_empty()).then_some(ws.summary);
-            (format!("{} ({})", ws.title, ws.id), scope, is_sub)
+            (
+                format!("{} ({})", ws.title, ws.id),
+                scope,
+                is_sub,
+                ws.repositories,
+            )
         }
-        // A workstream that cannot be read is told the stricter rule.
-        Err(_) => (workstream_id.to_owned(), None, true),
+        // A workstream that cannot be read is told the stricter rule, with nothing declared.
+        Err(_) => (workstream_id.to_owned(), None, true, Vec::new()),
     };
-    let projects: Vec<String> = store
-        .list_projects()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|project| super::conversation_snapshot::project_label(&project.id))
+    // Only the repositories the workstream declares: a registered one it does not is never named.
+    let repositories: Vec<String> = declared
+        .iter()
+        .map(|id| super::conversation_snapshot::project_label(id))
         .collect();
-    orchestrator_core::charter::render_workstream(&label, scope.as_deref(), &projects, is_sub)
+    orchestrator_core::charter::render_workstream(&label, scope.as_deref(), &repositories, is_sub)
 }
 
 #[cfg(test)]

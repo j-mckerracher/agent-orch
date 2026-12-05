@@ -85,7 +85,7 @@ fn a_workstream_snapshot_lists_its_own_tasks_before_the_global_open_tasks() {
 
     let text = snapshot(&api, &workstream_target(&own), true);
 
-    let own_block = between(&text, "Tasks of this workstream", "Projects (");
+    let own_block = between(&text, "Tasks of this workstream", "Repositories (");
     assert!(own_block.contains(&mine), "{text}");
     assert!(!own_block.contains(&foreign), "{text}");
     let own_at = text.find("Tasks of this workstream").unwrap();
@@ -112,7 +112,7 @@ fn a_routed_task_carries_the_routed_marker_in_the_workstream_snapshot() {
 
     let text = snapshot(&api, &workstream_target(&own), true);
 
-    let block = between(&text, "Tasks of this workstream", "Projects (");
+    let block = between(&text, "Tasks of this workstream", "Repositories (");
     let line_of = |id: &str| block.lines().find(|line| line.contains(id)).unwrap();
     assert!(
         line_of(&routed).ends_with("(routed by the global orchestrator)"),
@@ -359,9 +359,9 @@ fn routed_in_row_and_snapshot_line_hold_no_path_from_the_objective() {
         assert!(!seen.contains("canary-9931"), "{seen}");
         assert!(!seen.contains("/Users/"), "{seen}");
     }
-    let block = between(&text, "Tasks of this workstream", "Projects (");
+    let block = between(&text, "Tasks of this workstream", "Repositories (");
     let line = block.lines().find(|line| line.contains(&task_id)).unwrap();
-    assert!(line.contains("project alpha ("), "{line}");
+    assert!(line.contains("repository alpha ("), "{line}");
     assert!(line.contains("Fix [path] now"), "{line}");
 }
 
@@ -370,7 +370,7 @@ fn the_preamble_names_the_scope_rule_and_stays_under_the_cap() {
     for sentence in [
         "A workstream acts only inside itself; only a top-level one splits off sub-workstreams, and a sub-workstream asks its parent to split sideways.",
         "In the global conversation, name a workstream_id in task.propose only if the user names that workstream; otherwise omit it and the task joins Global tasks.",
-        "With no clear project, use the one marked home.",
+        "With no clear repository, use the one marked home.",
     ] {
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(sentence), "{sentence}");
         assert!(!INSTRUCTIONS.contains(sentence), "{sentence}");

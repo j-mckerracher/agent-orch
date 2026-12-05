@@ -1630,7 +1630,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "task_detail",
-            "description": "Read one task: state, project code, workstream, a short objective, attempt counts and the latest attempt state. Read-only.",
+            "description": "Read one task: state, repository code, workstream, a short objective, attempt counts and the latest attempt state. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"task_id": task_id},
@@ -1664,7 +1664,7 @@ fn tools() -> Value {
         },
         {
             "name": "tasks_list",
-            "description": "List tasks with their state, project code (for example p-3fa9c1d2) and workstream. Filter by state or project code. In a workstream conversation, only that workstream's tasks. Read-only.",
+            "description": "List tasks with their state, repository code (for example p-3fa9c1d2) and workstream. Filter by state or repository code. In a workstream conversation, only that workstream's tasks. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1676,7 +1676,7 @@ fn tools() -> Value {
         },
         {
             "name": "projects_list",
-            "description": "List projects by folder name and code. Never a path. Global conversation only. Read-only.",
+            "description": "List repositories by folder name and code. Never a path. Global conversation only. Read-only.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
@@ -1686,7 +1686,7 @@ fn tools() -> Value {
         },
         {
             "name": "reports_list",
-            "description": "List stored task reports: task ids and times, not text. In a workstream, that workstream's tasks; in the global conversation, every project's. A workstream may name its own or a direct sub-workstream by workstream_id. Read-only.",
+            "description": "List stored task reports: task ids and times, not text. In a workstream, that workstream's tasks; in the global conversation, every repository's. A workstream may name its own or a direct sub-workstream by workstream_id. Read-only.",
             "inputSchema": {"type": "object", "properties": {"workstream_id": {"type": "string", "minLength": 1, "maxLength": 128}}, "additionalProperties": false}
         },
         {
@@ -1908,7 +1908,7 @@ fn project_label(project_id: &str) -> String {
     let name = project_id
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
-        .unwrap_or("project");
+        .unwrap_or("repository");
     let hash = Sha256::digest(project_id.as_bytes());
     let code: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{} (p-{code})", field(name, 120))

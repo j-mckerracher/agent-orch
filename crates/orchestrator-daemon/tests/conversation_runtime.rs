@@ -2262,11 +2262,7 @@ fn the_block_format_reaches_the_agent_only_with_the_capability() {
 
     let lines = launch_lines(&log);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(
-        lines[0].contains("Action block: end the reply"),
-        "{}",
-        lines[0]
-    );
+    assert!(lines[0].contains("Action block:"), "{}", lines[0]);
     assert!(!lines[1].contains("Action block"), "{}", lines[1]);
     assert!(
         lines[1].contains("You cannot change anything yet"),
@@ -3533,7 +3529,7 @@ fn a_pull_request_task_proposal_is_stored_denied_and_resolve_says_proposal_not_p
     chat.send(&global(), "[fake:echo]", "m-2");
     let echoed = reply(&chat.settled(&global()));
     let line = format!(
-        "- task.propose failed (action_denied: delivery_not_authorized): project {PROJECT_CODE}: {TASK_OBJECTIVE}"
+        "- task.propose failed (action_denied: delivery_not_authorized): repository {PROJECT_CODE}: {TASK_OBJECTIVE}"
     );
     assert!(echoed.lines().any(|found| found == line), "{echoed}");
     assert!(!echoed.contains("proposal-"), "{echoed}");

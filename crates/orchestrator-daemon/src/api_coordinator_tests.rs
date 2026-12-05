@@ -514,12 +514,72 @@ fn cutover_01_workstream_coordinator_under_global() {
     );
     assert_eq!(ws_view["coordinator"]["reports"][0]["verb"], "answer");
 
-    // Workstream charter renders scope and permitted projects.
+    // Workstream charter renders scope and permitted repositories.
     let charter = super::conversation_runtime::workstream_charter_for_test(&api.store, ws_a);
     assert!(charter.contains("Alpha"));
     assert!(charter.contains("Owns alpha flow."));
-    assert!(charter.contains("Permitted projects:"));
+    assert!(charter.contains("Permitted repositories:"));
     assert!(charter.contains("Idle by default:"));
+}
+
+/// A charter names only the repositories its workstream declares, never a registered one it does
+/// not (DPES-1288).
+#[test]
+fn workstream_charter_lists_only_its_declared_repositories() {
+    use orchestrator_core::workstream::Workstream;
+
+    let (_dir, api) = new_api();
+    register_project(&api);
+    let other = "/repo/payments";
+    api.store
+        .register_project(&orchestrator_core::records::Project {
+            id: other.into(),
+            root_path: other.into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    api.store
+        .create_workstream(
+            &Workstream::new("ws-a", "Alpha", "Owns alpha flow.").unwrap(),
+            "user",
+        )
+        .unwrap();
+    api.store
+        .add_workstream_repository("ws-a", 1, PROJECT, "user")
+        .unwrap();
+
+    let charter = super::conversation_runtime::workstream_charter_for_test(&api.store, "ws-a");
+    let declared = super::conversation_snapshot::project_label(PROJECT);
+    let undeclared = super::conversation_snapshot::project_label(other);
+    assert!(
+        charter.contains(&format!("Permitted repositories: {declared}\n")),
+        "{charter}"
+    );
+    assert!(!charter.contains(&undeclared), "{charter}");
+}
+
+/// With repositories registered and none declared, the Permitted line says so, and no
+/// repository's label appears in the charter (DPES-1288).
+#[test]
+fn workstream_charter_says_none_declared_when_repositories_are_registered() {
+    use orchestrator_core::workstream::Workstream;
+
+    let (_dir, api) = new_api();
+    register_project(&api);
+    api.store
+        .create_workstream(
+            &Workstream::new("ws-a", "Alpha", "Owns alpha flow.").unwrap(),
+            "user",
+        )
+        .unwrap();
+
+    let charter = super::conversation_runtime::workstream_charter_for_test(&api.store, "ws-a");
+    let registered = super::conversation_snapshot::project_label(PROJECT);
+    assert!(
+        charter.contains("Permitted repositories: none declared yet\n"),
+        "{charter}"
+    );
+    assert!(!charter.contains(&registered), "{charter}");
 }
 
 /// A user turn at `level` that proposes `actions` on the global conversation, as the runtime opens
