@@ -29,8 +29,6 @@ import type {
   WorkClassInput,
   WorkClassesSaveResult,
   WorkClassesWire,
-  CoordinatorEntry,
-  CoordinatorPage,
   DaemonHealth,
   DeliveryRequest,
   DeliveryResult,
@@ -74,11 +72,7 @@ import type {
   WorkstreamWire,
   ActionsPendingWire,
   ActionsResolveWire,
-  ClearedEntryReference,
   ConversationClearResult,
-  CoordinatorChangeResult,
-  CoordinatorClearResult,
-  CoordinatorSetScopeResult,
   CopilotSignInRecord,
   CheckSignInResponse,
   LoginResponse,
@@ -539,67 +533,6 @@ export class DaemonApi {
   /** Asks the background collector to refresh now (rate limited); the snapshot comes back at once. */
   usageLocalToolsRefresh(request: LocalToolsWindowRequest): Promise<unknown> {
     return this.session.request("usage.localTools.refresh", request);
-  }
-
-  /** Records a user message; the daemon never acts on it. */
-  async coordinatorSendMessage(
-    projectId: string,
-    text: string,
-    idempotencyKey: string,
-  ): Promise<CoordinatorEntry | ClearedEntryReference> {
-    return this.session.request("coordinator.send_message", {
-      project_id: realId(projectId),
-      text,
-      idempotency_key: idempotencyKey,
-    });
-  }
-
-  /** Validates proposal JSON without creating tasks or approvals; malformed JSON and fixture IDs reject locally. */
-  async coordinatorPropose(projectId: string, proposal: string, idempotencyKey: string): Promise<CoordinatorEntry> {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(proposal);
-    } catch {
-      throw new DaemonError("invalid-params", "The coordinator proposal must be valid JSON.");
-    }
-    realIdFields(payload);
-    return this.session.request("coordinator.propose", {
-      project_id: realId(projectId),
-      proposal,
-      idempotency_key: idempotencyKey,
-    });
-  }
-
-  async coordinatorGet(projectId: string, afterSequence?: number): Promise<CoordinatorPage> {
-    return this.session.request("coordinator.get", {
-      project_id: realId(projectId),
-      ...(afterSequence === undefined ? {} : { after_sequence: afterSequence }),
-    });
-  }
-
-  /** DPES-1105. Permanently deletes a project coordinator's log; the project and its tasks stay. */
-  async coordinatorClear(projectId: string, idempotencyKey: string): Promise<CoordinatorClearResult> {
-    return this.session.request("coordinator.clear", {
-      project_id: realId(projectId),
-      idempotency_key: idempotencyKey,
-    });
-  }
-
-  /** DPES-1105. Removes a project's coordinator from the targets and deletes its log. Idempotent. */
-  async coordinatorRemove(projectId: string, idempotencyKey: string): Promise<CoordinatorChangeResult> {
-    return this.session.request("coordinator.remove", {
-      project_id: realId(projectId),
-      idempotency_key: idempotencyKey,
-    });
-  }
-
-  /** DPES-1108. Sets or clears (null) the scope sentence of an active coordinator. User-only: needs the approver session. */
-  async coordinatorSetScope(projectId: string, scopeSentence: string | null, idempotencyKey: string): Promise<CoordinatorSetScopeResult> {
-    return this.session.request("coordinator.set_scope", {
-      project_id: realId(projectId),
-      scope_sentence: scopeSentence,
-      idempotency_key: idempotencyKey,
-    });
   }
 
   async reviewRequestApproval(request: ReviewApprovalRequest, idempotencyKey: string): Promise<ReviewApprovalResult> {
@@ -1378,6 +1311,5 @@ export class DaemonApi {
 }
 
 function realTarget(target: ConversationWireTarget): ConversationWireTarget {
-  if (target.kind === "project") return { kind: "project", project_id: realId(target.project_id) };
   return target.kind === "global" ? target : { kind: "workstream", workstream_id: realId(target.workstream_id) };
 }

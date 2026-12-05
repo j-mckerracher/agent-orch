@@ -51,9 +51,14 @@ describe("where a Review row came from", () => {
     expect(origin).not.toContain("ws-unlisted");
   });
 
-  it("keeps the Global and repository origins as they were", () => {
+  it("names a removed repository coordinator's card as removed, and keeps the Global origin", () => {
     expect(whereOf(item({ kind: "global" }), ENV)).toBe("Global orchestrator");
-    expect(whereOf(item({ kind: "project", projectId: "/work/alpha" }), ENV)).toBe("alpha coordinator");
+    expect(whereOf(item({ kind: "project", projectId: "/work/alpha" }), ENV)).toBe("Removed repository coordinator");
+  });
+
+  it("keeps the route's work after the removed origin of an old repository route", () => {
+    const route = item({ kind: "project", projectId: "/work/alpha" }, "coordinator.route", { work: "Fix  the export." });
+    expect(whereOf(route, ENV)).toBe("Removed repository coordinator · Fix the export.");
   });
 });
 
@@ -63,7 +68,7 @@ describe("where a Review question came from", () => {
     expect(questionOrigin("conversation:workstream:ws-p", ENV)).toBe("Platform");
   });
 
-  it("reads an unloaded workstream as a gap and names nothing for Global, a repository chat or no scope", () => {
+  it("reads an unloaded workstream as a gap and names nothing for Global, a removed repository chat or no scope", () => {
     expect(questionOrigin("conversation:workstream:ws-unlisted", ENV)).toBe("Workstream (name not available)");
     expect(questionOrigin("conversation:global", ENV)).toBeNull();
     expect(questionOrigin("conversation:project:/work/alpha", ENV)).toBeNull();

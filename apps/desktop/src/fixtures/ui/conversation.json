@@ -41,7 +41,7 @@
             "updatedAt": "2026-01-01T09:00:05Z"
           }
         ],
-        "project": [
+        "workstream": [
           { "id": "fixture:msg-3", "kind": "message", "role": "user", "text": "Please split the docs work into smaller tasks.", "at": "2026-01-01T09:10:00Z" },
           { "id": "fixture:msg-4", "kind": "proposal", "role": "coordinator", "text": "Proposal: split into install guide and troubleshooting page.", "at": "2026-01-01T09:10:20Z" }
         ],

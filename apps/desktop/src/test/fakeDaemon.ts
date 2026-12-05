@@ -388,7 +388,7 @@ export class FakeDaemon implements DaemonConnector {
         const path = String(params.path);
         if (!path.startsWith("/")) return fail(-32602, "path must be absolute");
         const row = { id: path };
-        if (!this.projects.some((p) => p.id === path)) this.projects.push({ ...row, coordinator_active: false });
+        if (!this.projects.some((p) => p.id === path)) this.projects.push({ ...row });
         return reply(row);
       }
       case "projects.remove": {

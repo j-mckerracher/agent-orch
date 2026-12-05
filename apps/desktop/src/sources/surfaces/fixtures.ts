@@ -39,7 +39,6 @@ import type {
   ConversationEntry,
   ClearReceipt,
   ConversationSource,
-  CoordinatorChangeReceipt,
   CoordinatorState,
   ConversationTarget,
   DecisionQueue,
@@ -52,7 +51,6 @@ import type {
   Provenance,
   ProposalItem,
   ResolveReceipt,
-  ScopeReceipt,
   SendReceipt,
   Brief,
   MonitoringMode,
@@ -287,9 +285,9 @@ const FIXTURE_WAKE_RECORDS: WakeRecord[] = [
 
 type ConversationData = {
   global: ConversationEntry[];
-  project: ConversationEntry[];
+  workstream: ConversationEntry[];
   proposals: ActionProposal[];
-  /** Every fixture project coordinator shows this state (DPES-1108). */
+  /** Every fixture workstream shows this state (DPES-1108). */
   coordinator?: CoordinatorState;
 };
 
@@ -386,31 +384,26 @@ function conversationSource(ctx: Ctx): ConversationSource {
   // Simulated clears (DPES-1105) empty a fixture transcript for the rest of the session only.
   const cleared = new Set<string>();
   const keyOf = (target: ConversationTarget) => JSON.stringify(target);
-  // The fixture has no workstream transcripts; project notes must not stand in for one. Proposals are Global only.
+  // Proposals are Global only. Fixture transcript sequences are positions; the Global fixture ends with one automatic update.
   const transcriptOf = (
     target: ConversationTarget,
     entries: ConversationEntry[],
     proposals: ActionProposal[] = [],
     coordinator?: CoordinatorState,
-  ) =>
-    target.kind === "workstream"
-      ? null
-      : {
-          target,
-          // Fixture transcript sequences are positions; the Global fixture ends with one automatic update.
-          entries: cleared.has(keyOf(target))
-            ? []
-            : target.kind === "global"
-              ? [...entries.map((entry, index) => ({ ...entry, sequence: index + 1 })), ...FIXTURE_WAKE_ENTRIES]
-              : entries,
-          repliesExpected: true,
-          truncated: false,
-          proposals: target.kind === "global" && !cleared.has(keyOf(target)) ? proposals : [],
-          proposalsMore: false,
-          wake: target.kind === "global" && !cleared.has(keyOf(target)) ? FIXTURE_WAKE_RECORDS : [],
-          wakeMore: false,
-          ...(target.kind === "project" && coordinator ? { coordinator } : {}),
-        };
+  ) => ({
+    target,
+    entries: cleared.has(keyOf(target))
+      ? []
+      : target.kind === "global"
+        ? [...entries.map((entry, index) => ({ ...entry, sequence: index + 1 })), ...FIXTURE_WAKE_ENTRIES]
+        : entries,
+    truncated: false,
+    proposals: target.kind === "global" && !cleared.has(keyOf(target)) ? proposals : [],
+    proposalsMore: false,
+    wake: target.kind === "global" && !cleared.has(keyOf(target)) ? FIXTURE_WAKE_RECORDS : [],
+    wakeMore: false,
+    ...(target.kind === "workstream" && coordinator ? { coordinator } : {}),
+  });
   return {
     provenance: provenance("D10", envelope),
     transcript: (target: ConversationTarget) =>
@@ -419,7 +412,6 @@ function conversationSource(ctx: Ctx): ConversationSource {
         {
           target: ConversationTarget;
           entries: ConversationEntry[];
-          repliesExpected: boolean;
           truncated: boolean;
           proposals: ActionProposal[];
           proposalsMore: boolean;
@@ -432,7 +424,7 @@ function conversationSource(ctx: Ctx): ConversationSource {
         envelope,
         ctx,
         (data) =>
-          transcriptOf(target, data[target.kind === "global" ? "global" : "project"], conversationProposals(data), data.coordinator),
+          transcriptOf(target, data[target.kind === "global" ? "global" : "workstream"], conversationProposals(data), data.coordinator),
         () => transcriptOf(target, []),
       ),
     // DPES-1105. Fixture cards stay pending: nothing is sent and the daemon is never asked.
@@ -444,7 +436,7 @@ function conversationSource(ctx: Ctx): ConversationSource {
         proposal: null,
       }),
     send: (target: ConversationTarget, text: string): Promise<SendReceipt> => {
-      const where = { global: "the coordinator", project: "a repository", workstream: "a workstream" }[target.kind];
+      const where = { global: "the coordinator", workstream: "a workstream" }[target.kind];
       const base = receipt("D10", envelope, ctx, counter, `message to ${where}`);
       return Promise.resolve({
         simulated: true,
@@ -459,14 +451,6 @@ function conversationSource(ctx: Ctx): ConversationSource {
       const base = receipt("D10", envelope, ctx, counter, "history clear");
       cleared.add(keyOf(target));
       return Promise.resolve({ simulated: true, provenance: base.provenance, cleared: true, notice: base.notice });
-    },
-    removeCoordinator: (projectId: string): Promise<CoordinatorChangeReceipt> => {
-      const base = receipt("D10", envelope, ctx, counter, `removal of the ${projectId} coordinator`);
-      return Promise.resolve({ simulated: true, provenance: base.provenance, changed: true, notice: base.notice });
-    },
-    setCoordinatorScope: (projectId: string): Promise<ScopeReceipt> => {
-      const base = receipt("D10", envelope, ctx, counter, `scope change of the ${projectId} coordinator`);
-      return Promise.resolve({ simulated: true, provenance: base.provenance, scopeSentence: null, notice: base.notice });
     },
   };
 }

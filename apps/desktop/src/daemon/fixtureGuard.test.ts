@@ -68,12 +68,6 @@ const ROWS: Row[] = [
     (a) => a.deliveryRequest({ task_id: REAL, approval_id: FX, verification_run_id: "v", action: "local_review" }, "k"),
     (a) => a.deliveryRequest({ task_id: REAL, approval_id: "ap", verification_run_id: "v", action: "local_review" }, "k"),
   ),
-  row("coordinatorSendMessage", "coordinator.send_message", (a) => a.coordinatorSendMessage(FX, "hi", "k"), (a) => a.coordinatorSendMessage("/p", "hi", "k")),
-  row("coordinatorPropose", "coordinator.propose", (a) => a.coordinatorPropose(FX, "{}", "k"), (a) => a.coordinatorPropose("/p", "{}", "k")),
-  row("coordinatorClear", "coordinator.clear", (a) => a.coordinatorClear(FX, "k"), (a) => a.coordinatorClear("/p", "k")),
-  row("coordinatorRemove", "coordinator.remove", (a) => a.coordinatorRemove(FX, "k"), (a) => a.coordinatorRemove("/p", "k")),
-  row("coordinatorSetScope", "coordinator.set_scope", (a) => a.coordinatorSetScope(FX, "Docs", "k"), (a) => a.coordinatorSetScope("/p", "Docs", "k")),
-  row("coordinatorGet", "coordinator.get", (a) => a.coordinatorGet(FX), (a) => a.coordinatorGet("/p")),
   row(
     "reviewRequestApproval",
     "review.request_approval",
@@ -279,7 +273,6 @@ describe("DaemonApi fixture-id mutation blocking (M7-30)", () => {
   });
 });
 
-
 const fixtureForms = ["fixture:placeholder-id", "fixture0001", "  FIXTURE0001  "];
 const contractWithIds = () => ({
   ...submission("/p", "parent-1", ["dependency-1"]),
@@ -322,26 +315,6 @@ describe("A1b shared mutation boundaries", () => {
     },
   );
 
-  it.each(idPaths.map((path) => [path.join("."), path] as const))(
-    "coordinatorPropose guards nested contract IDs at %s before transport", async (_name, path) => {
-      const fake = new FakeDaemon();
-      const target = await api(fake);
-      for (const id of fixtureForms) {
-        const proposal = { objective: "plan", tasks: [{ title: "task", contract: withIdAt(path, id) }] };
-        const failure = target.coordinatorPropose("/p", JSON.stringify(proposal), "k");
-        await expect(failure).rejects.toBeInstanceOf(DaemonError);
-        await expect(failure).rejects.toMatchObject({ kind: "invalid-params" });
-      }
-      expect(sentMethods(fake)).toEqual([]);
-    },
-  );
-
-  it("coordinatorPropose refuses malformed JSON without transport", async () => {
-    const fake = new FakeDaemon();
-    await expect((await api(fake)).coordinatorPropose("/p", "{", "k")).rejects.toMatchObject({ kind: "invalid-params" });
-    expect(sentMethods(fake)).toEqual([]);
-  });
-
   it.each(fixtureForms)("reviewRequestChanges refuses fixture candidate %j before transport", async (candidate) => {
     const fake = new FakeDaemon();
     const failure = (await api(fake)).reviewRequestChanges(REAL, candidate, "fix", "k");
@@ -361,20 +334,17 @@ describe("A1b shared mutation boundaries", () => {
     expect(sentMethods(fake)).toEqual([]);
   });
 
-  it("forwards real spread IDs and nested proposal IDs without blocking fixture-like free text", async () => {
+  it("forwards real spread IDs without blocking fixture-like free text", async () => {
     const fake = new FakeDaemon();
-    fake.stub("coordinator.propose", {});
     const target = await api(fake);
     const contract = {
-      ...contractWithIds(), objective: "fixture0001 is free text",
+      ...contractWithIds(),
+      objective: "fixture0001 is free text",
       verification: { Commands: { commands: [["echo", "fixture:free-text"]] } },
     };
     await target.tasksSubmit("k", contract);
-    const proposal = JSON.stringify({ objective: "fixture:free-text", tasks: [{ title: "fixture0001", contract }] });
-    await target.coordinatorPropose("/p", proposal, "proposal-key");
-    expect(sentMethods(fake)).toEqual(["tasks.submit", "coordinator.propose"]);
+    expect(sentMethods(fake)).toEqual(["tasks.submit"]);
     expect(fake.callsTo("tasks.submit")[0]?.params).toMatchObject({ contract });
-    expect(fake.callsTo("coordinator.propose")[0]?.params).toEqual({ project_id: "/p", proposal, idempotency_key: "proposal-key" });
   });
 
   it("forwards the caller's execution target and sends none when the caller gives none", async () => {

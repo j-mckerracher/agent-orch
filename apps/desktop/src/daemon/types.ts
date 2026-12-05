@@ -26,7 +26,6 @@ export type Capability =
   | "conversation_selection"
   | "conversation_images"
   | "task_images"
-  | "project_conversations"
   | "permission_levels"
   | "chat_modes"
   | "orchestrator_actions"
@@ -59,7 +58,6 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "conversation_selection",
   "conversation_images",
   "task_images",
-  "project_conversations",
   "permission_levels",
   "chat_modes",
   "orchestrator_actions",
@@ -90,7 +88,6 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "conversation_selection",
   "conversation_images",
   "task_images",
-  "project_conversations",
   "permission_levels",
   "chat_modes",
   "orchestrator_actions",
@@ -175,6 +172,8 @@ export interface Attempt {
   state: AttemptState;
   /** Safe explanation for a failed attempt; absent in older task records. */
   failure_reason?: string;
+  /** The attempt's audit correlation id (DPES-741), which its commit trailers and pull request body carry. */
+  correlation_id?: string | null;
 }
 
 export interface Session {
@@ -259,8 +258,6 @@ export interface TaskSteerWire {
 /** `projects.list` row. The id is the canonical repository root. */
 export interface ProjectRow {
   id: string;
-  /** False while the repository has no active coordinator. Registering adds none, and none can be added (DPES-1108). Absent from older daemons, where it is active. */
-  coordinator_active?: boolean;
   /** The project's delivery mode; present only for a project with saved defaults (DPES-1105). */
   mode?: string;
   /** True only for a project whose tasks run directly in its folder, like the home directory: such a task has no review and no landing, so it takes `ReportOnly` delivery only. */
@@ -506,27 +503,6 @@ export interface ProposalError {
 export type ProposalValidation =
   | { status: "valid"; authority: "none"; objective: string; tasks: ProposalTaskSummary[] }
   | { status: "invalid"; authority: "none"; errors: ProposalError[] };
-
-/** `coordinator.*` entry (M5-02c). */
-export interface CoordinatorEntry {
-  sequence: number;
-  id: string;
-  project_id: string;
-  kind: "message" | "proposal";
-  author: "user" | "coordinator";
-  body: string;
-  validation: ProposalValidation | null;
-  created_at: string;
-}
-
-export interface CoordinatorPage {
-  project_id: string;
-  entries: CoordinatorEntry[];
-  more: boolean;
-  next_after_sequence: number;
-  /** Advances on every clear and removal (DPES-1105). Absent from daemons before that. */
-  clear_generation?: number;
-}
 
 export type ReviewApprovalAction = "report_only" | "local_review";
 
@@ -1022,11 +998,10 @@ export interface HarnessCheckRecord {
   checked_at_ms: number | null;
 }
 
-/** Project targets require the `project_conversations` capability. */
+/** A conversation target on the wire: Global, or a workstream or sub-workstream by its id. */
 export type ConversationWireTarget =
   | { kind: "global" }
-  | { kind: "workstream"; workstream_id: string }
-  | { kind: "project"; project_id: string };
+  | { kind: "workstream"; workstream_id: string };
 
 export type ConversationEntryKind =
   | "user_message"
@@ -1205,7 +1180,7 @@ export interface ProposalTargetWire {
   /** Present only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
   workstream_id?: string;
   workstream_title?: string;
-  /** Present only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived. */
+  /** Present only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived, so it cannot take the work. */
   coordinator_active?: boolean;
   /** Present only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   request_work?: string;
@@ -1547,8 +1522,6 @@ export interface StorageCleanupReport {
   vacuumed: boolean;
 }
 
-/** Automatic monitoring is limited to Global and workstream conversation targets. */
-export type MonitoringTargetWire = Exclude<ConversationWireTarget, { kind: "project" }>;
 
 /** One wake record inside `conversations.get`. `state`, `outcome` and `skip_reason` stay strings so unknown values survive. */
 export interface WakeRecordWire {
@@ -1572,8 +1545,8 @@ export interface WakeRecordWire {
 export interface MonitoringWire {
   authority: "none";
   mode: string;
-  paused: Array<{ target: MonitoringTargetWire; reason: string; until: string | null }>;
-  unseen: Array<{ target: MonitoringTargetWire; count: number }>;
+  paused: Array<{ target: ConversationWireTarget; reason: string; until: string | null }>;
+  unseen: Array<{ target: ConversationWireTarget; count: number }>;
   epoch: string;
   /** Phase 5b: set while the mode is `away`. Absent from a daemon without `standing_approvals`. */
   away_since_ms?: number | null;
@@ -1586,7 +1559,7 @@ export interface MonitoringWire {
 
 /** One target's stored composer selection and the authority its automatic replies act with. `level` and `mode_label` stay strings. */
 export interface MonitoringComposerWire {
-  target: MonitoringTargetWire;
+  target: ConversationWireTarget;
   agent: string | null;
   model: string | null;
   effort: string | null;
@@ -2355,7 +2328,7 @@ export interface ConversationRoutedInWire {
   state: string;
 }
 
-/** A request the global orchestrator routed to a project coordinator (DPES-1108). `id` is the correlation id. */
+/** A request the global orchestrator routed to a workstream (DPES-1108). `id` is the correlation id. */
 export interface CoordinatorRoutedRequestWire {
   id: string;
   work: string;
@@ -2375,19 +2348,13 @@ export interface CoordinatorReportWire {
   created_at: string;
 }
 
-/** A project coordinator's state on `conversations.get` (DPES-1108). Lists are newest first, at most 20 each. */
+/** A workstream's coordinator state on `conversations.get`. `scope_sentence` is the workstream's summary. Lists are newest first, at most 20 each. */
 export interface ConversationCoordinatorWire {
   scope_sentence: string | null;
   open_tasks: number;
   open_requests: number;
   routed_requests: CoordinatorRoutedRequestWire[];
   reports: CoordinatorReportWire[];
-}
-
-/** `coordinator.set_scope` result (DPES-1108). A null sentence means the scope was cleared. */
-export interface CoordinatorSetScopeResult {
-  project_id: string;
-  scope_sentence: string | null;
 }
 
 /** `conversations.get` result: cursor paging, no push stream. */
@@ -2413,7 +2380,7 @@ export interface ConversationWirePage {
   wake_records_more?: boolean;
   /** Workstream target only: tasks the global conversation routed here, newest first. Absent or empty otherwise (DPES-1105). */
   routed_in?: ConversationRoutedInWire[];
-  /** Project and workstream targets: the coordinator's scope, open work and parent channel. Absent from older daemons (DPES-1108). */
+  /** Workstream targets: the coordinator's open work and parent channel. Absent from older daemons (DPES-1108). */
   coordinator?: ConversationCoordinatorWire;
   /** Set only when retention removed some of this scope's older messages (DPES-1220). Absent from older daemons. */
   retention_notice?: RetentionNoticeWire | null;
@@ -2430,23 +2397,6 @@ export interface ConversationClearResult {
   turns_deleted: number;
   clear_generation: number;
   epoch: string;
-}
-
-/** `coordinator.clear` result (DPES-1105). */
-export interface CoordinatorClearResult {
-  project_id: string;
-  cleared: boolean;
-  entries_deleted: number;
-  clear_generation: number;
-}
-
-/** `coordinator.remove` result (DPES-1105). */
-export interface CoordinatorChangeResult {
-  project_id: string;
-  changed: boolean;
-  removed: boolean;
-  entries_deleted: number;
-  clear_generation: number;
 }
 
 export interface ConversationCancelResult {

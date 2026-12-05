@@ -58,6 +58,7 @@ function workstreamOf(summary: WorkstreamListItemWire, detail: WorkstreamDetailW
   const parentId = detail.workstream.parent_id ?? summary.parent_id ?? null;
   const joined = detail.tasks.map((link) => {
     const record = tasks.get(link.task_id);
+    const correlationIds = (record?.attempts ?? []).flatMap((attempt) => (attempt.correlation_id ? [attempt.correlation_id] : []));
     return {
       id: link.task_id,
       projectId: link.project_id,
@@ -67,6 +68,7 @@ function workstreamOf(summary: WorkstreamListItemWire, detail: WorkstreamDetailW
       state: record?.state ?? link.task_state,
       agent: record?.contract.agent ?? UNJOINED_AGENT,
       dependencies: record?.contract.dependencies ?? [],
+      ...(correlationIds.length > 0 ? { correlationIds } : {}),
     };
   });
   return {

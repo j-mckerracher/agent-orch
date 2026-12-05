@@ -225,6 +225,8 @@ pub struct Evidence {
     /// The requester the approval names: a GitHub login, or the `hmac-sha256:` pseudonym of the
     /// account. Checked when the body is built.
     pub requester: String,
+    /// The attempt's audit correlation id, a canonical UUIDv7: the `Correlation-Id` every candidate commit carries.
+    pub correlation_id: String,
     pub run: RunId,
     pub attempt: NonZeroU32,
     pub base: CommitSha,
@@ -263,6 +265,7 @@ pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError>
     screen_id(&evidence.task_id, "task id")?;
     screen_id(&evidence.approval_id, "approval id")?;
     screen_requester(&evidence.requester)?;
+    screen_id(&evidence.correlation_id, "correlation id")?;
     let record = screen_record(evidence.verification.as_ref(), &evidence.candidate)?;
     let sections = [
         summary(evidence),
@@ -288,7 +291,7 @@ pub fn build_evidence_body(evidence: &Evidence) -> Result<String, EvidenceError>
 
 fn summary(evidence: &Evidence) -> String {
     format!(
-        "## Summary\n\nReview candidate `{}` for `{}`: cloud run `{}`, attempt {}, on base `{}`. This body is built from structured fields only, and no text returned by the cloud run is included.\n\nTask: `{}`\n\nApproval: `{}`\n\nRequester: `{}`",
+        "## Summary\n\nReview candidate `{}` for `{}`: cloud run `{}`, attempt {}, on base `{}`. This body is built from structured fields only, and no text returned by the cloud run is included.\n\nTask: `{}`\n\nApproval: `{}`\n\nRequester: `{}`\n\nCorrelation-Id: `{}`",
         evidence.candidate.as_str(),
         evidence.jira.as_str(),
         evidence.run.as_str(),
@@ -297,6 +300,7 @@ fn summary(evidence: &Evidence) -> String {
         evidence.task_id,
         evidence.approval_id,
         evidence.requester,
+        evidence.correlation_id,
     )
 }
 

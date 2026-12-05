@@ -50,6 +50,19 @@ pub fn resolve_local_identity(
     })
 }
 
+/// The requester of the home's own work, as the commit trailers and the pull request body name it (DPES-741): the
+/// identity the running audit export carries, or else the pseudonym of the local account. The daemon reads the export
+/// identity once at start, so the trailers match what the exporter emits.
+pub fn home_requester(
+    private_dir: &Path,
+    export_user_id: Option<&str>,
+) -> Result<String, IdentityError> {
+    if let Some(user_id) = export_user_id {
+        return Ok(user_id.to_owned());
+    }
+    Ok(resolve_local_identity(private_dir, LOCAL_USER)?.user_id)
+}
+
 /// The home's identifier on its daily rollups (DPES-745): an RFC 4122 version 4 UUID made from the
 /// first 16 bytes of an HMAC under this home's rollup key. It is stable for one data directory,
 /// differs between homes, and reveals neither the account nor the machine.

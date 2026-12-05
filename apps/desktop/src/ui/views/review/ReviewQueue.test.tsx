@@ -103,7 +103,7 @@ describe("Review queue in fixture mode", () => {
       state: "pending",
       created_at: "2026-11-30T02:24:00Z",
       updated_at: "2026-11-30T02:24:00Z",
-      target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+      target: { project_name: "motif-mcao-cloud" },
       scope: { kind: "global" },
     });
     await connected((fake) => {
@@ -162,9 +162,39 @@ describe("Review queue in fixture mode", () => {
     expect(withoutDetail.querySelector(".rq-detail")).toBeNull();
   });
 
+  it("names the queued create that a pending route's workstream_ref points to, in its Details", async () => {
+    const wire = (id: string, kind: string, params: Record<string, unknown>, dependsOn: string | null) => ({
+      id,
+      turn_id: "turn-1",
+      index: 0,
+      kind,
+      params,
+      digest: `digest-${id}`,
+      depends_on: dependsOn,
+      state: "pending",
+      result_ref: null,
+      error_code: null,
+      target: null,
+      scope: { kind: "global" },
+      created_at: "2026-11-30T02:24:00Z",
+      updated_at: "2026-11-30T02:24:00Z",
+    });
+    await connected((f) => {
+      f.stub("actions.pending", {
+        proposals: [
+          wire("create-1", "workstream.create", { title: "Post-MVP work", summary: "" }, null),
+          wire("route-1", "coordinator.route", { workstream_ref: "create-1", work: "Fix the build." }, "create-1"),
+        ],
+        more: false,
+      });
+    });
+    const row = (await screen.findByText(/Global orchestrator · Fix the build\./)).closest("li")!;
+    expect(within(row).getByText("The workstream from “Create workstream: Post-MVP work”")).toBeTruthy();
+  });
+
   it("names the full folder of a row's project in its Details, from the project rows", async () => {
     await connected((f) => {
-      f.projects = [{ id: "/work/motif-mcao-cloud", code: "p-6d9c819f", coordinator_active: true }];
+      f.projects = [{ id: "/work/motif-mcao-cloud", code: "p-6d9c819f" }];
       f.stub("actions.pending", {
         proposals: [
           {
@@ -178,7 +208,7 @@ describe("Review queue in fixture mode", () => {
             state: "pending",
             result_ref: null,
             error_code: null,
-            target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+            target: { project_name: "motif-mcao-cloud" },
             scope: { kind: "global" },
             created_at: "2026-11-30T02:24:00Z",
             updated_at: "2026-11-30T02:24:00Z",
@@ -527,7 +557,7 @@ describe("Review queue against a daemon", () => {
     error_code: null,
     created_at: "2026-11-30T02:24:00Z",
     updated_at: "2026-11-30T02:24:00Z",
-    target: { project_name: "motif-mcao-cloud", coordinator_active: true },
+    target: { project_name: "motif-mcao-cloud" },
     scope: { kind: "global" },
     ...over,
   });
@@ -551,15 +581,12 @@ describe("Review queue against a daemon", () => {
     );
   });
 
-  it("asks_about_a_project_proposal_in_that_projects_coordinator_chat", async () => {
+  it("offers_no_ask_about_a_pending_card_of_a_removed_repository_coordinator", async () => {
     const project = { kind: "project", project_id: ALPHA };
-    const { services } = await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project }))), populate);
-    await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
-    expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
-    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe(
-      'About your pending card "Create workstream: Post-MVP work" (proposal p-proj): ',
-    );
-    expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "p-proj" });
+    await connected((fake) => fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project }))));
+    const row = (await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" })).closest("li")!;
+    expect(within(row).getByText("Removed repository coordinator")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
 
   it("asks_about_a_decided_proposal_from_resolved_and_names_its_decided_state", async () => {
@@ -573,6 +600,20 @@ describe("Review queue against a daemon", () => {
     await userEvent.click(await screen.findByRole("button", { name: ASK_CREATE }));
     expect(services.drafts.workspaceDraft("global")).toBe('About your executed card "Create workstream: Post-MVP work" (proposal p-ask): ');
     expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "p-ask" });
+  });
+
+  it("offers_no_ask_about_a_decided_card_of_a_removed_repository_coordinator_and_names_its_origin", async () => {
+    const project = { kind: "project", project_id: ALPHA };
+    const executed = createProposal({ id: "p-proj", scope: project, state: "executed", updated_at: "2026-11-30T03:00:00Z" });
+    await connected((fake) => {
+      fake.stub("actions.pending", pendingIn(createProposal({ id: "p-proj", scope: project })));
+      fake.stub("actions.resolve", { proposal: executed });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" }));
+    await userEvent.click(screen.getByRole("tab", { name: /^Resolved/ }));
+    const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
+    expect(within(row).getByText("Removed repository coordinator")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
 
   it("asks_about_a_task_question_on_its_task_page_and_fills_that_questions_task_draft", async () => {
@@ -606,16 +647,16 @@ describe("Review queue against a daemon", () => {
     expect(services.router.getSnapshot()).toStrictEqual({ name: "task", projectId: ALPHA, taskId: "t-run", questionId: "q-b" });
   });
 
-  it("asks_about_a_conversation_question_in_its_project_chat_and_names_the_question_card_to_focus", async () => {
+  it("asks_about_a_conversation_question_in_its_workstream_chat_and_names_the_question_card_to_focus", async () => {
     const { services } = await connected(
       (f) => {
-        f.stub("decisions.list", { questions: [Q("q2", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Which branch?" })] });
+        f.stub("decisions.list", { questions: [Q("q2", { task_id: null, task_title: "", scope: "conversation:workstream:ws-1", question: "Which branch?" })] });
       },
       populate,
     );
     await userEvent.click(await screen.findByRole("button", { name: "Ask about this: Conversation decision" }));
-    expect(services.drafts.workspace().target).toBe(`project:${ALPHA}`);
-    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe('About your question "Which branch?" (question q2): ');
+    expect(services.drafts.workspace().target).toBe("workstream:ws-1");
+    expect(services.drafts.workspaceDraft("workstream:ws-1")).toBe('About your question "Which branch?" (question q2): ');
     expect(services.router.getSnapshot()).toStrictEqual({ name: "global", view: "workspace", proposalId: "q2" });
   });
 
@@ -635,14 +676,13 @@ describe("Review queue against a daemon", () => {
     expect(within(rowOf("question", "Suspended chat?")).queryByRole("button", { name: /^Ask about this:/ })).toBeNull();
   });
 
-  it("offers_no_ask_about_for_a_question_raised_in_a_project_whose_coordinator_was_removed", async () => {
+  it("offers_no_ask_about_for_a_question_in_a_removed_repository_chat_but_does_for_a_workstream_one", async () => {
     await connected(
       (f) => {
-        f.projects = [{ id: ALPHA, coordinator_active: false }, { id: BETA }];
         f.stub("decisions.list", {
           questions: [
             Q("q-removed", { task_id: null, task_title: "", scope: `conversation:project:${ALPHA}`, question: "Removed chat?" }),
-            Q("q-kept", { task_id: null, task_title: "", scope: `conversation:project:${BETA}`, question: "Kept chat?" }),
+            Q("q-kept", { task_id: null, task_title: "", scope: "conversation:workstream:ws-1", question: "Kept chat?" }),
           ],
         });
       },

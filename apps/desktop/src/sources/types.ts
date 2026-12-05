@@ -19,7 +19,6 @@ export type SourceId =
   | "D2"
   | "D3"
   | "D4"
-  | "D5"
   | "D6"
   | "D9"
   | "D10"
@@ -126,40 +125,6 @@ export interface TaskRetrySource {
   retry?(ref: TaskRef): Promise<{ state: TaskState; attempts: number }>;
 }
 
-// D5 -- CoordinatorSource
-export interface CoordinatorMessage {
-  id: string;
-  role: "user" | "coordinator";
-  text: string;
-  at: string;
-}
-export interface ProposedTask {
-  id: string;
-  objective: string;
-  dependencies: string[];
-  validation: "valid" | "invalid";
-  validationErrors: string[];
-  suggestedDelivery: string;
-}
-export interface CoordinatorConversation {
-  projectId: string;
-  messages: CoordinatorMessage[];
-  proposals: ProposedTask[];
-  outstandingDecisions: string[];
-  /** Real ids only when a daemon-backed adapter returned them. */
-  relatedRealIds: string[];
-}
-export interface CoordinatorSource {
-  readonly provenance: Provenance;
-  conversation(projectId: string): Promise<SourceResult<CoordinatorConversation>>;
-  previewReply(projectId: string, draft: string): Promise<SimulatedReceipt & { message: CoordinatorMessage }>;
-  previewProposal(projectId: string, draft: string): Promise<SimulatedReceipt & { proposal: ProposedTask }>;
-  /** Daemon-backed adapters only: `coordinator.send_message`. Records a message; nothing acts on it. */
-  send?(projectId: string, text: string): Promise<void>;
-  /** Daemon-backed adapters only: `coordinator.propose`. Validates a JSON proposal; creates no task. */
-  propose?(projectId: string, proposalJson: string): Promise<void>;
-}
-
 // D6 -- JournalIdentitySource
 export interface JournalIdentity {
   storeIdentity: string | null;
@@ -175,6 +140,5 @@ export interface Sources {
   execution: TaskExecutionSource;
   recovery: RecoveryStatusSource;
   retry: TaskRetrySource;
-  coordinator: CoordinatorSource;
   journal: JournalIdentitySource;
 }

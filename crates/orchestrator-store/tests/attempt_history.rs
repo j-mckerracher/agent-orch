@@ -240,3 +240,40 @@ fn an_attempt_records_the_bytes_its_workstream_added_to_the_brief() {
         Err(StoreError::NoAttempt { .. })
     ));
 }
+
+#[test]
+fn correlation_ids_are_read_per_task_when_attempt_ids_repeat_across_tasks() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("attempts.sqlite")).unwrap();
+    prepare_task(&store);
+    let second = TaskContract {
+        id: "task-2".into(),
+        ..contract()
+    };
+    store.create(&second, &assignment_for(&second)).unwrap();
+    store.transition("task-2", TaskEvent::Admit).unwrap();
+    store
+        .add_attempt("task-1", &attempt("attempt-1", 1, AttemptState::Pending))
+        .unwrap();
+    store
+        .add_attempt(
+            "task-2",
+            &Attempt {
+                task_id: "task-2".into(),
+                ..attempt("attempt-1", 1, AttemptState::Pending)
+            },
+        )
+        .unwrap();
+    let first = store
+        .ensure_attempt_correlation_id("task-1", "attempt-1")
+        .unwrap();
+    let other = store
+        .ensure_attempt_correlation_id("task-2", "attempt-1")
+        .unwrap();
+    let ids = store
+        .correlation_ids_by_attempt(&["task-1".to_owned(), "task-2".to_owned()])
+        .unwrap();
+    assert_ne!(first, other);
+    assert_eq!(ids["task-1"]["attempt-1"], first);
+    assert_eq!(ids["task-2"]["attempt-1"], other);
+}

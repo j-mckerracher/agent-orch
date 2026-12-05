@@ -13,16 +13,16 @@ const global: TargetOption = {
   placeholder: false,
 };
 const auth: TargetOption = {
-  key: "project:auth",
-  target: { kind: "project", projectId: "auth" },
-  label: "auth coordinator",
+  key: "workstream:auth",
+  target: { kind: "workstream", workstreamId: "auth" },
+  label: "Auth hardening orchestrator",
   scope: "auth",
   placeholder: false,
 };
 const billing: TargetOption = {
-  key: "project:billing",
-  target: { kind: "project", projectId: "billing" },
-  label: "billing coordinator",
+  key: "workstream:billing",
+  target: { kind: "workstream", workstreamId: "billing" },
+  label: "Billing orchestrator",
   scope: "billing",
   placeholder: false,
 };
@@ -55,9 +55,9 @@ describe("conversation target picker closes after a selection", () => {
   it("a pointer press on a radio selects the target, closes the panel and returns focus to the trigger", async () => {
     const { user, onSelect, trigger } = setup();
     await user.click(trigger);
-    await user.click(screen.getByRole("radio", { name: /auth coordinator/ }));
+    await user.click(screen.getByRole("radio", { name: /Auth hardening orchestrator/ }));
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "project:auth" });
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "workstream:auth" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("radio")).toBeNull();
     expect(trigger).toHaveFocus();
@@ -66,9 +66,9 @@ describe("conversation target picker closes after a selection", () => {
   it("a pointer press on the option label closes the panel too", async () => {
     const { user, onSelect, trigger } = setup();
     await user.click(trigger);
-    await user.click(screen.getByText("billing coordinator"));
+    await user.click(screen.getByText("Billing orchestrator"));
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "project:billing" });
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "workstream:billing" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
   });
@@ -80,13 +80,13 @@ describe("conversation target picker closes after a selection", () => {
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("radio", { name: /Global orchestrator/ })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("radio", { name: /auth coordinator/ })).toBeChecked();
-    expect(screen.getByRole("radio", { name: /auth coordinator/ })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: /Auth hardening orchestrator/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Auth hardening orchestrator/ })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("radio", { name: /billing coordinator/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Billing orchestrator/ })).toBeChecked();
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("radio", { name: /billing coordinator/ })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: /Billing orchestrator/ })).toHaveFocus();
   });
 
   it("Enter on a radio selects that target and closes the panel", async () => {
@@ -94,11 +94,11 @@ describe("conversation target picker closes after a selection", () => {
     await user.click(trigger);
     await user.type(search(), "billing");
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("radio", { name: /billing coordinator/ })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: /Billing orchestrator/ })).toHaveFocus();
     expect(onSelect).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "project:billing" });
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "workstream:billing" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
   });
@@ -110,7 +110,7 @@ describe("conversation target picker closes after a selection", () => {
     await user.keyboard("{ArrowDown}");
     await user.keyboard(" ");
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "project:billing" });
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ key: "workstream:billing" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
   });

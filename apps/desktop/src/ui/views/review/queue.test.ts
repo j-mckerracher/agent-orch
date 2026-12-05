@@ -106,8 +106,8 @@ describe("question chat target", () => {
     expect(questionTarget("conversation:global")).toEqual({ kind: "global" });
   });
 
-  it("maps_a_project_scope_to_its_project_chat_and_keeps_the_path_whole", () => {
-    expect(questionTarget("conversation:project:/repos/alpha")).toEqual({ kind: "project", projectId: "/repos/alpha" });
+  it("has_no_chat_for_a_removed_repository_coordinator_scope", () => {
+    expect(questionTarget("conversation:project:/repos/alpha")).toBeNull();
   });
 
   it("maps_a_workstream_scope_to_its_workstream_chat", () => {

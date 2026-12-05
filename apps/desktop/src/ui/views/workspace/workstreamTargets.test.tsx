@@ -27,12 +27,7 @@ const stream = (id: string, title: string, over: Partial<Workstream> = {}): Work
 });
 
 const optionsFor = (list: Workstream[]) =>
-  buildOptions(
-    okResult({ kind: "daemon", id: "D9", methods: [] }, list, observation(Date.parse("2026-01-01T00:00:00.000Z"))),
-    true,
-    [],
-    new Set(),
-  );
+  buildOptions(okResult({ kind: "daemon", id: "D9", methods: [] }, list, observation(Date.parse("2026-01-01T00:00:00.000Z"))), true);
 
 describe("workstream targets", () => {
   it("lists each active sub-workstream directly under its parent, indented and labelled as a sub-workstream", () => {

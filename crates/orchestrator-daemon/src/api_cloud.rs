@@ -197,8 +197,15 @@ impl DaemonApi {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
             // Checked again after the fetch, so a project archived meanwhile gains no ref.
             let repository = self.registered_repository(&params.repo)?;
+            // Verified and stamped before the lock: nothing here writes a ref.
+            let prepared =
+                import::prepare_review_ref(repository.path(), &fetched, &import::Unstamped)
+                    .map_err(cloud_error)?;
+            // Only the ref writes run under the review checkout lock, like every other creation of a review branch.
+            let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
             let review =
-                import::create_review_ref(repository.path(), &fetched).map_err(cloud_error)?;
+                import::commit_review_ref(repository.path(), &prepared, &import::Unstamped)
+                    .map_err(cloud_error)?;
             Ok(json!({
                 "branch": review.branch,
                 "sha": review.sha,
@@ -275,9 +282,12 @@ impl DaemonApi {
         if fetched.result.get("outcome").and_then(Value::as_str) != Some("succeeded") {
             return Err(RpcError::InvalidParamsDetail(RUN_NOT_SUCCEEDED.to_owned()));
         }
+        let prepared = import::prepare_review_ref(repository.path(), fetched, &import::Unstamped)
+            .map_err(cloud_error)?;
         let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
         let review_guard = ReviewGuard::for_repository(repository).map_err(review_error)?;
-        let review = import::create_review_ref(repository.path(), fetched).map_err(cloud_error)?;
+        let review = import::commit_review_ref(repository.path(), &prepared, &import::Unstamped)
+            .map_err(cloud_error)?;
         let slot = self.lease_review_slot(repository, &review, &review_guard)?;
         Ok(json!({
             "branch": review.branch,
@@ -2276,7 +2286,7 @@ mod tests {
             &repository,
             &[("returned.txt", "returned\n")],
         );
-        import::create_review_ref(repository.path(), &fetched).unwrap();
+        import::create_review_ref(repository.path(), &fetched, &import::Unstamped).unwrap();
         let (root, treehouse) = api.review_pool().unwrap();
         let other = create_task_worktree(
             &repository,

@@ -8,6 +8,7 @@ use orchestrator_core::task::Attempt;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 use sqlx::SqliteConnection;
+use std::collections::HashMap;
 
 use crate::{SqliteStore, StoreError};
 
@@ -151,6 +152,36 @@ impl SqliteStore {
             .bind(&correlation_id)
             .fetch_optional(&pool)
             .await?)
+        })
+    }
+
+    /// The audit correlation ids of the attempts of `task_ids` that have one, by task and then attempt id (DPES-741).
+    /// Read only: an attempt without an id keeps none, so a read never mints one. Attempt ids repeat across tasks, so
+    /// the task keys each id. One query reads every listed task.
+    pub fn correlation_ids_by_attempt(
+        &self,
+        task_ids: &[String],
+    ) -> Result<HashMap<String, HashMap<String, String>>, StoreError> {
+        for task_id in task_ids {
+            validate_task_id(task_id)?;
+        }
+        let task_ids = serde_json::to_string(task_ids)?;
+        self.call(move |pool| async move {
+            let rows = sqlx::query_as::<_, (String, String, String)>(
+                "SELECT task_id, id, correlation_id FROM attempts \
+                 WHERE task_id IN (SELECT value FROM json_each(?)) AND correlation_id IS NOT NULL",
+            )
+            .bind(task_ids)
+            .fetch_all(&pool)
+            .await?;
+            let mut by_task: HashMap<String, HashMap<String, String>> = HashMap::new();
+            for (task_id, attempt_id, correlation_id) in rows {
+                by_task
+                    .entry(task_id)
+                    .or_default()
+                    .insert(attempt_id, correlation_id);
+            }
+            Ok(by_task)
         })
     }
 

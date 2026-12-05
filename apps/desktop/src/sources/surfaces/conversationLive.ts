@@ -92,9 +92,6 @@ function dropPartialLeadingTurn(entries: ConversationWireEntry[]): ConversationW
   return first > 0 ? entries.slice(first) : entries;
 }
 
-export const PROJECT_CONVERSATIONS_REQUIRED =
-  "Update the daemon to enable repository coordinator replies. Your message has not been sent.";
-
 /** Shown when the connected daemon predates `conversation_images`, which rejects the `images` field outright. */
 export const IMAGES_REQUIRE_NEWER_DAEMON = "Update the daemon to send images.";
 
@@ -175,7 +172,6 @@ export function failureText(code: string | null, runtime?: RefusedRuntime): stri
 }
 
 export function toWireTarget(target: ConversationTarget): ConversationWireTarget {
-  if (target.kind === "project") return { kind: "project", project_id: target.projectId };
   return target.kind === "global" ? { kind: "global" } : { kind: "workstream", workstream_id: target.workstreamId };
 }
 
@@ -442,7 +438,7 @@ const describeNotFound = (target: ConversationTarget) => (error: unknown) =>
     : undefined;
 
 function fixtureTarget(target: ConversationTarget): boolean {
-  return target.kind !== "global" && isFixtureLikeId(target.kind === "project" ? target.projectId : target.workstreamId);
+  return target.kind !== "global" && isFixtureLikeId(target.workstreamId);
 }
 
 function refuseFixture(target: ConversationTarget): void {
@@ -519,11 +515,6 @@ export function createLiveConversation(
   attachment: (id: string) => Promise<string>;
 } {
   const scopeOf = (target: ConversationTarget) => JSON.stringify(toWireTarget(target));
-  const requireSupported = (target: ConversationTarget) => {
-    if (target.kind === "project" && !connection.getSnapshot().capabilities.includes("project_conversations")) {
-      throw new DaemonError("capability-unavailable", PROJECT_CONVERSATIONS_REQUIRED);
-    }
-  };
   // The unverified versions already warned about in this app session. Kept in memory only, never stored.
   const warned = new Set<string>();
   // Per conversation, kept only while its latest turn runs, and the entries last shown (for `reuseEntries`).
@@ -537,7 +528,6 @@ export function createLiveConversation(
       }
       const scope = scopeOf(target);
       const readOnce = async (resume?: Resume) => {
-          requireSupported(target);
           const api = connection.api();
           const wire = toWireTarget(target);
           // A copy, so two overlapping reads never append to the same array.
@@ -604,7 +594,6 @@ export function createLiveConversation(
           return {
             target,
             entries: mappedEntries,
-            repliesExpected: true,
             clearGeneration: generation ?? 0,
             truncated,
             turn: turn === null ? null : turnInfo(turn),
@@ -641,7 +630,6 @@ export function createLiveConversation(
 
     async send(target, text, selection, permission, mode, delivery, images, files) {
       refuseFixture(target);
-      requireSupported(target);
       if (images !== undefined && images.length > 0 && !connection.getSnapshot().capabilities.includes("conversation_images")) {
         throw new DaemonError("capability-unavailable", IMAGES_REQUIRE_NEWER_DAEMON);
       }
@@ -732,7 +720,6 @@ export function createLiveConversation(
 
     async clear(target): Promise<ClearReceipt> {
       refuseFixture(target);
-      requireSupported(target);
       const scope = `clear:${scopeOf(target)}`;
       const key = keys.keyFor(scope, scopeOf(target));
       try {
@@ -767,7 +754,6 @@ export function createLiveConversation(
 
     async cancel(target, turnId) {
       refuseFixture(target);
-      requireSupported(target);
       if (isFixtureLikeId(turnId)) throw new DaemonError("invalid-params", "Fixture turn ids are never sent to the daemon.");
       const scope = `cancel:${scopeOf(target)}:${turnId}`;
       const key = keys.keyFor(scope, turnId);
@@ -783,7 +769,6 @@ export function createLiveConversation(
 
     async interrupt(target, turnId) {
       refuseFixture(target);
-      requireSupported(target);
       if (isFixtureLikeId(turnId)) throw new DaemonError("invalid-params", "Fixture turn ids are never sent to the daemon.");
       const scope = `interrupt:${scopeOf(target)}:${turnId}`;
       const key = keys.keyFor(scope, turnId);
@@ -799,7 +784,6 @@ export function createLiveConversation(
 
     async steer(target, turnId, text, selection, permission, mode) {
       refuseFixture(target);
-      requireSupported(target);
       if (isFixtureLikeId(turnId)) throw new DaemonError("invalid-params", "Fixture turn ids are never sent to the daemon.");
       const scope = `steer:${scopeOf(target)}:${turnId}`;
       const fingerprint = [

@@ -89,7 +89,7 @@ export function ConversationTargetPicker({ options, selectedKey, onSelect, globa
           id={searchId}
           type="search"
           autoComplete="off"
-          placeholder="Search orchestrators and coordinators"
+          placeholder="Search orchestrators and workstreams"
           value={query}
           aria-describedby={statusId}
           onChange={(event) => setQuery(event.target.value)}

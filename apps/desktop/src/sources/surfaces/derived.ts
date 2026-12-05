@@ -1,7 +1,6 @@
 /**
  * Daemon-derived D9-D17 adapters. D9 uses workstreams.list/get and tasks.list;
- * D10 retains legacy project notes via coordinator.get and uses conversations.get/send/cancel
- * for Global, project and workstream turns. D11 prefers queue.snapshot with tasks.list and
+ * D10 uses conversations.get/send/cancel for Global and workstream turns. D11 prefers queue.snapshot with tasks.list and
  * approvals.list. D12 uses usage.summary and the usage.localTools methods; D13 uses host.metrics; D14 uses
  * agents.capabilities/catalog/validate_selection; D16 joins approvals.list and tasks.list and adds actions.pending;
  * D17 uses settings.get, settings.set, the storage.* methods and the skills.* methods. D15 indexes D9 and D16 locally. No daemon method is added here.
@@ -12,18 +11,12 @@
  * Writes reject on failure and never return simulated receipts.
  */
 import type { ConnectionManager } from "../../daemon/connection";
-import { isFixtureLikeId } from "./fixtureIds";
 import { DaemonError, asDaemonError, isMissingFeature, presentError } from "../../daemon/errors";
 import { IdempotencyTracker } from "../../daemon/idempotency";
-import type { ActionsPendingWire, Approval, CoordinatorEntry, CoordinatorPage, TaskRecord } from "../../daemon/types";
+import type { ActionsPendingWire, Approval, TaskRecord } from "../../daemon/types";
 import { createDerivedActivity } from "./activity";
 import { mapProposal } from "./actionProposals";
-import {
-  createLiveConversation,
-  HistoryChanged,
-  LIVE_METHODS,
-  restartOnHistoryChange,
-} from "./conversationLive";
+import { createLiveConversation, LIVE_METHODS } from "./conversationLive";
 import { createLiveMetrics } from "./liveMetrics";
 import { createLiveModels, MODELS_METHODS } from "./modelCatalogLive";
 import { notOk, observation, okResult } from "./result";
@@ -45,11 +38,7 @@ import { createLiveLocalToolsSource } from "./localToolsLive";
 import { createLiveUsageSource } from "./usageLive";
 import { createLiveWorkstreams } from "./workstreamsLive";
 import type {
-  ClearReceipt,
   ConversationSource,
-  ConversationTarget,
-  CoordinatorChangeReceipt,
-  ScopeReceipt,
   DecisionItem,
   DecisionQueueSource,
   ModelCatalogSource,
@@ -63,8 +52,6 @@ import type {
   UsageSource,
   WorkstreamSource,
 } from "./types";
-
-const MAX_CONVERSATION_PAGES = 50;
 
 const prov = (id: SurfaceId, methods: readonly string[]): Provenance => ({ kind: "daemon", id, methods });
 
@@ -119,153 +106,11 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     ...createLiveWorkstreams(connection, now, keys, guarded, wsProvenance),
   };
 
-  const conversationProvenance = prov("D10", ["coordinator.get", ...LIVE_METHODS]);
-  const projectProvenance = prov("D10", [
-    "coordinator.get",
-    "coordinator.clear",
-    "coordinator.remove",
-    "coordinator.set_scope",
-  ]);
-  const liveConversation = createLiveConversation(connection, prov("D10", LIVE_METHODS), keys, now);
+  const conversationProvenance = prov("D10", LIVE_METHODS);
   const conversation: ConversationSource = {
     provenance: conversationProvenance,
-    async transcript(target: ConversationTarget) {
-      if (target.kind !== "project") return liveConversation.transcript(target);
-      if (isFixtureLikeId(target.projectId)) {
-        return notOk(projectProvenance, "unsupported", "Fixture ids have no daemon conversation.", observation(now()));
-      }
-      // A clear between pages starts the read over, so the notes shown never mix two logs.
-      const readNotes = () => guarded(projectProvenance, now, () =>
-        restartOnHistoryChange(async () => {
-          const api = connection.api();
-          const entries: CoordinatorEntry[] = [];
-          let after: number | undefined;
-          let more = false;
-          let generation: number | undefined;
-          for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
-            const result: CoordinatorPage = await api.coordinatorGet(target.projectId, after);
-            generation ??= result.clear_generation;
-            if (result.clear_generation !== generation) throw new HistoryChanged();
-            entries.push(...result.entries);
-            more = result.more;
-            if (!more) break;
-            after = result.next_after_sequence;
-          }
-          return {
-            target,
-            entries: entries.map((entry) => ({
-              id: entry.id,
-              kind: entry.kind,
-              role: entry.author,
-              text: entry.body,
-              at: entry.created_at,
-            })),
-            repliesExpected: false,
-            clearGeneration: generation ?? 0,
-            truncated: more,
-            proposalsMore: false,
-          };
-        }),
-      );
-      if (!connection.getSnapshot().capabilities.includes("project_conversations")) return readNotes();
-      try {
-        return await restartOnHistoryChange(async () => {
-          const notes = await readNotes();
-          if (notes.status !== "ok") return notes;
-          const replies = await liveConversation.transcript(target);
-          if (replies.status !== "ok") return replies;
-          if (notes.data.clearGeneration !== replies.data.clearGeneration) throw new HistoryChanged();
-          return {
-            ...replies,
-            data: {
-              ...replies.data,
-              entries: [...notes.data.entries, ...replies.data.entries],
-              truncated: notes.data.truncated || replies.data.truncated,
-            },
-          };
-        });
-      } catch (error) {
-        return failure(conversationProvenance, error, now);
-      }
-    },
-    send: (target, text, selection, permission, mode, delivery, images, files) =>
-      liveConversation.send(target, text, selection, permission, mode, delivery, images, files),
-    cancel: (target, turnId) => liveConversation.cancel(target, turnId),
-    interrupt: (target, turnId) => liveConversation.interrupt(target, turnId),
-    steer: (target, turnId, text, selection, permission, mode) =>
-      liveConversation.steer(target, turnId, text, selection, permission, mode),
-    resolve: (proposalId, decision, digest) => liveConversation.resolve(proposalId, decision, digest),
-    setComposer: (target, selection, permission, mode) => liveConversation.setComposer(target, selection, permission, mode),
-    skills: (target) => liveConversation.skills(target),
-    attachment: (id) => liveConversation.attachment(id),
-    async clear(target: ConversationTarget): Promise<ClearReceipt> {
-      if (target.kind !== "project") return liveConversation.clear(target);
-      if (isFixtureLikeId(target.projectId)) {
-        throw new DaemonError("invalid-params", "Fixture ids are never sent to the daemon.");
-      }
-      const scope = `clear:${target.projectId}`;
-      const key = keys.keyFor(scope, "clear");
-      try {
-        const result = await connection.api().coordinatorClear(target.projectId, key);
-        keys.settle(scope, null);
-        return {
-          simulated: false,
-          provenance: projectProvenance,
-          cleared: result.cleared,
-          notice: result.cleared
-            ? "Coordinator history cleared. The deleted messages and replies cannot be recovered."
-            : "There was no coordinator history to clear.",
-        };
-      } catch (error) {
-        keys.settle(scope, asDaemonError(error));
-        throw error;
-      }
-    },
-    removeCoordinator,
-    setCoordinatorScope,
+    ...createLiveConversation(connection, conversationProvenance, keys, now),
   };
-
-  /** Sets or clears a coordinator's scope sentence (DPES-1108). A retry of the same sentence reuses its key. */
-  async function setCoordinatorScope(projectId: string, scopeSentence: string | null): Promise<ScopeReceipt> {
-    if (isFixtureLikeId(projectId)) throw new DaemonError("invalid-params", "Fixture ids are never sent to the daemon.");
-    const scope = `set_scope:${projectId}`;
-    const key = keys.keyFor(scope, JSON.stringify(scopeSentence));
-    try {
-      const result = await connection.api().coordinatorSetScope(projectId, scopeSentence, key);
-      keys.settle(scope, null);
-      return {
-        simulated: false,
-        provenance: projectProvenance,
-        scopeSentence: result.scope_sentence,
-        notice: result.scope_sentence === null ? "Scope cleared." : "Scope saved. The coordinator works from it from its next turn.",
-      };
-    } catch (error) {
-      keys.settle(scope, asDaemonError(error));
-      throw error;
-    }
-  }
-
-  /** Removes a repository coordinator (DPES-1105). The repository itself is never changed. */
-  async function removeCoordinator(projectId: string): Promise<CoordinatorChangeReceipt> {
-    if (isFixtureLikeId(projectId)) throw new DaemonError("invalid-params", "Fixture ids are never sent to the daemon.");
-    const scope = `remove:${projectId}`;
-    const key = keys.keyFor(scope, "remove");
-    try {
-      const result = await connection.api().coordinatorRemove(projectId, key);
-      keys.settle(scope, null);
-      return {
-        simulated: false,
-        provenance: projectProvenance,
-        changed: result.changed,
-        notice: result.changed
-          ? "Coordinator removed. Its conversation was deleted; the repository and its tasks are unchanged."
-          : "That coordinator was already removed.",
-      };
-    } catch (error) {
-      keys.settle(scope, asDaemonError(error));
-      throw error;
-    }
-  }
 
   const activity = createDerivedActivity(connection, now);
 

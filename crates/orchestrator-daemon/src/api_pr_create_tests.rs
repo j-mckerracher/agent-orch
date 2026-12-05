@@ -22,6 +22,7 @@ use orchestrator_git::github_fake::{CreatedPullRequest, FakeGitHub, Method};
 use orchestrator_private_fs::create_private_file;
 use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::siem_export::{self, Exporter, CONFIG_FILE};
+use orchestrator_store::StampedCommit;
 use orchestrator_store::{
     HandoffBinding, HandoffReceipt, HandoffState, ProjectDefaultsRow, SettingsPatch, SqliteStore,
     Store,
@@ -39,6 +40,7 @@ const BRANCH: &str = "moa/cloud-candidate";
 const OTHER_COMMIT: &str = "1111111111111111111111111111111111111111";
 const JIRA: &str = "DPES-880";
 const CHECK_APPROVAL: &str = "candidate-check-1";
+const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000002";
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
@@ -81,6 +83,11 @@ struct Pr {
 /// A project whose main branch is `base` on the remote, and a cloud candidate of `candidate` checked out
 /// in a worktree on `BRANCH`. Its candidate check is requested, not granted.
 fn candidate_requested() -> Pr {
+    candidate_requested_with(true)
+}
+
+/// As [`candidate_requested`]. With `stamped` false, the candidate's commit has no record MCAO wrote for it.
+fn candidate_requested_with(stamped: bool) -> Pr {
     let data = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
@@ -141,7 +148,7 @@ fn candidate_requested() -> Pr {
         })
         .unwrap();
     set_mode(&api, &project_id, "direct-pr");
-    cloud_task(&api, &project_id, &base, &candidate, &workspace);
+    cloud_task(&api, &project_id, &base, &candidate, &workspace, stamped);
     let (actor, allowlist) = crate::api::local_approval_policy().unwrap();
     let pr = Pr {
         _data: data,
@@ -162,7 +169,12 @@ fn candidate_requested() -> Pr {
 
 /// `candidate_requested`, with the user's grant of the candidate check.
 fn ready() -> Pr {
-    let pr = candidate_requested();
+    ready_with(true)
+}
+
+/// As [`ready`]. With `stamped` false, the candidate's commit has no record MCAO wrote for it.
+fn ready_with(stamped: bool) -> Pr {
+    let pr = candidate_requested_with(stamped);
     grant_candidate_check(&pr);
     pr
 }
@@ -188,7 +200,14 @@ fn set_mode(api: &DaemonApi, project: &str, mode: &str) {
 
 /// A succeeded cloud task of a Jira item, whose first run's candidate is `candidate`, checked in a
 /// workspace on `BRANCH` pinned to `base`.
-fn cloud_task(api: &DaemonApi, project: &str, base: &str, candidate: &str, workspace: &Path) {
+fn cloud_task(
+    api: &DaemonApi,
+    project: &str,
+    base: &str,
+    candidate: &str,
+    workspace: &Path,
+    stamped: bool,
+) {
     let contract = TaskContract {
         id: TASK.to_owned(),
         project_id: project.to_owned(),
@@ -232,6 +251,18 @@ fn cloud_task(api: &DaemonApi, project: &str, base: &str, candidate: &str, works
     api.store
         .record_cloud_candidate(TASK, RUN, candidate)
         .unwrap();
+    if stamped {
+        api.store
+            .record_stamped_commits(
+                TASK,
+                &[StampedCommit {
+                    commit: candidate.to_owned(),
+                    requester: STARTED_IDENTITY.to_owned(),
+                    correlation_id: CORRELATION.to_owned(),
+                }],
+            )
+            .unwrap();
+    }
     api.store
         .transition(TASK, TaskEvent::VerificationOutcome { passed: true })
         .unwrap();
@@ -482,6 +513,10 @@ fn the_pull_request_body_names_the_task_and_the_approval() {
     assert!(body.contains(&format!("Task: `{TASK}`")), "{body}");
     assert!(body.contains(&format!("Approval: `{approval}`")), "{body}");
     assert!(body.contains(JIRA), "{body}");
+    assert!(
+        body.contains(&format!("Correlation-Id: `{CORRELATION}`")),
+        "{body}"
+    );
 }
 
 #[test]
@@ -1352,6 +1387,15 @@ fn a_dirty_candidate_worktree_is_refused_and_nothing_is_pushed() {
         pr.receipt().map(|receipt| receipt.state),
         Some(HandoffState::Failed)
     );
+}
+
+#[test]
+fn a_candidate_commit_without_a_stamped_record_asks_for_no_approval_and_pushes_nothing() {
+    let pr = ready_with(false);
+    pr.api.pr_create_pending();
+    assert_eq!(pr.requested_pull_request(), None);
+    assert_eq!(pr.remote_head(BRANCH), None);
+    assert!(pr.created().is_empty());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 import { useId, useRef, type KeyboardEvent } from "react";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
-import type { LiveConversationTarget, MonitoringMode } from "../../../sources/surfaces/types";
+import type { ConversationTarget, MonitoringMode } from "../../../sources/surfaces/types";
 import { NavLink } from "../../shell/NavLink";
 import { usePopover } from "../../usePopover";
 import { ErrorNotice } from "../../widgets";
@@ -23,7 +23,7 @@ const SETTINGS = { name: "global", view: "settings" } as const;
 
 export interface MonitoringChipProps {
   model: MonitoringModel;
-  target: LiveConversationTarget;
+  target: ConversationTarget;
   /** The three mode items are enabled only for a connection that may change it: monitoring.set is user-only. */
   canChange: boolean;
 }

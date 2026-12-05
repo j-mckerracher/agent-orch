@@ -23,15 +23,21 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::supervision::MonitoringMode;
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
+use orchestrator_core::workstream::Workstream;
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_private_fs::create_private_file;
 use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
+use orchestrator_store::audit_identity::LOCAL_USER;
 use orchestrator_store::siem_export::{
     self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
 };
 use orchestrator_store::task_timeline;
-use orchestrator_store::{AssumedKeyRows, AuditChainBreak, SqliteStore, Store, StoreError};
+use orchestrator_store::{
+    AssumedKeyRows, AuditChainBreak, NewWakeRecord, ReplacementTask, SqliteStore, Store,
+    StoreError, TaskReplacement, WakeKind,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -51,6 +57,22 @@ const RETRY_AFTER: Step = Step::RetryAfter(Duration::from_secs(30));
 const POISON_TASK: &str = "task-poison";
 const KEY_ID: &str = "ed25519-test-1";
 const ROTATED_KEY_ID: &str = "ed25519-test-2";
+
+const REPLACEMENT_TASK: &str = "task-2";
+const WORKSTREAM: &str = "w1";
+const LOCAL_PATH: &str = "/Users/synthetic-jane/private/payroll";
+const USERNAME: &str = "synthetic-jane";
+// Synthetic sensitive content. Not credential-shaped, so secret scanners ignore it.
+const PROMPT: &str = "SYNTH-PROMPT-quarterly-payout-memo-4471";
+const TITLE: &str = "SYNTH-TITLE-vendor-bank-details-9130";
+const TOOL_NAME: &str = "SYNTH-TOOL-shell-exec-2208";
+const TOOL_ARGS: &str = "SYNTH-ARGS-curl-with-header-ab12cd34";
+const TOKEN: &str = "SYNTH-TOKEN-7f3a9c2e1b5d";
+const PR_BODY: &str = "SYNTH-PRBODY-rollback-plan-3319";
+const FILE_CONTENTS: &str = "SYNTH-FILE-account-number-55577";
+const MODEL_OUTPUT: &str = "SYNTH-OUTPUT-customer-insolvent-7782";
+const NOTICE: &str = "SYNTH-NOTICE-run-over-time-limit-6021";
+const NOTE: &str = "SYNTH-NOTE-execution-policy-changed-5150";
 
 #[test]
 fn events_recorded_while_offline_are_delivered_in_order_after_reconnect() {
@@ -263,6 +285,189 @@ fn request_and_approve_delivery(store: &SqliteStore) {
     store
         .approve_approval("approval-1", &Actor::User("user-1".into()), &allowlist)
         .expect("approve");
+}
+
+/// Synthetic sensitive content is planted into each field a user or agent sets on the audit path:
+/// the prompt and title, the tool name and arguments, a token, a PR body, file contents, model
+/// output, a local path with a username, the wake notice and the replacement note. None may reach
+/// the receiver, in any attempt. The batch is resent after a retryable and a rejected receipt,
+/// each time through a restarted store and exporter, so every resend replays the spool.
+#[test]
+fn synthetic_sensitive_content_never_reaches_the_receiver_on_any_attempt() {
+    const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let site = Site::new();
+    let store = site.open_store();
+    seed_task_on_project(&store, LOCAL_PATH, &sensitive_contract(TASK));
+    add_session(&store, "session-1");
+    store
+        .record_tool_call_started(TASK, "session-1", "tool-1", TOOL_NAME, TOOL_ARGS)
+        .expect("start tool call");
+    store
+        .record_tool_call_finished(TASK, "session-1", "tool-1", true, Some(12))
+        .expect("finish tool call");
+
+    let allowlist = ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+    let agent = Actor::Agent("agent-1".into());
+    let local_user = Actor::User(LOCAL_USER.into());
+    let delivery = ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
+        ParameterDigest::from_sha256([7; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid delivery action");
+    let report = ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::ReportPublish),
+        ParameterDigest::from_sha256([9; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid report action");
+    let parameters = json!({
+        "body": PR_BODY,
+        "destination": LOCAL_PATH,
+        "target_ref": TOKEN,
+        "file_contents": FILE_CONTENTS,
+        "model_output": MODEL_OUTPUT,
+    });
+    store
+        .request_approval_with_parameters("approval-1", &delivery, &agent, &allowlist, &parameters)
+        .expect("request delivery approval");
+    store
+        .approve_approval("approval-1", &local_user, &allowlist)
+        .expect("approve delivery");
+    // Requesting another action supersedes the approved one.
+    store
+        .request_approval("approval-2", &report, &agent, &allowlist)
+        .expect("request report approval");
+    let refused = store.approve_approval("approval-2", &agent, &allowlist);
+    assert!(refused.is_err(), "an agent decided an approval");
+    store
+        .reject_approval("approval-2", &local_user, &allowlist)
+        .expect("reject report approval");
+    store
+        .create_workstream(
+            &Workstream::new(WORKSTREAM, "Initiative", "").expect("valid workstream"),
+            "user",
+        )
+        .expect("create workstream");
+    let replacement = sensitive_contract(REPLACEMENT_TASK);
+    store
+        .replace_tasks(TaskReplacement {
+            workstream_id: WORKSTREAM.into(),
+            objective_id: None,
+            cancel: Vec::new(),
+            replacements: vec![ReplacementTask {
+                assignment: assignment_for(&replacement),
+                contract: replacement,
+                source_task_id: TASK.into(),
+                note: NOTE.into(),
+            }],
+            journal_policy_change: true,
+            cloud_queue_limit: 100,
+        })
+        .expect("replace task policy");
+    store
+        .record_wake_events(&[stall_wake_record(TASK, NOTICE)], MonitoringMode::On, 1)
+        .expect("record stall wake");
+    assert_eq!(
+        store.get(TASK).expect("stored task").contract.objective,
+        PROMPT,
+        "the planted prompt is not in the store"
+    );
+
+    // The first attempt gets a retryable receipt, the second a rejected one, the third is
+    // accepted. Each attempt restarts the store and exporter, so every resend replays the spool.
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Retryable, Reply::Rejected]);
+    let exporter = site.exporter(Arc::clone(&store));
+    assert!(
+        !matches!(exporter.run_once(), Ok(Step::Acked(_))),
+        "a retryable receipt was acknowledged"
+    );
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    let exporter = site.exporter(Arc::clone(&store));
+    assert!(
+        !matches!(exporter.run_once(), Ok(Step::Acked(_))),
+        "a rejected receipt was acknowledged"
+    );
+    drop(exporter);
+    drop(store);
+    let store = site.open_store();
+    let exporter = site.exporter(store);
+    let Step::Acked(acknowledged) = exporter.run_once().expect("replay after restart") else {
+        panic!("the replayed records were not acknowledged");
+    };
+    assert_eq!(exporter.run_once().expect("drained spool"), Step::Idle);
+
+    let bodies = receiver.batches();
+    let accepted = receiver.accepted_batches();
+    assert_eq!(bodies.len(), 3, "one send per attempt");
+    assert_eq!(accepted.len(), 1, "only the last attempt was accepted");
+    let replayed = event_ids(&accepted[0]);
+    assert_eq!(acknowledged, replayed.len());
+    for body in &bodies {
+        assert_eq!(
+            event_ids(body),
+            replayed,
+            "a resend changed the stored records"
+        );
+        let text = String::from_utf8_lossy(body);
+        for secret in [
+            PROMPT,
+            TITLE,
+            TOOL_NAME,
+            TOOL_ARGS,
+            TOKEN,
+            PR_BODY,
+            FILE_CONTENTS,
+            MODEL_OUTPUT,
+            NOTICE,
+            NOTE,
+            LOCAL_PATH,
+            USERNAME,
+            LOCAL_USER,
+        ] {
+            assert!(!text.contains(secret), "{secret} reached the receiver");
+        }
+    }
+
+    let exported = events(&accepted[0]);
+    let kinds: BTreeSet<&str> = exported
+        .iter()
+        .map(|event| event["data"]["event"].as_str().expect("event kind"))
+        .collect();
+    for kind in [
+        "session.created",
+        "tool.call_started",
+        "tool.call_finished",
+        "approval.requested",
+        "approval.approved",
+        "approval.refused",
+        "approval.rejected",
+        "policy.changed",
+        "task.stalled",
+    ] {
+        assert!(kinds.contains(kind), "{kind} was not exported");
+    }
+    for event in &exported {
+        let kind = event["data"]["event"].as_str().expect("event kind");
+        let task_scoped =
+            kind.starts_with("approval.") || matches!(kind, "policy.changed" | "task.stalled");
+        let profile = if task_scoped {
+            "mcao.siem.event/v2"
+        } else {
+            "mcao.siem.event/v1"
+        };
+        assert_eq!(event["schema"], profile, "{kind} is on the wrong profile");
+    }
+    let approved = exported
+        .iter()
+        .find(|event| event["data"]["event"] == "approval.approved")
+        .expect("approval.approved");
+    assert_eq!(approved["data"]["actor"]["type"], "user");
+    assert_eq!(approved["data"]["actor"]["id"], USER_ID);
 }
 
 #[test]
@@ -1794,16 +1999,20 @@ fn assignment_for(contract: &TaskContract) -> TaskAssignment {
 }
 
 fn seed_project_and_task(store: &SqliteStore) {
+    seed_task_on_project(store, "/repo", &task_contract());
+}
+
+/// Registers project-1 at `root_path`, then creates and starts `contract` (TASK) in attempt-1.
+fn seed_task_on_project(store: &SqliteStore, root_path: &str, contract: &TaskContract) {
     store
         .register_project(&Project {
             id: "project-1".into(),
-            root_path: "/repo".into(),
+            root_path: root_path.into(),
             settings: json!({}),
         })
         .expect("register project");
-    let contract = task_contract();
     store
-        .create(&contract, &assignment_for(&contract))
+        .create(contract, &assignment_for(contract))
         .expect("create task");
     store
         .transition(TASK, TaskEvent::Admit)
@@ -1828,6 +2037,29 @@ fn seed_project_and_task(store: &SqliteStore) {
     store
         .update_attempt_state(TASK, "attempt-1", AttemptState::Running)
         .expect("run attempt");
+}
+
+/// The task contract with the synthetic prompt and title planted in it.
+fn sensitive_contract(id: &str) -> TaskContract {
+    TaskContract {
+        id: id.into(),
+        objective: PROMPT.into(),
+        title: Some(TITLE.into()),
+        ..task_contract()
+    }
+}
+
+fn stall_wake_record(task: &str, notice: &str) -> NewWakeRecord {
+    NewWakeRecord {
+        scope: "global".into(),
+        kind: WakeKind::TaskStalled,
+        subject: task.into(),
+        dedupe_key: format!("stall:{task}-attempt-1:wall_time"),
+        notice: notice.into(),
+        needs_model: false,
+        stalled_task_id: Some(task.into()),
+        task_id: None,
+    }
 }
 
 fn add_session(store: &SqliteStore, session_id: &str) {
@@ -2008,6 +2240,7 @@ fn add_session_to(store: &SqliteStore, task_id: &str, attempt_id: &str, session_
 enum Reply {
     Accept,
     Retryable,
+    Rejected,
     Unavailable,
     Overloaded,
     Redirect(u16),
@@ -2067,6 +2300,7 @@ fn serve(
     let (status, extra_headers, payload) = match reply {
         Reply::Accept => ("200 OK", String::new(), receipt(&body, "accepted")),
         Reply::Retryable => ("200 OK", String::new(), receipt(&body, "retryable")),
+        Reply::Rejected => ("200 OK", String::new(), receipt(&body, "rejected")),
         Reply::Unavailable => (
             "503 Service Unavailable",
             "Retry-After: 30\r\n".to_owned(),

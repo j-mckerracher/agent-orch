@@ -69,7 +69,6 @@ const LEGACY_ROUTES: Array<[string, Route]> = [
   ["project", { name: "project", projectId: REPO }],
   ["tasks", { name: "tasks", projectId: REPO, filter: "open" }],
   ["task", { name: "task", projectId: REPO, taskId: "t1" }],
-  ["coordinator", { name: "coordinator", projectId: REPO }],
   ["defaults", { name: "defaults", projectId: REPO }],
 ];
 

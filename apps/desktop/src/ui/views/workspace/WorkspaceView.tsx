@@ -1,9 +1,9 @@
 import { Fragment, memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { isFixtureId } from "../../../daemon/api";
-import { IMAGES_REQUIRE_NEWER_DAEMON, PROJECT_CONVERSATIONS_REQUIRED, attachmentRefusalOf } from "../../../sources/surfaces/conversationLive";
+import { IMAGES_REQUIRE_NEWER_DAEMON, attachmentRefusalOf } from "../../../sources/surfaces/conversationLive";
 import { notOk, observation } from "../../../sources/surfaces/result";
-import type { ProjectRow, SkillSummary } from "../../../daemon/types";
+import type { SkillSummary } from "../../../daemon/types";
 import type {
   ActionBlock,
   CliGrantsSnapshot,
@@ -20,7 +20,6 @@ import type {
 } from "../../../sources/surfaces/types";
 import type { Route } from "../../router";
 import { useGate, useServices, useStore, useSurface, type SurfaceState } from "../../services";
-import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { ChatComposer } from "../../chat/ChatComposer";
 import { ChatImages } from "../../chat/ChatImages";
@@ -39,7 +38,6 @@ import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
-import { projectCode } from "../settings/projectCode";
 import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
@@ -49,11 +47,10 @@ import { ModeDropdown, ModeNotes, type LastReplyMode } from "./ModeDropdown";
 import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
 import { CoordinatorStrip } from "./CoordinatorStrip";
-import { REMOVE_OPEN_WORK_TEXT, scopeLockReason } from "./coordinatorModel";
 import { newerRecord, projectFoldersOf } from "./actionCardModel";
 import { DEFAULT_PERMISSION_LEVEL } from "./permissionLevel";
 import { effectiveMode, modeLabels, modeOffer, modesDiffer, readSavedMode, saveMode } from "./modeChoice";
-import { GLOBAL_TARGET, parseTargetKey, projectLabel, targetId, targetKey, type TargetOption } from "./targets";
+import { GLOBAL_TARGET, parseTargetKey, targetId, targetKey, type TargetOption } from "./targets";
 import { Timestamp } from "../../chat/Timestamp";
 import { useActionDecisions } from "./useActionDecisions";
 import { useMonitoring, type MonitoringModel } from "./useMonitoring";
@@ -95,11 +92,9 @@ export function WorkspaceView() {
   const proposalId = route.name === "global" && route.view === "workspace" ? route.proposalId : undefined;
   const { projects: projectList, tasks: taskList } = useStore(data);
   const projectFolders = useMemo(() => projectFoldersOf(projectList.data ?? []), [projectList.data]);
-  const gate = useGate();
   const monitoring = useMonitoring();
   const live = surfaces.conversation.provenance.kind === "daemon";
-  // Live targets are workstreams and repository coordinators that are still active (none is added, DPES-1108).
-  // Fixtures derive project targets from the placeholder workstreams.
+  // Live targets are Global and the active workstreams and sub-workstreams; fixtures offer the placeholder workstreams.
   // A workstream created on the Workstreams view becomes a target here as soon as it lands (DPES-1105).
   const workstreamsVersion = useWorkstreamsVersion();
   const workstreams = useSurface(
@@ -108,32 +103,7 @@ export function WorkspaceView() {
     surfaces.workstreams.provenance,
   );
   const [simulated, setSimulated] = useState<Record<string, SimulatedEntry[]>>({});
-  // Coordinators removed in this session's fixture mode (DPES-1105). Live state comes from the daemon.
-  const [fixtureRemoved, setFixtureRemoved] = useState<readonly string[]>([]);
-  const [actionNote, setActionNote] = useState<{
-    notice: string | null;
-    error: DaemonError | null;
-    action: string;
-    /** A refusal said in plain words instead of the generic failure. */
-    refusal?: string;
-    /** Runs the same request again; set for a failure that a second try can fix. */
-    retry?: () => void;
-  } | null>(
-    null,
-  );
-  const removedIds = useMemo(
-    () =>
-      new Set(
-        live
-          ? (projectList.data ?? []).filter((project) => project.coordinator_active === false).map((project) => project.id)
-          : fixtureRemoved,
-      ),
-    [live, projectList.data, fixtureRemoved],
-  );
-  const options = useMemo(
-    () => buildOptions(workstreams, live, live ? projectList.data : null, removedIds),
-    [workstreams, live, projectList.data, removedIds],
-  );
+  const options = useMemo(() => buildOptions(workstreams, live), [workstreams, live]);
   // Workstream and objective titles by daemon id, so an approval card can name what its action changes (DPES-1105).
   const workstreamNames = useMemo(
     () => (workstreams.status === "ok" ? nameDirectoryOf(workstreams.data).names : new Map<string, string>()),
@@ -148,78 +118,21 @@ export function WorkspaceView() {
     [taskList.data],
   );
 
-  const removeCoordinator = async (projectId: string) => {
-    setActionNote(null);
-    try {
-      const receipt = await surfaces.conversation.removeCoordinator!(projectId);
-      if (live) void data.refreshAll();
-      else setFixtureRemoved((ids) => [...ids, projectId]);
-      // The removed coordinator's unsent draft has no target any more; discard it. Switch to Global.
-      drafts.setWorkspaceDraft(targetKey({ kind: "project", projectId }), "");
-      drafts.setWorkspaceTarget("global");
-      setActionNote({ notice: receipt.notice, error: null, action: "" });
-    } catch (thrown) {
-      const failed = asDaemonError(thrown);
-      // DPES-1108: the daemon keeps a coordinator that still owns unfinished tasks or an unanswered routed request.
-      if (failed.kind === "conflict") setActionNote({ notice: null, error: null, action: "", refusal: REMOVE_OPEN_WORK_TEXT });
-      else setActionNote({ notice: null, error: failed, action: "Removing the coordinator", retry: () => void removeCoordinator(projectId) });
-    }
-  };
-
-  const coordinatorControls = Boolean(surfaces.conversation.removeCoordinator);
   const stored = snapshot.workspace?.target ?? null;
   const known = stored !== null && options.some((option) => option.key === stored);
-  const workstreamsLoading = workstreams.status === "loading";
-  // Unread projects are loading only while a daemon answer can still arrive; disconnected, they are unavailable.
-  const projectsPending = projectList.data === null && projectList.status !== "error" && (gate.connected || gate.settling);
-  const listLoading = live ? workstreamsLoading || projectsPending : workstreamsLoading;
   const workstreamsFailure = workstreams.status !== "ok" && workstreams.status !== "loading" ? workstreams : null;
-  const workstreamsReason = workstreamsFailure?.reason ?? null;
-  const listError = live ? (projectList.error?.message ?? workstreamsReason) : workstreamsReason;
-  const listErrorObservation = projectList.error ? null : workstreamsFailure;
-  const resolved = resolveKey(stored, known, options, listLoading, live);
-
-  if (resolved === null) {
-    return (
-      <div className="ws-root">
-        <h1 className="ws-visually-hidden">Orchestrator Workspace</h1>
-        <p role="status">Loading conversations…</p>
-      </div>
-    );
-  }
-
+  const resolved = resolveKey(stored, known, workstreams.status === "loading");
   const option = options.find((item) => item.key === resolved) ?? fallbackOption(resolved, live);
 
   return (
     <div className="ws-root">
       <h1 className="ws-visually-hidden">Orchestrator Workspace</h1>
-      {listError !== null && (
+      {workstreamsFailure !== null && (
         <p role="status" className="ws-note">
-          Repository conversations could not be listed: {listError}
-          {listErrorObservation && (
-            <>
-              {" "}· observed <time dateTime={listErrorObservation.observedAt}>{formatAge(listErrorObservation.observedAt, listErrorObservation.ageMs, Date.now())}</time>
-            </>
-          )}
+          Conversations could not be listed: {workstreamsFailure.reason}
+          {" "}· observed <time dateTime={workstreamsFailure.observedAt}>{formatAge(workstreamsFailure.observedAt, workstreamsFailure.ageMs, Date.now())}</time>
         </p>
       )}
-      {actionNote?.error && (
-        <>
-          <ErrorNotice error={actionNote.error} action={actionNote.action} />
-          {actionNote.retry && (
-            <Button variant="quiet" onClick={actionNote.retry}>
-              Retry
-            </Button>
-          )}
-        </>
-      )}
-      {actionNote?.refusal && (
-        <Notice tone="bad" role="alert">
-          {actionNote.refusal}
-        </Notice>
-      )}
-      {/* Always mounted, so a result that appears is announced. It stays until the next coordinator action. */}
-      <div role="status">{actionNote?.notice && <Notice tone="ok">{actionNote.notice}</Notice>}</div>
       <Conversation
         option={option}
         options={options}
@@ -239,7 +152,6 @@ export function WorkspaceView() {
             return rest;
           })
         }
-        onRemoveCoordinator={coordinatorControls ? removeCoordinator : undefined}
         proposalId={proposalId}
       />
     </div>
@@ -274,69 +186,37 @@ function daemonWorkstreamOptions(list: readonly Workstream[]): TargetOption[] {
 }
 
 /** The chats the Workspace offers. Review reads it too, so Ask about this only opens a chat the Workspace would show. */
-export function buildOptions(
-  workstreams: SurfaceState<Workstream[]>,
-  live: boolean,
-  liveProjects: readonly ProjectRow[] | null,
-  removedIds: ReadonlySet<string>,
-): TargetOption[] {
+export function buildOptions(workstreams: SurfaceState<Workstream[]>, live: boolean): TargetOption[] {
   const global = globalOption(live);
-  // A live workstream's `id` is the daemon's workstream id; fixture ids never become targets.
-  const daemonWorkstreams: TargetOption[] = live && workstreams.status === "ok" ? daemonWorkstreamOptions(workstreams.data) : [];
-  if (live) {
-    // A removed coordinator is not a target again: a repository coordinator cannot be added back (DPES-1108).
-    const projects = (liveProjects ?? []).filter((project) => !removedIds.has(project.id)).map<TargetOption>((project) => ({
-      key: targetKey({ kind: "project", projectId: project.id }),
-      target: { kind: "project", projectId: project.id },
-      label: projectLabel(project.id),
-      scope: project.id,
-      placeholder: false,
-    }));
-    return [global, ...daemonWorkstreams, ...projects];
-  }
-  const projects: TargetOption[] =
-    workstreams.status === "ok"
-      ? workstreams.data.filter((ws) => !removedIds.has(ws.id)).map((ws) => ({
-          key: targetKey({ kind: "project", projectId: ws.id }),
-          target: { kind: "project", projectId: ws.id },
-          label: `${ws.title} coordinator`,
-          scope: isFixtureId(ws.id) ? "Placeholder workstream" : ws.id,
-          placeholder: false,
-        }))
-      : [];
-  return [global, ...projects];
+  if (workstreams.status !== "ok") return [global];
+  return [global, ...(live ? daemonWorkstreamOptions(workstreams.data) : fixtureWorkstreamOptions(workstreams.data))];
+}
+
+/** Fixture mode offers each placeholder workstream as a top-level target. */
+function fixtureWorkstreamOptions(list: readonly Workstream[]): TargetOption[] {
+  return list.map((ws) => ({
+    key: targetKey({ kind: "workstream", workstreamId: ws.id }),
+    target: { kind: "workstream", workstreamId: ws.id },
+    label: `${ws.title} orchestrator`,
+    scope: isFixtureId(ws.id) ? "Placeholder workstream" : ws.id,
+    placeholder: false,
+  }));
 }
 
 function fallbackOption(key: string, live: boolean): TargetOption {
   const target = parseTargetKey(key) ?? GLOBAL_TARGET;
   if (target.kind === "global") return globalOption(live);
-  const id = targetId(target) ?? key;
-  return {
-    key,
-    target,
-    label: target.kind === "project" ? projectLabel(id) : `${id} orchestrator`,
-    scope: id,
-    placeholder: false,
-  };
+  return { key, target, label: `${target.workstreamId} orchestrator`, scope: target.workstreamId, placeholder: false };
 }
 
 /**
- * The target to show. A stored choice wins while the list is still loading or once it is
- * confirmed; otherwise the default is Global in fixture mode and the first project live,
- * to open the registered project's coordinator. `null` means "wait for the list".
+ * The target to show: the stored choice while the workstream list is loading or still offers it, otherwise Global.
+ * A stored key this app does not offer, such as a removed repository's `project:` key, shows Global at once.
  */
-function resolveKey(
-  stored: string | null,
-  known: boolean,
-  options: readonly TargetOption[],
-  loading: boolean,
-  live: boolean,
-): string | null {
+function resolveKey(stored: string | null, known: boolean, loading: boolean): string {
   // A selection saved while the Global tasks workstream was offered lands on Global.
   if (stored === targetKey({ kind: "workstream", workstreamId: GLOBAL_TASKS_WORKSTREAM_ID })) return "global";
   if (stored !== null && parseTargetKey(stored) !== null && (known || loading)) return stored;
-  if (loading && live) return null;
-  if (live) return options.find((item) => item.target.kind === "project")?.key ?? "global";
   return "global";
 }
 
@@ -356,9 +236,6 @@ interface ConversationProps {
   onSimulated: (entry: SimulatedEntry) => void;
   /** A clear emptied this conversation: drop what the fixture window had simulated for it. */
   onSimulatedCleared: () => void;
-  /** Project coordinators only; absent when the surface cannot remove coordinators. */
-  /** Resolves when the removal ends; its dialog shows pending until then. */
-  onRemoveCoordinator?: (projectId: string) => Promise<void>;
   /** The proposal an "Ask about this" opened the chat for; undefined on an ordinary visit. */
   proposalId?: string;
 }
@@ -399,7 +276,6 @@ function Conversation({
   onDraft,
   onSimulated,
   onSimulatedCleared,
-  onRemoveCoordinator,
   proposalId,
 }: ConversationProps) {
   const { surfaces, drafts, history, data } = useServices();
@@ -536,8 +412,6 @@ function Conversation({
   );
   const cliGrants = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.grants : [];
   const cliPolicy = cliGrantsLoaded.status === "ok" ? cliGrantsLoaded.data.policy : null;
-  const targetProjectCode = target.kind === "project" ? projectCode(target.projectId) : null;
-  const targetProjectLabel = target.kind === "project" ? option.label : null;
   const canDecide = !live || (gate.can("orchestrator_actions") && gate.connection.approver);
   const decisions = useActionDecisions({
     scope: option.key,
@@ -563,11 +437,7 @@ function Conversation({
     [questions.items],
   );
   const conversationScope =
-    target.kind === "global"
-      ? "conversation:global"
-      : target.kind === "workstream"
-        ? `conversation:workstream:${target.workstreamId}`
-        : `conversation:project:${target.projectId}`;
+    target.kind === "global" ? "conversation:global" : `conversation:workstream:${target.workstreamId}`;
   const onQuestionAnswered = useCallback(
     (questionId: string, answer: string) => {
       const item = openQuestionById.get(questionId);
@@ -626,13 +496,13 @@ function Conversation({
   }, [running, awaitingDaemon, nonce]);
 
   // Mark this conversation's updates seen once it is on screen and rendered (debounced 1 s), then read the counts again.
-  const unseenHere = target.kind !== "project" && monitoring.supported ? unseenFor(monitoring.state, target) : 0;
+  const unseenHere = monitoring.supported ? unseenFor(monitoring.state, target) : 0;
   const transcriptShown = transcript.status === "ok";
   const ackedMark = useRef<string | null>(null);
   const { ack } = monitoring;
   useEffect(() => {
     if (unseenHere === 0) ackedMark.current = null;
-    if (unseenHere === 0 || !transcriptShown || target.kind === "project") return;
+    if (unseenHere === 0 || !transcriptShown) return;
     const mark = `${option.key}:${unseenHere}`;
     if (ackedMark.current === mark) return;
     const timer = setTimeout(() => {
@@ -747,7 +617,6 @@ function Conversation({
     const id = targetId(target);
     if (id !== null && isFixtureId(id)) blocked = "This is a placeholder target; it has nothing to send to.";
     else if (!gate.can("coordinator")) blocked = "Sending needs a live daemon connection that supports conversations.";
-    else if (target.kind === "project" && !gate.can("project_conversations")) blocked = PROJECT_CONVERSATIONS_REQUIRED;
     else if (choiceOnWire !== undefined && !gate.can("conversation_selection"))
       blocked =
         'This daemon cannot use a chosen model or effort. Open model settings and choose "Use the daemon default", or update the daemon.';
@@ -1049,10 +918,9 @@ function Conversation({
         : [];
     const blockedClis =
       cliPermissionsSupported && turnEntries.length > 0
-        ? detectBlockedClisInEntries(turnEntries, cliGrants, {
-            projectId: targetProjectCode,
-            guardedClis: cliPolicy?.guardedClis ?? GUARDED_CLIS_DEFAULT,
-          }).filter((cli) => !dismissedCliCards.has(`${turnId}:${cli}`))
+        ? detectBlockedClisInEntries(turnEntries, cliGrants, { guardedClis: cliPolicy?.guardedClis ?? GUARDED_CLIS_DEFAULT }).filter(
+            (cli) => !dismissedCliCards.has(`${turnId}:${cli}`),
+          )
         : [];
     return (
       <>
@@ -1069,8 +937,6 @@ function Conversation({
           <CliPermissionCard
             key={`cli:${turnId}:${cli}`}
             cli={cli}
-            projectId={targetProjectCode}
-            projectLabel={targetProjectLabel}
             connected={!live || gate.connected}
             approver={!live || gate.connection.approver}
             durations={cliPolicy?.durations}
@@ -1105,10 +971,6 @@ function Conversation({
           globalUnseen={monitoring.supported ? unseenFor(monitoring.state, GLOBAL_TARGET) : 0}
         />
         {!live && <Badge tone="placeholder">PLACEHOLDER DATA (D10)</Badge>}
-        {/* Outside ConversationActions: its children sit in a menu that stays hidden until opened. */}
-        {target.kind === "project" && live && (
-          <NavLink to={{ name: "defaults", projectId: target.projectId }}>Repository settings</NavLink>
-        )}
         <ConversationActions
           option={option}
           live={live}
@@ -1118,39 +980,18 @@ function Conversation({
           busy={busy}
           history={target.kind !== "workstream"}
           onClear={clearHistory}
-          onRemove={
-            target.kind === "project" && onRemoveCoordinator ? () => onRemoveCoordinator(target.projectId) : undefined
-          }
         >
           <p className="ws-scope">{option.scope}</p>
-          {target.kind !== "project" && (
-            <MonitoringChip
-              model={monitoring}
-              target={target}
-              canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
-            />
-          )}
-          {/* A workstream shows the work routed to it too; only a repository coordinator has a scope sentence to edit. */}
+          <MonitoringChip
+            model={monitoring}
+            target={target}
+            canChange={!live || (gate.can("monitoring") && gate.connection.approver)}
+          />
           {target.kind !== "global" && (
-            <CoordinatorStrip
-              key={option.key}
-              snapshot={transcript.status === "ok" ? transcript.data : null}
-              lockReason={scopeLockReason({
-                live,
-                connected: gate.connected,
-                supported: gate.can("conversation_history"),
-                approver: gate.connection.approver,
-              })}
-              onSaveScope={
-                target.kind === "project" && surfaces.conversation.setCoordinatorScope
-                  ? (sentence) => surfaces.conversation.setCoordinatorScope!(target.projectId, sentence)
-                  : undefined
-              }
-              onSaved={() => setNonce((value) => value + 1)}
-            />
+            <CoordinatorStrip key={option.key} snapshot={transcript.status === "ok" ? transcript.data : null} />
           )}
         </ConversationActions>
-        {target.kind !== "project" && <ReturnBrief />}
+        <ReturnBrief />
       </header>
 
       <ChatLog key={`log:${option.key}`} label={`Conversation with ${option.label}`} scrollKey={`${lines}:${transcript.status}:${lastSequence}`}>
@@ -1188,24 +1029,12 @@ function Conversation({
         </div>
       )}
 
-      {target.kind === "project" && (
-        <div className="ws-chips">
-          <NavLink to={{ name: "global", view: "workstreams" }} className="ws-chip-link">
-            Show dependency plan
-          </NavLink>
-          <NavLink to={{ name: "global", view: "review" }} className="ws-chip-link">
-            Request review
-          </NavLink>
-        </div>
-      )}
-
       <RoutedInStrip
         key={option.key}
         snapshot={transcript.status === "ok" ? transcript.data : null}
         workstream={target.kind === "workstream"}
         parent={option.parentTitle === undefined ? null : { title: option.parentTitle }}
       />
-
 
       <ChatComposer
         label={`Message ${option.label}`}
@@ -1249,9 +1078,7 @@ function Conversation({
         }
         notes={
           <>
-            {target.kind !== "project" && (
-              <ModeNotes last={lastReply} />
-            )}
+            <ModeNotes last={lastReply} />
           </>
         }
       />
@@ -1347,7 +1174,7 @@ function TranscriptBody({
     );
   }
   if (transcript.status !== "ok") return <>{sim}</>;
-  const { truncated, repliesExpected, proposalsMore, retentionNotice } = transcript.data;
+  const { truncated, proposalsMore, retentionNotice } = transcript.data;
   // Only the latest turn carries its runtime, so only its entries can name the agent.
   const latestTurn = transcript.data.turn ?? null;
   const wake = transcript.data.wake ?? [];
@@ -1371,7 +1198,7 @@ function TranscriptBody({
         {retentionLine}
         <EmptyState
           title="No messages yet"
-          description={`Nothing is recorded for ${label}.${repliesExpected ? "" : " The coordinator does not reply."}`}
+          description={`Nothing is recorded for ${label}.`}
         />
       </>
     );

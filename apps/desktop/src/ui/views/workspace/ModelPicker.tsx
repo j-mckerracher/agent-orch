@@ -628,8 +628,7 @@ export function ModelPicker({
         {savedBlocked && (
           <p role="status" className="ws-small">
             The connected daemon cannot take a model choice, so a message to the Global orchestrator or a workstream is blocked
-            while this choice is saved. Use the daemon default in this panel to send, or update the daemon. Coordinator notes
-            are not affected.
+            while this choice is saved. Use the daemon default in this panel to send, or update the daemon.
           </p>
         )}
         {live && shownProviderId === COPILOT && <p className="ws-small">{COPILOT_COST_NOTE}</p>}
