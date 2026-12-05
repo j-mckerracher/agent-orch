@@ -387,7 +387,9 @@ fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_o
     let store = store_with_project(&path);
     for id in ["done-1", "done-2", "done-3", "queued-1"] {
         admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
-        store.ensure_cloud_request(id, "uuid-first").unwrap();
+        store
+            .ensure_cloud_request(id, &format!("uuid-{id}"))
+            .unwrap();
     }
     // done-1 and done-3 record a run. done-2 is an unresolved submit, so its row stays when its task is cancelled.
     try_sql(
@@ -406,12 +408,12 @@ fn a_finished_tasks_request_row_is_released_a_page_at_a_time_and_an_unfinished_o
     assert_eq!(store.cloud_request_uuid("done-1").unwrap(), None);
     assert_eq!(
         store.cloud_request_uuid("done-2").unwrap().as_deref(),
-        Some("uuid-first")
+        Some("uuid-done-2")
     );
     assert_eq!(store.cloud_request_uuid("done-3").unwrap(), None);
     assert_eq!(
         store.cloud_request_uuid("queued-1").unwrap().as_deref(),
-        Some("uuid-first")
+        Some("uuid-queued-1")
     );
 }
 
@@ -421,14 +423,16 @@ fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
     let store = store_with_project(&directory.path().join("store.sqlite"));
     for id in ["started-1", "interrupted-1"] {
         admit(&store, &cloud_contract(id, Some(ExecutionTarget::Cloud)));
-        store.ensure_cloud_request(id, "uuid-first").unwrap();
+        store
+            .ensure_cloud_request(id, &format!("uuid-{id}"))
+            .unwrap();
     }
     store.start_cloud_run("started-1", "run-one").unwrap();
     store
-        .fail_cloud_task("started-1", "test", Some("uuid-first"))
+        .fail_cloud_task("started-1", "test", Some("uuid-started-1"))
         .unwrap();
     store
-        .fail_cloud_task("interrupted-1", "test", Some("uuid-first"))
+        .fail_cloud_task("interrupted-1", "test", Some("uuid-interrupted-1"))
         .unwrap();
 
     assert!(matches!(
@@ -439,7 +443,7 @@ fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
 
     assert_eq!(
         store.cloud_request_uuid("started-1").unwrap().as_deref(),
-        Some("uuid-first")
+        Some("uuid-started-1")
     );
     assert_eq!(
         store.cloud_run_id("started-1").unwrap().as_deref(),
@@ -450,7 +454,7 @@ fn a_retry_is_refused_for_a_recorded_run_and_keeps_an_interrupted_upload_id() {
             .cloud_request_uuid("interrupted-1")
             .unwrap()
             .as_deref(),
-        Some("uuid-first")
+        Some("uuid-interrupted-1")
     );
 }
 
@@ -463,13 +467,13 @@ fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
         &store,
         &cloud_contract("done-1", Some(ExecutionTarget::Cloud)),
     );
-    store.ensure_cloud_request("done-1", "uuid-first").unwrap();
+    store.ensure_cloud_request("done-1", "uuid-done-1").unwrap();
     admit(
         &store,
         &cloud_contract("queued-1", Some(ExecutionTarget::Cloud)),
     );
     store
-        .ensure_cloud_request("queued-1", "uuid-first")
+        .ensure_cloud_request("queued-1", "uuid-queued-1")
         .unwrap();
     try_sql(
         &path,
@@ -484,13 +488,18 @@ fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
         &store,
         &cloud_contract("done-2", Some(ExecutionTarget::Cloud)),
     );
-    store.ensure_cloud_request("done-2", "uuid-second").unwrap();
+    store.ensure_cloud_request("done-2", "uuid-done-2").unwrap();
     try_sql(
         &path,
         "UPDATE cloud_requests SET run_id = 'run-2' WHERE task_id = 'done-2'",
     );
     store.cancel_cloud_task("done-2", "test").unwrap();
     assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
+    assert_eq!(
+        store.cloud_request_uuid("done-2").unwrap().as_deref(),
+        Some("uuid-done-2")
+    );
+
     // The next pass starts at the new boundary: queued-1 is unfinished, so that call releases nothing, and then
     // done-2 is released.
     assert_eq!(store.release_finished_cloud_requests(1).unwrap(), 0);
@@ -498,7 +507,7 @@ fn a_sweep_row_that_arrives_mid_pass_waits_for_the_next_pass() {
     assert_eq!(store.cloud_request_uuid("done-2").unwrap(), None);
     assert_eq!(
         store.cloud_request_uuid("queued-1").unwrap().as_deref(),
-        Some("uuid-first")
+        Some("uuid-queued-1")
     );
 }
 
