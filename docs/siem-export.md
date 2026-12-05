@@ -141,3 +141,60 @@ The two local figures come from one exporter on two receiver behaviours, not fro
 The five-minute budget is the design's delivery target ([decisions](design/siem-export-decisions.md)). Two consecutive 503s with the maximum hint delay a batch 240 s; a third delays it 360 s, past the budget. A 4xx or 429 pauses export for 300 s, so the events in the refused batch reach the SIEM 300 s or more after they were appended.
 
 Not measured offline: SIEM ingest lag, the network round trip to a real endpoint, clock skew, and the chain check's cost at large journal sizes. The sandbox p95 against the five-minute budget has not been measured.
+
+## Sandbox measurement
+
+Acceptance for DPES-740 AC1: at least 95% of audit events reach the SIEM within five minutes, measured in the sandbox.
+
+Status: TBD. The live run has not happened. It waits for the captain to renew Application Default Credentials, so every figure below is a placeholder until the run completes.
+
+| Figure | Value |
+| --- | --- |
+| Events appended and delivered | TBD |
+| Share within 300 s of append | TBD % |
+| p50, p95, p99, max | TBD, TBD, TBD, TBD s |
+| Batches sent (accepted) | TBD (TBD) |
+| Clock offset, sending host minus Google (median, IQR) | TBD ms (TBD to TBD ms) |
+| Manifest sha256 | TBD |
+| Measured from commit | TBD |
+
+### Setup
+
+- Receiver: Cloud Run service `us-central1-d-dataapi`, project `dpe-platform-d`, route `POST /v1/ingest/audit-batches`. Entries land in `projects/dpe-platform-d/logs/mcao-audit`. Each entry's payload is the event envelope, and its `insertId` is the event id.
+- Exporter: the `siem_export::start` worker, configured by `siem-export.json` in a scratch data directory. The endpoint is a loopback recording proxy. It forwards each batch body byte for byte to the receiver and records the send and return times on the sending host. It keeps ids, times, and result counts only.
+- Driver: a scratch harness, not committed. It journals one session event per interval through `SqliteStore::add_session`, so every event takes the production projection, spool, and signing path.
+- Receipts: the receiver names each batch member by its wire `event_id`, `audit.activity:<id>`. The exporter checks receipts against that value. Before this change it checked the bare id, so a conforming receipt was refused.
+- Trust record: one create-only document in `audit_signing_keys` for the run's Ed25519 key. `audit.activity` needs no producer or actor binding, so this is the only registry write.
+- Workload: 600 synthetic `audit.activity` events, one every 300 ms, session ids prefixed `aq-dpes740-p95-`. This is the offline test's shape (`delivery_latency_on_a_healthy_receiver_is_the_idle_poll_wait`), so the figures compare directly. Bounds: at most 600 events and 40 batches.
+
+### Method
+
+1. Append time: the event's `occurred_at_utc`, the journal's observed instant on the sending host, at millisecond precision. The driver also records its own clock around each append as a cross-check.
+2. Ingest time: `receiveTimestamp` of the `mcao-audit` entry whose `insertId` is the event id. That is when Cloud Logging received the entry. It is not the occurred time. The measurement ends there.
+3. Clock offset between the sending host and Google: for each POST, `(sent + returned) / 2 - request_start - latency / 2`. `sent` and `returned` are the proxy's clock readings around the upstream call. `request_start` and `latency` come from the Cloud Run request log entry for that POST. The run offset is the median over POSTs. Leaving out `latency / 2` overstates the offset by half the server latency. Each POST's error is at most half its non-server round trip.
+4. Latency: `receiveTimestamp - (occurred_at_utc - offset)`. Percentiles are nearest rank. An event with no `mcao-audit` entry is a miss in the within-five-minutes share, which is taken over every appended event.
+
+### Commands
+
+Each run makes one plan, one trust record write, and one send. The helper scripts are scratch files kept with the measurement record, not in this repository. Their sha256 values are in the PR body.
+
+```sh
+# 1. Plan, no cloud I/O: keys, siem-export.json, manifest.json. Prints the manifest sha256.
+python3 make_run.py <run_dir> live <proxy_port> https://us-central1-d-dataapi-vhsnosd6zq-uc.a.run.app/v1/ingest/audit-batches 600 300 90
+# 2. Trust record: one create-only Firestore document under ADC. Refuses a manifest whose sha256 differs from the reviewed value.
+python3 create_trust_doc.py <run_dir>/manifest.json <manifest_sha256>
+# 3. Recording proxy, then the driver against it. One run, no retries.
+python3 proxy.py <proxy_port> https://us-central1-d-dataapi-vhsnosd6zq-uc.a.run.app/v1/ingest/audit-batches <run_dir>/proxy.jsonl
+siem_sandbox_latency <run_dir> <run_id> 600 300 90
+# 4. Read only, project level.
+gcloud logging read 'logName="projects/dpe-platform-d/logs/mcao-audit" AND jsonPayload.data.session_id:"aq-dpes740-p95-"' --project=dpe-platform-d --limit=1000 --format=json > events.raw.json
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="us-central1-d-dataapi" AND logName="projects/dpe-platform-d/logs/run.googleapis.com%2Frequests" AND httpRequest.requestMethod="POST" AND timestamp>="<start>" AND timestamp<="<end>"' --project=dpe-platform-d --limit=200 --format=json > requests.raw.json
+python3 reduce_cloud.py events < events.raw.json > <run_dir>/events.jsonl
+python3 reduce_cloud.py requests < requests.raw.json > <run_dir>/requests.jsonl
+# 5. Figures. Exits 3 above 600 events or 40 batches, and 2 if the POST and request-log counts differ.
+python3 analyze.py <run_dir> 300 600 40
+```
+
+A receiver error (any non-200 response) ends the run. The driver is stopped, and the run is recorded as failed. It is not retried.
+
+Not covered: the receiver's outbox and anything beyond Cloud Logging's receive time. Neither is part of this measurement.
