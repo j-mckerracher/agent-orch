@@ -246,9 +246,11 @@ impl SqliteStore {
         if task_id.is_empty() {
             return Err(ApprovalError::InvalidTaskId);
         }
+        let approvals = self.approval_records_for_task(task_id)?;
+        // Records are read first: an approved record committed with its authority row, so the
+        // later authority read always finds that row.
         let authorities = self.approved_authorities(task_id)?;
-        Ok(self
-            .approval_records_for_task(task_id)?
+        Ok(approvals
             .into_iter()
             .map(|approval| {
                 let approved_by = match &approval.state {
