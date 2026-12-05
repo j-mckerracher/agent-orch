@@ -1,6 +1,6 @@
 use orchestrator_core::approval::{
     ActionMismatch, Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApprovalEvent,
-    ApprovalState, ApprovalStateKind, ApproverAllowlist, ParameterDigest,
+    ApprovalState, ApprovalStateKind, ApproverAllowlist, DecisionAuthority, ParameterDigest,
 };
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
@@ -361,6 +361,60 @@ fn decisions_journal_the_allowlist_entry_and_policy_digest_that_admitted_them() 
     assert_eq!(rejected[0]["approval_id"], "rejected");
     assert_eq!(rejected[0]["allowlist_entry"], "user:user-1");
     assert_eq!(rejected[0]["policy_digest"], policy.policy_digest());
+}
+
+#[test]
+fn decision_view_names_the_approver_and_the_authority_that_admitted_it() {
+    let (_directory, store) = new_store();
+    let policy = allowlist();
+    for id in ["by-user", "by-reviewer", "rejected"] {
+        store
+            .request_approval(id, &delivery_action(12, COMMIT_A), &agent(), &policy)
+            .unwrap();
+    }
+    store.approve_approval("by-user", &user(), &policy).unwrap();
+    store
+        .approve_approval("by-reviewer", &reviewer(), &policy)
+        .unwrap();
+    store.reject_approval("rejected", &user(), &policy).unwrap();
+    // A different action supersedes both approved grants, which keep their approver and authority.
+    store
+        .request_approval(
+            "replacement",
+            &delivery_action(13, COMMIT_A),
+            &agent(),
+            &policy,
+        )
+        .unwrap();
+
+    let decisions = store.approval_decisions_for_task("t1").unwrap();
+    let view = |id: &str| {
+        decisions
+            .iter()
+            .find(|view| view.approval_id == id)
+            .unwrap()
+    };
+    let digest = policy.policy_digest();
+    assert_eq!(view("by-user").approved_by, Some(user()));
+    assert_eq!(
+        view("by-user").authority,
+        Some(DecisionAuthority {
+            allowlist_entry: "user:user-1".into(),
+            policy_digest: digest.clone(),
+        })
+    );
+    assert_eq!(view("by-reviewer").approved_by, Some(reviewer()));
+    assert_eq!(
+        view("by-reviewer").authority,
+        Some(DecisionAuthority {
+            allowlist_entry: "approved:reviewer-1".into(),
+            policy_digest: digest,
+        })
+    );
+    for id in ["rejected", "replacement"] {
+        assert_eq!(view(id).approved_by, None);
+        assert_eq!(view(id).authority, None);
+    }
 }
 
 #[test]
