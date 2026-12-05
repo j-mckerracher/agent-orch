@@ -42,6 +42,9 @@ const PSEUDONYM_PREFIX: &str = "hmac-sha256:";
 const PSEUDONYM_HEX_DIGITS: usize = 64;
 /// The largest commit object MCAO reads. A commit that needs more is refused before its message is loaded.
 const MAX_COMMIT_BYTES: u64 = 1 << 20;
+/// The most commits one stamp writes. Each commit costs several Git commands, so a longer chain is refused rather than
+/// holding an import worker for minutes.
+const MAX_STAMPED_COMMITS: usize = 10_000;
 
 /// The values every commit MCAO stamps for a candidate carries.
 #[derive(Debug, Clone, Copy)]
@@ -81,6 +84,10 @@ pub enum TrailerError {
     BranchMoved,
     #[error("a merge on the task's branch embeds a signed tag over a commit the stamp would rewrite, so MCAO refused the stamp and left the branch as it was")]
     MergeTagNamesRewrite,
+    #[error("a commit on the task's branch is signed, and MCAO would drop its signature when it stamps the commit, so the candidate is refused")]
+    SignedCommit,
+    #[error("the candidate adds more than {limit} commits, which MCAO stamps in one pass, so it is refused")]
+    TooManyCommits { limit: usize },
 }
 
 /// A stamp computed but not applied: the new commits are written, and the task's branch moves from `head` to `tip` only
@@ -159,15 +166,55 @@ pub fn prepare_stamp(
 ) -> Result<Stamp, TrailerError> {
     trailers.check()?;
     require_branch(slot, branch)?;
+    let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
+    stamp_chain(slot, base, branch, &head, excluded, trailers, known)
+}
+
+/// Computes the stamp for the commits from `head` back to `base`, for `branch`, which does not exist yet: the caller
+/// creates it at the stamp's tip once [`ensure_roots_unheld`] passes. No other ref is excluded, so a commit another ref
+/// holds is refused rather than kept, because that ref would keep a commit the stamp replaces.
+pub fn prepare_commit_stamp(
+    slot: &Path,
+    base: &str,
+    head: &str,
+    branch: &str,
+    trailers: &CandidateTrailers<'_>,
+    known: &HashSet<String>,
+) -> Result<Stamp, TrailerError> {
+    trailers.check()?;
+    if !is_ancestor(slot, base, head)? {
+        return Err(TrailerError::Git {
+            step: "stamp base".to_owned(),
+            detail: "the candidate does not descend from its base".to_owned(),
+        });
+    }
+    stamp_chain(slot, base, branch, head, Vec::new(), trailers, known)
+}
+
+/// Writes the trailers onto each commit `head` reaches that neither `base` nor a commit in `excluded` reaches, parents
+/// first. A commit `known` to MCAO keeps its id unless one of its parents moved.
+fn stamp_chain(
+    slot: &Path,
+    base: &str,
+    branch: &str,
+    head: &str,
+    mut excluded: Vec<String>,
+    trailers: &CandidateTrailers<'_>,
+    known: &HashSet<String>,
+) -> Result<Stamp, TrailerError> {
     refuse_truncated(slot)?;
     let lines = trailers.lines();
     let subject = format!("agent-orch candidate {}", trailers.task_id);
-    let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let mut excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
     excluded.push(base.to_owned());
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
-    let range = commits_between(slot, &head, &excluded)?;
+    let range = commits_between(slot, head, &excluded)?;
+    if range.len() > MAX_STAMPED_COMMITS {
+        return Err(TrailerError::TooManyCommits {
+            limit: MAX_STAMPED_COMMITS,
+        });
+    }
     let mut roots = Vec::new();
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
@@ -228,12 +275,12 @@ pub fn prepare_stamp(
         });
     }
     let tip = rewritten
-        .get(&head)
+        .get(head)
         .cloned()
-        .unwrap_or_else(|| head.clone());
+        .unwrap_or_else(|| head.to_owned());
     Ok(Stamp {
         branch: branch.to_owned(),
-        head,
+        head: head.to_owned(),
         tip,
         rewrites,
         roots,
@@ -259,11 +306,7 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
         return Ok(());
     }
     // A ref created or moved after the exclusions were read may hold a commit the stamp rewrites, and the rewrite would share it.
-    for root in &stamp.roots {
-        if held_elsewhere(slot, &stamp.branch, root)? {
-            return Err(TrailerError::ConcurrentRef);
-        }
-    }
+    ensure_roots_unheld(slot, stamp, Some(stamp.branch.as_str()))?;
     run(
         slot,
         &[
@@ -277,6 +320,58 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
         None,
     )?;
     Ok(())
+}
+
+/// Refuses unless no ref holds a commit the stamp rewrites. With `own_branch` set, that branch is the one the stamp moves,
+/// and its own old commits do not count. A review chain names no branch yet, so it passes `None`, and then any ref
+/// holding the chain refuses it, including a ref of the review's own name.
+pub fn ensure_roots_unheld(
+    slot: &Path,
+    stamp: &Stamp,
+    own_branch: Option<&str>,
+) -> Result<(), TrailerError> {
+    for root in &stamp.roots {
+        if held_elsewhere(slot, own_branch, root)? {
+            return Err(TrailerError::ConcurrentRef);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a ref other than `own_branch` holds a root of the commits `base..head` that a stamp rewrites: those `slot` has
+/// no recorded commit for. A recorded commit is kept as it is, so it names no competing chain, and the review's own ref
+/// may hold it. A ref holding any rewritten commit holds the rewritten roots of that commit's chain, so the roots decide.
+pub fn rewritten_roots_held(
+    slot: &Path,
+    base: &str,
+    head: &str,
+    recorded: &HashSet<String>,
+    own_branch: &str,
+) -> Result<bool, TrailerError> {
+    let range = format!("{base}..{head}");
+    let listed = text(slot, &["rev-list", "--parents", range.as_str()])?;
+    let rows: Vec<Vec<&str>> = listed
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let rewritten: HashSet<&str> = rows
+        .iter()
+        .filter_map(|row| row.first().copied())
+        .filter(|commit| !recorded.contains(*commit))
+        .collect();
+    for row in &rows {
+        let Some((commit, parents)) = row.split_first() else {
+            continue;
+        };
+        if !rewritten.contains(commit) {
+            continue;
+        }
+        let root = parents.iter().all(|parent| !rewritten.contains(parent));
+        if root && held_elsewhere(slot, Some(own_branch), commit)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The commits a pull request from `head` would add to the target: those `head` reaches and `upstream`, the target's tip
@@ -418,14 +513,20 @@ fn ref_tips(slot: &Path, skip: Option<&str>) -> Result<Vec<String>, TrailerError
     Ok(tips)
 }
 
-/// Whether a ref other than the task's own branch contains `commit`.
-fn held_elsewhere(slot: &Path, branch: &str, commit: &str) -> Result<bool, TrailerError> {
-    let own = format!("refs/heads/{branch}");
+/// Whether a ref other than `own_branch`, when it is set, contains `commit`.
+fn held_elsewhere(
+    slot: &Path,
+    own_branch: Option<&str>,
+    commit: &str,
+) -> Result<bool, TrailerError> {
+    let own = own_branch.map(|branch| format!("refs/heads/{branch}"));
     let holders = text(
         slot,
         &["for-each-ref", "--format=%(refname)", "--contains", commit],
     )?;
-    Ok(holders.lines().any(|refname| refname != own))
+    Ok(holders
+        .lines()
+        .any(|refname| own.as_deref() != Some(refname)))
 }
 
 /// A Git answer that may be absent: exit status 1 means no answer, not a failure.
@@ -523,7 +624,9 @@ impl CommitObject {
                 tree = Some(String::from_utf8_lossy(value).into_owned());
             } else if let Some(value) = entry.strip_prefix(b"parent ") {
                 parents.push(String::from_utf8_lossy(value).into_owned());
-            } else if !(entry.starts_with(b"gpgsig ") || entry.starts_with(b"gpgsig-sha256 ")) {
+            } else if entry.starts_with(b"gpgsig ") || entry.starts_with(b"gpgsig-sha256 ") {
+                return Err(TrailerError::SignedCommit);
+            } else {
                 headers.push(entry);
             }
         }

@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use orchestrator_cloud::import::{self, ReviewRef};
+use orchestrator_cloud::import::{self, ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::{
     CLOUD_CHECK_CONCURRENCY, CLOUD_IMPORT_CONCURRENCY, CLOUD_RECONCILE_INTERVAL_SECS,
     CLOUD_RECONCILE_PAGE_SIZE, CLOUD_RECONCILE_POLLS_PER_TICK,
@@ -27,6 +27,8 @@ use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
+use orchestrator_engine::candidate_stamp::{review_chain_held, stamp_review_chain, StampError};
+use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store, TaskRecord};
@@ -40,7 +42,12 @@ use crate::executor::{Checkout, Inner};
 /// The production port is the cloud client; tests use a fake.
 pub(super) trait RunPort {
     fn status(&self, run_id: &str) -> Result<Value, CloudError>;
-    fn import(&self, run_id: &str, repo: &Path) -> Result<ReviewRef, ImportError>;
+    fn import(
+        &self,
+        run_id: &str,
+        repo: &Path,
+        stamp: &dyn ReviewStamp,
+    ) -> Result<ReviewRef, ImportError>;
 }
 
 impl RunPort for Client {
@@ -48,10 +55,19 @@ impl RunPort for Client {
         submit::status(self, run_id)
     }
 
-    fn import(&self, run_id: &str, repo: &Path) -> Result<ReviewRef, ImportError> {
+    fn import(
+        &self,
+        run_id: &str,
+        repo: &Path,
+        stamp: &dyn ReviewStamp,
+    ) -> Result<ReviewRef, ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
-            Ok(import::create_review_ref(repo, &fetched)?)
+            // Verifying and stamping write objects and records, never a ref, so they run outside the review checkout lock.
+            let prepared = import::prepare_review_ref(repo, &fetched, stamp)?;
+            // Only the ref writes run under the review checkout lock: their revalidation and rollback go with them.
+            let _guard = crate::executor::lock(&super::REVIEW_CHECKOUTS);
+            Ok(import::commit_review_ref(repo, &prepared, stamp)?)
         })
     }
 }
@@ -347,14 +363,16 @@ fn pinned_base(task: &TaskRecord) -> Result<String, String> {
         .ok_or_else(|| "the task has no pinned base commit".to_owned())
 }
 
-/// Imports the succeeded run `run_id` as the candidate of the running task `task_id` (DPES-882 D3).
-/// It fetches and verifies the result, requests the candidate's check approval, and records the
-/// candidate. The task then waits in `Verifying`: nothing is reset or checked until the approval is
-/// granted.
+/// Imports the succeeded run `run_id` as the candidate of the running task `task_id` (DPES-882 D3). It fetches and
+/// verifies the result, stamps its commits with the task's trailers as the local path does (DPES-741), requests the
+/// candidate's check approval, and records the candidate. The task then waits in `Verifying`: nothing is reset or
+/// checked until the approval is granted. `requester` is the home's requester, the identity the stamped commits name.
 pub(super) fn import_candidate<P: RunPort>(
     store: &SqliteStore,
     port: &P,
     approvals: &CandidateApprovals,
+    requester: &str,
+    diag: &Diagnostics,
     task_id: &str,
     run_id: &str,
 ) -> Result<(), ImportError> {
@@ -363,23 +381,131 @@ pub(super) fn import_candidate<P: RunPort>(
         return Ok(());
     }
     let base = pinned_base(&task).map_err(ImportError::Fail)?;
-    let review = port.import(run_id, Path::new(&task.contract.project_id))?;
+    let attempt = task
+        .attempts
+        .iter()
+        .find(|attempt| attempt.state == AttemptState::Running)
+        .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
+    let stamper = CandidateStamper {
+        store,
+        diag,
+        task_id,
+        attempt_id: &attempt.id,
+        requester,
+        expected_base: &base,
+    };
+    let review = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
     if review.base_sha != base {
         return Err(ImportError::Fail(format!(
             "the imported base {} is not the pinned base {base}",
             review.base_sha
         )));
     }
-    let attempt = task
-        .attempts
-        .iter()
-        .find(|attempt| attempt.state == AttemptState::Running)
-        .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
     approvals.request(store, task_id, run_id, &attempt.id, &base, &review)?;
     store
         .record_cloud_candidate(task_id, run_id, &review.sha)
         .map(|_| ())
         .map_err(fail)
+}
+
+/// Stamps an imported candidate's commits with the task's trailers through the stamp the local path runs, so the commits
+/// resolve to the task by trailer and by record (DPES-741). A result built on another base is refused before anything is
+/// written, and the attempt's correlation id is minted only once the base matches.
+struct CandidateStamper<'a> {
+    store: &'a SqliteStore,
+    diag: &'a Diagnostics,
+    task_id: &'a str,
+    attempt_id: &'a str,
+    requester: &'a str,
+    expected_base: &'a str,
+}
+
+impl ReviewStamp for CandidateStamper<'_> {
+    fn stamp(&self, repo: &Path, base: &str, tip: &str, branch: &str) -> Result<String, String> {
+        if base != self.expected_base {
+            return Err(format!(
+                "the imported result was built on {base}, not the task's pinned base {}, so MCAO refused it",
+                self.expected_base
+            ));
+        }
+        let correlation_id = self
+            .store
+            .ensure_attempt_correlation_id(self.task_id, self.attempt_id)
+            .map_err(|error| {
+                self.diag.error(
+                    "cloud",
+                    "cloud_candidate_correlation_unreadable",
+                    &[("task_id", self.task_id), ("error", &error.to_string())],
+                );
+                STAMP_STORE_REASON.to_owned()
+            })?;
+        let trailers = CandidateTrailers {
+            task_id: self.task_id,
+            requester: self.requester,
+            correlation_id: &correlation_id,
+        };
+        stamp_review_chain(self.store, repo, base, tip, branch, &trailers).map_err(|error| {
+            self.diag.warn(
+                "cloud",
+                "cloud_candidate_stamp_refused",
+                &[("task_id", self.task_id), ("error", &error.to_string())],
+            );
+            stamp_reason(&error).to_owned()
+        })
+    }
+
+    fn revalidate(&self, repo: &Path, base: &str, head: &str, branch: &str) -> Result<(), String> {
+        match review_chain_held(self.store, self.task_id, repo, base, head, branch) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(HELD_REASON.to_owned()),
+            Err(error) => {
+                self.diag.warn(
+                    "cloud",
+                    "cloud_candidate_stamp_refused",
+                    &[("task_id", self.task_id), ("error", &error.to_string())],
+                );
+                Err(stamp_reason(&error).to_owned())
+            }
+        }
+    }
+}
+
+/// The attempt's failure reason for a refused stamp of an imported result. Each names the recovery and carries no git
+/// output or trailer value; the raw detail goes to diagnostics (DPES-741).
+const TRUNCATED_HISTORY_REASON: &str = "This repository's history is shallow or grafted, so MCAO cannot see every commit the imported result adds, and refused it. For a shallow clone, run `git fetch --unshallow`. For grafts, remove their entries from `.git/info/grafts`. Then run the task again.";
+const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the imported commits. Check the home account's export identity, then run the task again.";
+const FOREIGN_TRAILERS_REASON: &str = "A commit in the imported result names trailers MCAO did not write, so MCAO refused it. Run the task again; a worker must not write Task, Requester or Correlation-Id trailers.";
+const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does not read the trailers MCAO writes, so MCAO refused the imported result. Check the trailer.separators setting, then run the task again.";
+const OVERSIZED_REASON: &str = "A commit in the imported result is larger than MCAO reads, so MCAO refused it. Run the task again after the worker shortens that commit's message.";
+const MERGE_TAG_REASON: &str = "A merge in the imported result embeds a signed tag over a commit MCAO would rewrite, so MCAO refused it. Run the task again after the worker rebuilds that merge without the tag.";
+const TOO_MANY_COMMITS_REASON: &str = "The imported result adds more commits than MCAO stamps in one import, so MCAO refused it. Split the work into smaller tasks, then run them again.";
+const CONCURRENT_REF_REASON: &str = "A ref outside this task moved while MCAO stamped the imported result, so MCAO refused it. Run the task again.";
+const HELD_REASON: &str = "Another ref already holds the imported result's commits, for example a review branch made for this run, so MCAO refused to stamp them. Delete that ref, then run the task again.";
+const STAMP_STORE_REASON: &str = "MCAO could not record the stamped commits of the imported result, so it refused it. Run the task again.";
+const STAMP_REASON: &str = "MCAO could not stamp the imported result, so it refused it. Run the task again; the detail is in the diagnostics.";
+const SIGNED_COMMIT_REASON: &str = "A commit in the imported result is signed, and MCAO would drop its signature when it stamps the commit, so MCAO refused it. Ask the worker for unsigned commits, then run the task again.";
+
+/// The failure reason for a refused stamp, from its kind alone.
+fn stamp_reason(error: &StampError) -> &'static str {
+    match error {
+        StampError::Trailer(TrailerError::TruncatedHistory) => TRUNCATED_HISTORY_REASON,
+        StampError::Trailer(TrailerError::InvalidValue { .. }) => TRAILER_VALUE_REASON,
+        StampError::Trailer(TrailerError::ForeignTrailers) => FOREIGN_TRAILERS_REASON,
+        StampError::Trailer(TrailerError::Unreadable) => TRAILER_CONFIG_REASON,
+        StampError::Trailer(TrailerError::Oversized) => OVERSIZED_REASON,
+        StampError::Trailer(TrailerError::MergeTagNamesRewrite) => MERGE_TAG_REASON,
+        StampError::Trailer(TrailerError::SignedCommit) => SIGNED_COMMIT_REASON,
+        StampError::Trailer(TrailerError::TooManyCommits { .. }) => TOO_MANY_COMMITS_REASON,
+        StampError::Trailer(TrailerError::ConcurrentRef) => CONCURRENT_REF_REASON,
+        StampError::Trailer(
+            TrailerError::WrongBranch
+            | TrailerError::BranchMoved
+            | TrailerError::Git { .. }
+            | TrailerError::MalformedCommit,
+        ) => STAMP_REASON,
+        StampError::HeldElsewhere => HELD_REASON,
+        StampError::Store { .. } => STAMP_STORE_REASON,
+    }
 }
 
 /// What the approvals of a `Verifying` cloud candidate decide (DPES-882).
@@ -732,7 +858,27 @@ impl Inner {
             ImportError::Retry
         })?;
         let approvals = CandidateApprovals::local().map_err(fail)?;
-        import_candidate(&self.store, &port, &approvals, task_id, run_id)
+        let requester = orchestrator_store::audit_identity::home_requester(
+            &self.config.data_dir,
+            self.config.export_user_id.as_deref(),
+        )
+        .map_err(|error| {
+            self.config.diagnostics.warn(
+                "cloud",
+                "cloud_import_unidentified",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            ImportError::Retry
+        })?;
+        import_candidate(
+            &self.store,
+            &port,
+            &approvals,
+            &requester,
+            &self.config.diagnostics,
+            task_id,
+            run_id,
+        )
     }
 
     /// Counts the consecutive import retries of `task_id`, and fails the import once it has retried

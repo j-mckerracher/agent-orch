@@ -1372,6 +1372,7 @@ dependencies = [
  "orchestrator-store",
  "serde_json",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]

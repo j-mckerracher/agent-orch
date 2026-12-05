@@ -77,6 +77,15 @@ describe("D15 local search", () => {
     expect(decision.status === "ok" && decision.data.hits.map((h) => h.kind)).toEqual(["decision"]);
   });
 
+  it("finds a task by the Correlation-Id of one of its attempts", async () => {
+    const correlation = "0190d6e1-7c2a-7f00-8a00-000000000002";
+    const traced = workstream("/r/traced", "traced", [["t9", "Ship export"]]);
+    traced.tasks[0] = { ...traced.tasks[0], correlationIds: [correlation] };
+    const search = createSearchSource(wsSource(okResult(ws.provenance, [traced], observation(NOW))), dqSource(dq), clock);
+    const result = await search.search(correlation);
+    expect(result.status === "ok" && result.data.hits.map((h) => [h.kind, h.id])).toEqual([["task", "t9"]]);
+  });
+
   it("mirrors input provenance, takes the oldest observation, and returns no hits for a blank query", async () => {
     const result = await createSearchSource(wsSource(ws), dqSource(dq), clock).search("   ");
     expect(result).toMatchObject({

@@ -172,6 +172,8 @@ export interface Attempt {
   state: AttemptState;
   /** Safe explanation for a failed attempt; absent in older task records. */
   failure_reason?: string;
+  /** The attempt's audit correlation id (DPES-741), which its commit trailers and pull request body carry. */
+  correlation_id?: string | null;
 }
 
 export interface Session {

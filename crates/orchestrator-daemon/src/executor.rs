@@ -25,7 +25,7 @@
 //! its task `Running` until the next daemon start reconciles it, and agent
 //! output is consumed but not persisted beyond the lifecycle events.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -77,11 +77,10 @@ use orchestrator_core::worker_status::{
     MAX_QUESTIONS_PER_WAIT,
 };
 use orchestrator_diagnostics::Diagnostics;
+use orchestrator_engine::candidate_stamp::{stamp_worktree_candidate, StampError};
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::verify::{pending_verifications, verify_attempt_bound, Verified};
-use orchestrator_git::commit_trailers::{
-    finish_stamp, prepare_stamp, require_branch, CandidateTrailers, TrailerError,
-};
+use orchestrator_git::commit_trailers::{require_branch, CandidateTrailers, TrailerError};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, reopen_task_worktree, slot_attached_to,
     BranchPrefix, Error as GitError, Released, Repository, SlotDirs, Treehouse,
@@ -91,8 +90,8 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, ProcessIdentity,
 };
 use orchestrator_store::{
-    CancellationOwner, CancellationStatus, SqliteStore, StampedCommit, Store, StoreError,
-    TaskRecord, UsageReceipt, UsageSource, WorkerQuestion,
+    CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError, TaskRecord,
+    UsageReceipt, UsageSource, WorkerQuestion,
 };
 use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
@@ -4984,7 +4983,7 @@ fn candidate_stamp(
     store: &SqliteStore,
     job: &Job,
 ) -> Result<CandidateStamp, String> {
-    let requester = crate::api::home_requester(
+    let requester = orchestrator_store::audit_identity::home_requester(
         &inner.config.data_dir,
         inner.config.export_user_id.as_deref(),
     )
@@ -5022,6 +5021,8 @@ const OVERSIZED_REASON: &str = "A commit on the task's branch is larger than MCA
 const CONCURRENT_REF_REASON: &str = "A ref outside this task was created or moved while MCAO stamped the candidate, so MCAO refused the stamp and left the task's branch as it was. Run the task again.";
 const BRANCH_MOVED_REASON: &str = "The task's branch moved while MCAO stamped the candidate, so MCAO refused the stamp and left the branch as it was. Run the task again.";
 const MERGE_TAG_REASON: &str = "A merge on the task's branch embeds a signed tag over a commit MCAO would rewrite, so MCAO refused the candidate. Keep a ref on the tagged commit, or rebuild the merge without the tag, then retry the task.";
+const TOO_MANY_COMMITS_REASON: &str = "The candidate adds more commits than MCAO stamps in one pass, so MCAO refused it. Split the work into smaller tasks, then retry the task.";
+const SIGNED_COMMIT_REASON: &str = "A commit on the task's branch is signed, and MCAO would drop its signature when it stamps the commit, so MCAO refused the candidate. Commit the candidate unsigned, then retry the task.";
 
 impl From<String> for CandidateFailure {
     fn from(detail: String) -> Self {
@@ -5044,6 +5045,8 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
         TrailerError::ConcurrentRef => CONCURRENT_REF_REASON,
         TrailerError::BranchMoved => BRANCH_MOVED_REASON,
         TrailerError::MergeTagNamesRewrite => MERGE_TAG_REASON,
+        TrailerError::TooManyCommits { .. } => TOO_MANY_COMMITS_REASON,
+        TrailerError::SignedCommit => SIGNED_COMMIT_REASON,
         TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
     };
     CandidateFailure { reason, detail }
@@ -5096,7 +5099,17 @@ fn commit_candidate(
             let email = format!("user.email={}", orchestrator_git::AGENT_EMAIL);
             git_checked(
                 worktree,
-                &["-c", &name, "-c", &email, "commit", "-m", &message],
+                &[
+                    "-c",
+                    &name,
+                    "-c",
+                    &email,
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    &message,
+                ],
             )?;
         }
     }
@@ -5128,8 +5141,7 @@ fn commit_candidate(
 }
 
 /// Stamps the candidate's commits with the task's trailers and records each commit MCAO writes in the store before the
-/// branch moves to it (DPES-741). A commit only a rewritten parent moved takes the record of the commit it replaces.
-/// Returns the branch's new tip.
+/// branch moves to it (DPES-741). The CLI stamps through the same function. Returns the branch's new tip.
 pub(crate) fn stamp_candidate(
     store: &SqliteStore,
     worktree: &Path,
@@ -5137,49 +5149,13 @@ pub(crate) fn stamp_candidate(
     branch: &str,
     trailers: &CandidateTrailers<'_>,
 ) -> Result<String, CandidateFailure> {
-    let recorded = store.stamped_commits(trailers.task_id).map_err(|error| {
-        CandidateFailure::from(format!("cannot read the stamped commits: {error}"))
-    })?;
-    let known: HashSet<String> = recorded.keys().cloned().collect();
-    let stamp = prepare_stamp(worktree, base, branch, trailers, &known).map_err(|error| {
-        refused(
-            &error,
-            format!("cannot stamp the candidate's commits: {error}"),
-        )
-    })?;
-    let mut records = Vec::with_capacity(stamp.rewrites().len());
-    for rewrite in stamp.rewrites() {
-        let (requester, correlation_id) = if rewrite.fresh {
-            (
-                trailers.requester.to_owned(),
-                trailers.correlation_id.to_owned(),
-            )
-        } else {
-            let previous = recorded.get(&rewrite.previous).ok_or_else(|| {
-                CandidateFailure::from(
-                    "a rewritten commit has no record of the commit it replaces".to_owned(),
-                )
-            })?;
-            (previous.requester.clone(), previous.correlation_id.clone())
-        };
-        records.push(StampedCommit {
-            commit: rewrite.commit.clone(),
-            requester,
-            correlation_id,
-        });
-    }
-    store
-        .record_stamped_commits(trailers.task_id, &records)
-        .map_err(|error| {
-            CandidateFailure::from(format!("cannot record the stamped commits: {error}"))
-        })?;
-    finish_stamp(worktree, &stamp).map_err(|error| {
-        refused(
-            &error,
-            format!("cannot move the candidate's branch: {error}"),
-        )
-    })?;
-    Ok(stamp.tip().to_owned())
+    stamp_worktree_candidate(store, worktree, base, branch, trailers).map_err(|error| {
+        let detail = format!("cannot stamp the candidate's commits: {error}");
+        match &error {
+            StampError::Trailer(trailer) => refused(trailer, detail),
+            StampError::HeldElsewhere | StampError::Store { .. } => CandidateFailure::from(detail),
+        }
+    })
 }
 
 /// Terminates the process trees of agents whose owner daemon is gone, then lets

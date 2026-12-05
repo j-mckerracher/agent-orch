@@ -19,6 +19,7 @@ const TASK: &str = "task-880";
 const APPROVAL: &str = "pr-approval-0123456789abcdef";
 const REQUESTER: &str =
     "hmac-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CORRELATION: &str = "0190d6e1-7c2a-7f00-8a00-000000000001";
 
 fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
     Evidence {
@@ -26,6 +27,7 @@ fn evidence(outcomes: Vec<VerificationOutcome>) -> Evidence {
         task_id: TASK.to_owned(),
         approval_id: APPROVAL.to_owned(),
         requester: REQUESTER.to_owned(),
+        correlation_id: CORRELATION.to_owned(),
         run: RunId::parse(RUN).unwrap(),
         attempt: NonZeroU32::new(2).unwrap(),
         base: CommitSha::parse(BASE).unwrap(),
@@ -666,4 +668,10 @@ fn a_credential_shaped_requester_login_refuses_the_body() {
             })
         );
     }
+}
+
+#[test]
+fn the_body_names_the_candidate_correlation_id() {
+    let body = build(evidence(Vec::new())).unwrap();
+    assert!(body.contains(&format!("Correlation-Id: `{CORRELATION}`")));
 }

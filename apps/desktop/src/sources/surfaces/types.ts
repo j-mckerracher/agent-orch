@@ -80,6 +80,8 @@ export interface WorkstreamTask {
   state: TaskState;
   agent: string;
   dependencies: string[];
+  /** Audit correlation ids of the task's attempts (DPES-741), so a search by one names the task. */
+  correlationIds?: string[];
 }
 export type WorkstreamLifecycle = "active" | "suspended" | "archived";
 export type GateState = "pending" | "verified" | "failed";

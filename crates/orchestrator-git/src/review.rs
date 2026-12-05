@@ -38,10 +38,11 @@ impl ReviewGuard {
         })
     }
 
-    /// Adds the guard to `command`: no attributes file outside the repository is read, and no
-    /// configured driver runs.
+    /// Adds the guard to `command`: no attributes file outside the repository is read, no configured driver
+    /// runs, and no replacement object stands in for the commit it replaces.
     pub fn apply(&self, command: &mut Command) {
         command.env("GIT_ATTR_NOSYSTEM", "1");
+        command.env("GIT_NO_REPLACE_OBJECTS", "1");
         command.env("GIT_CONFIG_COUNT", self.settings.len().to_string());
         for (index, (key, value)) in self.settings.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), key);

@@ -854,6 +854,10 @@ fn every_commit_of_a_local_candidate_names_its_task_requester_and_correlation_id
         store.task_for_correlation_id(&correlation).unwrap(),
         Some(task_id.clone())
     );
+    assert_eq!(
+        task(&api, &task_id)["attempts"][0]["correlation_id"].as_str(),
+        Some(correlation.as_str())
+    );
     api.shutdown();
 }
 
