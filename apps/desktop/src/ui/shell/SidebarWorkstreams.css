@@ -3,17 +3,20 @@
 .shell-ws-group {
   display: grid;
   gap: 2px;
+  min-width: 0;
 }
 
 .shell-ws-header {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
-
 .shell-ws-toggle {
   flex: 1;
   min-width: 0;
+  gap: 8px;
+  padding: 10px 6px 10px 8px;
   border: 1px solid transparent;
   background: transparent;
   font: inherit;
@@ -21,19 +24,25 @@
   cursor: pointer;
 }
 
+.shell-ws-toggle .shell-nav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .shell-ws-toggle:hover {
   background: var(--soft-strong);
 }
 
 .shell-ws-open {
-  padding: 6px;
+  flex-shrink: 0;
+  padding: 6px 4px;
   border-radius: 6px;
   color: var(--muted);
   font-size: 18px;
   line-height: 1;
   text-decoration: none;
 }
-
 .shell-ws-open[aria-current="page"] {
   color: var(--ink);
 }
@@ -49,11 +58,11 @@
 .shell-ws-list {
   display: grid;
   gap: 2px;
+  min-width: 0;
   margin: 0;
   padding: 0 0 0 12px;
   list-style: none;
 }
-
 .shell-ws-row {
   position: relative;
   display: flex;

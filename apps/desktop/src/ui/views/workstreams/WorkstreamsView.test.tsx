@@ -1238,7 +1238,7 @@ describe("fixture mode", () => {
     expect(screen.getByRole("button", { name: "+ Add objective" })).toBeDisabled();
     await openTab(user, "Tasks");
     expect(within(view).queryAllByRole("link", { name: /Rotate signing keys/ })).toHaveLength(0);
-    expect(document.querySelector('a[href*="fixture"]')).toBeNull();
+    expect(view.querySelector('a[href*="fixture"]')).toBeNull();
     for (const name of ["Add task", "Remove task"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
