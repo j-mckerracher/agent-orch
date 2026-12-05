@@ -228,7 +228,7 @@ impl ProposeTask {
 
 /// Whether `action` is a task a coordinator proposes for a routed request. Only a coordinator's
 /// block may name a request (the global and workstream scopes refuse it), and the daemon checks
-/// that the request is open and of the coordinator's project. The request was routed by the
+/// that the request is open and of the coordinator's workstream. The request was routed by the
 /// global orchestrator from a user's word, so it is the task's origin even in a wake turn.
 fn serves_routed_request(action: &Action) -> bool {
     matches!(action, Action::TaskPropose(propose) if propose.request.is_some())
@@ -1241,8 +1241,7 @@ impl ActionBlock {
 /// Where a block was written. A workstream conversation may change only its own workstream. A
 /// top-level workstream may also split work off into its own sub-workstreams: create one, move
 /// unstarted work into it and route to it. A sub-workstream may not (`depth_cap_reached`), so
-/// the tree stops at three levels. A project coordinator (DPES-1108 phase 7) acts only inside its
-/// project, named by its `p-xxxxxxxx` code.
+/// the tree stops at three levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockScope<'a> {
     Global,
@@ -1250,7 +1249,6 @@ pub enum BlockScope<'a> {
     Workstream(&'a str),
     /// A sub-workstream, by id.
     SubWorkstream(&'a str),
-    Project(&'a str),
 }
 
 /// Why a block, or one of its actions, was refused. Only [`Rejection::line`] of a refused action
@@ -2064,7 +2062,6 @@ fn check_scope(action: &Action, scope: BlockScope<'_>) -> Result<(), BlockError>
             }
             workstream_scope(action, workstream)
         }
-        BlockScope::Project(project) => project_scope(action, project),
     };
     if inside {
         Ok(())
@@ -2152,51 +2149,6 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         }
         Action::WorkstreamAddRepository(add) => add.workstream_id == workstream,
         Action::WorkstreamRemoveRepository(remove) => remove.workstream_id == workstream,
-    }
-}
-
-/// A coordinator acts only on its own project (`project` is its code): tasks it proposes there,
-/// with no workstream, and tasks of the project, which the daemon checks against the store. It
-/// never touches workstreams, removes the project or routes work, so depth stays two.
-fn project_scope(action: &Action, project: &str) -> bool {
-    match action {
-        Action::TaskPropose(propose) => {
-            propose.project == project
-                && propose.workstream_id.is_none()
-                && propose.workstream_ref.is_none()
-                && propose.objective_id.is_none()
-        }
-        Action::TaskCancel(_)
-        | Action::TaskRetry(_)
-        | Action::TaskRevise(_)
-        | Action::DeliveryMerge(_)
-        | Action::DecisionHold(_)
-        | Action::DecisionAsk(_)
-        | Action::DecisionAnswer(_)
-        | Action::DecisionEscalate(_)
-        | Action::TaskMessage(_)
-        | Action::CoordinatorReport(_)
-        | Action::TaskArchive(_)
-        | Action::TaskDiscard(_)
-        | Action::MemoryRemove(_) => true,
-        // A coordinator writes its project's preferences and learnings; a write to the shared
-        // preferences is a denial, as in a workstream (`crate::memory::resolve`).
-        Action::MemorySet(_) => true,
-        Action::WorkstreamCreate(_)
-        | Action::WorkstreamUpdate(_)
-        | Action::WorkstreamAddRepository(_)
-        | Action::WorkstreamRemoveRepository(_)
-        | Action::ObjectiveAdd(_)
-        | Action::ObjectiveRevise(_)
-        | Action::WorkstreamLinkTask(_)
-        | Action::ProjectRemove(_)
-        | Action::ProjectRegister(_)
-        | Action::WorkstreamUnlinkTask(_)
-        | Action::WorkstreamPrioritize(_)
-        | Action::CoordinatorRoute(_)
-        | Action::WorkstreamTransferWork(_)
-        | Action::KnowledgeSet(_)
-        | Action::KnowledgeRemove(_) => false,
     }
 }
 
@@ -2324,7 +2276,7 @@ impl Action {
     }
 
     /// The routed request a `task.propose` or a `coordinator.report` names, which the daemon
-    /// checks is an open request of the coordinator's project.
+    /// checks is an open request of the coordinator's workstream.
     pub fn routed_request(&self) -> Option<&str> {
         match self {
             Self::TaskPropose(propose) => propose.request.as_deref(),
@@ -5193,10 +5145,6 @@ mod tests {
             sole_refusal(&block(&text), BlockScope::Workstream("ws-1")),
             Err(BlockError::OutOfScope)
         );
-        assert_eq!(
-            sole_refusal(&block(&text), BlockScope::Project("p-3fa9c1d2")),
-            Err(BlockError::OutOfScope)
-        );
     }
 
     #[test]
@@ -5233,10 +5181,6 @@ mod tests {
         assert!(parse_block(&block(&text), BlockScope::Workstream("ws-1")).is_ok());
         assert_eq!(
             sole_refusal(&block(&text), BlockScope::Workstream("ws-2")),
-            Err(BlockError::OutOfScope)
-        );
-        assert_eq!(
-            sole_refusal(&block(&text), BlockScope::Project("p-3fa9c1d2")),
             Err(BlockError::OutOfScope)
         );
     }
@@ -5311,7 +5255,7 @@ mod tests {
     }
 
     #[test]
-    fn a_knowledge_action_stays_in_its_own_workstream_and_out_of_a_project() {
+    fn a_knowledge_action_stays_in_its_own_workstream() {
         let set = json!({"kind": "knowledge.set", "workstream_id": "ws-2", "key": "k",
             "title": "t", "summary": "s", "body": "b"})
         .to_string();
@@ -5320,10 +5264,6 @@ mod tests {
         for text in [&set, &remove] {
             assert_eq!(
                 sole_refusal(&block(text), BlockScope::Workstream("ws-1")),
-                Err(BlockError::OutOfScope)
-            );
-            assert_eq!(
-                sole_refusal(&block(text), BlockScope::Project("p-3fa9c1d2")),
                 Err(BlockError::OutOfScope)
             );
             assert!(parse_block(&block(text), BlockScope::Global).is_ok());
@@ -5356,7 +5296,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_document_is_in_scope_for_any_workstream_but_not_a_project_coordinator() {
+    fn a_repository_document_is_in_scope_for_global_and_a_workstream() {
         let set = json!({"kind": "knowledge.set", "project": "p-3fa9c1d2", "key": "k",
             "title": "t", "summary": "s", "body": "b"})
         .to_string();
@@ -5367,10 +5307,6 @@ mod tests {
             assert_eq!(
                 sole_refusal(&block(text), BlockScope::Workstream("ws-1")),
                 Ok(())
-            );
-            assert_eq!(
-                sole_refusal(&block(text), BlockScope::Project("p-3fa9c1d2")),
-                Err(BlockError::OutOfScope)
             );
         }
     }
@@ -5996,14 +5932,6 @@ mod tests {
                 "{kind}"
             );
             assert_eq!(
-                sole_refusal(
-                    &block(&repository_change(kind, "ws-1")),
-                    BlockScope::Project("p-3fa9c1d2")
-                ),
-                Err(BlockError::OutOfScope),
-                "{kind}"
-            );
-            assert_eq!(
                 sole_refusal(&block(&repository_change(kind, "ws-2")), BlockScope::Global),
                 Ok(()),
                 "{kind}"
@@ -6028,53 +5956,24 @@ mod tests {
     }
 }
 
-/// Project coordinators (DPES-1108 phase 7): the project scope and the two coordinator kinds.
+/// Coordinators (DPES-1108 phase 7): who may route work, who may report, and their fields.
 #[cfg(test)]
 mod coordinator_tests {
     use super::tests::sole_refusal;
     use super::*;
 
-    const CODE: &str = "p-3fa9c1d2";
-
     fn block(actions: &str) -> String {
         format!("{ACTION_FENCE}\n{{\"mcao_actions\":1,\"actions\":[{actions}]}}\n```")
     }
 
-    fn in_project(actions: &str) -> Result<ActionBlock, BlockError> {
-        parse_block(&block(actions), BlockScope::Project(CODE))
+    fn in_workstream(actions: &str) -> Result<ActionBlock, BlockError> {
+        parse_block(&block(actions), BlockScope::Workstream("ws-1"))
     }
 
     const ROUTE: &str =
         r#"{"kind":"coordinator.route","workstream_id":"ws-1","work":"Fix the nightly export."}"#;
     const ANSWER: &str = r#"{"kind":"coordinator.report","verb":"answer","request":"r-0a1b2c","note":"The export runs again."}"#;
     const OWN_TASK: &str = r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Fix the export.","request":"r-0a1b2c"}"#;
-
-    #[test]
-    fn a_coordinator_acts_on_its_own_project_and_answers_its_requests() {
-        let parsed = in_project(&format!(
-            "{OWN_TASK},{ANSWER},{},{}",
-            r#"{"kind":"task.retry","task_id":"task-1"}"#,
-            r#"{"kind":"decision.ask","task_id":"task-1","question":"Which?"}"#
-        ))
-        .unwrap();
-        assert_eq!(parsed.actions().len(), 4);
-        assert_eq!(parsed.actions()[0].routed_request(), Some("r-0a1b2c"));
-        assert_eq!(parsed.actions()[1].routed_request(), Some("r-0a1b2c"));
-    }
-
-    #[test]
-    fn a_coordinator_cannot_route_reach_another_project_or_touch_workstreams() {
-        for refused in [
-            ROUTE.to_owned(),
-            r#"{"kind":"task.propose","project":"p-00000000","objective":"Elsewhere."}"#.to_owned(),
-            r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"X.","workstream_id":"ws-1"}"#.to_owned(),
-            r#"{"kind":"workstream.create","title":"New"}"#.to_owned(),
-            r#"{"kind":"workstream.link_task","workstream_id":"ws-1","task_id":"task-1"}"#.to_owned(),
-            r#"{"kind":"project.remove","project":"p-3fa9c1d2"}"#.to_owned(),
-        ] {
-            assert_eq!(sole_refusal(&block(&refused), BlockScope::Project(CODE)), Err(BlockError::OutOfScope), "{refused}");
-        }
-    }
 
     #[test]
     fn only_the_global_conversation_routes_and_only_a_coordinator_reports() {
@@ -6134,7 +6033,7 @@ mod coordinator_tests {
             let scope = if action.contains("route") {
                 BlockScope::Global
             } else {
-                BlockScope::Project(CODE)
+                BlockScope::Workstream("ws-1")
             };
             assert_eq!(
                 sole_refusal(&block(action), scope).unwrap_err(),
@@ -6145,22 +6044,24 @@ mod coordinator_tests {
         assert_eq!(
             parse_block(
                 &block(r#"{"kind":"coordinator.report","verb":"later","note":"X."}"#),
-                BlockScope::Project(CODE)
+                BlockScope::Workstream("ws-1")
             )
             .unwrap_err(),
             BlockError::Malformed
         );
         // A caveat or a blocker needs no request.
-        assert!(in_project(
-            r#"{"kind":"coordinator.report","verb":"caveat","note":"Slow CI.","key":"ci-slow"}"#
-        )
-        .is_ok());
+        assert!(
+            in_workstream(
+                r#"{"kind":"coordinator.report","verb":"caveat","note":"Slow CI.","key":"ci-slow"}"#
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn an_answer_replaces_a_pending_answer_to_the_same_request() {
-        let first = in_project(ANSWER).unwrap().actions()[0].canonical(None);
-        let second = in_project(
+        let first = in_workstream(ANSWER).unwrap().actions()[0].canonical(None);
+        let second = in_workstream(
             r#"{"kind":"coordinator.report","verb":"answer","request":"r-0a1b2c","note":"Fixed and merged."}"#,
         )
         .unwrap()

@@ -328,7 +328,6 @@ impl DaemonApi {
     ) -> DecisionRecord {
         let (scope_kind, scope_id, workstream_id) = match target {
             ConversationTarget::Global => ("global", None, None),
-            ConversationTarget::Project(id) => ("project", Some(id.clone()), None),
             ConversationTarget::Workstream(id) => {
                 ("workstream", Some(id.clone()), Some(id.clone()))
             }
@@ -522,14 +521,6 @@ impl DaemonApi {
         };
         match (self.effective_routing(question)?, target) {
             (QuestionRouting::GlobalOrchestrator, ConversationTarget::Global) => Ok(()),
-            (QuestionRouting::DispatchingOrchestrator, ConversationTarget::Project(project_id)) => {
-                let owner = self.store.task_supervisor(task_id)?;
-                if matches!(&owner, Some((CoordinatorTarget::Project(p), _)) if p == project_id) {
-                    Ok(())
-                } else {
-                    Err(RpcError::Forbidden.into())
-                }
-            }
             (QuestionRouting::ParentWorkstream, ConversationTarget::Workstream(workstream_id)) => {
                 let holders = super::wake::question_holders(&self.store, question)?;
                 if holders.parent.as_deref() == Some(workstream_id.as_str()) {
@@ -566,20 +557,7 @@ impl DaemonApi {
                     )
                 },
             ),
-            None => {
-                let project = question
-                    .scope
-                    .as_deref()
-                    .and_then(super::wake::target_of)
-                    .and_then(|target| match target {
-                        ConversationTarget::Project(project_id) => {
-                            Some(super::actions::project_code(&project_id))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                (String::new(), project)
-            }
+            None => (String::new(), String::new()),
         };
         let state = match question.closing.as_ref().map(|closing| closing.kind) {
             None => "open",

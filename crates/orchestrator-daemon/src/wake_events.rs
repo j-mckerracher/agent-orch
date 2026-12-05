@@ -619,8 +619,7 @@ mod tests {
     ) -> orchestrator_store::CoordinatorReport {
         orchestrator_store::CoordinatorReport {
             id: "rep-1".into(),
-            target: orchestrator_store::CoordinatorTarget::Project("/repo/billing".into()),
-            project_id: "/repo/billing".into(),
+            target: orchestrator_store::CoordinatorTarget::Workstream("billing".into()),
             author: author.into(),
             verb: verb.into(),
             request_id: Some("r-0a1b2c".into()),

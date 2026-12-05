@@ -66,7 +66,6 @@ use crate::executor::{serving, StopGate};
 const LOG: &str = "wake";
 const GLOBAL_SCOPE: &str = "conversation:global";
 const WORKSTREAM_PREFIX: &str = "conversation:workstream:";
-const PROJECT_PREFIX: &str = "conversation:project:";
 /// Routed requests and coordinator reports turned into wake records per pass.
 const COORDINATOR_PAGE: usize = 64;
 /// Failed action proposals turned into wake records per pass.
@@ -102,7 +101,6 @@ pub(crate) fn scope_of(target: &ConversationTarget) -> String {
     match target {
         ConversationTarget::Global => GLOBAL_SCOPE.to_owned(),
         ConversationTarget::Workstream(id) => format!("{WORKSTREAM_PREFIX}{id}"),
-        ConversationTarget::Project(id) => format!("{PROJECT_PREFIX}{id}"),
     }
 }
 
@@ -111,12 +109,8 @@ pub(crate) fn target_of(scope: &str) -> Option<ConversationTarget> {
     if scope == GLOBAL_SCOPE {
         return Some(ConversationTarget::Global);
     }
-    if let Some(id) = scope
-        .strip_prefix(PROJECT_PREFIX)
-        .filter(|id| !id.is_empty())
-    {
-        return Some(ConversationTarget::Project(id.to_owned()));
-    }
+    // A "conversation:project:<id>" scope belongs to a retired repository coordinator: it is
+    // no target, and callers skip it.
     scope
         .strip_prefix(WORKSTREAM_PREFIX)
         .filter(|id| !id.is_empty())
@@ -195,17 +189,9 @@ fn coordinator_fact(
     succeeded.then_some(CoordinatorFact::TaskDone)
 }
 
-/// The owning coordinator target, when `facts` place a task in a project or workstream scope.
+/// The owning coordinator target, when `facts` place a task in a workstream scope.
 fn owning_target(facts: Option<&TaskWakeFacts>) -> Option<orchestrator_store::CoordinatorTarget> {
     let scope = &facts?.scope;
-    if let Some(project_id) = scope
-        .strip_prefix(PROJECT_PREFIX)
-        .filter(|id| !id.is_empty())
-    {
-        return Some(orchestrator_store::CoordinatorTarget::Project(
-            project_id.to_owned(),
-        ));
-    }
     scope
         .strip_prefix(WORKSTREAM_PREFIX)
         .filter(|id| !id.is_empty())
@@ -218,7 +204,7 @@ fn report_needs_model(author: &str, verb: &str) -> bool {
     author == "coordinator" || matches!(verb, "task_failed" | "question_raised" | "worker_blocked")
 }
 
-/// Who holds a question's tiers: the workstream or project that supervises its task, and the
+/// Who holds a question's tiers: the workstream that supervises its task, and the
 /// workstream above a sub-workstream supervisor. A question with no task has neither.
 pub(crate) struct QuestionHolders {
     pub(crate) supervisor: Option<CoordinatorTarget>,
@@ -258,7 +244,6 @@ pub(crate) fn holder_target(
                 .as_ref()
                 .map(|supervisor| match supervisor {
                     CoordinatorTarget::Workstream(id) => ConversationTarget::Workstream(id.clone()),
-                    CoordinatorTarget::Project(id) => ConversationTarget::Project(id.clone()),
                 })
         }
         QuestionRouting::ParentWorkstream => {
@@ -270,7 +255,7 @@ pub(crate) fn holder_target(
 }
 
 /// Whether a holder's state lets it act on a question: its wake turns run at all, and a workstream
-/// is active, with the workstream above it too when it has one. A project has no state here.
+/// is active, with the workstream above it too when it has one.
 pub(crate) fn tier_state_admits(
     store: &SqliteStore,
     holder: &ConversationTarget,
@@ -327,7 +312,6 @@ fn reroute_audit(
 ) -> DecisionRecord {
     let (scope_kind, scope_id, workstream_id) = match holder_target(from, holders) {
         Some(ConversationTarget::Workstream(id)) => ("workstream", Some(id.clone()), Some(id)),
-        Some(ConversationTarget::Project(id)) => ("project", Some(id), None),
         Some(ConversationTarget::Global) | None => ("global", None, None),
     };
     DecisionRecord {
@@ -982,28 +966,13 @@ impl WakeService {
     }
 
     /// Task events are interpreted in their workstream with a notice in Global. Reports
-    /// instead relay in Global, with a notice in the workstream. A coordinator's task is its
-    /// coordinator's alone, reports included: Global hears of it only through the parent
-    /// channel (`coordinator_scan`), never through a copy of the record (DPES-1108 phase 7).
+    /// instead relay in Global, with a notice in the workstream.
     fn expand(
         candidate: Candidate,
         scope: &str,
         notify_global: bool,
         out: &mut Vec<NewWakeRecord>,
     ) {
-        if scope.starts_with(PROJECT_PREFIX) {
-            out.push(NewWakeRecord {
-                scope: scope.to_owned(),
-                kind: candidate.kind,
-                subject: candidate.subject,
-                dedupe_key: candidate.dedupe_key,
-                notice: candidate.notice,
-                needs_model: candidate.kind.needs_model(),
-                stalled_task_id: candidate.stalled_task_id,
-                task_id: candidate.raw_task_id,
-            });
-            return;
-        }
         out.push(NewWakeRecord {
             scope: scope.to_owned(),
             kind: candidate.kind,
@@ -1185,9 +1154,6 @@ impl WakeService {
             .collect();
         for report in &reports {
             let label = match &report.target {
-                orchestrator_store::CoordinatorTarget::Project(project_id) => {
-                    super::conversation_snapshot::project_label(project_id)
-                }
                 orchestrator_store::CoordinatorTarget::Workstream(workstream_id) => {
                     format!("workstream {workstream_id}")
                 }
@@ -1443,9 +1409,7 @@ impl WakeService {
     /// Where a coordinator's report wakes: a sub-workstream's to its parent, which summarises it
     /// upward, and every other report's to Global.
     fn report_scope(&self, target: &CoordinatorTarget) -> Result<String, String> {
-        let CoordinatorTarget::Workstream(workstream_id) = target else {
-            return Ok(GLOBAL_SCOPE.to_owned());
-        };
+        let CoordinatorTarget::Workstream(workstream_id) = target;
         let workstream = self
             .store
             .get_workstream(workstream_id)
@@ -1869,14 +1833,6 @@ impl WakeService {
                 self.state().debounce.forget(&scope);
                 continue;
             };
-            // A removed coordinator takes no turn. Its tasks are back with Global, and its
-            // records wait for a restore.
-            if matches!(target, ConversationTarget::Project(_))
-                && self.conversations.require_target(&target).is_err()
-            {
-                self.state().debounce.forget(&scope);
-                continue;
-            }
             // One wake turn per scope, and a wake waits while a user turn runs.
             match self.store.running_conversation_turn(&target) {
                 Ok(None) => {}

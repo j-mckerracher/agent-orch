@@ -50,7 +50,7 @@ pub enum WakeKind {
     WorkerNeedsDecision,
     /// A task's worker reported that it is blocked and waits for help.
     WorkerBlocked,
-    /// Work the global orchestrator routed to a project's coordinator (DPES-1108 phase 7). Its
+    /// Work the global orchestrator routed to a workstream's coordinator (DPES-1108 phase 7). Its
     /// record is in the coordinator's scope.
     RoutedRequest,
     /// A coordinator's report for the global orchestrator: a fact the daemon wrote or the

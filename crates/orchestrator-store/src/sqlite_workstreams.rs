@@ -1609,10 +1609,16 @@ mod tests {
         assert_eq!(child.contract.parent_id.as_deref(), Some("t1"));
         // The one intended loss: 0053 made coordinators opt-in and removed every
         // coordinator that existed, with its notes.
-        assert!(store
-            .coordinator_entries_after("p1", 0, 10)
-            .unwrap()
-            .is_empty());
+        let entries: i64 = store
+            .call(|pool| async move {
+                Ok(
+                    sqlx::query_scalar("SELECT COUNT(*) FROM coordinator_entries")
+                        .fetch_one(&pool)
+                        .await?,
+                )
+            })
+            .unwrap();
+        assert_eq!(entries, 0);
         assert!(store.list_workstreams(None).unwrap().is_empty());
 
         store

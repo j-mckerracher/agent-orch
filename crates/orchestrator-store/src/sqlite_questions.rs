@@ -88,8 +88,8 @@ pub struct DecisionQuestion {
     pub id: String,
     /// The task this question is bound to, or `None` for a conversation-scoped question.
     pub task_id: Option<String>,
-    /// The conversation scope (`conversation:global`, `conversation:workstream:...`,
-    /// `conversation:project:...`) that raised this question, if any.
+    /// The conversation scope (`conversation:global` or `conversation:workstream:...`) that raised
+    /// this question, if any.
     pub scope: Option<String>,
     /// The conversation turn that raised this question via `decision.ask`, if any.
     pub turn_id: Option<String>,

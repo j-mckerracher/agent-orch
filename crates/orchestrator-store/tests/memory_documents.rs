@@ -263,7 +263,7 @@ fn a_conversation_reads_the_shared_preferences_and_only_its_own_documents() {
     let (_directory, store) = open();
     let global = MemoryScope::Global;
     let w1 = MemoryScope::Workstream("w1".to_owned());
-    let p1 = MemoryScope::Project("/work/p1".to_owned());
+    let w3 = MemoryScope::Workstream("w3".to_owned());
     let set = |kind, scope: &MemoryScope, key: &str| {
         store
             .set_memory_entry(kind, scope, key, "A fact.", USER, 1)
@@ -273,7 +273,7 @@ fn a_conversation_reads_the_shared_preferences_and_only_its_own_documents() {
     set(LEARNING, &global, "global-learning");
     set(PREFERENCE, &w1, "w1-pref");
     set(LEARNING, &w1, "w1-learning");
-    set(PREFERENCE, &p1, "p1-pref");
+    set(PREFERENCE, &w3, "w3-pref");
     set(
         LEARNING,
         &MemoryScope::Workstream("w2".to_owned()),
@@ -298,10 +298,10 @@ fn a_conversation_reads_the_shared_preferences_and_only_its_own_documents() {
     assert_eq!(keys(memory.learnings), ["w1-learning"]);
 
     let memory = store
-        .conversation_memory(&ConversationTarget::Project("/work/p1".to_owned()))
+        .conversation_memory(&ConversationTarget::Workstream("w3".to_owned()))
         .unwrap();
     assert_eq!(keys(memory.shared), ["shared"]);
-    assert_eq!(keys(memory.local), ["p1-pref"]);
+    assert_eq!(keys(memory.local), ["w3-pref"]);
     assert!(memory.learnings.is_empty());
 }
 

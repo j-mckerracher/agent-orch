@@ -125,7 +125,7 @@ pub struct DispatchDefaults {
     /// Scout tasks. A missing primary means the implementation primary.
     #[serde(default, skip_serializing_if = "RoleChoices::is_empty")]
     pub scout: RoleChoices,
-    /// Workstream and project conversations. A missing primary means the Global default.
+    /// Workstream conversations. A missing primary means the Global default.
     #[serde(default, skip_serializing_if = "RoleChoices::is_empty")]
     pub sub_orchestrator: RoleChoices,
 }

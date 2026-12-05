@@ -24,26 +24,6 @@ pub(super) fn new_api() -> (tempfile::TempDir, DaemonApi) {
     (directory, api)
 }
 
-/// Applies migration 0142 to a store a test seeded with repository coordinators, the way opening
-/// a store that predates the migration does.
-pub(super) fn retire_repository_coordinators(directory: &std::path::Path) {
-    use sqlx::Connection;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
-        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../orchestrator-store/migrations/0142_retire_repository_coordinators.sql"
-        ))
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    });
-}
-
 pub(super) fn call(api: &DaemonApi, method: &str, params: Value) -> Result<Value, RpcError> {
     api.dispatch(method, params)
 }

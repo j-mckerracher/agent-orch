@@ -3120,7 +3120,7 @@ pub(crate) fn cli_guard_for_launch(
     }
     let effective_project = match role {
         CliRole::Global | CliRole::WorkstreamCoordinator | CliRole::Reviewer => None,
-        CliRole::ProjectCoordinator | CliRole::Worker => project_code,
+        CliRole::Worker => project_code,
     };
     let now = unix_now_ms();
     let grants = store

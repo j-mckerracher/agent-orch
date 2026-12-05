@@ -841,7 +841,6 @@ impl Turn<'_> {
                     MAX_LISTED,
                 )
                 .map_err(Fail::from_store)?,
-            (None, ConversationTarget::Project(_)) => return Err(Fail::NotFound),
             (None, ConversationTarget::Global) => newest_reports_of_every_project(store)?,
         };
         let rows = reports
@@ -871,7 +870,6 @@ impl Turn<'_> {
             ConversationTarget::Workstream(own) => {
                 id == own.as_str() || self.is_direct_child(id, own)
             }
-            ConversationTarget::Project(_) => false,
         };
         if readable {
             Ok(Some(id.to_owned()))
@@ -927,7 +925,6 @@ impl Turn<'_> {
                 &requested,
                 ConversationTarget::Workstream(id) if id == own || self.is_direct_child(id, own)
             ),
-            ConversationTarget::Project(_) => false,
         };
         if !allowed {
             return Err(Fail::NotFound);
@@ -1403,7 +1400,6 @@ impl Turn<'_> {
                     Err(Fail::NotFound)
                 }
             }
-            (ConversationTarget::Project(_), _) => Err(Fail::MethodNotFound),
         }
     }
 

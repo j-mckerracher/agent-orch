@@ -1025,7 +1025,7 @@ fn an_unused_conversation_reads_as_empty_not_as_an_error() {
     assert_eq!(page["next_after_sequence"], 0);
 }
 
-// DPES-1105: clearing history and removing project coordinators.
+// DPES-1105: clearing a conversation's history.
 
 fn clear(api: &DaemonApi, target: Value, key: &str) -> Result<Value, RpcError> {
     api.dispatch(
@@ -1051,13 +1051,22 @@ fn on_disk(directory: &std::path::Path, needle: &str) -> bool {
 
 #[test]
 fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
-    let runtime = TestRuntime::new(Mode::Reply(vec!["REPLY-MARKER-4421".into()]));
-    let (directory, api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
+    let runtime = TestRuntime::new(Mode::Reply(vec!["GLOBAL-REPLY-4421".into()]));
+    let (directory, mut api) = api_with(runtime, true, Arc::new(Directory(&["ws-keep"])));
     let ws = json!({"kind": "workstream", "workstream_id": "ws-keep"});
     send(&api, global(), "GLOBAL-MESSAGE-4421", "k1").unwrap();
+    // Swap the runtime reply marker for the workstream turn so we can prove Global's reply text
+    // is erased from disk while the workstream's reply text survives.
+    api.conversations = ConversationService::new(
+        api.store.clone(),
+        api.project_roots.clone(),
+        TestRuntime::new(Mode::Reply(vec!["WS-REPLY-9988".into()])),
+        Arc::new(Directory(&["ws-keep"])),
+        true,
+        api.config.load.clone(),
+        api.config.provider_limits.clone(),
+    );
     send(&api, ws.clone(), "WS-MESSAGE-9988", "k-ws").unwrap();
-    assert!(on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
-    assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
 
     let cleared = clear(&api, global(), "k2").unwrap();
     assert_eq!(cleared["cleared"], true);
@@ -1074,9 +1083,13 @@ fn clearing_one_conversation_keeps_the_others_and_leaves_no_text_on_disk() {
     assert!(ws_entries
         .iter()
         .any(|entry| entry["body"] == "WS-MESSAGE-9988"));
+    // Release the SQLite connection before scanning files on disk so Windows does not fail with
+    // sharing/lock errors on store.sqlite-shm / store.sqlite-wal.
+    drop(api);
     assert!(!on_disk(directory.path(), "GLOBAL-MESSAGE-4421"));
+    assert!(!on_disk(directory.path(), "GLOBAL-REPLY-4421"));
     assert!(on_disk(directory.path(), "WS-MESSAGE-9988"));
-    assert!(on_disk(directory.path(), "REPLY-MARKER-4421"));
+    assert!(on_disk(directory.path(), "WS-REPLY-9988"));
 }
 
 #[test]
@@ -1163,25 +1176,6 @@ fn a_clear_moves_the_generation_and_a_stale_cursor_is_a_replay_gap() {
     // A message sent after the clear reads as new, under the new generation.
     send(&api, global(), "again", "k3").unwrap();
     assert_eq!(get(&api, global(), 0)["clear_generation"], 1);
-}
-
-/// A project is no conversation target any more: it is refused as invalid params and writes nothing.
-#[test]
-fn a_project_target_is_refused_as_invalid_params() {
-    let (_directory, api) = pinned(TestRuntime::new(Mode::Hold));
-    let project = json!({"kind": "project", "project_id": "p1"});
-    assert_eq!(
-        api.dispatch("conversations.get", json!({"target": project.clone()})),
-        Err(RpcError::InvalidParams)
-    );
-    assert_eq!(
-        send(&api, project, "hi", "k1"),
-        Err(RpcError::InvalidParams)
-    );
-    assert!(get(&api, global(), 0)["entries"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 }
 
 #[test]

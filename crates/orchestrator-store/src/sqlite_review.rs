@@ -1,9 +1,8 @@
-//! SQLite persistence for the coordinator conversation and review decisions.
+//! SQLite persistence for review decisions.
 //!
-//! Coordinator entries are project-scoped and never change task state. A change
-//! request is feedback bound to one approval and its candidate commit. It does
-//! not approve, reject, or supersede the approval. Approving while a change
-//! request exists is refused in the same transaction that would approve.
+//! A change request is feedback bound to one approval and its candidate commit. It does
+//! not approve, reject, or supersede the approval. Approving while a change request exists is
+//! refused in the same transaction that would approve.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,22 +25,6 @@ use crate::{SqliteStore, StoreError};
 
 /// Largest accepted change-request feedback, in bytes.
 pub const MAX_FEEDBACK_BYTES: usize = 8 * 1024;
-
-/// One coordinator message or proposal in a project conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoordinatorEntry {
-    pub sequence: i64,
-    pub id: String,
-    pub project_id: String,
-    /// `message` or `proposal`.
-    pub kind: String,
-    /// `user` or `coordinator`.
-    pub author: String,
-    pub body: String,
-    /// Structured validation outcome; present exactly for proposals.
-    pub validation: Option<Value>,
-    pub created_at: String,
-}
 
 /// Reviewer feedback bound to one approval and candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,88 +106,6 @@ impl From<StoreError> for ReviewError {
 }
 
 impl SqliteStore {
-    /// Append one entry to a project's coordinator conversation.
-    ///
-    /// `validation` must be present exactly for `proposal` entries. The project
-    /// must exist; the foreign key rejects an unknown project.
-    pub fn append_coordinator_entry(
-        &self,
-        id: &str,
-        project_id: &str,
-        kind: &str,
-        author: &str,
-        body: &str,
-        validation: Option<&Value>,
-    ) -> Result<CoordinatorEntry, StoreError> {
-        let (id, project_id, kind, author, body) = (
-            id.to_owned(),
-            project_id.to_owned(),
-            kind.to_owned(),
-            author.to_owned(),
-            body.to_owned(),
-        );
-        let validation = validation.map(serde_json::to_string).transpose()?;
-        self.call(move |pool| async move {
-            let row = sqlx::query(
-                "INSERT INTO coordinator_entries (id, project_id, kind, author, body, validation) \
-                 VALUES (?, ?, ?, ?, ?, ?) \
-                 RETURNING sequence, id, project_id, kind, author, body, validation, created_at",
-            )
-            .bind(&id)
-            .bind(&project_id)
-            .bind(&kind)
-            .bind(&author)
-            .bind(&body)
-            .bind(validation)
-            .fetch_one(&pool)
-            .await?;
-            decode_entry(row)
-        })
-    }
-
-    /// One coordinator entry by id, or `None` once a history clear has deleted it.
-    pub fn coordinator_entry(&self, id: &str) -> Result<Option<CoordinatorEntry>, StoreError> {
-        let id = id.to_owned();
-        self.call(move |pool| async move {
-            sqlx::query(
-                "SELECT sequence, id, project_id, kind, author, body, validation, created_at \
-                 FROM coordinator_entries WHERE id = ?",
-            )
-            .bind(id)
-            .fetch_optional(&pool)
-            .await?
-            .map(decode_entry)
-            .transpose()
-        })
-    }
-
-    /// Load a bounded page of one project's conversation in sequence order.
-    pub fn coordinator_entries_after(
-        &self,
-        project_id: &str,
-        after_sequence: i64,
-        limit: usize,
-    ) -> Result<Vec<CoordinatorEntry>, StoreError> {
-        if after_sequence < 0 {
-            return Err(StoreError::InvalidEventCursor);
-        }
-        let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
-        let project_id = project_id.to_owned();
-        self.call(move |pool| async move {
-            let rows = sqlx::query(
-                "SELECT sequence, id, project_id, kind, author, body, validation, created_at \
-                 FROM coordinator_entries WHERE project_id = ? AND sequence > ? \
-                 ORDER BY sequence LIMIT ?",
-            )
-            .bind(project_id)
-            .bind(after_sequence)
-            .bind(limit)
-            .fetch_all(&pool)
-            .await?;
-            rows.into_iter().map(decode_entry).collect()
-        })
-    }
-
     /// Load the readable parameters stored with an approval, when present.
     pub fn approval_parameters(&self, approval_id: &str) -> Result<Option<Value>, StoreError> {
         let approval_id = approval_id.to_owned();
@@ -520,22 +421,6 @@ where
     store
         .call(move |pool| async move { Ok(operation(pool).await) })
         .map_err(ReviewError::Store)?
-}
-
-fn decode_entry(row: SqliteRow) -> Result<CoordinatorEntry, StoreError> {
-    let validation: Option<String> = row.try_get("validation")?;
-    Ok(CoordinatorEntry {
-        sequence: row.try_get("sequence")?,
-        id: row.try_get("id")?,
-        project_id: row.try_get("project_id")?,
-        kind: row.try_get("kind")?,
-        author: row.try_get("author")?,
-        body: row.try_get("body")?,
-        validation: validation
-            .map(|text| serde_json::from_str(&text))
-            .transpose()?,
-        created_at: crate::instant::instant(&row, "created_at")?,
-    })
 }
 
 fn decode_change_request(row: SqliteRow) -> Result<ChangeRequest, ReviewError> {

@@ -262,7 +262,7 @@ enum TaskOriginPlan {
     },
 }
 
-/// A task's owning coordinator (project or workstream) and the routed request the task serves.
+/// A task's owning workstream coordinator and the routed request the task serves.
 #[derive(Clone)]
 struct Owner {
     target: CoordinatorTarget,
@@ -1061,11 +1061,6 @@ impl ProposeExec {
         // is ever read as the global orchestrator's (DPES-1108 phase 7).
         if let Some(owner) = &self.owner {
             match &owner.target {
-                CoordinatorTarget::Project(project_id) => {
-                    api.store
-                        .set_task_coordinator(&task_id, project_id, owner.request_id.as_deref())
-                        .map_err(coordinator_error)?;
-                }
                 CoordinatorTarget::Workstream(workstream_id) => {
                     if let Some(request_id) = owner.request_id.as_deref() {
                         api.store
@@ -2173,8 +2168,9 @@ impl DaemonApi {
         proposal: &ActionProposal,
         execution: &Execution,
     ) -> Result<bool, ActionError> {
-        if let Some(project) = proposal.scope_project() {
-            return self.within_project(project, execution);
+        // A retired repository conversation's proposal names no target, so nothing runs for it.
+        if proposal.scope_project().is_some() {
+            return Ok(false);
         }
         let Some(workstream) = proposal.scope_workstream() else {
             // The global conversation routes; only a coordinator reports, and only a workstream
@@ -2260,75 +2256,10 @@ impl DaemonApi {
                 CoordinatorTarget::Workstream(target) => {
                     self.store.get_workstream(target)?.parent_id.as_deref() == Some(workstream)
                 }
-                CoordinatorTarget::Project(_) => false,
             },
         })
     }
 
-    /// A coordinator's proposal (DPES-1108 phase 7) runs only inside its own project: its tasks,
-    /// owned by it and linked to no workstream, the tasks of the project that are not supervised
-    /// by a workstream, and its own reports. It never routes, so depth stays two.
-    fn within_project(&self, project: &str, execution: &Execution) -> Result<bool, ActionError> {
-        Ok(match execution {
-            Execution::Propose(exec) => {
-                exec.submit.contract.project_id == project
-                    && exec.link.is_none()
-                    && !exec.default_link
-                    && exec.owner.as_ref().is_some_and(|owner| {
-                        owner.target == CoordinatorTarget::Project(project.to_owned())
-                    })
-            }
-            Execution::ReviseTask(exec) => self.task_in_project(&exec.old_task_id, project)?,
-            Execution::Cancel(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::Retry(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::HoldDecision(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::AskDecision(request) => match request.task_id.as_deref() {
-                Some(task_id) => self.task_in_project(task_id, project)?,
-                None => request.scope == format!("conversation:project:{project}"),
-            },
-            Execution::AnswerDecision(_) | Execution::EscalateDecision(_) => true,
-            Execution::MessageTask(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::Report(request) => {
-                request.target == CoordinatorTarget::Project(project.to_owned())
-            }
-            // A coordinator writes only its own project's documents; shared ones were
-            // refused when the execution was built (DPES-1108 integration).
-            Execution::SetMemory(request) => {
-                request.document.1 == MemoryScope::Project(project.to_owned())
-            }
-            Execution::ArchiveTask(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::DiscardTask(request) => self.task_in_project(&request.task_id, project)?,
-            Execution::RemoveMemory(request) => {
-                request.document.1 == MemoryScope::Project(project.to_owned())
-            }
-            Execution::Create(_)
-            | Execution::Update(_)
-            | Execution::AddRepository(_)
-            | Execution::RemoveRepository(_)
-            | Execution::AddObjective(_)
-            | Execution::Revise(_)
-            | Execution::Link(_)
-            | Execution::RemoveProject(_)
-            | Execution::RegisterProject(_)
-            | Execution::UnlinkTask(_)
-            | Execution::PrioritizeWorkstream(_)
-            | Execution::SetKnowledge(_)
-            | Execution::RemoveKnowledge(_)
-            | Execution::Transfer(_)
-            | Execution::Route(_) => false,
-        })
-    }
-
-    /// Whether the task belongs to the project and is not supervised by a workstream.
-    fn task_in_project(&self, task_id: &str, project: &str) -> Result<bool, ActionError> {
-        let Some(task) = find_task(self, task_id)? else {
-            return Ok(false);
-        };
-        if task.contract.project_id != project {
-            return Ok(false);
-        }
-        Ok(self.store.workstream_task_link(task_id)?.is_none())
-    }
     fn task_in_workstream(&self, task_id: &str, workstream: &str) -> Result<bool, ActionError> {
         let link = self.store.workstream_task_link(task_id)?;
         Ok(link.is_some_and(|link| link.workstream_id == workstream))
@@ -2509,22 +2440,15 @@ impl DaemonApi {
             Action::TaskPropose(propose) => {
                 let request_id = propose.request.clone();
                 let coordinator_target = proposal
-                    .scope_project()
-                    .map(|id| CoordinatorTarget::Project(id.to_owned()))
-                    .or_else(|| {
-                        proposal
-                            .scope_workstream()
-                            .map(|id| CoordinatorTarget::Workstream(id.to_owned()))
-                    });
-                // Only a project or workstream coordinator's task serves a routed request.
+                    .scope_workstream()
+                    .map(|id| CoordinatorTarget::Workstream(id.to_owned()));
+                // Only a workstream coordinator's task serves a routed request.
                 if request_id.is_some() && coordinator_target.is_none() {
                     return Err(INVALID.into());
                 }
                 let mut exec = self.propose_execution(*propose, parent, key, unattended)?;
                 // A coordinator's task is its own, never a member of "Global tasks".
-                exec.default_link = exec.link.is_none()
-                    && proposal.scope_workstream().is_none()
-                    && proposal.scope_project().is_none();
+                exec.default_link = exec.link.is_none() && proposal.scope_workstream().is_none();
                 let words = self
                     .user_words(&proposal.turn_id)
                     .map_err(|()| "internal")?;
@@ -2732,13 +2656,8 @@ impl DaemonApi {
             }
             Action::CoordinatorReport(report) => {
                 let target = proposal
-                    .scope_project()
-                    .map(|id| CoordinatorTarget::Project(id.to_owned()))
-                    .or_else(|| {
-                        proposal
-                            .scope_workstream()
-                            .map(|id| CoordinatorTarget::Workstream(id.to_owned()))
-                    })
+                    .scope_workstream()
+                    .map(|id| CoordinatorTarget::Workstream(id.to_owned()))
                     .ok_or(INVALID)?;
                 Execution::Report(ReportParams {
                     target_kind: target.kind(),
