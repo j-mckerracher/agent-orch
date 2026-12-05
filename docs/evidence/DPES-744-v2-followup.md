@@ -31,7 +31,7 @@ Status: live run 1 complete. All 60 `mcao.siem.event/v2` events were receipted b
 | Trust record | Create-only, HTTP 200. Document id `999f3f084b6b3f4f6707816ade8a4e0777e82561d7889468ac67ce689e3b76e8`. Allowed profiles `mcao.siem.event/v2` only. Valid 22:19:05Z to 23:00:05Z. |
 | Exporter build | `ffc04b25` (origin/main). This branch changes no crate or app code. |
 | Driver binary sha256 | `4b4b76fa4e4bcb1dd90517bd3b7fcaba9adac5765feaff4c60ddab14efe192b9` |
-| Receiver | `us-central1-d-dataapi` in `dpe-platform-d`, log `mcao-audit`. Revision `us-central1-d-dataapi-00069-nuv`, image `dataapi:d389191073434e82dcdabbef8d3a49c15d95c156` (PR 114 merge `d389191073`), 100% traffic. Checked with read-only `gcloud run services describe` before the run. |
+| Receiver | `us-central1-d-dataapi` in `dpe-platform-d`, log `mcao-audit`. Revision `us-central1-d-dataapi-00069-nuv`, image `dataapi` tag `d389191073434e82dcdabbef8d3a49c15d95c156` (PR 114 merge `d389191073`), 100% traffic. Checked with read-only `gcloud run services describe` before the run. |
 | POST attempts | 37: 27 forwarded (all 200, all accepted in full), 1 planned 429, 9 planned 503 |
 | Chain head | canonical sha256 of seq 59: `51c38a677eee822162b8e696e010e57a34dda5928b658fd1df475ab57f0cec79` |
 
