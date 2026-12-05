@@ -497,8 +497,15 @@ fn the_pull_request_body_names_the_cloud_run_and_the_checks_it_passed() {
         "{body}"
     );
     assert!(body.contains("Import status: verified."), "{body}");
-    assert!(body.contains("Overall verification result: "), "{body}");
-    assert!(body.contains("Verification commands recorded"), "{body}");
+    assert!(
+        body.contains("Overall verification result: passed."),
+        "{body}"
+    );
+    assert!(
+        body.contains("Verification commands recorded: 1. All are listed."),
+        "{body}"
+    );
+    assert!(body.contains("- cargo - passed, exit 0, 5 ms"), "{body}");
 }
 
 #[test]
