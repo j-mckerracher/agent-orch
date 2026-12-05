@@ -1731,6 +1731,29 @@ fn a_fresh_receipt_adopts_a_pull_request_already_open_for_its_commit() {
 }
 
 #[test]
+fn a_requester_the_key_cannot_name_still_adopts_the_pull_request_open_for_its_commit() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    // The requester cannot be named. Adoption publishes no body, so the open pull request is still adopted.
+    let key = pr._data.path().join("local-identity.key");
+    std::fs::write(&key, b"not a key").unwrap();
+    let request = NewPullRequest {
+        base: "main",
+        head: BRANCH,
+        title: "Add the export",
+        body: "body",
+    };
+    pr.github.create_pull_request(&repo(), &request).unwrap();
+
+    pr.api.create_pull_request(TASK, &approval).unwrap();
+
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::PrOpened);
+    assert_eq!(receipt.pull_request.unwrap().number, 1);
+    assert_eq!(pr.created().len(), 1);
+}
+
+#[test]
 fn a_fresh_receipt_adopts_a_pull_request_on_another_branch_and_records_it_for_landing() {
     let pr = ready();
     let approval = pr.request_and_grant();

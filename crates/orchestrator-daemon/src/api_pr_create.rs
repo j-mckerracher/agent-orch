@@ -936,25 +936,6 @@ impl DaemonApi {
         }
 
         let jira = jira_key(task).map_err(&fail)?;
-        let requester_label = requester(
-            &self.store,
-            &self.config.data_dir,
-            self.config.export_user_id.as_deref(),
-            &candidate.approval_id,
-        )
-        .map_err(&fail)?;
-        let evidence = evidence(
-            &self.store,
-            requester_label,
-            identity.correlation_id,
-            task,
-            candidate,
-            remote,
-            jira,
-        )
-        .map_err(&fail)?;
-        let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
-        let title = pull_request_title(task, jira);
 
         // A pull request for this candidate is adopted, whatever its head branch, so a second one is never opened
         // (DPES-1108). The commit search can lag behind a new pull request, so a fresh receipt also looks at the
@@ -1103,6 +1084,34 @@ impl DaemonApi {
             return Err(reason);
         }
         self.require_audit_sink_commit()?;
+        // Adoption publishes no body, so only a pull request this pass creates needs the requester and the
+        // evidence. They are read after the verifier check above and before the receipt is issued, so a refusal
+        // leaves nothing issued or pushed. A key that cannot name the requester never holds the adoption of a
+        // pull request already open for the commit.
+        let created = if existing_for_commit.is_some() {
+            None
+        } else {
+            let requester_label = requester(
+                &self.store,
+                &self.config.data_dir,
+                self.config.export_user_id.as_deref(),
+                &candidate.approval_id,
+            )
+            .map_err(&fail)?;
+            let evidence = evidence(
+                &self.store,
+                requester_label,
+                identity.correlation_id,
+                task,
+                candidate,
+                remote,
+                jira,
+            )
+            .map_err(&fail)?;
+            let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
+            Some((body, pull_request_title(task, jira)))
+        };
+
         // Known limitation: the receipt does not record the approval that authorized this push. After a
         // destination drift and a replacement grant, a lost create reply leaves two granted approvals for the
         // binding, and the reconcile fails the receipt as `approval_ambiguous`. That outcome is safe: no second
@@ -1148,6 +1157,10 @@ impl DaemonApi {
             self.settle_read_back(task_id, candidate, remote, &view, &branch)?;
             return Ok(());
         }
+
+        let Some((body, title)) = created else {
+            return Err("internal");
+        };
 
         match branch_push::push_new_branch(
             repository,
