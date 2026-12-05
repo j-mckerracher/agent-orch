@@ -22,6 +22,14 @@ const WITH_WORKERS: SettingsWire = {
   worker_limits: { max_concurrent_workers: 10, max_workers_per_project: 10 },
 };
 
+/** What an older daemon sends: no low-battery fields at all, so the section must leave the page out. */
+const OLDER_DAEMON: SettingsWire = {
+  load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
+  gate: { state: "open", hold: null, meters: [] },
+  feed: "sampler",
+  worker_limits: { max_concurrent_workers: 10, max_workers_per_project: 10 },
+};
+
 const stops: Array<() => void> = [];
 afterEach(() => {
   cleanup();
@@ -145,5 +153,22 @@ describe("Low-battery pause section", () => {
     });
     renderSettingsPage(services, "limits");
     expect(await screen.findByTestId("low-battery-status")).toHaveTextContent("could not be read");
+  });
+
+  it("leaves_the_section_out_on_an_older_daemon_and_the_other_limits_still_save", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected(OLDER_DAEMON);
+    renderSettingsPage(services, "limits");
+    const perProject = await screen.findByRole("spinbutton", { name: PER_PROJECT });
+    expect(screen.queryByRole("spinbutton", { name: THRESHOLD })).toBeNull();
+    expect(screen.queryByText(/no battery the daemon can read/)).toBeNull();
+    await user.clear(perProject);
+    await user.type(perProject, "4");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    const result = await screen.findByRole("status", { name: "Save result" });
+    await waitFor(() => expect(result).toHaveTextContent(WORKER_SAVED));
+    const sent = fake.callsTo("settings.set").map((call) => call.params as Record<string, unknown>);
+    expect(sent).toContainEqual(expect.objectContaining({ worker_limits: expect.objectContaining({ max_workers_per_project: 4 }) }));
+    expect(sent.some((params) => "low_battery_threshold_percent" in params)).toBe(false);
   });
 });

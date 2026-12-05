@@ -5,7 +5,7 @@ import App from "../../App";
 import { DaemonError } from "../../daemon/errors";
 import { createFixtureSources } from "../../sources/fixtures";
 import { createFixtureSurfaces } from "../../sources/surfaces/fixtures";
-import { FakeDaemon, mkApproval, mkEvent, mkTask } from "../../test/fakeDaemon";
+import { FakeDaemon, StubRpcError, mkApproval, mkEvent, mkTask } from "../../test/fakeDaemon";
 import { REPO, connected } from "../../test/render";
 import { createServices } from "../createServices";
 import { DEFAULT_ROUTE } from "../router";
@@ -737,5 +737,38 @@ describe("Activity panel low-battery pause", () => {
     expect(within(dispatch).getByText("No running or queued tasks to stop.")).toBeInTheDocument();
     await user.click(within(dispatch).getByRole("button", { name: "Queue settings" }));
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
+  });
+});
+
+describe("older daemon without the low-battery fields", () => {
+  it("pauses and resumes dispatch with work_paused alone and shows no battery state", async () => {
+    const fake = liveDaemon();
+    let settings = {
+      load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
+      gate: { state: "open", hold: null, meters: [] },
+      feed: "sampler",
+      work_paused: false,
+    };
+    fake.stub("settings.get", () => settings);
+    fake.stub("settings.set", (params: Record<string, unknown>) => {
+      // An older daemon refuses any key it does not know, so a battery key in the patch would fail the pause.
+      const unknown = Object.keys(params).find((key) => key !== "idempotency_key" && key !== "work_paused");
+      if (unknown) throw new StubRpcError(-32602, `unknown field ${unknown}`);
+      if (typeof params.work_paused === "boolean") settings = { ...settings, work_paused: params.work_paused };
+      return settings;
+    });
+    const { panel, dispatch, user } = await mountPanel(fake);
+    await expandSection(user, panel, "Agent slots");
+    expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
+    expect(within(panel).queryByTestId("activity-blocked-battery")).toBeNull();
+    expect(within(dispatch).queryByText("Paused: battery low")).toBeNull();
+
+    await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
+    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: true });
+
+    await user.click(within(dispatch).getByRole("button", { name: "Resume dispatch" }));
+    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
+    expect(fake.callsTo("settings.set")[1]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: false });
   });
 });
