@@ -35,7 +35,7 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, Store,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore,
     TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
     MAX_REPLY_CHUNK_BYTES,
 };
@@ -161,7 +161,7 @@ pub(crate) struct TurnRequest {
     /// The runtime starts the server only for Claude when its CLI offers the flag, and
     /// clears the field when it did not start one. The view has no write method.
     pub mcp: Option<Arc<McpView>>,
-    /// The coordinator charter (DPES-1108 phase 7), set only for a project coordinator's turn.
+    /// The coordinator charter (DPES-1108 phase 7), set only for a workstream coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
     pub charter: Option<String>,
     /// Rendered `=== USER RULES ===` block from global and/or project rules.
@@ -170,8 +170,8 @@ pub(crate) struct TurnRequest {
     /// The `=== INVOKED SKILL ===` block when the user's message starts with `/name` for a known
     /// skill. It is instructions, so the prompt places it outside the app state.
     pub skill: Option<String>,
-    /// Working directory for a Full-tier turn (DPES-1105): the project's folder for a project or
-    /// single-project workstream chat, or the configured `home_directory` for a global chat.
+    /// Working directory for a Full-tier turn (DPES-1105): the folder of a single-project
+    /// workstream chat, or the configured `home_directory` for a global chat.
     /// `None` (and any non-Full tier) runs in the per-turn scratch directory.
     pub working_dir: Option<PathBuf>,
     /// Set only for a wake turn the pipeline routed into its conversation's session (DPES-1220).
@@ -634,7 +634,6 @@ pub(crate) fn turn_mcp(enabled: bool, wake: bool) -> bool {
 }
 
 /// Working directory for a Full-tier chat turn (DPES-1105):
-/// - Project / coordinator chat: the project's registered folder.
 /// - Workstream chat: if its linked tasks all belong to one project, that project's folder;
 ///   otherwise `None` (falls back to the per-turn scratch directory).
 /// - Global chat: the configured `home_directory`, if set and present on disk.
@@ -644,7 +643,6 @@ pub(crate) fn full_turn_working_dir(
     target: &ConversationTarget,
 ) -> Option<PathBuf> {
     let candidate = match target {
-        ConversationTarget::Project(project_id) => Some(PathBuf::from(project_id)),
         ConversationTarget::Workstream(workstream_id) => {
             let tasks = store.list_workstream_tasks(workstream_id).ok()?;
             let projects: BTreeSet<&str> = tasks.iter().map(|t| t.project_id.as_str()).collect();
@@ -674,18 +672,6 @@ pub(crate) fn turn_rules(
         .ok()
         .and_then(|settings| settings.orchestrator_rules);
     let projects: Vec<(String, String)> = match target {
-        ConversationTarget::Project(project_id) => store
-            .project_defaults(project_id)
-            .ok()
-            .flatten()
-            .and_then(|defaults| defaults.rules)
-            .map(|rules| {
-                vec![(
-                    super::conversation_snapshot::project_label(project_id),
-                    rules,
-                )]
-            })
-            .unwrap_or_default(),
         ConversationTarget::Workstream(workstream_id) => {
             let tasks = store
                 .list_workstream_tasks(workstream_id)
@@ -941,21 +927,15 @@ impl ReplySink {
             Some(HeldBlock::Overflow) => return TurnBlock::Rejected,
             Some(HeldBlock::Text(text)) => text,
         };
-        // A coordinator acts only inside its project, which a block names by its code.
-        let code = match &self.target {
-            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
-            _ => None,
-        };
         let workstream = match &self.target {
             ConversationTarget::Workstream(id) => Some(self.workstream_level(id)),
             _ => None,
         };
-        let scope = match (&self.target, &code, &workstream) {
-            (ConversationTarget::Workstream(id), _, Some(level)) if level.is_sub => {
+        let scope = match (&self.target, &workstream) {
+            (ConversationTarget::Workstream(id), Some(level)) if level.is_sub => {
                 BlockScope::SubWorkstream(id.as_str())
             }
-            (ConversationTarget::Workstream(id), _, _) => BlockScope::Workstream(id.as_str()),
-            (ConversationTarget::Project(_), Some(code), _) => BlockScope::Project(code.as_str()),
+            (ConversationTarget::Workstream(id), _) => BlockScope::Workstream(id.as_str()),
             _ => BlockScope::Global,
         };
         match parse_block(&text, scope) {
@@ -1061,12 +1041,11 @@ impl ReplySink {
     }
 
     /// The refusal of one action whose objective, task or routed request lies outside this
-    /// conversation's scope: in a workstream, an objective or task of another workstream; in a
-    /// coordinator's conversation, a task of another project or a routed request not open to it.
+    /// conversation's scope: in a workstream, an objective or task of another workstream, or a
+    /// routed request not open to it.
     /// A store lookup decides it, so it cannot be checked in the parser.
     fn target_refusal(&self, action: &Action) -> Option<BlockError> {
         let in_scope = match &self.target {
-            ConversationTarget::Project(project_id) => self.in_project(action, project_id),
             ConversationTarget::Workstream(workstream_id) => {
                 self.in_workstream(action, workstream_id)
             }
@@ -1105,28 +1084,6 @@ impl ReplySink {
         objective_in_scope && task_in_scope && request_open
     }
 
-    fn in_project(&self, action: &Action, project_id: &str) -> bool {
-        let store = &self.shared.store;
-        let task_in_project = action.target_task().is_none_or(|task_id| {
-            store
-                .get(task_id)
-                .is_ok_and(|task| task.contract.project_id == project_id)
-                && store.workstream_task_link(task_id).ok().flatten().is_none()
-        });
-        let request_open = action.routed_request().is_none_or(|request_id| {
-            store
-                .routed_request(request_id)
-                .ok()
-                .flatten()
-                .is_some_and(|request| {
-                    request.target
-                        == orchestrator_store::CoordinatorTarget::Project(project_id.to_owned())
-                        && !request.answered
-                })
-        });
-        task_in_project && request_open
-    }
-
     pub(crate) fn fail(&self, failure: RuntimeFailure) {
         let outcome = TurnOutcome::Failed(failure.code().to_owned());
         self.shared
@@ -1137,16 +1094,6 @@ impl ReplySink {
     pub(crate) fn turn_id(&self) -> &str {
         &self.turn_id
     }
-}
-
-/// The charter of a project's coordinator, from its stored scope sentence. An unreadable
-/// sentence renders the charter without one, which tells the model the scope is not set.
-fn coordinator_charter(store: &SqliteStore, project_id: &str) -> String {
-    let sentence = store.coordinator_scope_sentence(project_id).ok().flatten();
-    orchestrator_core::charter::render(
-        &super::conversation_snapshot::project_label(project_id),
-        sentence.as_deref(),
-    )
 }
 
 /// The charter of a workstream coordinator, substituting scope and permitted projects.
@@ -1432,22 +1379,6 @@ impl ConversationService {
     pub(crate) fn require_target(&self, target: &ConversationTarget) -> Result<(), RpcError> {
         match target {
             ConversationTarget::Global => Ok(()),
-            ConversationTarget::Project(id) => {
-                self.shared
-                    .store
-                    .get_project(id)
-                    .map_err(super::map_store_error)?;
-                let scope = self
-                    .shared
-                    .store
-                    .coordinator_scope(id)
-                    .map_err(super::map_store_error)?;
-                if scope.removed {
-                    Err(RpcError::NotFound)
-                } else {
-                    Ok(())
-                }
-            }
             ConversationTarget::Workstream(id) => {
                 if self.workstreams.exists(id)? {
                     Ok(())
@@ -1659,7 +1590,7 @@ impl ConversationService {
     }
 
     /// The choice a turn of `target` runs with. A choice the message or composer names stands. A
-    /// workstream or project turn that names none runs its sub-orchestrator choice. The Global
+    /// workstream turn that names none runs its sub-orchestrator choice. The Global
     /// orchestrator, and a sub-orchestrator with no choice of its own, run the Global default.
     pub(crate) fn turn_choice(
         &self,
@@ -1826,8 +1757,6 @@ impl ConversationService {
             choice
         };
         let trigger = wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake);
-        // A project coordinator acts like any orchestrator conversation (DPES-1108 phase 7); its
-        // block is held to its own project when the turn completes.
         let identity = self.runtime.identity(choice);
         let store = &self.shared.store;
         let resolved = self.runtime.permission(choice, &mode);
@@ -1987,9 +1916,6 @@ impl ConversationService {
             wake: wake.cloned(),
             mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
             charter: match target {
-                ConversationTarget::Project(id) => {
-                    Some(coordinator_charter(&self.shared.store, id))
-                }
                 ConversationTarget::Workstream(id) => {
                     Some(workstream_charter(&self.shared.store, id))
                 }
@@ -2346,6 +2272,7 @@ impl ConversationService {
 #[cfg(test)]
 mod mcp_gate_tests {
     use super::*;
+    use orchestrator_store::Store;
 
     #[test]
     fn a_user_turn_is_offered_the_mcp_server_only_while_the_setting_is_on() {
@@ -2392,21 +2319,6 @@ mod mcp_gate_tests {
         assert_eq!(
             full_turn_working_dir(&store, &ConversationTarget::Global),
             Some(home.clone())
-        );
-
-        assert_eq!(
-            full_turn_working_dir(&store, &ConversationTarget::Project(a.clone())),
-            Some(repo_a.clone())
-        );
-        let missing = temp
-            .path()
-            .join("does-not-exist")
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert_eq!(
-            full_turn_working_dir(&store, &ConversationTarget::Project(missing)),
-            None
         );
 
         for root in [&a, &b] {

@@ -17,7 +17,7 @@
 //! - the turn completed and fetched no web content: a user message or a wake opened it, and
 //!   reading an agent's report does not take that authority away (DPES-1108 phase 8);
 //! - a task's project is registered and not removed, and a named task exists in such a project;
-//!   work is routed only to such a project whose coordinator is active, and one routed request
+//!   work is routed only to a workstream that is not archived, and one routed request
 //!   starts at most `MAX_AUTONOMOUS_TASKS_PER_REQUEST` tasks on its own;
 //! - a workstream's work runs only in the repositories it declares: a task, retry or link that
 //!   writes in another repository stays a card, even under "always decide and log";
@@ -644,7 +644,6 @@ impl DaemonApi {
                 self.task_project(&link.task_id)?,
             ),
             (Some(_), _) => return Ok(None),
-            (None, _) if proposal.scope_project().is_some() => return Ok(None),
             (None, Action::TaskPropose(propose)) => {
                 let workstream = match (&propose.workstream_id, &proposal.depends_on) {
                     (Some(workstream), _) => workstream.clone(),
@@ -843,7 +842,7 @@ impl DaemonApi {
                     _ => Ok(None),
                 }
             }
-            (Action::CoordinatorRoute(route), None) if proposal.scope_project().is_none() => {
+            (Action::CoordinatorRoute(route), None) => {
                 let Some(target) = route.workstream_id.as_deref() else {
                     return Ok(None);
                 };

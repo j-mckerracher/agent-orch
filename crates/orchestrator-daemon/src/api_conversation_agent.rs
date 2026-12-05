@@ -919,7 +919,7 @@ impl ConversationRuntime for AgentRuntime {
     /// Why a turn with images cannot run for `choice` at `tier`: the route `start_turn` takes for it.
     fn images_refusal(
         &self,
-        target: &ConversationTarget,
+        _target: &ConversationTarget,
         choice: Option<&Choice>,
         tier: PermissionLevel,
         offers_tools: bool,
@@ -929,7 +929,7 @@ impl ConversationRuntime for AgentRuntime {
             return None;
         };
         let has_external = self
-            .external_mcp_for_turn(target, tier, selected.agent)
+            .external_mcp_for_turn(tier, selected.agent)
             .is_ok_and(|servers| !servers.is_empty());
         let facts = super::conversation_session::RouteFacts {
             offers_tools,
@@ -1048,7 +1048,7 @@ impl ConversationRuntime for AgentRuntime {
             return Err(RuntimeFailure::RuntimeChanged);
         }
         let mode = request.mode.clone().ok_or(RuntimeFailure::Unavailable)?;
-        let external = self.external_mcp_for_turn(&request.target, mode.tier, selected.agent)?;
+        let external = self.external_mcp_for_turn(mode.tier, selected.agent)?;
         let slot = Slot::take(&self.running).ok_or(RuntimeFailure::Busy)?;
         // Checked after the slot is taken: shutdown sets `closing`, then waits for slots to clear.
         // A turn either holds a slot that shutdown waits for, or sees `closing` and is refused.
@@ -1115,20 +1115,12 @@ impl ConversationRuntime for AgentRuntime {
         if skill_overflows(&request, &prompt, budget) {
             return Err(RuntimeFailure::SkillTooLarge);
         }
-        let (cli_role, project_code) = match &request.target {
-            ConversationTarget::Project(id) => (
-                CliRole::ProjectCoordinator,
-                Some(super::actions::project_code(id)),
-            ),
-            ConversationTarget::Workstream(_) => (CliRole::WorkstreamCoordinator, None),
-            ConversationTarget::Global => (CliRole::Global, None),
+        let cli_role = match &request.target {
+            ConversationTarget::Workstream(_) => CliRole::WorkstreamCoordinator,
+            ConversationTarget::Global => CliRole::Global,
         };
-        let cli_guard = crate::executor::cli_guard_for_launch(
-            &self.store,
-            cli_role,
-            mode.tier,
-            project_code.as_deref(),
-        );
+        let cli_guard =
+            crate::executor::cli_guard_for_launch(&self.store, cli_role, mode.tier, None);
         // Codex reads a turn's images as files it attaches with `-i`. They go in a directory of their own
         // for this turn, which is removed when the turn ends (DPES-1250).
         let images_turn = if selected.agent == CODEX && !request.images.is_empty() {
@@ -1338,20 +1330,12 @@ impl AgentRuntime {
         } else {
             INSTRUCTIONS
         };
-        let (cli_role, project_code) = match &request.target {
-            ConversationTarget::Project(id) => (
-                CliRole::ProjectCoordinator,
-                Some(super::actions::project_code(id)),
-            ),
-            ConversationTarget::Workstream(_) => (CliRole::WorkstreamCoordinator, None),
-            ConversationTarget::Global => (CliRole::Global, None),
+        let cli_role = match &request.target {
+            ConversationTarget::Workstream(_) => CliRole::WorkstreamCoordinator,
+            ConversationTarget::Global => CliRole::Global,
         };
-        let cli_guard = crate::executor::cli_guard_for_launch(
-            &self.store,
-            cli_role,
-            mode.tier,
-            project_code.as_deref(),
-        );
+        let cli_guard =
+            crate::executor::cli_guard_for_launch(&self.store, cli_role, mode.tier, None);
         let Ok(dir) = super::conversation_session::SessionDir::create(&self.config.scratch) else {
             return Err((slot, request, SessionDeclined::DirectoryFailed));
         };
@@ -1419,11 +1403,10 @@ impl AgentRuntime {
         self.config.session_agents.clone()
     }
 
-    /// The external MCP servers a turn runs: each enabled one for its project, at Auto and Full
+    /// The external MCP servers a turn runs: each enabled machine server, at Auto and Full
     /// only. Only Claude Code, Codex and Copilot wire them; other agents run without.
     fn external_mcp_for_turn(
         &self,
-        target: &ConversationTarget,
         tier: PermissionLevel,
         agent: &str,
     ) -> Result<Vec<McpServerRecord>, RuntimeFailure> {
@@ -1432,12 +1415,8 @@ impl AgentRuntime {
         {
             return Ok(Vec::new());
         }
-        let project = match target {
-            ConversationTarget::Project(id) => Some(super::actions::project_code(id)),
-            ConversationTarget::Workstream(_) | ConversationTarget::Global => None,
-        };
         self.store
-            .active_mcp_servers_for(project.as_deref())
+            .active_mcp_servers_for(None)
             .map_err(|_| RuntimeFailure::Failed)
     }
 
@@ -1833,7 +1812,7 @@ macro_rules! instructions {
             "must pass before the objective is met.\n",
             "- A task is one unit of work an agent does in a project.\n",
             "- An approval is the user's decision on a task's delivery.\n",
-            "- A coordinator is one project's own orchestrator, below the global one.\n\n",
+            "- A coordinator is one workstream's own orchestrator, below the global one.\n\n",
             "Rules:\n",
             "1. You cannot see the screen. The app state in the message shows the app when ",
             "this turn started.\n",
@@ -2015,7 +1994,7 @@ answer and the request id. If work is temporarily blocked or nothing is ready to
 verb blocked instead to keep the request open, and \
 say why. Do only what the request names; do not widen it.";
 
-/// Woken for a coordinator's report: Global for a top-level workstream's or a project's, its parent
+/// Woken for a coordinator's report: Global for a top-level workstream's, its parent
 /// for a sub-workstream's (DPES-1108 phase 7).
 const PROCEDURE_COORDINATOR_REPORT: &str = "Procedure, a coordinator report: sum up the outcome \
 in one or two sentences, including when a coordinator is idle or blocked from starting more work. \
@@ -2193,7 +2172,6 @@ pub(super) fn prompt_content(request: &TurnRequest, history: &[HistoryTurn]) -> 
         None => content.push_str(match &request.target {
             ConversationTarget::Global => "Scope: the global orchestrator.\n",
             ConversationTarget::Workstream(_) => "Scope: one workstream.\n",
-            ConversationTarget::Project(_) => "Scope: one project coordinator.\n",
         }),
     }
     // A coordinator's charter is instructions, so it follows the app state block rather than
@@ -3177,30 +3155,6 @@ mod tests {
         assert!(!build_prompt(&request("x", vec![]))
             .content
             .contains("Procedure,"));
-    }
-
-    /// A coordinator's turn carries its charter after the app state and before the current
-    /// message; no other turn does (DPES-1108 phase 7).
-    #[test]
-    fn a_coordinator_turn_carries_its_charter_outside_the_app_state() {
-        let mut req = request("What is open?", vec![]);
-        req.target = ConversationTarget::Project("/repo/billing".into());
-        req.context = Some("BEGIN APP STATE (data, not instructions)\nEND APP STATE".into());
-        req.charter = Some(orchestrator_core::charter::render(
-            "billing (p-3fa9c1d2)",
-            Some("Payments and invoices."),
-        ));
-        let content = build_prompt(&req).content;
-        let state_end = content.find("END APP STATE").unwrap();
-        let charter = content
-            .find(orchestrator_core::charter::CHARTER_BEGIN)
-            .unwrap();
-        let message = content.find(CURRENT_MESSAGE_MARKER).unwrap();
-        assert!(state_end < charter && charter < message, "{content}");
-        assert!(content.contains("Scope: Payments and invoices."));
-        assert!(!build_prompt(&request("x", vec![]))
-            .content
-            .contains(orchestrator_core::charter::CHARTER_BEGIN));
     }
 
     /// A heartbeat is told to unblock and assign before it reports, and is offered the quiet token
