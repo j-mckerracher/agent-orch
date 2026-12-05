@@ -311,6 +311,10 @@ impl DaemonApi {
             .map_err(|error| target_read_refusal(&error))?;
         let identity = self.task_identity(task_id, slot, &head, &upstream)?;
         self.still_wanted(task_id, project)?;
+        // Recheck host admission immediately before pushing, in case load rose during remote preflight.
+        if let Some(refusal) = self.admission_hold() {
+            return Err(refusal);
+        }
         self.require_audit_sink_commit()?;
         match branch_push::push_new_branch(&repository, &endpoint, &head, &workspace.branch) {
             Ok(()) => {}

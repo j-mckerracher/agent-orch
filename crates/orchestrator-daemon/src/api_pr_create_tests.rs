@@ -2564,3 +2564,36 @@ fn a_held_pending_receipt_waits_out_its_cooldown_before_the_host_is_read_again()
     assert_eq!(host_reads(&pr), first);
     assert_eq!(pr.receipt().unwrap().state, HandoffState::PrPending);
 }
+
+#[test]
+fn a_verification_failure_recorded_during_preflight_holds_at_the_issue_boundary() {
+    let pr = ready();
+    let approval = pr.request_and_grant();
+    let store = pr.api.store.clone();
+    let commit = pr.candidate.clone();
+    pr.github.on_next_find_by_branch(move || {
+        store
+            .record_verification_result(
+                &orchestrator_core::records::VerificationRun {
+                    id: format!("{TASK}-verification-2"),
+                    task_id: TASK.to_owned(),
+                    commit: commit.clone(),
+                    status: "failed".to_owned(),
+                    log_path: None,
+                },
+                3,
+                4,
+                &json!({"commands": [{"program": "cargo", "status": "Failed", "exit_code": 1, "duration_ms": 5}]}),
+            )
+            .expect("record failing verification during preflight");
+    });
+
+    assert_eq!(
+        pr.api.create_pull_request(TASK, &approval),
+        Err("verification_failed")
+    );
+    let receipt = pr.receipt().unwrap();
+    assert_eq!(receipt.state, HandoffState::Adopted);
+    assert_eq!(receipt.hold_reason.as_deref(), Some("verification_failed"));
+    assert_eq!(pr.created().len(), 0);
+}
