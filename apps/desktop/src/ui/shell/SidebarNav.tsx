@@ -16,7 +16,7 @@ const globalItem = (view: GlobalView) => (route: Route) => route.name === "globa
 
 /**
  * Primary navigation: the persistent destinations of the app. Projects is the home of every project-scoped screen
- * (project page, tasks, task, coordinator, defaults), so each of those routes selects it; that is every route that is not
+ * (project page, tasks, task, knowledge, defaults), so each of those routes selects it; that is every route that is not
  * a global view.
  */
 export function SidebarNav({ route, agentsCount, reviewCount }: { route: Route; agentsCount: ReactNode; reviewCount: ReactNode }) {

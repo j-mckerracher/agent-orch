@@ -40,7 +40,6 @@ export type Route =
   // `questionId` names which of the task's open questions the page answers; without it, the first one.
   | { name: "task"; projectId: string; taskId: string; questionId?: string }
   | { name: "fixture-task"; projectId: string; id: string }
-  | { name: "coordinator"; projectId: string }
   | { name: "knowledge"; projectId: string }
   | { name: "defaults"; projectId: string };
 
@@ -69,8 +68,6 @@ export function formatRoute(route: Route): string {
       return `#/project/${enc(route.projectId)}/task/${enc(route.taskId)}${route.questionId === undefined ? "" : `?question=${enc(route.questionId)}`}`;
     case "fixture-task":
       return `#/project/${enc(route.projectId)}/preview/${enc(route.id)}`;
-    case "coordinator":
-      return `#/project/${enc(route.projectId)}/coordinator`;
     case "defaults":
       return `#/project/${enc(route.projectId)}/defaults`;
     case "knowledge":
@@ -119,8 +116,6 @@ export function parseRoute(hash: string): Route {
     }
     case "preview":
       return parts[3] ? { name: "fixture-task", projectId, id: parts[3] } : { name: "project", projectId };
-    case "coordinator":
-      return { name: "coordinator", projectId };
     case "defaults":
       return { name: "defaults", projectId };
     case "knowledge":

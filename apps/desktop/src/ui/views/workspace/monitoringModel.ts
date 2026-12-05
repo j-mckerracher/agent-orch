@@ -2,7 +2,6 @@
 import type {
   ConversationEntry,
   ConversationTarget,
-  LiveConversationTarget,
   MonitoringComposer,
   MonitoringMode,
   MonitoringState,
@@ -44,7 +43,7 @@ export function chipLabel(state: MonitoringState): string {
   return `Monitoring: ${isMode(state.mode) ? state.mode : "unknown"}`;
 }
 
-const sameTarget = (a: LiveConversationTarget, b: ConversationTarget): boolean =>
+const sameTarget = (a: ConversationTarget, b: ConversationTarget): boolean =>
   a.kind === "global" ? b.kind === "global" : b.kind === "workstream" && a.workstreamId === b.workstreamId;
 
 /** The pause that covers `target`, or null. */

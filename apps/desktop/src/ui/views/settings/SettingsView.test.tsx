@@ -576,7 +576,7 @@ describe("Settings page, live", () => {
 
   it("Retry on a list that already has rows says it is refreshing, then clears the error", async () => {
     const { fake, services } = await connected(OPEN, (daemon) => {
-      daemon.projects = [{ id: "/work/repo", coordinator_active: false }];
+      daemon.projects = [{ id: "/work/repo" }];
     });
     const user = userEvent.setup();
     page(services, "repositories");

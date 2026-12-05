@@ -34,8 +34,7 @@
  *   silently inert and none can reach a real mutation.
  * - Every adapter result carries an observation. Non-ok observations date the status
  *   attempt, not a successful data read; they never imply retained data is fresh.
- * - The derived mutations are D10 `send` (`coordinator.send_message` or
- *   `conversations.send`), `cancel` (`conversations.cancel`), D9 `workstreams.*`
+ * - The derived mutations are D10 `send` and `cancel` (`conversations.send`, `conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
 import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, KnowledgeOwner, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
@@ -214,14 +213,11 @@ export interface WorkstreamSource {
   setTaskPolicy(workstreamId: string, taskId: string, policy: WorkstreamTaskPolicy): Promise<WorkstreamPlanEdit>;
 }
 
-// D10 -- ConversationSource. Project notes use coordinator.get/send_message; Global and workstream turns use conversations.get/send/cancel.
+// D10 -- ConversationSource. Global and workstream turns use conversations.get/send/cancel.
 export type ConversationTarget =
   | { kind: "global" }
-  | { kind: "project"; projectId: string }
-  /** M7-24: a daemon workstream (`conversations.*`), distinct from a project coordinator. */
+  /** A daemon workstream or sub-workstream (`conversations.*`). */
   | { kind: "workstream"; workstreamId: string };
-/** Targets with monitoring and action proposals: Global or a workstream. */
-export type LiveConversationTarget = Exclude<ConversationTarget, { kind: "project" }>;
 export interface ConversationEntry {
   id: string;
   /**
@@ -354,8 +350,6 @@ export interface ProposalTarget {
   /** Only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
   workstreamId?: string;
   workstreamTitle?: string;
-  /** Only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived, so its coordinator cannot take the work. */
-  coordinatorActive?: boolean;
   /** Only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   requestWork?: string;
   requestAnswered?: boolean;
@@ -406,8 +400,6 @@ export interface ConversationTurnInfo {
 export interface ConversationTranscript {
   target: ConversationTarget;
   entries: ConversationEntry[];
-  /** False for legacy coordinator notes on a daemon without project conversations. */
-  repliesExpected: boolean;
   clearGeneration?: number;
   /** True when paging stopped before the end of the log. */
   truncated: boolean;
@@ -430,14 +422,14 @@ export interface ConversationTranscript {
   wakeMore?: boolean;
   /** Workstream targets only: tasks the global conversation routed here, newest first (DPES-1105). Absent when none. */
   routedIn?: RoutedIn[];
-  /** Project targets only: the coordinator's scope, open work and parent channel (DPES-1108). Absent from older daemons. */
+  /** Workstream targets only: the coordinator's open work and parent channel (DPES-1108). Absent from older daemons. */
   coordinator?: CoordinatorState;
   /** Messages queued behind a running turn, oldest first (DPES-1133). Absent when none. */
   queued?: QueuedConversationMessage[];
   /** Set only when retention removed some of this conversation's older messages (DPES-1220). Absent otherwise. */
   retentionNotice?: RetentionNotice | null;
 }
-/** A project coordinator's state (DPES-1108). Lists are newest first. Ids, verbs and counts only, plus agent notes. */
+/** A workstream's coordinator state (DPES-1108). Lists are newest first. Ids, verbs and counts only, plus agent notes. */
 export interface CoordinatorState {
   scopeSentence: string | null;
   openTasks: number;
@@ -445,7 +437,7 @@ export interface CoordinatorState {
   routedRequests: RoutedRequest[];
   reports: CoordinatorReport[];
 }
-/** Work the global orchestrator routed to a coordinator. `id` is the correlation id (`r-…`). */
+/** Work the global orchestrator routed to a workstream. `id` is the correlation id (`r-…`). */
 export interface RoutedRequest {
   id: string;
   work: string;
@@ -462,14 +454,6 @@ export interface CoordinatorReport {
   key: string | null;
   note: string | null;
   createdAt: string;
-}
-/** Outcome of a scope change. `simulated` receipts changed nothing. */
-export interface ScopeReceipt {
-  simulated: boolean;
-  provenance: Provenance;
-  /** The sentence the daemon stored; null when cleared or simulated. */
-  scopeSentence: string | null;
-  notice: string;
 }
 /** A task routed to a workstream by the global conversation (DPES-1105). Titles only: no path, token or output. */
 export interface RoutedIn {
@@ -573,14 +557,10 @@ export interface ConversationSource {
    */
   resolve(proposalId: string, decision: Decision, digest: string): Promise<ResolveReceipt>;
   /**
-   * DPES-1105. Permanently deletes one conversation's history: Global, workstream, or a project
-   * coordinator's log. Fixture targets are simulated. Refused while a reply runs (`conversation-busy`).
+   * DPES-1105. Permanently deletes one conversation's history: Global or a workstream's log. Fixture targets are
+   * simulated. Refused while a reply runs (`conversation-busy`).
    */
   clear?(target: ConversationTarget): Promise<ClearReceipt>;
-  /** DPES-1105. Removes a project's coordinator from the targets and deletes its log. The project stays. */
-  removeCoordinator?(projectId: string): Promise<CoordinatorChangeReceipt>;
-  /** DPES-1108. Sets or clears (null) a coordinator's scope sentence. User-only. Fixture: simulated. */
-  setCoordinatorScope?(projectId: string, scopeSentence: string | null): Promise<ScopeReceipt>;
 }
 
 /** Outcome of a history clear. `simulated` receipts deleted nothing. */
@@ -589,15 +569,6 @@ export interface ClearReceipt {
   provenance: Provenance;
   /** False when there was nothing to clear. */
   cleared: boolean;
-  notice: string;
-}
-
-/** Outcome of a coordinator removal. `simulated` receipts changed nothing. */
-export interface CoordinatorChangeReceipt {
-  simulated: boolean;
-  provenance: Provenance;
-  /** False when the coordinator was already in the requested state. */
-  changed: boolean;
   notice: string;
 }
 
@@ -1191,19 +1162,19 @@ export interface WakeRecord {
   createdAt: string;
 }
 export interface PausedTarget {
-  target: LiveConversationTarget;
+  target: ConversationTarget;
   /** `hourly`, `daily` or `tokens`; an unknown word is kept. */
   reason: string;
   /** RFC 3339 instant the pause is expected to end; null for a token budget. */
   until: string | null;
 }
 export interface UnseenTarget {
-  target: LiveConversationTarget;
+  target: ConversationTarget;
   count: number;
 }
 /** The composer selection a target keeps and the authority its automatic replies act with. `level` and `modeLabel` are the daemon's words. */
 export interface MonitoringComposer {
-  target: LiveConversationTarget;
+  target: ConversationTarget;
   agent: string | null;
   model: string | null;
   effort: string | null;
@@ -1232,7 +1203,7 @@ export interface MonitoringSource {
   /** Derived: `monitoring.set`, a user-only method; it rejects on failure. Fixture: changes the in-memory mode only. */
   set(mode: MonitoringMode): Promise<MonitoringReceipt>;
   /** Derived: `monitoring.ack`. Fixture: nothing. */
-  ack(target: LiveConversationTarget): Promise<void>;
+  ack(target: ConversationTarget): Promise<void>;
   /** Derived: `monitoring.brief` (capability `standing_approvals`). Null data: no brief is due. Fixture: one brief. */
   brief(): Promise<SurfaceResult<Brief | null>>;
   /** Derived: `monitoring.brief_ack`, which only marks the brief seen. Fixture: nothing is saved and `simulated` is true. */

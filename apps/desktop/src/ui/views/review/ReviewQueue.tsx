@@ -95,10 +95,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     () => (workstreams.status === "ok" ? nameDirectoryOf(workstreams.data) : { names: new Map<string, string>(), parents: new Map<string, string>() }),
     [workstreams],
   );
-  const chats = useMemo(() => {
-    const removed = new Set((registered.data ?? []).filter((project) => project.coordinator_active === false).map((project) => project.id));
-    return buildOptions(workstreams, live, live ? registered.data : null, removed);
-  }, [workstreams, live, registered.data]);
+  const chats = useMemo(() => buildOptions(workstreams, live), [workstreams, live]);
   const decided = useActionDecisions({
     scope: "review",
     resolve: surfaces.conversation.resolve,

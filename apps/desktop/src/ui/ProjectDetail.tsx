@@ -1,8 +1,7 @@
-/** S2: a project's page: its task list first, with Coordinator, Knowledge and Defaults one tab away. */
+/** S2: a project's page: its task list first, with Knowledge and Defaults one tab away. */
 import { useState } from "react";
 import type { WorkItemWire } from "../daemon/types";
 import { repositoryOwner } from "../sources/surfaces/knowledge";
-import { Coordinator } from "./Coordinator";
 import { Crumbs } from "./ConnectionStrip";
 import { basename, pendingApprovals, taskBucket } from "./format";
 import { NewTaskDialog } from "./NewTaskDialog";
@@ -16,9 +15,9 @@ import { KnowledgeSection } from "./views/workstreams/KnowledgeSection";
 import { Notice } from "./widgets";
 import "./projectScreens.css";
 
-export type ProjectTab = "tasks" | "coordinator" | "knowledge" | "defaults";
+export type ProjectTab = "tasks" | "knowledge" | "defaults";
 
-const TAB_LABELS: Record<ProjectTab, string> = { tasks: "Tasks", coordinator: "Coordinator", knowledge: "Knowledge", defaults: "Defaults" };
+const TAB_LABELS: Record<ProjectTab, string> = { tasks: "Tasks", knowledge: "Knowledge", defaults: "Defaults" };
 
 export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: string; tab: ProjectTab; filter?: TaskFilter }) {
   const { data, router, surfaces } = useServices();
@@ -34,8 +33,6 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
 
   const row = projects.data?.find((project) => project.id === projectId);
   const known = projects.data ? row !== undefined : null;
-  // A registered project has no coordinator, and none can be added (DPES-1108). Its Coordinator tab is hidden.
-  const hasCoordinator = row?.coordinator_active !== false;
   // A task of an in-place project (the home directory) has nothing to review or land, so only a report is possible.
   const inPlace = row?.in_place === true;
   const own = tasks.data?.filter((task) => task.contract.project_id === projectId) ?? null;
@@ -50,12 +47,7 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
     ? `${own.length} ${own.length === 1 ? "task" : "tasks"}${awaiting > 0 ? ` · ${awaiting} awaiting review` : ""}`
     : null;
 
-  const tabs: ProjectTab[] = [
-    "tasks",
-    ...(hasCoordinator ? (["coordinator"] as const) : []),
-    "knowledge",
-    ...(defaults.status === "unsupported" ? [] : (["defaults"] as const)),
-  ];
+  const tabs: ProjectTab[] = ["tasks", "knowledge", ...(defaults.status === "unsupported" ? [] : (["defaults"] as const))];
   const show = (next: ProjectTab) =>
     router.navigate(next === "tasks" ? { name: "project", projectId } : { name: next, projectId });
 
@@ -108,7 +100,6 @@ export function ProjectDetail({ projectId, tab, filter = "open" }: { projectId: 
       </div>
       <div role="tabpanel" aria-label={TAB_LABELS[tab]}>
         {tab === "tasks" && <TaskList projectId={projectId} filter={filter} />}
-        {tab === "coordinator" && <Coordinator projectId={projectId} />}
         {tab === "knowledge" && <KnowledgeSection owner={repositoryOwner(projectId)} />}
         {tab === "defaults" && (
           <>

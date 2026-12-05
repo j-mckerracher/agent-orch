@@ -85,7 +85,6 @@ describe("router", () => {
     { name: "tasks", projectId: "/repo", filter: "done" },
     { name: "task", projectId: "/repo", taskId: "task-1" },
     { name: "fixture-task", projectId: "/repo", id: "fixture:task-queued" },
-    { name: "coordinator", projectId: "/repo" },
     { name: "global", view: "review", taskId: "task-1" },
     { name: "global", view: "review", projectId: "/repo" },
   ];

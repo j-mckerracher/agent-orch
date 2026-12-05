@@ -27,7 +27,7 @@ import {
 import { checkLine, checksSummary, mergeableText, mergeStateText, plainRemote, prStateText, prStateTone, shortSha, agoText } from "./pullsModel";
 import { HOLD_REASON_ID, HoldControl } from "./HoldControl";
 import { MAX_HOLD_DAYS, heldUntilText, holdRange } from "./holdDates";
-import { KIND_LABEL, STATE_LABEL, TYPE_LABEL, approvalKind, questionTarget, type QueueItem } from "./queue";
+import { KIND_LABEL, REMOVED_COORDINATOR_LABEL, STATE_LABEL, TYPE_LABEL, approvalKind, questionTarget, type QueueItem } from "./queue";
 import { ProposalFields } from "../workspace/ProposalFields";
 import { workstreamPath } from "../workstreams/tree";
 import type { HoldsModel } from "./useHolds";
@@ -120,7 +120,7 @@ export const whereOf = (item: Extract<QueueItem, { source: "proposal" }>["propos
     scope.kind === "global"
       ? "Global orchestrator"
       : scope.kind === "project"
-        ? `${basename(scope.projectId)} coordinator`
+        ? REMOVED_COORDINATOR_LABEL
         : workstreamPath(scope.workstreamId, env);
   if (item.proposal.kind !== "coordinator.route") return origin;
   const work = typeof item.proposal.params.work === "string" ? item.proposal.params.work.trim().replace(/\s+/g, " ") : "";
@@ -169,16 +169,19 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
       setDeclaring(false);
     }
   };
-  // Also on a decided row: the card is settled, but the conversation about it does not end.
-  const askAbout = env.canOpen(item.proposal.scope) ? (
-    <Button
-      variant="quiet"
-      aria-label={`Ask about this: ${phrase}`}
-      onClick={() => env.discuss(item.proposal.scope, discussDraft(proposal, env.names, item.proposal.scope.kind === "workstream"), proposal.id)}
-    >
-      Ask about this
-    </Button>
-  ) : null;
+  // Also on a decided row: the card is settled, but the conversation about it does not end. A removed repository
+  // coordinator's proposal has no chat to open.
+  const scope = item.proposal.scope;
+  const askAbout =
+    scope.kind !== "project" && env.canOpen(scope) ? (
+      <Button
+        variant="quiet"
+        aria-label={`Ask about this: ${phrase}`}
+        onClick={() => env.discuss(scope, discussDraft(proposal, env.names, scope.kind === "workstream"), proposal.id)}
+      >
+        Ask about this
+      </Button>
+    ) : null;
   // Approve and Reject are destructive: a refused decision stays here until the person decides again, and an accepted one
   // moves the row to Resolved, where it stays for the session.
   return (

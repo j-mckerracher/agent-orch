@@ -9,7 +9,6 @@ const legacy: Route[] = [
   { name: "tasks", projectId: "/repo", filter: "done" },
   { name: "task", projectId: "/repo", taskId: "task-1" },
   { name: "fixture-task", projectId: "/repo", id: "fixture:task-queued" },
-  { name: "coordinator", projectId: "/repo" },
   { name: "defaults", projectId: "/repo" },
   { name: "knowledge", projectId: "/repo" },
 ];
@@ -96,7 +95,6 @@ describe("legacy routes are unchanged", () => {
     expect(formatRoute({ name: "fixture-task", projectId: "/repo", id: "fixture:x" })).toBe(
       "#/project/%2Frepo/preview/fixture%3Ax",
     );
-    expect(formatRoute({ name: "coordinator", projectId: "/repo" })).toBe("#/project/%2Frepo/coordinator");
   });
 
   it("still resolves the project list, incomplete project hashes and malformed escapes", () => {
@@ -106,6 +104,11 @@ describe("legacy routes are unchanged", () => {
     expect(parseRoute("#/project/%E0%A4%A")).toEqual({ name: "projects" });
     expect(parseRoute("#/project/p/task")).toEqual({ name: "project", projectId: "p" });
     expect(parseRoute("#/project/p/unknown")).toEqual({ name: "project", projectId: "p" });
+  });
+
+  it("reads an old coordinator hash as the project page, and writes that page's hash", () => {
+    expect(parseRoute("#/project/%2Frepo/coordinator")).toEqual({ name: "project", projectId: "/repo" });
+    expect(formatRoute(parseRoute("#/project/%2Frepo/coordinator"))).toBe("#/project/%2Frepo");
   });
 
   it("keeps RouterStore's own default as the project list", () => {

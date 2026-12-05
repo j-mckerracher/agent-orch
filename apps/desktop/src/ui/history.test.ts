@@ -44,10 +44,10 @@ describe("HistoryStore", () => {
   it("isolates history per target", () => {
     const store = new HistoryStore();
     store.push("global", "g1");
-    store.push("project:/a", "p1");
+    store.push("workstream:ws-1", "w1");
     store.push("task:t-1", "t1");
     expect(store.entries("global")).toEqual(["g1"]);
-    expect(store.entries("project:/a")).toEqual(["p1"]);
+    expect(store.entries("workstream:ws-1")).toEqual(["w1"]);
     expect(store.entries("task:t-1")).toEqual(["t1"]);
     expect(store.entries("unknown")).toEqual([]);
   });
@@ -84,5 +84,14 @@ describe("HistoryStore", () => {
     const store = new HistoryStore(throwing);
     store.push("global", "still works");
     expect(store.entries("global")).toEqual(["still works"]);
+  });
+
+  it("drops the history of a removed repository chat when it loads, and keeps the rest", () => {
+    const storage = memoryStorage();
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify({ byTarget: { global: ["g"], "project:/repo": ["old"], "workstream:ws-1": ["w"] } }));
+    const store = new HistoryStore(storage);
+    expect(store.entries("project:/repo")).toEqual([]);
+    expect(store.entries("global")).toEqual(["g"]);
+    expect(store.entries("workstream:ws-1")).toEqual(["w"]);
   });
 });

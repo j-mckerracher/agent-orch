@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { notOk, observation } from "../../../sources/surfaces/result";
-import type { LiveConversationTarget, MonitoringMode, MonitoringState } from "../../../sources/surfaces/types";
+import type { ConversationTarget, MonitoringMode, MonitoringState } from "../../../sources/surfaces/types";
 import { CLEAR_MS } from "../../action";
 import { useGate, useServices, useSurface } from "../../services";
 import { FIXTURE_MONITORING_TEXT } from "./monitoringModel";
@@ -23,7 +23,7 @@ export interface MonitoringModel {
   note: string | null;
   /** Resolves true when the change went through. */
   setMode: (mode: MonitoringMode) => Promise<boolean>;
-  ack: (target: LiveConversationTarget) => Promise<void>;
+  ack: (target: ConversationTarget) => Promise<void>;
 }
 
 export function useMonitoring(): MonitoringModel {
@@ -79,7 +79,7 @@ export function useMonitoring(): MonitoringModel {
   );
 
   const ack = useCallback(
-    async (target: LiveConversationTarget) => {
+    async (target: ConversationTarget) => {
       await source.ack(target);
       setNonce((value) => value + 1);
     },

@@ -10,23 +10,14 @@ import { agentDisplayName } from "../daemon/agentDisplayNames";
 import type { ConnectionManager } from "../daemon/connection";
 import { DaemonError, asDaemonError, presentError } from "../daemon/errors";
 import { IdempotencyTracker } from "../daemon/idempotency";
-import type {
-  AgentCapabilityEntry,
-  CoordinatorEntry,
-  CoordinatorPage,
-  TaskRecord,
-} from "../daemon/types";
+import type { AgentCapabilityEntry, TaskRecord } from "../daemon/types";
 import type {
   AgentCapabilitiesSource,
   AgentCapability,
-  CoordinatorConversation,
-  CoordinatorMessage,
-  CoordinatorSource,
   ExecutionAvailability,
   ExecutionOutcome,
   JournalIdentity,
   JournalIdentitySource,
-  ProposedTask,
   Provenance,
   RecoveryStatusSource,
   RetryAvailability,
@@ -39,7 +30,6 @@ import type {
 } from "./types";
 
 const AGENT_CACHE_MS = 5_000;
-const MAX_CONVERSATION_PAGES = 50;
 const RETRYABLE = new Set(["Failed", "VerificationFailed"]);
 
 const prov = (id: SourceId): Provenance => ({ kind: "daemon", id });
@@ -225,57 +215,6 @@ export function createDaemonSources(connection: ConnectionManager, now: () => nu
     },
   };
 
-  const coordinator: CoordinatorSource = {
-    provenance: prov("D5"),
-    conversation: (projectId) =>
-      guarded<CoordinatorConversation>(async () => {
-        const api = connection.api();
-        const entries: CoordinatorEntry[] = [];
-        let after: number | undefined;
-        for (let page = 0; page < MAX_CONVERSATION_PAGES; page++) {
-          const result: CoordinatorPage = await api.coordinatorGet(projectId, after);
-          entries.push(...result.entries);
-          if (!result.more) break;
-          after = result.next_after_sequence;
-        }
-        if (entries.length === 0) return { state: "empty" };
-        return {
-          state: "ready",
-          data: {
-            projectId,
-            messages: entries.filter((e) => e.kind === "message").map(toMessage),
-            proposals: entries.filter((e) => e.kind === "proposal").flatMap(toProposals),
-            outstandingDecisions: [],
-            relatedRealIds: [],
-          },
-        };
-      }),
-    previewReply: () => Promise.reject(fixtureOnly("reply")),
-    previewProposal: () => Promise.reject(fixtureOnly("proposal")),
-    async send(projectId, text) {
-      const scope = `send:${projectId}`;
-      const key = keys.keyFor(scope, text);
-      try {
-        await connection.api().coordinatorSendMessage(projectId, text, key);
-        keys.settle(scope, null);
-      } catch (error) {
-        keys.settle(scope, asDaemonError(error));
-        throw error;
-      }
-    },
-    async propose(projectId, proposalJson) {
-      const scope = `propose:${projectId}`;
-      const key = keys.keyFor(scope, proposalJson);
-      try {
-        await connection.api().coordinatorPropose(projectId, proposalJson, key);
-        keys.settle(scope, null);
-      } catch (error) {
-        keys.settle(scope, asDaemonError(error));
-        throw error;
-      }
-    },
-  };
-
   const journal: JournalIdentitySource = {
     provenance: prov("D6"),
     identity: () =>
@@ -311,37 +250,9 @@ export function createDaemonSources(connection: ConnectionManager, now: () => nu
       }),
   };
 
-  return { agents, execution, recovery, retry, coordinator, journal };
+  return { agents, execution, recovery, retry, journal };
 }
 
 function fixtureOnly(what: string): DaemonError {
   return new DaemonError("method-unavailable", `Simulated ${what} exists only for fixture data.`);
-}
-
-function toMessage(entry: CoordinatorEntry): CoordinatorMessage {
-  return { id: entry.id, role: entry.author, text: entry.body, at: entry.created_at };
-}
-
-function toProposals(entry: CoordinatorEntry): ProposedTask[] {
-  const validation = entry.validation;
-  if (validation?.status === "valid") {
-    return validation.tasks.map((task) => ({
-      id: `${entry.id}:${task.id}`,
-      objective: task.title,
-      dependencies: task.dependencies,
-      validation: "valid",
-      validationErrors: [],
-      suggestedDelivery: String(task.contract.delivery ?? "not specified"),
-    }));
-  }
-  return [
-    {
-      id: entry.id,
-      objective: entry.body.length > 80 ? `${entry.body.slice(0, 77)}...` : entry.body,
-      dependencies: [],
-      validation: "invalid",
-      validationErrors: validation?.status === "invalid" ? validation.errors.map((e) => e.message) : ["not validated"],
-      suggestedDelivery: "not specified",
-    },
-  ];
 }

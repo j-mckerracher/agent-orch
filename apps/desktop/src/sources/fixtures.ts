@@ -4,7 +4,6 @@
  * provenance so screens label it PLACEHOLDER DATA.
  */
 import agentFixture from "../fixtures/ui/agent-capabilities.json";
-import coordinatorFixture from "../fixtures/ui/coordinator.json";
 import journalFixture from "../fixtures/ui/journal-identity.json";
 import recoveryFixture from "../fixtures/ui/recovery-status.json";
 import retryFixture from "../fixtures/ui/task-retry.json";
@@ -12,16 +11,12 @@ import executionFixture from "../fixtures/ui/task-execution.json";
 import type {
   AgentCapabilitiesSource,
   AgentCapability,
-  CoordinatorConversation,
-  CoordinatorMessage,
-  CoordinatorSource,
   ExecutionAvailability,
   ExecutionOutcome,
   JournalIdentity,
   JournalIdentitySource,
   PreviewTask,
   Provenance,
-  ProposedTask,
   RecoveryStatus,
   RecoveryStatusSource,
   RetryAvailability,
@@ -175,46 +170,6 @@ export function fixtureRetry(options: FixtureOptions = {}): TaskRetrySource {
   };
 }
 
-export function fixtureCoordinator(options: FixtureOptions = {}): CoordinatorSource {
-  const scenario = options.scenario ?? "success";
-  const now = options.now ?? clock;
-  const prov = provenance("D5", coordinatorFixture);
-  const data = coordinatorFixture.scenarios.success.data;
-  return {
-    provenance: prov,
-    conversation: (projectId) =>
-      resolveScenario<CoordinatorConversation>(coordinatorFixture, scenario, () => ({
-        state: "ready",
-        data: {
-          projectId,
-          messages: data.messages as CoordinatorMessage[],
-          proposals: data.proposals as ProposedTask[],
-          outstandingDecisions: data.outstandingDecisions,
-          relatedRealIds: [],
-        },
-      })),
-    previewReply: (_projectId, draft) => {
-      const at = now();
-      return Promise.resolve({
-        ...receipt(prov, now, "Simulated reply. Nothing was sent to a coordinator."),
-        message: { id: "fixture:msg-simulated", role: "coordinator", text: `Preview reply to: ${draft}`, at },
-      });
-    },
-    previewProposal: (_projectId, draft) =>
-      Promise.resolve({
-        ...receipt(prov, now, "Simulated proposal. No task was submitted."),
-        proposal: {
-          id: "fixture:prop-simulated",
-          objective: draft,
-          dependencies: [],
-          validation: draft.trim() ? "valid" : "invalid",
-          validationErrors: draft.trim() ? [] : ["objective is empty"],
-          suggestedDelivery: "LocalReview",
-        },
-      }),
-  };
-}
-
 export function fixtureJournal(options: FixtureOptions = {}): JournalIdentitySource {
   const scenario = options.scenario ?? "success";
   const prov = provenance("D6", journalFixture);
@@ -234,7 +189,6 @@ export function createFixtureSources(options: FixtureOptions = {}): Sources {
     execution: fixtureExecution(options),
     recovery: fixtureRecovery(options),
     retry: fixtureRetry(options),
-    coordinator: fixtureCoordinator(options),
     journal: fixtureJournal(options),
   };
 }

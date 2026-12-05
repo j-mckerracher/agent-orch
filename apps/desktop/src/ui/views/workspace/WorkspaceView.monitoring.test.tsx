@@ -224,16 +224,17 @@ describe("Workspace monitoring", () => {
     expect(fake.callsTo("monitoring.ack")[0]!.params).toMatchObject({ target: { kind: "global" } });
   });
 
-  it("workspace_monitoring_shows_a_chip_for_global_and_none_for_a_project_coordinator", async () => {
+  it("workspace_monitoring_shows_the_chip_for_global_and_for_a_workstream", async () => {
     const { fake } = daemon();
     const user = await mount(fake, null);
-    await screen.findByRole("textbox", { name: /Message / });
+    await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await waitFor(() => expect(fake.callsTo("monitoring.get").length).toBeGreaterThan(0));
-    await user.click(screen.getByRole("button", { name: /Conversation actions for/ }));
-    expect(screen.queryByRole("button", { name: /Monitoring:/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" }));
+    expect(await screen.findByRole("button", { name: "Monitoring: on" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
-    await user.click(screen.getByRole("button", { name: /Conversation actions for/ }));
+    await user.click(await screen.findByRole("radio", { name: /Session hardening orchestrator/ }));
+    await user.click(screen.getByRole("button", { name: "Conversation actions for Session hardening orchestrator" }));
     expect(await screen.findByRole("button", { name: "Monitoring: on" })).toBeInTheDocument();
   });
 });

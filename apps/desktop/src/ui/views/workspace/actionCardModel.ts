@@ -372,15 +372,9 @@ function headingOf(kind: string, params: Readonly<Record<string, unknown>>, from
     return kind === "knowledge.set" ? "Save a repository reference document" : "Remove a repository document";
   }
   if (kind === "knowledge.set") return lookup(KNOWLEDGE_HEADINGS, typeof params.document === "string" ? params.document : null) ?? copy.heading;
-  if (isRepositoryRoute(kind, params)) return "Route work to a repository coordinator";
   if (kind === "workstream.create" && text(params.parent_workstream_id) !== "") return "Create sub-workstream";
   if (kind === "coordinator.route" && fromWorkstream) return "Route work to a sub-workstream";
   return copy.heading;
-}
-
-/** A route stored before routing went to workstreams only: it names a repository, and the daemon refuses to run it. */
-function isRepositoryRoute(kind: string, params: Readonly<Record<string, unknown>>): boolean {
-  return kind === "coordinator.route" && text(params.project) !== "";
 }
 
 function text(value: unknown): string {
@@ -477,7 +471,7 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   if (p.kind === "memory.set" || KNOWLEDGE_KINDS.includes(p.kind)) return shorten(text(p.params.key));
   if (p.kind === "coordinator.route") {
     const id = text(p.params.workstream_id);
-    return shorten(p.target?.workstreamTitle || names.get(id) || id || text(p.params.project) || "new workstream");
+    return shorten(p.target?.workstreamTitle || names.get(id) || id || (text(p.params.workstream_ref) !== "" ? "new workstream" : ""));
   }
   if (p.kind === "workstream.transfer_work") return names.get(text(p.params.target_workstream_id)) ?? "the new sub-workstream";
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
@@ -553,12 +547,16 @@ function workstreamOf(id: string, names: WorkstreamNames, parent: ActionProposal
   return parent !== null ? `The workstream from “${parentLabel(parent)}”` : "";
 }
 
-/** The workstream a route card names: its title and id when the daemon read them, else the id, else a new workstream from this reply. */
-function routedWorkstreamText(p: ActionProposal): string {
+/**
+ * The workstream a route card names: its id, with the title the daemon read when it read one, else the create in this
+ * reply that its `workstream_ref` names. A route that names neither (stored before routing went to workstreams) names none.
+ */
+function routedWorkstreamText(p: ActionProposal, parent: ActionProposal | null): string {
   const title = p.target?.workstreamTitle;
   const id = p.target?.workstreamId || text(p.params.workstream_id);
-  if (title) return id !== "" ? `${title} (${id})` : title;
-  return id !== "" ? id : "New workstream from this reply";
+  if (id !== "") return title ? `${title} (${id})` : id;
+  if (text(p.params.workstream_ref) === "") return "";
+  return parent !== null ? `The workstream from “${parentLabel(parent)}”` : "New workstream from this reply";
 }
 
 /** The state the daemon reported, or `unknown` for a value this app version does not know. */
@@ -726,15 +724,8 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
         ...(text(x.request) !== "" ? [field("Routed request", text(x.request))] : []),
       ];
     }
-    case "coordinator.route": {
-      if (isRepositoryRoute(p.kind, x)) return [field("Repository", text(x.project)), field("Work", linesOf(text(x.work)))];
-      const active = p.target?.coordinatorActive;
-      return [
-        field("Workstream", routedWorkstreamText(p)),
-        field("Coordinator", active === undefined ? "(not available)" : active ? "Active" : "Archived. This work cannot be routed here."),
-        field("Work", linesOf(text(x.work))),
-      ];
-    }
+    case "coordinator.route":
+      return [field("Workstream", routedWorkstreamText(p, parent)), field("Work", linesOf(text(x.work)))];
     case "coordinator.report": {
       const request = text(x.request);
       const work = p.target?.requestWork;
@@ -1091,8 +1082,8 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
     case "knowledge.remove":
       return `Removed the document “${subjectOf(p, names)}” from the workstream. It is under Removed documents.`;
     case "coordinator.route":
-      return isRepositoryRoute(p.kind, p.params)
-        ? `Routed to the “${subjectOf(p, names)}” repository coordinator, which reports back in this conversation.`
+      return subjectOf(p, names) === ""
+        ? "Routed to a workstream."
         : `Routed to the “${subjectOf(p, names)}” workstream, which reports back in this conversation.`;
     case "coordinator.report":
       return "Reported to the global orchestrator.";

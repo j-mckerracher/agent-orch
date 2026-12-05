@@ -44,7 +44,7 @@ async function runningTurn(): Promise<{ convo: ConversationStub; fake: FakeDaemo
   );
   services.connection.start();
   await waitFor(() => expect(services.connection.getSnapshot().status).toBe("connected"));
-  await screen.findByRole("heading", { name: /alpha coordinator/ });
+  await screen.findByRole("heading", { name: /Global orchestrator/ });
   await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
   await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
   await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "go");

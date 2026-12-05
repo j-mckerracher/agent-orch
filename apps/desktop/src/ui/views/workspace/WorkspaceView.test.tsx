@@ -2,13 +2,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
-import { ALL_CAPABILITIES, type ActionProposalWire } from "../../../daemon/types";
+import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
+import { ALL_CAPABILITIES, type ActionProposalWire, type ConversationWireEntry } from "../../../daemon/types";
 import { createServices } from "../../createServices";
-import { ALPHA, BETA, WORKSTREAM_STATE, populate } from "../../../sources/surfaces/testkit";
+import { ALPHA, WORKSTREAM_STATE, populate } from "../../../sources/surfaces/testkit";
 import { createFixtureSources } from "../../../sources/fixtures";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
-import { FakeDaemon, StubRpcError } from "../../../test/fakeDaemon";
+import { FakeDaemon } from "../../../test/fakeDaemon";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -24,7 +24,7 @@ import { forgetFetchedImages } from "../../chat/ChatImages";
 import { ServicesProvider, type Services } from "../../services";
 import { CHOICE_PREFERENCE_KEY } from "./modelChoice";
 import { workspaceRegistration } from "./register";
-import { COORDINATOR_HEADING, REMOVE_OPEN_WORK_TEXT } from "./coordinatorModel";
+import { COORDINATOR_HEADING } from "./coordinatorModel";
 import { formatAt } from "./time";
 import { reloadWorkstreams } from "../workstreams/model";
 import { GLOBAL_TASKS_WORKSTREAM_ID, WorkspaceView } from "./WorkspaceView";
@@ -33,6 +33,18 @@ function memoryStorage(): DraftStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
   return { data, getItem: (key) => data.get(key) ?? null, setItem: (key, value) => void data.set(key, value) };
 }
+
+/** A message the Global conversation already holds, as the daemon lists it. Only tests that send nothing use one. */
+const recordedMessage = (body: string): ConversationWireEntry => ({
+  sequence: 1,
+  id: "recorded-1",
+  turn_id: "recorded-turn",
+  kind: "user_message",
+  author: "user",
+  body,
+  error_code: null,
+  created_at: "2026-11-01T10:00:00Z",
+});
 
 function build(options: { fake?: FakeDaemon; storage?: DraftStorage; requestTimeoutMs?: number } = {}): Services {
   return createServices({
@@ -76,10 +88,12 @@ async function waitLive(services: Services) {
   await waitFor(() => expect(services.connection.getSnapshot().status).toBe("connected"));
 }
 
-async function pickTarget(user: ReturnType<typeof userEvent.setup>, name: RegExp | string) {
+async function pickTarget(user: UserEvent, name: RegExp | string) {
   const button = screen.getByRole("button", { name: /Choose conversation target/ });
   if (button.getAttribute("aria-expanded") !== "true") await user.click(button);
-  await user.click(screen.getByRole("radio", { name }));
+  await user.click(await screen.findByRole("radio", { name }));
+  // Choosing the conversation already shown changes nothing and leaves the panel open, so close it here.
+  if (button.getAttribute("aria-expanded") === "true") await user.click(button);
 }
 
 /** The agents `agents.capabilities` lists for the picker, each launchable or not (DPES-1105). */
@@ -321,54 +335,36 @@ describe("saved model choice across a remount, live (DPES-1105)", () => {
 });
 
 describe("workspace view, live (daemon-derived) mode", () => {
-  it("defaults to the first project coordinator and shows the recorded transcript, with no placeholder badge", async () => {
-    const fake = liveDaemon();
+  it("defaults to the Global orchestrator and shows its recorded transcript, with no placeholder badge", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake, "completed").entries.push(recordedMessage("hello"));
     const services = track(build({ fake }));
     await mountView(services, false);
     await waitLive(services);
-    const heading = await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
-    const log = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
+    const heading = await screen.findByRole("heading", { name: "Talking to: Global orchestrator", level: 2 });
+    const log = await screen.findByRole("log", { name: "Conversation with Global orchestrator" });
     expect(await within(log).findByText("hello")).toBeInTheDocument();
     expect(within(heading.parentElement as HTMLElement).queryByText(/PLACEHOLDER DATA/)).toBeNull();
     expect(screen.queryByText(/does not create tasks or approvals/)).toBeNull();
   });
 
-  it("links a project coordinator's header to that project's defaults", async () => {
-    const services = track(build({ fake: liveDaemon() }));
-    const { user } = await mountView(services);
-    const link = await screen.findByRole("link", { name: "Repository settings" });
-    expect(link).toHaveAttribute("href", `#/project/${encodeURIComponent(ALPHA)}/defaults`);
-    await user.click(link);
-    expect(services.router.getSnapshot()).toEqual({ name: "defaults", projectId: ALPHA });
-  });
-
-  it("shows no project settings link for the Global orchestrator", async () => {
-    const services = track(build({ fake: liveDaemon() }));
-    const { user } = await mountView(services);
-    await screen.findByRole("link", { name: "Repository settings" });
-    await pickTarget(user, /Global orchestrator/);
-    await screen.findByRole("textbox", { name: "Message Global orchestrator" });
-    expect(screen.queryByRole("link", { name: "Repository settings" })).toBeNull();
-  });
-
-  it("sends to the project conversation runtime with an idempotency key and shows its reply", async () => {
+  it("sends to the workstream's conversation with an idempotency key and shows its reply", async () => {
     const fake = liveDaemon();
     stubConversation(fake, "completed");
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    await pickTarget(user, /Session hardening orchestrator/);
+    const box = await screen.findByRole("textbox", { name: "Message Session hardening orchestrator" });
     await user.type(box, "ship it");
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    await user.click(screen.getByRole("button", { name: "Send message to Session hardening orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     const params = fake.callsTo("conversations.send")[0].params as Record<string, unknown>;
-    expect(params).toMatchObject({ target: { kind: "project", project_id: ALPHA }, text: "ship it" });
+    expect(params).toMatchObject({ target: { kind: "workstream", workstream_id: "ws-1" }, text: "ship it" });
     expect(String(params.idempotency_key)).not.toBe("");
     expect(await screen.findByText("Hello from the runtime.")).toBeInTheDocument();
-    expect(screen.queryByText("Notes, no reply")).toBeNull();
-    expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
     expect(box).toHaveValue("");
-    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe("");
+    expect(services.drafts.workspaceDraft("workstream:ws-1")).toBe("");
     // The transcript was re-read after the send.
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThanOrEqual(2));
   });
@@ -377,9 +373,9 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const fake = liveDaemon();
     const services = track(build({ fake, requestTimeoutMs: 10_000 }));
     const { user } = await mountView(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "send while probing");
-    const button = screen.getByRole("button", { name: "Send message to alpha coordinator" });
+    const button = screen.getByRole("button", { name: "Send message to Global orchestrator" });
     await waitFor(() => expect(button).toBeEnabled());
     const before = fake.callsTo("agents.capabilities").length;
     const handle = fake.handle.bind(fake);
@@ -414,14 +410,14 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "retry me");
     fake.failNext("conversations.send", "hang");
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/Sending the message failed/);
     expect(screen.getByText(/The daemon may have recorded it/)).toBeInTheDocument();
     expect(box).toHaveValue("retry me");
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
     const [first, second] = fake.callsTo("conversations.send").map((call) => (call.params as Record<string, unknown>).idempotency_key);
     expect(second).toBe(first);
@@ -434,8 +430,8 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
-    const button = screen.getByRole("button", { name: "Send message to alpha coordinator" });
+    const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
+    const button = screen.getByRole("button", { name: "Send message to Global orchestrator" });
     // 4,097 characters, 8,194 bytes: a character count would let it through.
     fireEvent.change(box, { target: { value: "é".repeat(4097) } });
     expect(await screen.findByText(/This message is 8,194 bytes; the orchestrator accepts at most 8,192\. Shorten it\./)).toBeInTheDocument();
@@ -453,11 +449,11 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "still starting");
     // The retries wait about 13.5 s. The clock is faked only for the send, so typing is not affected.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    fireEvent.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await act(() => vi.runAllTimersAsync());
     expect(fake.callsTo("conversations.send")).toHaveLength(6);
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -473,7 +469,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     const heading = await screen.findByRole("heading", { name: "Talking to: Global orchestrator" });
     expect(within(heading.parentElement as HTMLElement).queryByText(/PLACEHOLDER/)).toBeNull();
@@ -489,7 +485,6 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await waitFor(() => expect(screen.getAllByText(/Orchestrator runtime unavailable/)).toHaveLength(1));
     expect(screen.getByText("Recorded by the daemon.")).toBeInTheDocument();
     expect(screen.queryByText(/SIMULATED/)).toBeNull();
-    expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
     expect(screen.queryByText(/Hello from the runtime/)).toBeNull();
     await waitFor(() => expect(box).toHaveValue(""));
   });
@@ -500,7 +495,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hi");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -514,7 +509,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "plan it");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -534,7 +529,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "plan it");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -559,14 +554,13 @@ describe("workspace view, live (daemon-derived) mode", () => {
   it.each([
     { label: "Global orchestrator", target: /Global orchestrator/ },
     { label: "Session hardening orchestrator", target: /Session hardening orchestrator/ },
-    { label: "alpha coordinator", target: /alpha coordinator/ },
   ])("clears the waiting status after a successful $label turn", async ({ target }) => {
     const fake = liveDaemon();
     const convo = stubConversation(fake, "running");
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, target);
 
     const composer = screen.getByRole("textbox", { name: /^Message / });
@@ -592,7 +586,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     const composer = screen.getByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(composer, "fail this turn");
@@ -615,7 +609,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "slow");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -639,16 +633,16 @@ describe("workspace view, live (daemon-derived) mode", () => {
   it("never sends a fixture id to the daemon", async () => {
     const fake = liveDaemon();
     const services = track(build({ fake }));
-    services.drafts.setWorkspaceTarget("project:fixture:ws-auth");
-    services.drafts.setWorkspaceDraft("project:fixture:ws-auth", "stale");
+    services.drafts.setWorkspaceTarget("workstream:fixture:ws-auth");
+    services.drafts.setWorkspaceDraft("workstream:fixture:ws-auth", "stale");
     const { user } = await mountView(services, false);
     await waitLive(services);
-    // The stored fixture target is not in the live list, so the first real project is shown instead.
-    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator" })).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "x");
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    // The stored fixture target is not in the live list, so Global is shown instead.
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Message Global orchestrator" }), "x");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
-    for (const call of [...fake.callsTo("conversations.send"), ...fake.callsTo("coordinator.get")]) {
+    for (const call of fake.callsTo("conversations.send")) {
       expect(JSON.stringify(call.params)).not.toContain("fixture:");
     }
   });
@@ -661,7 +655,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
@@ -751,7 +745,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(fake.callsTo("conversations.send")).toHaveLength(1);
   });
 
-  it("sends the chosen model with a project coordinator message and keeps the choice", async () => {
+  it("sends the chosen model with a workstream message and keeps the choice", async () => {
     const fake = liveDaemon();
     const catalog = [CODEX_CATALOG];
     fake.stub("agents.catalog", catalog);
@@ -759,19 +753,21 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Session hardening orchestrator/);
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "gpt-a");
-    await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "a note");
-    expect(screen.queryByText(/Coordinator notes take no model/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    await user.type(screen.getByRole("textbox", { name: "Message Session hardening orchestrator" }), "a note");
+    await user.click(screen.getByRole("button", { name: "Send message to Session hardening orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
-    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({ selection: { agent: "codex", model: "gpt-a" } });
+    expect(fake.callsTo("conversations.send")[0]!.params).toMatchObject({
+      target: { kind: "workstream", workstream_id: "ws-1" },
+      selection: { agent: "codex", model: "gpt-a" },
+    });
     expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(JSON.stringify({ agent: "codex", model: "gpt-a" }));
     expect(screen.getByRole("button", { name: /^Model settings: Codex · GPT A/ })).toBeInTheDocument();
   });
 
-  it("sends a project coordinator message with the saved model, effort and the agent's default modes", async () => {
+  it("sends a workstream message with the saved model, effort and the agent's default modes", async () => {
     window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex", model: "gpt-a", effort: "high" }));
     const fake = liveDaemon();
     const catalog = [CODEX_CATALOG];
@@ -780,22 +776,21 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await pickTarget(user, /Session hardening orchestrator/);
     // The picker label arrives with the catalog read, which a slow runner can finish after the heading.
     expect(await screen.findByRole("button", { name: /^Model settings: Codex · GPT A · high/ })).toBeInTheDocument();
-    await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "a note");
-    expect(screen.queryByText(/Coordinator notes take no model/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Send message to alpha coordinator" }));
+    await user.type(screen.getByRole("textbox", { name: "Message Session hardening orchestrator" }), "a note");
+    await user.click(screen.getByRole("button", { name: "Send message to Session hardening orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     const params = fake.callsTo("conversations.send")[0]!.params as Record<string, unknown>;
     expect(params).toMatchObject({
-      target: { kind: "project", project_id: ALPHA }, text: "a note",
-      selection: { agent: "codex", model: "gpt-a", effort: "high" }, mode: { permission: "auto", work: "standard" },
+      target: { kind: "workstream", workstream_id: "ws-1" },
+      text: "a note",
+      selection: { agent: "codex", model: "gpt-a", effort: "high" },
+      mode: { permission: "auto", work: "standard" },
     });
     expect(params).not.toHaveProperty("permission");
-    expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(
-      JSON.stringify({ agent: "codex", model: "gpt-a", effort: "high" }),
-    );
+    expect(window.localStorage.getItem(CHOICE_PREFERENCE_KEY)).toBe(JSON.stringify({ agent: "codex", model: "gpt-a", effort: "high" }));
   });
 
   it("keeps Enter on the model selector from submitting the unsent draft in either direction", async () => {
@@ -806,8 +801,8 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
-    const draft = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
+    const draft = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(draft, "keep this draft");
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const model = await screen.findByRole("combobox", { name: "Model" });
@@ -817,9 +812,9 @@ describe("workspace view, live (daemon-derived) mode", () => {
     model.focus();
     expect(model).toHaveValue("gpt-b");
     await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message alpha coordinator" }));
+    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
     await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message alpha coordinator" }));
+    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
     expect(model).toHaveValue("gpt-b");
     expect(draft).toHaveValue("keep this draft");
     expect(fake.callsTo("conversations.send")).toHaveLength(0);
@@ -828,9 +823,9 @@ describe("workspace view, live (daemon-derived) mode", () => {
     model.focus();
     expect(model).toHaveValue("gpt-a");
     await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message alpha coordinator" }));
+    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
     await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message alpha coordinator" }));
+    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
     expect(model).toHaveValue("gpt-a");
     expect(draft).toHaveValue("keep this draft");
     expect(fake.callsTo("conversations.send")).toHaveLength(0);
@@ -852,7 +847,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const provider = await screen.findByRole("combobox", { name: "Harness" });
     expect(within(provider).queryByRole("option", { name: /^Pi/ })).toBeNull();
@@ -877,7 +872,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const provider = await screen.findByRole("combobox", { name: "Harness" });
     const copilot = within(provider).getByRole("option", { name: /GitHub Copilot \(not launchable\)/ });
@@ -896,7 +891,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
 
     const provider = await screen.findByRole("combobox", { name: "Harness" });
@@ -916,7 +911,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     expect((await screen.findAllByText(/retry shortly/)).length).toBeGreaterThan(0);
     const model = screen.getByRole("combobox", { name: "Model" });
@@ -937,7 +932,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
@@ -974,7 +969,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     const model = await screen.findByRole("combobox", { name: "Model" });
     expect(model).toBeDisabled();
@@ -990,28 +985,11 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await user.click(screen.getByRole("button", { name: /^Model settings/ }));
     for (const name of ["Model", "Effort"]) expect(screen.getByRole("combobox", { name })).toBeDisabled();
     expect(screen.queryByText(/Codex \(placeholder\)/)).toBeNull();
     expect(screen.queryByText(/PLACEHOLDER/)).toBeNull();
-  });
-
-  it("keeps legacy notes readable but blocks unanswered sends on older daemons", async () => {
-    const fake = liveDaemon();
-    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "project_conversations");
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
-    expect(await screen.findByText("hello")).toBeInTheDocument();
-    const box = screen.getByRole("textbox", { name: "Message alpha coordinator" });
-    await user.type(box, "keep my question");
-    expect(screen.getByRole("button", { name: "Send message to alpha coordinator" })).toBeDisabled();
-    expect(screen.getByText(/Update the daemon to enable repository coordinator replies/)).toBeInTheDocument();
-    expect(box).toHaveValue("keep my question");
-    expect(fake.callsTo("conversations.send")).toHaveLength(0);
-    expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
   });
 
   it("names the composer for screen readers with a fixed placeholder and shows no visible label or key hint", async () => {
@@ -1019,16 +997,17 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const services = track(build({ fake }));
     const { user: _user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     expect(box.getAttribute("placeholder")).toBe("Ask a question, redirect work, or discuss the plan…");
     expect(box).toHaveAttribute("rows", "3");
-    expect(screen.queryByText("Message alpha coordinator", { selector: "label" })).toBeNull();
+    expect(screen.queryByText("Message Global orchestrator", { selector: "label" })).toBeNull();
     expect(screen.queryByText(/Press Enter to send, Shift\+Enter for a new line\./)).toBeNull();
   });
 
-  it("shows an unavailable transcript with Retry", async () => {
-    const fake = liveDaemon();
-    fake.failNext("coordinator.get", { code: -32603, message: "store down" });
+  it("shows an unavailable transcript with Retry, and Retry shows the recorded messages", async () => {
+    const fake = populate(new FakeDaemon());
+    stubConversation(fake, "completed").entries.push(recordedMessage("hello"));
+    fake.failNext("conversations.get", { code: -32603, message: "store down" });
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
@@ -1040,21 +1019,10 @@ describe("workspace view, live (daemon-derived) mode", () => {
 
   it("renders an empty transcript as empty, not as an error", async () => {
     const fake = liveDaemon();
-    fake.stub("coordinator.get", { project_id: ALPHA, entries: [], more: false, next_after_sequence: 0 });
     const services = track(build({ fake }));
     await mountView(services, false);
     await waitLive(services);
     expect(await screen.findByText("No messages yet")).toBeInTheDocument();
-  });
-
-  it("does not show loading conversations once the daemon is unreachable", async () => {
-    const fake = liveDaemon();
-    fake.openError = new DaemonError("disconnected", "down");
-    const services = track(build({ fake }));
-    await mountView(services, false);
-    await waitFor(() => expect(services.connection.getSnapshot().failedAttempts).toBeGreaterThan(0));
-    // The failure is recorded before the view re-renders, so wait for the rendered state to settle.
-    await waitFor(() => expect(screen.queryByText("Loading conversations…")).not.toBeInTheDocument());
   });
 });
 
@@ -1079,16 +1047,8 @@ describe("workspace view, fixture mode", () => {
     await user.type(await screen.findByRole("textbox", { name: /^Message / }), "and this");
     await user.click(screen.getByRole("button", { name: /^Send message to / }));
     await screen.findAllByText(/SIMULATED/);
-    expect(fake.calls.slice(before).filter((call) => /^(conversations|coordinator)\./.test(call.method) && call.method !== "coordinator.get")).toEqual([]);
+    expect(fake.calls.slice(before).filter((call) => /^conversations\./.test(call.method))).toEqual([]);
     expect(fake.calls.slice(before).filter((call) => /fixture:/.test(JSON.stringify(call.params)))).toEqual([]);
-  });
-
-  it("shows no project settings link on a placeholder project coordinator", async () => {
-    const services = track(build());
-    const { user } = await mountView(services);
-    await pickTarget(user, /Auth hardening/);
-    await screen.findByRole("textbox", { name: /^Message Auth hardening/ });
-    expect(screen.queryByRole("link", { name: "Repository settings" })).toBeNull();
   });
 
   it("defaults to the PLACEHOLDER Global conversation and simulates a send without any daemon", async () => {
@@ -1110,8 +1070,8 @@ describe("workspace view, fixture mode", () => {
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "one");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await screen.findByText(/SIMULATED:/);
-    await pickTarget(user, /Auth hardening coordinator/);
-    expect(await screen.findByRole("heading", { name: "Talking to: Auth hardening coordinator" })).toBeInTheDocument();
+    await pickTarget(user, /Auth hardening orchestrator/);
+    expect(await screen.findByRole("heading", { name: "Talking to: Auth hardening orchestrator" })).toBeInTheDocument();
     expect(within(screen.getByRole("log")).queryByText("one")).toBeNull();
     await pickTarget(user, /Global orchestrator/);
     expect(within(screen.getByRole("log")).getByText("one")).toBeInTheDocument();
@@ -1126,30 +1086,6 @@ describe("workspace view, fixture mode", () => {
     await user.click(trigger);
     expect(screen.getByRole("combobox", { name: "Harness" })).toBeEnabled();
     expect(screen.getByText(/never sent anywhere/)).toBeInTheDocument();
-  });
-
-  it("shows chips for project targets without a disabled Escalate control, and the dependency plan chip navigates", async () => {
-    const services = build();
-    const { user } = await mountView(services);
-    await screen.findByRole("heading", { name: /Global orchestrator/ });
-    expect(screen.queryByRole("link", { name: "Show dependency plan" })).toBeNull();
-    await pickTarget(user, /Docs refresh coordinator/);
-    const plan = await screen.findByRole("link", { name: "Show dependency plan" });
-    expect(screen.queryByRole("button", { name: "Escalate to Global" })).toBeNull();
-    expect(screen.queryByText(/Escalate to Global is not available/)).toBeNull();
-    await user.click(plan);
-    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams" });
-  });
-
-  it("opens Review & Decisions from the Request review chip", async () => {
-    const services = build();
-    const { user } = await mountView(services);
-    await screen.findByRole("heading", { name: /Global orchestrator/ });
-    await pickTarget(user, /Docs refresh coordinator/);
-    const review = await screen.findByRole("link", { name: "Request review" });
-    expect(review).toHaveAttribute("href", "#/review");
-    await user.click(review);
-    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "review" });
   });
 
   it("gives the Global orchestrator the wireframe scope line", async () => {
@@ -1168,87 +1104,103 @@ describe("drafts and target selection", () => {
     const first = track(build({ fake, storage }));
     const { user, view } = await mountView(first, false);
     await waitLive(first);
-    await user.type(await screen.findByRole("textbox", { name: "Message alpha coordinator" }), "alpha draft");
-    await pickTarget(user, /beta coordinator/);
-    await user.type(await screen.findByRole("textbox", { name: "Message beta coordinator" }), "beta draft");
-    await pickTarget(user, /alpha coordinator/);
-    expect(await screen.findByRole("textbox", { name: "Message alpha coordinator" })).toHaveValue("alpha draft");
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "global draft");
+    await pickTarget(user, /Session hardening orchestrator/);
+    await user.type(await screen.findByRole("textbox", { name: "Message Session hardening orchestrator" }), "workstream draft");
+    await pickTarget(user, /Global orchestrator/);
+    expect(await screen.findByRole("textbox", { name: "Message Global orchestrator" })).toHaveValue("global draft");
 
     view.unmount();
     first.connection.stop();
     const second = track(build({ fake: liveDaemon(), storage }));
-    await mountView(second, false);
+    const { user: secondUser } = await mountView(second, false);
     await waitLive(second);
-    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Message alpha coordinator" })).toHaveValue("alpha draft");
-    await pickTarget(userEvent.setup(), /beta coordinator/);
-    expect(await screen.findByRole("textbox", { name: "Message beta coordinator" })).toHaveValue("beta draft");
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message Global orchestrator" })).toHaveValue("global draft");
+    await pickTarget(secondUser, /Session hardening orchestrator/);
+    expect(await screen.findByRole("textbox", { name: "Message Session hardening orchestrator" })).toHaveValue("workstream draft");
   });
 
   it("keeps each target's recorded transcript distinct while switching and across a reload", async () => {
     const storage = memoryStorage();
     const fake = liveDaemon();
-    const transcripts = new Map([
-      [ALPHA, "alpha recorded note"],
-      [BETA, "beta recorded note"],
-    ]);
-    fake.stub("coordinator.get", (params: Record<string, unknown>) => {
-      const projectId = String(params.project_id);
+    const transcripts: Record<string, string> = {
+      global: "global recorded note",
+      "workstream:ws-1": "workstream recorded note",
+    };
+    fake.stub("conversations.get", (params: Record<string, unknown>) => {
+      const target = params.target as { kind: string; workstream_id?: string };
+      const key = target.kind === "global" ? "global" : `workstream:${target.workstream_id}`;
       return {
-        project_id: projectId,
-        entries: [
-          {
-            sequence: 1,
-            id: `note-${projectId}`,
-            project_id: projectId,
-            kind: "message",
-            author: "user",
-            body: transcripts.get(projectId) ?? "",
-            validation: null,
-            created_at: "2026-01-01T09:00:00Z",
-          },
-        ],
+        authority: "none",
+        target,
+        entries: [recordedMessage(transcripts[key] ?? "")],
         more: false,
         next_after_sequence: 1,
+        latest_sequence: 1,
+        turn: null,
+        epoch: "epoch-1",
       };
     });
 
     const first = track(build({ fake, storage }));
     const { user, view } = await mountView(first, false);
     await waitLive(first);
-    const alphaLog = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
-    expect(await within(alphaLog).findByText("alpha recorded note")).toBeInTheDocument();
+    const globalLog = await screen.findByRole("log", { name: "Conversation with Global orchestrator" });
+    expect(await within(globalLog).findByText("global recorded note")).toBeInTheDocument();
 
-    await pickTarget(user, /beta coordinator/);
-    const betaLog = await screen.findByRole("log", { name: "Conversation with beta coordinator" });
-    expect(await within(betaLog).findByText("beta recorded note")).toBeInTheDocument();
-    expect(within(betaLog).queryByText("alpha recorded note")).toBeNull();
+    await pickTarget(user, /Session hardening orchestrator/);
+    const workstreamLog = await screen.findByRole("log", { name: "Conversation with Session hardening orchestrator" });
+    expect(await within(workstreamLog).findByText("workstream recorded note")).toBeInTheDocument();
+    expect(within(workstreamLog).queryByText("global recorded note")).toBeNull();
     view.unmount();
     first.connection.stop();
 
     const second = track(build({ fake, storage }));
     const { user: secondUser } = await mountView(second, false);
     await waitLive(second);
-    expect(await screen.findByRole("heading", { name: "Talking to: beta coordinator" })).toBeInTheDocument();
-    const restoredBetaLog = await screen.findByRole("log", { name: "Conversation with beta coordinator" });
-    expect(await within(restoredBetaLog).findByText("beta recorded note")).toBeInTheDocument();
-    expect(within(restoredBetaLog).queryByText("alpha recorded note")).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" })).toBeInTheDocument();
+    const restoredWorkstreamLog = await screen.findByRole("log", { name: "Conversation with Session hardening orchestrator" });
+    expect(await within(restoredWorkstreamLog).findByText("workstream recorded note")).toBeInTheDocument();
+    expect(within(restoredWorkstreamLog).queryByText("global recorded note")).toBeNull();
 
-    await pickTarget(secondUser, /alpha coordinator/);
-    const restoredAlphaLog = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
-    expect(await within(restoredAlphaLog).findByText("alpha recorded note")).toBeInTheDocument();
-    expect(within(restoredAlphaLog).queryByText("beta recorded note")).toBeNull();
+    await pickTarget(secondUser, /Global orchestrator/);
+    const restoredGlobalLog = await screen.findByRole("log", { name: "Conversation with Global orchestrator" });
+    expect(await within(restoredGlobalLog).findByText("global recorded note")).toBeInTheDocument();
+    expect(within(restoredGlobalLog).queryByText("workstream recorded note")).toBeNull();
   });
 
   it("restores the stored target on reload", async () => {
     const storage = memoryStorage();
     const first = build({ fake: liveDaemon(), storage });
-    first.drafts.setWorkspaceTarget(`project:${BETA}`);
+    first.drafts.setWorkspaceTarget("workstream:ws-1");
     first.connection.stop();
     const second = track(build({ fake: liveDaemon(), storage }));
     await mountView(second, false);
     await waitLive(second);
-    expect(await screen.findByRole("heading", { name: "Talking to: beta coordinator" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Talking to: Session hardening orchestrator" })).toBeInTheDocument();
+  });
+
+  it("shows Global for a stored project target, with no error, before and after the project list loads", async () => {
+    const storage = memoryStorage();
+    build({ storage }).drafts.setWorkspaceTarget(`project:${ALPHA}`);
+    const fake = liveDaemon();
+    // The first project list reply is held back, so the view is read while the list is still loading.
+    fake.delayNext("projects.list", 300);
+    const services = track(build({ fake, storage }));
+    await mountView(services, false);
+    await waitLive(services);
+    expect(services.data.getSnapshot().projects.status).not.toBe("ready");
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message Global orchestrator" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/could not be listed/)).toBeNull();
+
+    await waitFor(() => expect(services.data.getSnapshot().projects.status).toBe("ready"));
+    expect(screen.getByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message Global orchestrator" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/could not be listed/)).toBeNull();
   });
 
   it("still loads a draft snapshot that predates the workspace fields", () => {
@@ -1275,7 +1227,7 @@ describe("conversation target dropdown", () => {
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("radio", { name: /Global orchestrator/ })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("radio", { name: /Auth hardening coordinator/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Auth hardening orchestrator/ })).toBeChecked();
     await user.keyboard("{Escape}");
     expect(button).toHaveAttribute("aria-expanded", "false");
     expect(button).toHaveFocus();
@@ -1340,7 +1292,7 @@ describe("accessibility structure", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "line one");
@@ -1427,7 +1379,7 @@ describe("composer keys", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     const box = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "slow{Enter}");
@@ -1444,11 +1396,12 @@ describe("composer keys", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const box = await screen.findByRole("textbox", { name: "Message alpha coordinator" });
+    await pickTarget(user, /Session hardening orchestrator/);
+    const box = await screen.findByRole("textbox", { name: "Message Session hardening orchestrator" });
     await user.type(box, "ship it{Enter}");
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     const params = fake.callsTo("conversations.send")[0]!.params as Record<string, unknown>;
-    expect(params).toMatchObject({ target: { kind: "project", project_id: ALPHA }, text: "ship it" });
+    expect(params).toMatchObject({ target: { kind: "workstream", workstream_id: "ws-1" }, text: "ship it" });
     await waitFor(() => expect(box).toHaveValue(""));
   });
 
@@ -1478,126 +1431,8 @@ describe("registration", () => {
   });
 });
 
-// DPES-1105 and DPES-1108: clearing history and removing repository coordinators, as the user sees them.
+// DPES-1105 and DPES-1108: clearing history, and the routed work a workstream conversation shows, as the user sees them.
 describe("workspace view, history actions", () => {
-  it("removing a coordinator deletes its conversation, drops it from the picker, switches to Global and discards its draft", async () => {
-    const fake = liveDaemon();
-    fake.projects = [
-      { id: ALPHA, coordinator_active: true },
-      { id: BETA, coordinator_active: true },
-    ];
-    fake.stub("coordinator.remove", () => {
-      fake.projects = fake.projects.map((p) => (p.id === ALPHA ? { ...p, coordinator_active: false } : p));
-      return { project_id: ALPHA, changed: true, removed: true, entries_deleted: 1, clear_generation: 1 };
-    });
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
-    await user.type(screen.getByRole("textbox", { name: "Message alpha coordinator" }), "unsent words");
-
-    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
-    await user.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
-    await user.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
-
-    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator", level: 2 })).toBeInTheDocument();
-    expect(fake.callsTo("coordinator.remove")[0].params).toMatchObject({ project_id: ALPHA });
-    expect(await screen.findByText(/Coordinator removed\. Its conversation was deleted/)).toBeInTheDocument();
-    expect(services.drafts.workspaceDraft(`project:${ALPHA}`)).toBe("");
-    await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await waitFor(() => expect(screen.queryByRole("radio", { name: /alpha coordinator/ })).toBeNull());
-    expect(screen.getByRole("radio", { name: /beta coordinator/ })).toBeInTheDocument();
-  });
-
-  it("offers no way to add a repository coordinator, and an active one stays selectable", async () => {
-    const fake = liveDaemon();
-    fake.projects = [
-      { id: ALPHA, coordinator_active: false },
-      { id: BETA, coordinator_active: true },
-    ];
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 });
-
-    await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    expect(screen.queryByRole("button", { name: "Add coordinator…" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: /alpha coordinator/ })).toBeNull();
-    await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
-    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator", level: 2 })).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /Choose conversation target/ }));
-    await user.click(screen.getByRole("radio", { name: /beta coordinator/ }));
-    expect(await screen.findByRole("heading", { name: "Talking to: beta coordinator", level: 2 })).toBeInTheDocument();
-  });
-
-  it("removing_a_coordinator_that_owns_open_work_says_so_in_plain_words", async () => {
-    const fake = liveDaemon();
-    fake.stub("coordinator.remove", () => {
-      throw new StubRpcError(-32011, "conflict");
-    });
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
-
-    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
-    await user.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
-    await user.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
-
-    await waitFor(() => expect(screen.getAllByRole("alert").some((item) => item.textContent?.includes(REMOVE_OPEN_WORK_TEXT))).toBe(true));
-    expect(screen.queryByText(/Removing the coordinator failed/)).toBeNull();
-    expect(screen.getByRole("heading", { name: "Talking to: alpha coordinator", level: 2 })).toBeInTheDocument();
-  });
-
-  it("coordinator_panel_shows_the_daemon_state_and_saves_the_scope_through_the_daemon", async () => {
-    const fake = populate(new FakeDaemon());
-    const conversation = stubConversation(fake, "completed");
-    conversation.coordinator = {
-      scope_sentence: null,
-      open_tasks: 1,
-      open_requests: 1,
-      routed_requests: [{ id: "r-0123456789abcdef", work: "Write the troubleshooting page.", answered: false, created_at: "2026-11-16T21:04:11Z" }],
-      reports: [],
-    };
-    fake.stub("coordinator.set_scope", (params: Record<string, unknown>) => {
-      conversation.coordinator = { ...conversation.coordinator!, scope_sentence: params.scope_sentence as string | null };
-      return { project_id: params.project_id, scope_sentence: params.scope_sentence };
-    });
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await user.click(await screen.findByRole("button", { name: /Conversation actions for/ }));
-    const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
-    expect(region.textContent).toContain("Scope: No scope set");
-    expect(region.textContent).toContain("r-0123456789abcdef: Write the troubleshooting page.");
-
-    await user.type(within(region).getByRole("textbox", { name: "Scope sentence" }), "Owns the user documentation.");
-    await user.click(within(region).getByRole("button", { name: "Save scope" }));
-    await waitFor(() => expect(fake.callsTo("coordinator.set_scope")).toHaveLength(1));
-    expect(fake.callsTo("coordinator.set_scope")[0]!.params).toMatchObject({
-      project_id: ALPHA,
-      scope_sentence: "Owns the user documentation.",
-      idempotency_key: expect.any(String),
-    });
-    await waitFor(() => expect(region.textContent).toContain("Scope: Owns the user documentation."));
-  });
-
-  it("coordinator_panel_scope_editor_is_off_for_a_session_that_is_not_the_approver", async () => {
-    const fake = populate(new FakeDaemon());
-    fake.approver = false;
-    const conversation = stubConversation(fake, "completed");
-    conversation.coordinator = { scope_sentence: "Owns docs.", open_tasks: 0, open_requests: 0, routed_requests: [], reports: [] };
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await user.click(await screen.findByRole("button", { name: /Conversation actions for/ }));
-    const region = await screen.findByRole("region", { name: COORDINATOR_HEADING });
-    expect(within(region).getByRole("textbox", { name: "Scope sentence" })).toBeDisabled();
-    expect(within(region).getByRole("button", { name: "Save scope" })).toBeDisabled();
-    expect(within(region).getByText(APPROVER_REQUIRED_NOTICE)).toBeInTheDocument();
-  });
-
   it("a_workstream_conversation_shows_the_work_routed_to_it_with_no_scope_editor", async () => {
     const fake = populate(new FakeDaemon());
     const conversation = stubConversation(fake, "completed");
@@ -1619,113 +1454,72 @@ describe("workspace view, history actions", () => {
     expect(within(region).queryByRole("textbox", { name: "Scope sentence" })).toBeNull();
   });
 
-  it("clearing a coordinator's history asks first, empties the transcript and keeps the unsent draft", async () => {
+  it("clearing the Global history asks first, empties the transcript and keeps the unsent draft", async () => {
     const fake = liveDaemon();
-    let cleared = false;
-    const note = {
-      sequence: 1,
-      id: "c-1",
-      project_id: ALPHA,
-      kind: "message",
-      author: "user",
-      body: "hello",
-      validation: null,
-      created_at: "2026-11-01T10:00:00Z",
-    };
-    fake.stub("coordinator.get", () => ({
-      project_id: ALPHA,
-      entries: cleared ? [] : [note],
-      more: false,
-      next_after_sequence: cleared ? 0 : 1,
-      clear_generation: cleared ? 1 : 0,
-    }));
-    fake.stub("coordinator.clear", () => {
-      cleared = true;
-      return { project_id: ALPHA, cleared: true, entries_deleted: 1, clear_generation: 1 };
+    const conversation = stubConversation(fake, "completed");
+    conversation.entries.push(recordedMessage("hello"));
+    fake.stub("conversations.clear", () => {
+      conversation.entries.splice(0);
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        cleared: true,
+        entries_deleted: 1,
+        turns_deleted: 0,
+        clear_generation: 1,
+        epoch: "epoch-1",
+      };
     });
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const log = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
+    const log = await screen.findByRole("log", { name: "Conversation with Global orchestrator" });
     expect(await within(log).findByText("hello")).toBeInTheDocument();
-    const box = screen.getByRole("textbox", { name: "Message alpha coordinator" });
+    const box = screen.getByRole("textbox", { name: "Message Global orchestrator" });
     await user.type(box, "still here");
 
-    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
+    await user.click(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" }));
     await user.click(screen.getByRole("menuitem", { name: "Clear history…" }));
-    expect(screen.getByRole("dialog", { name: "Clear history for alpha coordinator?" })).toBeInTheDocument();
-    expect(fake.callsTo("coordinator.clear")).toHaveLength(0);
+    expect(screen.getByRole("dialog", { name: "Clear history for Global orchestrator?" })).toBeInTheDocument();
+    expect(fake.callsTo("conversations.clear")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Clear history permanently" }));
 
-    expect(fake.callsTo("coordinator.clear")[0].params).toMatchObject({ project_id: ALPHA });
-    expect(await screen.findByText("Coordinator history cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
+    expect(fake.callsTo("conversations.clear")[0]!.params).toMatchObject({ target: { kind: "global" } });
+    expect(await screen.findByText("History cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
     await waitFor(() => expect(within(log).queryByText("hello")).toBeNull());
     expect(box).toHaveValue("still here");
   });
 
   it("a failed clear says so in an alert, and Retry clears again", async () => {
     const fake = liveDaemon();
-    let cleared = false;
-    const note = {
-      sequence: 1,
-      id: "c-1",
-      project_id: ALPHA,
-      kind: "message",
-      author: "user",
-      body: "hello",
-      validation: null,
-      created_at: "2026-11-01T10:00:00Z",
-    };
-    fake.stub("coordinator.get", () => ({
-      project_id: ALPHA,
-      entries: cleared ? [] : [note],
-      more: false,
-      next_after_sequence: cleared ? 0 : 1,
-      clear_generation: cleared ? 1 : 0,
-    }));
-    fake.stub("coordinator.clear", () => {
-      cleared = true;
-      return { project_id: ALPHA, cleared: true, entries_deleted: 1, clear_generation: 1 };
+    const conversation = stubConversation(fake, "completed");
+    conversation.entries.push(recordedMessage("hello"));
+    fake.stub("conversations.clear", () => {
+      conversation.entries.splice(0);
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        cleared: true,
+        entries_deleted: 1,
+        turns_deleted: 0,
+        clear_generation: 1,
+        epoch: "epoch-1",
+      };
     });
-    fake.failNext("coordinator.clear", { code: -32000, message: "the daemon is busy" });
+    fake.failNext("conversations.clear", { code: -32000, message: "the daemon is busy" });
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    const log = await screen.findByRole("log", { name: "Conversation with alpha coordinator" });
+    const log = await screen.findByRole("log", { name: "Conversation with Global orchestrator" });
     expect(await within(log).findByText("hello")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
+    await user.click(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" }));
     await user.click(screen.getByRole("menuitem", { name: "Clear history…" }));
     await user.click(screen.getByRole("button", { name: "Clear history permanently" }));
     const failure = await screen.findByText(/Clearing the history failed\./);
     expect(failure.closest('[role="alert"]')).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Coordinator history cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
-    expect(fake.callsTo("coordinator.clear")).toHaveLength(2);
-  });
-
-  it("a refused remove says so in an alert, and Retry removes the coordinator", async () => {
-    const fake = liveDaemon();
-    fake.projects = [
-      { id: ALPHA, coordinator_active: true },
-      { id: BETA, coordinator_active: true },
-    ];
-    fake.stub("coordinator.remove", () => {
-      fake.projects = fake.projects.map((p) => (p.id === ALPHA ? { ...p, coordinator_active: false } : p));
-      return { project_id: ALPHA, changed: true, removed: true, entries_deleted: 1, clear_generation: 1 };
-    });
-    fake.failNext("coordinator.remove", { code: -32000, message: "the daemon is busy" });
-    const services = track(build({ fake }));
-    const { user } = await mountView(services, false);
-    await waitLive(services);
-    await screen.findByRole("heading", { name: "Talking to: alpha coordinator", level: 2 });
-    await user.click(screen.getByRole("button", { name: "Conversation actions for alpha coordinator" }));
-    await user.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
-    await user.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
-    const failure = await screen.findByText(/Removing the coordinator failed\./);
-    expect(failure.closest('[role="alert"]')).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText(/Coordinator removed\. Its conversation was deleted/)).toBeInTheDocument();
-    expect(fake.callsTo("coordinator.remove")).toHaveLength(2);
+    expect(await screen.findByText("History cleared. The deleted messages and replies cannot be recovered.")).toBeInTheDocument();
+    expect(fake.callsTo("conversations.clear")).toHaveLength(2);
   });
 
   it("a refused cancel says so in an alert, and Retry cancels the reply", async () => {
@@ -1735,7 +1529,7 @@ describe("workspace view, history actions", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "slow");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -1779,12 +1573,12 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
     const { user } = await mountView(services, false);
     await waitLive(services);
     await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
-    expect(await screen.findByRole("radio", { name: /alpha coordinator/ })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: /Session hardening orchestrator/ })).toBeInTheDocument();
     expect(screen.getAllByRole("radio", { name: /Global orchestrator/ })).toHaveLength(1);
     expect(screen.queryByRole("radio", { name: /Global tasks/ })).toBeNull();
   });
 
-  it("opens Global, not the first project, when the stored selection is the Global tasks workstream", async () => {
+  it("opens Global when the stored selection is the Global tasks workstream", async () => {
     const fake = liveDaemon();
     seedGlobalTasks(fake);
     const services = track(build({ fake, storage: memoryStorage() }));
@@ -1792,7 +1586,7 @@ describe("Global tasks workstream is not a target (DPES-1106)", () => {
     const { user } = await mountView(services, false);
     await waitLive(services);
     await user.click(await screen.findByRole("button", { name: /Choose conversation target/ }));
-    expect(await screen.findByRole("radio", { name: /alpha coordinator/ })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: /Session hardening orchestrator/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
   });
 
@@ -1839,7 +1633,7 @@ describe("suspended workstream targets", () => {
     const ws1 = WORKSTREAM_STATE.get(fake)!.workstreams.find((ws) => ws.id === "ws-1")!;
     ws1.state = "suspended";
     act(() => reloadWorkstreams());
-    expect(await screen.findByRole("heading", { name: "Talking to: alpha coordinator" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
   });
 });
 
@@ -1919,7 +1713,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "what is this?");
@@ -1937,7 +1731,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -1954,7 +1748,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "what is this?");
 
@@ -1997,7 +1791,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
 
@@ -2013,7 +1807,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "look");
@@ -2036,7 +1830,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     const composer = await screen.findByRole("textbox", { name: "Message Global orchestrator" });
@@ -2057,7 +1851,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "first");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
@@ -2081,10 +1875,10 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
-    await pickTarget(user, /alpha coordinator/);
+    await pickTarget(user, /Session hardening orchestrator/);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull());
   });
 
@@ -2094,7 +1888,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "see");
@@ -2113,7 +1907,7 @@ describe("pictures in the composer", () => {
     const services = track(build({ fake }));
     const { user } = await mountView(services, false);
     await waitLive(services);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(user, /Global orchestrator/);
     await attachPicture(user);
     await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "look");
@@ -2131,7 +1925,7 @@ describe("pictures in the composer", () => {
     const before = track(build({ fake, storage }));
     const first = await mountView(before, false);
     await waitLive(before);
-    await screen.findByRole("heading", { name: /alpha coordinator/ });
+    await screen.findByRole("heading", { name: /Global orchestrator/ });
     await pickTarget(first.user, /Global orchestrator/);
     await attachPicture(first.user);
     await first.user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "see");

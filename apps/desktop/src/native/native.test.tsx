@@ -355,17 +355,15 @@ describe("draft persistence", () => {
     const storage = memoryStorage();
     const writer = new DraftsStore(storage);
     writer.setRegisterPath("/r");
-    writer.setCoordinator("p1", "hello");
     writer.patchSubmit("p1", { objective: "obj", maxRetries: "3" });
     expect(JSON.parse(storage.map.get(DRAFTS_STORAGE_KEY) ?? "{}").registerPath).toBe("/r");
 
     const reader = new DraftsStore(storage);
-    expect(reader.getSnapshot().coordinator).toEqual({ p1: "hello" });
     expect(reader.submitDraft("p1")).toMatchObject({ objective: "obj", maxRetries: "3", kind: "Implement" });
 
-    for (const bad of ["not json", "[]", '{"registerPath":1,"submit":{},"coordinator":{}}', '{"registerPath":""}']) {
+    for (const bad of ["not json", "[]", '{"registerPath":1,"submit":{}}', '{"registerPath":""}']) {
       storage.map.set(DRAFTS_STORAGE_KEY, bad);
-      expect(new DraftsStore(storage).getSnapshot()).toEqual({ registerPath: "", submit: {}, coordinator: {} });
+      expect(new DraftsStore(storage).getSnapshot()).toEqual({ registerPath: "", submit: {} });
     }
   });
 

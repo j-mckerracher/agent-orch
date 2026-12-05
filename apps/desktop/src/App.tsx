@@ -50,8 +50,6 @@ function Screen({ route, globalViews }: { route: Route; globalViews: Partial<Rec
       return <TaskDetail key={route.taskId} projectId={route.projectId} taskId={route.taskId} questionId={route.questionId} />;
     case "fixture-task":
       return <FixtureTaskDetail projectId={route.projectId} id={route.id} />;
-    case "coordinator":
-      return <ProjectDetail key={route.projectId} projectId={route.projectId} tab="coordinator" />;
     case "defaults":
       return <ProjectDetail key={route.projectId} projectId={route.projectId} tab="defaults" />;
     case "knowledge":

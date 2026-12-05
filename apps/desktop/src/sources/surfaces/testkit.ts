@@ -72,33 +72,6 @@ export function populate(fake: FakeDaemon): FakeDaemon {
     },
     { agent: "pi", installed: false, launchable: false, capabilities: null },
   ]);
-  fake.stub("coordinator.get", (params: Record<string, unknown>) => ({
-    project_id: params.project_id,
-    entries: [
-      {
-        sequence: 1,
-        id: "c-1",
-        project_id: params.project_id,
-        kind: "message",
-        author: "user",
-        body: "hello",
-        validation: null,
-        created_at: "2026-01-01T09:00:00Z",
-      },
-    ],
-    more: false,
-    next_after_sequence: 1,
-  }));
-  fake.stub("coordinator.send_message", (params: Record<string, unknown>) => ({
-    sequence: 2,
-    id: "c-2",
-    project_id: params.project_id,
-    kind: "message",
-    author: "user",
-    body: params.text,
-    validation: null,
-    created_at: "2026-01-01T09:05:00Z",
-  }));
   return fake;
 }
 
@@ -127,7 +100,6 @@ export const READ_METHODS = [
   "approvals.list",
   "queue.snapshot",
   "agents.capabilities",
-  "coordinator.get",
 ] as const;
 
 export async function connect(fake: FakeDaemon, start = true) {

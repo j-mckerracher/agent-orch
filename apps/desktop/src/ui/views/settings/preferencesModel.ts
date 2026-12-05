@@ -25,7 +25,7 @@ export const SHARED_LIST: ListCopy = {
   kind: "preference",
   title: "Shared preferences",
   caption:
-    "Your standing defaults. Every conversation follows them unless a message says otherwise. Repository coordinators and workstream conversations can read them but cannot change them.",
+    "Your standing defaults. Every conversation follows them unless a message says otherwise. Workstream conversations can read them but cannot change them. A repository's own preferences and learnings are repository knowledge, which its workstreams and workers read.",
   noun: "shared preference",
 };
 

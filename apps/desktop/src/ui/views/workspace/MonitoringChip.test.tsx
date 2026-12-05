@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE, DaemonError } from "../../../daemon/errors";
-import type { LiveConversationTarget, MonitoringComposer, MonitoringState } from "../../../sources/surfaces/types";
+import type { ConversationTarget, MonitoringComposer, MonitoringState } from "../../../sources/surfaces/types";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
 import { MonitoringChip } from "./MonitoringChip";
@@ -17,7 +17,7 @@ function model(overrides: Partial<MonitoringModel> = {}): MonitoringModel {
   return { supported: true, state: STATE, pending: null, error: null, note: null, setMode: vi.fn(async () => true), ack: vi.fn(), ...overrides };
 }
 
-function mount(value: MonitoringModel, canChange = true, target: LiveConversationTarget = { kind: "global" }) {
+function mount(value: MonitoringModel, canChange = true, target: ConversationTarget = { kind: "global" }) {
   const user = userEvent.setup();
   render(
     <ServicesProvider services={createServices()}>

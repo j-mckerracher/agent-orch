@@ -36,7 +36,6 @@ describe("daemon-backed D1-D6 adapters", () => {
     expect(sources.execution.provenance).toEqual({ kind: "daemon", id: "D2" });
     expect(sources.recovery.provenance).toEqual({ kind: "daemon", id: "D3" });
     expect(sources.retry.provenance).toEqual({ kind: "daemon", id: "D4" });
-    expect(sources.coordinator.provenance).toEqual({ kind: "daemon", id: "D5" });
     expect(sources.journal.provenance).toEqual({ kind: "daemon", id: "D6" });
   });
 
@@ -92,7 +91,6 @@ describe("daemon-backed D1-D6 adapters", () => {
     const { sources } = await setup(new FakeDaemon(), false);
     expect(await sources.agents.listAgents()).toMatchObject({ state: "unavailable" });
     expect(await sources.execution.availability()).toMatchObject({ state: "unavailable" });
-    expect(await sources.coordinator.conversation("/repo")).toMatchObject({ state: "unavailable" });
     expect(await sources.journal.identity()).toMatchObject({ state: "unavailable" });
   });
 
@@ -157,59 +155,6 @@ describe("daemon-backed D1-D6 adapters", () => {
       kind: "method-unavailable",
     });
     await expect(sources.execution.simulateLaunch("x")).rejects.toMatchObject({ kind: "method-unavailable" });
-    await expect(sources.coordinator.previewReply("/repo", "x")).rejects.toMatchObject({ kind: "method-unavailable" });
-  });
-
-  it("reads D5 across pages and records messages and proposals", async () => {
-    const fake = new FakeDaemon();
-    const entry = (sequence: number, kind: "message" | "proposal", body: string, validation: unknown = null) => ({
-      sequence,
-      id: `e${sequence}`,
-      project_id: "/repo",
-      kind,
-      author: "user",
-      body,
-      validation,
-      created_at: "2026-01-01T00:00:00Z",
-    });
-    fake.stub("coordinator.get", (params: Record<string, unknown>) =>
-      params.after_sequence === undefined
-        ? { project_id: "/repo", entries: [entry(1, "message", "hello")], more: true, next_after_sequence: 1 }
-        : {
-            project_id: "/repo",
-            entries: [
-              entry(2, "proposal", "{}", {
-                status: "invalid",
-                authority: "none",
-                errors: [{ code: "x", task_key: null, message: "bad shape" }],
-              }),
-            ],
-            more: false,
-            next_after_sequence: 2,
-          },
-    );
-    fake.stub("coordinator.send_message", entry(3, "message", "hi"));
-    fake.stub("coordinator.propose", entry(4, "proposal", "{}"));
-    const { sources } = await setup(fake);
-    const convo = await sources.coordinator.conversation("/repo");
-    expect(convo).toMatchObject({
-      state: "ready",
-      data: {
-        messages: [{ text: "hello" }],
-        proposals: [{ validation: "invalid", validationErrors: ["bad shape"] }],
-      },
-    });
-    await sources.coordinator.send?.("/repo", "hi");
-    await sources.coordinator.propose?.("/repo", "{}");
-    expect(fake.callsTo("coordinator.send_message")[0]?.params).toMatchObject({ project_id: "/repo", text: "hi" });
-    expect(fake.callsTo("coordinator.propose")[0]?.params).toMatchObject({ proposal: "{}" });
-  });
-
-  it("is empty only when the daemon really returns no entries", async () => {
-    const fake = new FakeDaemon();
-    fake.stub("coordinator.get", { project_id: "/repo", entries: [], more: false, next_after_sequence: 0 });
-    const { sources } = await setup(fake);
-    expect(await sources.coordinator.conversation("/repo")).toEqual({ state: "empty" });
   });
 
   it("derives D6 from the Welcome epoch and never claims continuity it cannot prove", async () => {

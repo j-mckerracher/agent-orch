@@ -8,8 +8,8 @@ const real = (state: Parameters<typeof Object>[0]): TaskRef => ({ origin: "real"
 describe("fixture sources (D1-D6)", () => {
   it("returns labeled placeholder data for every source", async () => {
     const s = createFixtureSources();
-    const sources = [s.agents, s.execution, s.recovery, s.retry, s.coordinator, s.journal];
-    expect(sources.map((x) => x.provenance.id)).toEqual(["D1", "D2", "D3", "D4", "D5", "D6"]);
+    const sources = [s.agents, s.execution, s.recovery, s.retry, s.journal];
+    expect(sources.map((x) => x.provenance.id)).toEqual(["D1", "D2", "D3", "D4", "D6"]);
     for (const source of sources) expect(source.provenance.kind).toBe("fixture");
     const agents = await s.agents.listAgents();
     expect(agents.state).toBe("ready");
@@ -28,7 +28,6 @@ describe("fixture sources (D1-D6)", () => {
       s.execution.availability(),
       s.recovery.recoveryFor(real("Queued")),
       s.retry.retryFor(real("Failed")),
-      s.coordinator.conversation("/p"),
       s.journal.identity(),
     ]);
     for (const result of results) expect(result.state).toBe(scenario);
@@ -57,7 +56,6 @@ describe("fixture sources (D1-D6)", () => {
     expect(launch).toMatchObject({ simulated: true, at: "T" });
     expect(launch.notice).toMatch(/No agent was started/);
     expect((await s.execution.simulateCancel("fixture:task-running")).notice).toMatch(/No process was stopped/);
-    expect((await s.coordinator.previewProposal("/p", "")).proposal.validation).toBe("invalid");
   });
 
   it("derives outcome and recovery from the real task state without calling the daemon", async () => {

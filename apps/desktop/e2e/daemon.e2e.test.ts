@@ -109,9 +109,9 @@ describe("real M5-02 daemon: projects, tasks and errors", () => {
     expect(first.id).toBe(projectId);
     const again = await api.projectsRegister(daemon.repo);
     expect(again.id).toBe(projectId);
-    // Registering a directory makes it available for work and adds no coordinator.
+    // Registering a directory makes it available for work.
     expect(withoutPoolSlots(await api.projectsList())).toEqual([
-      expect.objectContaining({ id: projectId, coordinator_active: false }),
+      expect.objectContaining({ id: projectId }),
     ]);
     session.close();
   });
@@ -217,7 +217,7 @@ describe("real M5-02 daemon: ConnectionManager and AppData", () => {
     await until(() => manager.getSnapshot().status === "connected", "connected");
     await until(() => data.getSnapshot().tasks.status === "ready", "tasks loaded");
     expect(withoutPoolSlots(data.getSnapshot().projects.data)).toEqual([
-      expect.objectContaining({ id: projectId, coordinator_active: false }),
+      expect.objectContaining({ id: projectId }),
     ]);
 
     // An unsupported agent cannot succeed, so its dependent remains cancellable.
@@ -345,8 +345,8 @@ describe("real daemon: journal epoch", () => {
   });
 });
 
-describe("real daemon: M5-02b/M5-02c methods", () => {
-  it("answers agents.capabilities, tasks.retry (conflict outside Failed) and the coordinator methods", async () => {
+describe("real daemon: M5-02b methods", () => {
+  it("answers agents.capabilities and tasks.retry (conflict outside Failed)", async () => {
     const session = await openSession();
     const api = new DaemonApi(session);
     await api.projectsRegister(daemon.repo);
@@ -359,17 +359,6 @@ describe("real daemon: M5-02b/M5-02c methods", () => {
     const queued = await api.tasksSubmit("m502b-key-retry", submission({ objective: "retry me" }));
     await expect(api.tasksRetry(queued.contract.id, "m502b-key-retry-1")).rejects.toMatchObject({ kind: "conflict" });
     await expect(api.tasksRetry("task-does-not-exist", "m502b-key-retry-2")).rejects.toMatchObject({
-      kind: "not-found",
-    });
-
-    await expect(api.coordinatorGet(projectId)).rejects.toMatchObject({ kind: "not-found" });
-    await expect(
-      session.request("coordinator.restore", { project_id: projectId, idempotency_key: "m502b-key-add" }),
-    ).rejects.toMatchObject({ kind: "invalid-params" });
-    await expect(api.coordinatorSendMessage(projectId, "hello coordinator", "m502b-key-msg")).rejects.toMatchObject({
-      kind: "not-found",
-    });
-    await expect(api.coordinatorSendMessage("/no/such/project", "x", "m502b-key-msg-2")).rejects.toMatchObject({
       kind: "not-found",
     });
     session.close();

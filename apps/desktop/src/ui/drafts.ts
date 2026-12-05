@@ -37,8 +37,14 @@ export const emptySubmitDraft = (): SubmitDraft => ({
 });
 
 /**
+ * A target key of a repository coordinator, which no longer exists. Snapshots saved before E1 retired them still hold
+ * drafts and history under such keys, and an old `coordinator` map; the loaders drop those and keep everything else.
+ */
+export const isRemovedTargetKey = (key: string): boolean => key.startsWith("project:");
+
+/**
  * Orchestrator Workspace conversation state (M7-10). Keys are opaque target keys chosen by the
- * view (`global`, `project:<id>`); this store only keeps their text. A draft is form text and is
+ * view (`global`, `workstream:<id>`); this store only keeps their text. A draft is form text and is
  * never sent anywhere by being stored.
  */
 export interface WorkspaceDrafts {
@@ -52,7 +58,6 @@ export const emptyWorkspaceDrafts = (): WorkspaceDrafts => ({ target: null, draf
 export interface DraftsSnapshot {
   registerPath: string;
   submit: Record<string, SubmitDraft>;
-  coordinator: Record<string, string>;
   /** Absent until the workspace view stores something; snapshots persisted before M7-10 lack it. */
   workspace?: WorkspaceDrafts;
   /** Unsent replies on the task window, by task id (a message) or question id (an answer). Absent until one is typed. */
@@ -81,7 +86,7 @@ function loadWorkspace(value: unknown): WorkspaceDrafts | null {
   if (!isRecord(value) || !isRecord(value.drafts)) return null;
   const drafts: Record<string, string> = {};
   for (const [key, text] of Object.entries(value.drafts)) {
-    if (typeof text === "string") drafts[key] = text;
+    if (typeof text === "string" && !isRemovedTargetKey(key)) drafts[key] = text;
   }
   return { target: typeof value.target === "string" ? value.target : null, drafts };
 }
@@ -92,16 +97,12 @@ function loadDrafts(storage: DraftStorage): DraftsSnapshot | null {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed) || typeof parsed.registerPath !== "string") return null;
-    if (!isRecord(parsed.submit) || !isRecord(parsed.coordinator)) return null;
+    if (!isRecord(parsed.submit)) return null;
     const submit: Record<string, SubmitDraft> = {};
     for (const [project, draft] of Object.entries(parsed.submit)) {
       if (isRecord(draft)) submit[project] = { ...emptySubmitDraft(), ...(draft as Partial<SubmitDraft>) };
     }
-    const coordinator: Record<string, string> = {};
-    for (const [project, text] of Object.entries(parsed.coordinator)) {
-      if (typeof text === "string") coordinator[project] = text;
-    }
-    const snapshot: DraftsSnapshot = { registerPath: parsed.registerPath, submit, coordinator };
+    const snapshot: DraftsSnapshot = { registerPath: parsed.registerPath, submit };
     const workspace = loadWorkspace(parsed.workspace);
     if (workspace) snapshot.workspace = workspace;
     if (isRecord(parsed.task)) snapshot.task = loadTexts(parsed.task);
@@ -125,7 +126,7 @@ export function appendDraft(existing: string, text: string): string {
  */
 export class DraftsStore extends Store<DraftsSnapshot> {
   constructor(storage?: DraftStorage) {
-    super((storage && loadDrafts(storage)) || { registerPath: "", submit: {}, coordinator: {} });
+    super((storage && loadDrafts(storage)) || { registerPath: "", submit: {} });
     if (storage) {
       this.subscribe(() => {
         try {
@@ -150,10 +151,6 @@ export class DraftsStore extends Store<DraftsSnapshot> {
   clearSubmit(projectId: string): void {
     const { [projectId]: _dropped, ...rest } = this.getSnapshot().submit;
     this.update({ submit: rest });
-  }
-
-  setCoordinator(projectId: string, text: string): void {
-    this.update({ coordinator: { ...this.getSnapshot().coordinator, [projectId]: text } });
   }
 
   workspace(): WorkspaceDrafts {

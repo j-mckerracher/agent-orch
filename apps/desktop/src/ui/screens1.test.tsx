@@ -256,7 +256,7 @@ describe("S2 project page and new task", () => {
     expect(screen.getAllByRole("button", { name: "New task" })).toHaveLength(1);
     const tabs = within(screen.getByRole("tablist", { name: "Repository pages" })).getAllByRole("tab");
     // Defaults appears only when the daemon can read project defaults (see ProjectDetailDefaults.test).
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Tasks", "Coordinator", "Knowledge"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Tasks", "Knowledge"]);
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
     // No always-open form and none of the removed panels.
     expect(screen.queryByLabelText("Objective")).not.toBeInTheDocument();
@@ -494,8 +494,8 @@ describe("S2 project page and new task", () => {
     await openDialog(user);
     await user.type(screen.getByLabelText("Objective"), "keep me");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await user.click(screen.getByRole("tab", { name: "Coordinator" }));
-    await screen.findByRole("tabpanel", { name: "Coordinator" });
+    await user.click(screen.getByRole("tab", { name: "Knowledge" }));
+    await screen.findByRole("tabpanel", { name: "Knowledge" });
     await user.click(screen.getByRole("tab", { name: "Tasks" }));
     await openDialog(user);
     expect(await screen.findByLabelText("Objective")).toHaveValue("keep me");
