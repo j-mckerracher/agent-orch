@@ -5,6 +5,124 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.107](https://github.com/mc-innersource/motif-mcao/compare/v0.1.106...v0.1.107) (2026-12-05)
+
+
+### Features
+
+* **attribution:** DPES-741 - Attribute cloud runs and accept their commit trailers ([b8cfdc4](https://github.com/mc-innersource/motif-mcao/commit/b8cfdc433c76e787cae92f713d0165c2ab805eec))
+* **attribution:** DPES-741 - Attribute cloud runs and accept their commit trailers ([1afa7c5](https://github.com/mc-innersource/motif-mcao/commit/1afa7c5465277818f0972f56f28ccf28e2425081))
+* **chat:** DPES-1250 - Send pictures from the task window to OMP ([799c022](https://github.com/mc-innersource/motif-mcao/commit/799c0223a6b26578824dc67082b31e641b0dab8a))
+* **daemon:** DPES-1250 - Deliver task message pictures to OMP ([65554bd](https://github.com/mc-innersource/motif-mcao/commit/65554bd0f08bdcf0047a8ddef601b33a603941dd))
+* **desktop:** DPES-1250 - Stage and show pictures in the task window ([ad56662](https://github.com/mc-innersource/motif-mcao/commit/ad566625810ac0faf30ad2422ee61e624d21b462))
+* **desktop:** DPES-1285 - Add expandable workstreams to the sidebar ([84f00ab](https://github.com/mc-innersource/motif-mcao/commit/84f00ab2efa5499bcb1e0c5a870e0f739f28fcdc))
+* **desktop:** DPES-1285 - Add expandable workstreams to the sidebar ([7116645](https://github.com/mc-innersource/motif-mcao/commit/7116645301d1be6d006dfec421cc80e4aee4fac0))
+* **orchestrator:** DPES-741 - Stamp every candidate with its trailers ([f788de1](https://github.com/mc-innersource/motif-mcao/commit/f788de1e1c77e6bd386bd23af0d4e17747569aef))
+* **orchestrator:** DPES-880 - Hold handoff receipts at mutation guards ([ed03679](https://github.com/mc-innersource/motif-mcao/commit/ed03679aa0a900641f4fe8e63147f71cffab84b7))
+* **orchestrator:** DPES-880 - Hold handoff receipts at mutation guards ([8b1f37c](https://github.com/mc-innersource/motif-mcao/commit/8b1f37c619496f8ee4290e5f67885968a31abd7e))
+* **store:** DPES-1250 - Keep pictures with task messages ([d555e31](https://github.com/mc-innersource/motif-mcao/commit/d555e31d77875093308bb880152d28c01db2992d))
+* **store:** DPES-880 - Keep a hold reason on open handoff receipts ([3944c36](https://github.com/mc-innersource/motif-mcao/commit/3944c3676107f40997788e9a146b170133d447e1))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1250 - Enforce OMP frame size after adding command ID ([6640f94](https://github.com/mc-innersource/motif-mcao/commit/6640f944e912dcc01f7dc979517021fd97f556d5))
+* **agents:** DPES-1250 - Refuse an oversize OMP prompt frame ([a68b5f6](https://github.com/mc-innersource/motif-mcao/commit/a68b5f6ac503f9646596cd526a13ec4984a6e616))
+* **attribution:** DPES-741 - Reject empty or non-Unicode AGENT_ORCH_CLOUD_ATTRIBUTION values ([2e7aa5f](https://github.com/mc-innersource/motif-mcao/commit/2e7aa5fce38c360ac43211fbee37e8d6f1a81814))
+* **attribution:** DPES-741 - Reserve cloud request UUIDs atomically against existing attempts and pending requests ([e9bf1d9](https://github.com/mc-innersource/motif-mcao/commit/e9bf1d91a069971e3e9a5cac4f7583fb4f64c01c))
+* **daemon:** DPES-1250 - Carry pictures on retry, name a refused prompt ([5654265](https://github.com/mc-innersource/motif-mcao/commit/5654265779c4c95fa95ecd0490a1a0bd60d212fe))
+* **daemon:** DPES-1250 - Give image refusals a code and a full stop ([a2b43cf](https://github.com/mc-innersource/motif-mcao/commit/a2b43cfc9b5a853ded48030de89ecba12846fb11))
+* **daemon:** DPES-1250 - Record leased workspace early, account for ID overhead, and warn on uncertain delivery ([d908338](https://github.com/mc-innersource/motif-mcao/commit/d908338af080efe9d2e0b81cfcc51e9f66c4ed3c))
+* **daemon:** DPES-1250 - Resume the whole batch, check OMP's answer ([fad87a7](https://github.com/mc-innersource/motif-mcao/commit/fad87a7922bbfde920a8c36363ca2a7590a74bae))
+* **daemon:** DPES-1286 - Read entry body field in conversation isolation tests ([e3006e1](https://github.com/mc-innersource/motif-mcao/commit/e3006e13da8efad4709ed88e90c493b9a0226771))
+* **daemon:** DPES-1287 - Read entry body field in conversation isolation tests ([8c8396b](https://github.com/mc-innersource/motif-mcao/commit/8c8396b8f0febab079f02cb6882e49e345d160c2))
+* **daemon:** DPES-1287 - Satisfy coordinator_reports CHECK and drop sqlite handle before on_disk scan ([24cde6c](https://github.com/mc-innersource/motif-mcao/commit/24cde6c27b77d6815d76ae65dbba689a0e487765))
+* **daemon:** DPES-1287 - Surface unavailable coordinator reports, port charter order test, and fix wake/clear assertions ([8bfd2c2](https://github.com/mc-innersource/motif-mcao/commit/8bfd2c2475eb00e5237e42355d49f126313b19f0))
+* **daemon:** DPES-880 - Revalidate verifier, lease, and admission at issue boundary and hold unknown meters ([a6e59c7](https://github.com/mc-innersource/motif-mcao/commit/a6e59c71fc4722116c92a98f2f3d0fc13fcd3944))
+* **desktop:** DPES-1108 - Keep legacy route destinations and workstream state on route cards ([6b69731](https://github.com/mc-innersource/motif-mcao/commit/6b6973136a9cd2ff278413fda78f26609e917ca3))
+* **desktop:** DPES-1250 - Give TaskQueueStatus and TaskConversation distinct keys ([2ae07df](https://github.com/mc-innersource/motif-mcao/commit/2ae07df71c2892c9803a6ef4c7b3c31e4a1b0c1c))
+* **desktop:** DPES-1250 - Give the task message client test a task ([6586cab](https://github.com/mc-innersource/motif-mcao/commit/6586cab7afefb4bfecae8ee84ad84d1d60d9d107))
+* **desktop:** DPES-1250 - Keep edit lock on unsettled sends and allow replay during open questions ([84e3809](https://github.com/mc-innersource/motif-mcao/commit/84e3809e43d3a1813822db42b46d4f5c85db6b99))
+* **desktop:** DPES-1250 - Lock picture removal during a send ([cadea56](https://github.com/mc-innersource/motif-mcao/commit/cadea568f8c3091b1633be1419fe3382747d081a))
+* **desktop:** DPES-1250 - Replay an unknown send exactly, key each task ([c98447d](https://github.com/mc-innersource/motif-mcao/commit/c98447d663917c8cde2ac5e83012bd7ac7b163d2))
+* **desktop:** DPES-1285 - Fix sidebar row layout, long title wrap, route sync, and aria-current ([33e6d07](https://github.com/mc-innersource/motif-mcao/commit/33e6d07f41cde42f098e243c5f027cf239b8688b))
+* **desktop:** DPES-1285 - Prevent sidebar horizontal overflow and scope fixture link assertion ([3823a89](https://github.com/mc-innersource/motif-mcao/commit/3823a8978ef5667bbfd9bbdebd892de76d87b764))
+* **ipc:** DPES-1250 - Count task_images in the capability contract ([b3bbd6a](https://github.com/mc-innersource/motif-mcao/commit/b3bbd6aa96a1844fb884e899dc88f0e160cfb36f))
+* **orchestrator-store:** DPES-740 - Verify receipts by wire event_id ([14dc8c3](https://github.com/mc-innersource/motif-mcao/commit/14dc8c3a873e99283b5d7cefe32376216684cb31))
+* **orchestrator:** DPES-741 - Close the review's four stamping gaps ([d150546](https://github.com/mc-innersource/motif-mcao/commit/d1505460e9a8e8bc8f2021546e4b71d1319a431c))
+* **orchestrator:** DPES-741 - Give the stamping test fixtures real rows ([5a5ce33](https://github.com/mc-innersource/motif-mcao/commit/5a5ce3355e4b3cb705ea7397596ac663bcde0c9f))
+* **orchestrator:** DPES-741 - Guard commits, checkouts and task reads ([fdb867e](https://github.com/mc-innersource/motif-mcao/commit/fdb867ea4e118420da05a6bb615f4293ecddd5df))
+* **orchestrator:** DPES-741 - Hold the review lock only for the review ref writes ([5d3c391](https://github.com/mc-innersource/motif-mcao/commit/5d3c3915d2284b2a9db5ccbcccc4318f00295445))
+* **orchestrator:** DPES-741 - Refuse signed commits instead of stripping their signatures ([e183cd3](https://github.com/mc-innersource/motif-mcao/commit/e183cd3e1b4f3eba64346e6e03b030fcf308c266))
+* **orchestrator:** DPES-741 - Revalidate existing review refs and serialize their creation ([a4f0a97](https://github.com/mc-innersource/motif-mcao/commit/a4f0a975ff0d3fe47af9bfdd40ab9470618311e8))
+* **orchestrator:** DPES-741 - Run validation gates with replacement objects off ([27bc7e0](https://github.com/mc-innersource/motif-mcao/commit/27bc7e035e8772512b0469422f683c6d29d8d721))
+* **store:** DPES-1250 - Bound waiting pictures to one frame ([48c1938](https://github.com/mc-innersource/motif-mcao/commit/48c1938139051b37b653df0238bdc718c49edb89))
+* **store:** DPES-1250 - Report whether a session has delivered messages ([2132360](https://github.com/mc-innersource/motif-mcao/commit/21323607768f342c2d9f853f11062569030e5ffa))
+* **store:** DPES-1250 - Resume the picture test from the reopened attempt ([4bf22ea](https://github.com/mc-innersource/motif-mcao/commit/4bf22eac3dd985ae14646676c4eebecc16fcfecc))
+* **store:** DPES-880 - Renumber the handoff hold reason migration to 0144 ([d8283d9](https://github.com/mc-innersource/motif-mcao/commit/d8283d9110024f0113bdb63ecf00a445003d782e))
+* **store:** DPES-880 - Renumber the handoff hold reason migration to 0144 ([2ea6557](https://github.com/mc-innersource/motif-mcao/commit/2ea6557835c5f4bde168852d8f6ec498b2ea6b69))
+
+
+### Updates
+
+* **orchestrator:** DPES-1288 - Say repository in orchestrator text ([d65b0f4](https://github.com/mc-innersource/motif-mcao/commit/d65b0f4c0434dd8b576f8d67238cd4830ca87e63))
+
+
+### Refactoring
+
+* **coordinator:** DPES-1287 - Delete repository coordinator arms ([ae849b1](https://github.com/mc-innersource/motif-mcao/commit/ae849b100c91bf08511e7dcaf24e1392549d7e43))
+* **core:** DPES-1287 - Remove repository charter and project scope ([0f2d3f5](https://github.com/mc-innersource/motif-mcao/commit/0f2d3f544224a3ecc2aad969772b3cbaa563b73b))
+* **daemon:** DPES-1286 - Remove the coordinator daemon wire surface ([848d57a](https://github.com/mc-innersource/motif-mcao/commit/848d57aaeadcff8fae53e175401750be672a218e))
+* **daemon:** DPES-1286 - Remove the coordinator daemon wire surface ([22a8dc0](https://github.com/mc-innersource/motif-mcao/commit/22a8dc06c5cf25416073227aec817b1439194381))
+* **daemon:** DPES-1287 - Remove repository coordinator wake arms ([fcc2d14](https://github.com/mc-innersource/motif-mcao/commit/fcc2d14cc7ed542e61d211698d681ed84befb72b))
+* **desktop:** DPES-1108 - Remove repository coordinator surfaces ([cf1bf18](https://github.com/mc-innersource/motif-mcao/commit/cf1bf188f6baf313c3c4ad837e2590ad1efbdb80))
+* **desktop:** DPES-1108 - Remove repository coordinator surfaces from the desktop app ([326506c](https://github.com/mc-innersource/motif-mcao/commit/326506c335ba15fb3688bd609963f3518cfb3fa7))
+* **store:** DPES-1287 - Remove repository coordinator store arms ([47e083c](https://github.com/mc-innersource/motif-mcao/commit/47e083c0ebd24ca87e8a0b2613566b9fbe0c5d64))
+
+
+### Documentation
+
+* **desktop:** DPES-1108 - Drop repository coordinators from the chat and settings guides ([1d77a3c](https://github.com/mc-innersource/motif-mcao/commit/1d77a3ca4ceb31a6f16827953cea5552d91bf1eb))
+* Document task-window picture support for OMP ([6dccada](https://github.com/mc-innersource/motif-mcao/commit/6dccadac605a52c62aa92bf2e0cde8e331ee13a8))
+* Document the sidebar Workstreams group ([d238d7d](https://github.com/mc-innersource/motif-mcao/commit/d238d7deb9e8fb2040b4ee4629451c052e3aeb20))
+* Document the sidebar Workstreams group ([515a1d6](https://github.com/mc-innersource/motif-mcao/commit/515a1d6eb69fa788d423e9564ae0db9dc8bc7e6a))
+* **evidence:** DPES-1250 - Describe the task window picture check ([dd26b72](https://github.com/mc-innersource/motif-mcao/commit/dd26b724a9696922132f77cae0215a22840b3ac9))
+* **manual-tests:** DPES-1286 - Drop project coordinator tests ([c28222e](https://github.com/mc-innersource/motif-mcao/commit/c28222ecc69917bb8bde7f9cc5fd7f695b769095))
+* Remove stale coordinator RPC references after DPES-1286 ([a7c7f4f](https://github.com/mc-innersource/motif-mcao/commit/a7c7f4fab2cdc2ae0517fb2c87326453f7224d4f))
+* Remove stale coordinator RPC references after DPES-1286 ([8b2249c](https://github.com/mc-innersource/motif-mcao/commit/8b2249c480593a661b1e2a2695989ce519911ab8))
+* **siem-export:** DPES-740 - Draft sandbox measurement section ([c993289](https://github.com/mc-innersource/motif-mcao/commit/c993289ece95a2fd0e304d2369f8ecead184bc0d))
+* **siem-export:** DPES-740 - Record partial sandbox run and stop ([6eabbfb](https://github.com/mc-innersource/motif-mcao/commit/6eabbfb865b0ad74a91d32397c343c495315bc3c))
+* **siem-export:** DPES-740 - Record sandbox delivery latency ([6f2bfbd](https://github.com/mc-innersource/motif-mcao/commit/6f2bfbd8704ba6cc9a2053cd422e1c0747222fc3))
+* **siem-export:** DPES-740 - Redact account principal from commands ([701aef1](https://github.com/mc-innersource/motif-mcao/commit/701aef1afbd15da89b7389d1a722c2f7c4d7bf27))
+* Sync cli.md with cloud attribution acceptance rule ([bcce959](https://github.com/mc-innersource/motif-mcao/commit/bcce959313fd151098f2eb51ed668daba0144f36))
+* Sync cli.md with cloud attribution acceptance rule ([1be6d9a](https://github.com/mc-innersource/motif-mcao/commit/1be6d9a9649c1b376220e5c331d6175425f7a3c1))
+* Sync docs after repository coordinator removal (DPES-1287) ([d8aca7d](https://github.com/mc-innersource/motif-mcao/commit/d8aca7d83b2ae4f7b5ee1250d88284a93deae2d5))
+* Sync docs after repository coordinator removal (DPES-1287) ([35892e0](https://github.com/mc-innersource/motif-mcao/commit/35892e0b0655dfcba6b3580ce5ae2f22a5034328))
+* Sync queue-snapshot with removed Coordinator tab ([2d5e629](https://github.com/mc-innersource/motif-mcao/commit/2d5e6298e4cd445a1ad2af83209c547c2f409305))
+* Sync queue-snapshot wording with removed Coordinator tab ([f6559c9](https://github.com/mc-innersource/motif-mcao/commit/f6559c9ebb7c0d755c13e960808d819859e61642))
+* **tasks:** Document task-window pictures for OMP ([248432b](https://github.com/mc-innersource/motif-mcao/commit/248432bd0ee29cf231fc3dc3d272b2454431b809))
+
+
+### Tests
+
+* **coordinator:** DPES-1286 - Strengthen isolation and -32601 wire assertions and update docs ([6531fef](https://github.com/mc-innersource/motif-mcao/commit/6531fefe669d8a89b19665db77726a569ebfab5d))
+* **daemon:** DPES-1287 - Replace repository coordinator daemon tests ([986042f](https://github.com/mc-innersource/motif-mcao/commit/986042fabbc4b596c6cdf29cfb6cb90d5aac73e9))
+* **daemon:** DPES-741 - Use distinct idempotency keys for collision test tasks ([2b4107a](https://github.com/mc-innersource/motif-mcao/commit/2b4107a734c4cda8e517765c50cd287a240e45f9))
+* **desktop:** DPES-1108 - Drop coordinator checks from the bridge test ([58e948e](https://github.com/mc-innersource/motif-mcao/commit/58e948e1a8cd561bda901501d43da36a1c6796b7))
+* **desktop:** DPES-1108 - Fix two workspace tests for the removed loading wait ([2609dc6](https://github.com/mc-innersource/motif-mcao/commit/2609dc69a39128eb225e9c24ef37c9e0b9f11df1))
+* **desktop:** DPES-1273 - Cover older daemons without battery settings ([f6ee950](https://github.com/mc-innersource/motif-mcao/commit/f6ee9506d527befcd8b84c7e43a0f57ec2a7cdd3))
+* **desktop:** DPES-1273 - Cover older daemons without battery settings ([fe70fad](https://github.com/mc-innersource/motif-mcao/commit/fe70fad6ff43301cc2994576d682d0f5dc4ee79e))
+* **siem:** DPES-815 - Keep sensitive content out of exported events ([26c1772](https://github.com/mc-innersource/motif-mcao/commit/26c177262fb25be9c048ef6139708245850ea55f))
+* **siem:** DPES-815 - Keep sensitive content out of exported events ([5c485af](https://github.com/mc-innersource/motif-mcao/commit/5c485af778ff5d7032145385396df069b4205bc2))
+* **store:** DPES-1287 - Replace repository coordinator store tests ([e30f842](https://github.com/mc-innersource/motif-mcao/commit/e30f84281cc7349d7db9c85647aceaa0ae8622e0))
+* **store:** DPES-741 - Give each task its own cloud request UUID in execution_target tests ([6df7331](https://github.com/mc-innersource/motif-mcao/commit/6df7331d1a0f11f8b3f614113017c83e9a72ddf8))
+
+
+### CI
+
+* **test-pins:** DPES-1287 - Drop pins for removed coordinator tests ([264585e](https://github.com/mc-innersource/motif-mcao/commit/264585eaf0757ff2fafa412367833e6af9c8f1b2))
+* **test-pins:** DPES-1288 - Pin the repository wording tests ([41ee235](https://github.com/mc-innersource/motif-mcao/commit/41ee23547b3af0286d8380ccc7965ed4527dd55f))
+
 ## [0.1.106](https://github.com/mc-innersource/motif-mcao/compare/v0.1.105...v0.1.106) (2026-12-05)
 
 
