@@ -113,14 +113,14 @@ impl SqliteStore {
             let approval_id = id.to_owned();
             let task_id = action.task_id().to_owned();
             let action_kind = action.kind();
-            let actor_id = requested_by.id().to_owned();
+            let actor = requested_by.clone();
             approval_call(self, move |pool| async move {
                 append_refusal_event(
                     &pool,
                     &task_id,
                     &approval_id,
                     Some(action_kind),
-                    &actor_id,
+                    &actor,
                     ApprovalRefusal::UnauthorizedPolicyChange,
                 )
                 .await
@@ -250,7 +250,7 @@ impl SqliteStore {
                             current.action.task_id(),
                             &current.id,
                             Some(current.action.kind()),
-                            actor.id(),
+                            &actor,
                             refusal,
                         )
                         .await?;
@@ -271,7 +271,7 @@ impl SqliteStore {
                                 current.action.task_id(),
                                 &current.id,
                                 Some(current.action.kind()),
-                                actor.id(),
+                                &actor,
                                 refusal,
                             )
                             .await?;
@@ -407,15 +407,26 @@ pub(crate) fn authorize_decision(
 fn refusal_payload(
     approval_id: &str,
     action_kind: Option<ApprovalActionKind>,
-    actor_id: &str,
+    actor: &Actor,
     refusal: ApprovalRefusal,
 ) -> serde_json::Value {
     serde_json::json!({
         "approval_id": approval_id,
         "action_kind": action_kind.map(ApprovalActionKind::label),
-        "by": actor_id,
+        "by": actor.id(),
+        "actor_kind": actor_kind(actor),
         "reason": refusal.code(),
     })
+}
+
+/// The kind of the actor a refusal names. A refusal records its raw id in `by`, so the kind is what
+/// lets the audit projection attribute a refused agent decision to that agent.
+fn actor_kind(actor: &Actor) -> &'static str {
+    match actor {
+        Actor::User(_) => "user",
+        Actor::Agent(_) => "agent",
+        Actor::Approved(_) => "approved",
+    }
 }
 
 pub(crate) async fn append_refusal_event(
@@ -423,14 +434,14 @@ pub(crate) async fn append_refusal_event(
     task_id: &str,
     approval_id: &str,
     action_kind: Option<ApprovalActionKind>,
-    actor_id: &str,
+    actor: &Actor,
     refusal: ApprovalRefusal,
 ) -> Result<(), ApprovalError> {
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(persistence)?;
-    let payload = refusal_payload(approval_id, action_kind, actor_id, refusal);
+    let payload = refusal_payload(approval_id, action_kind, actor, refusal);
     append_durable_event(
         &mut transaction,
         task_id,
@@ -454,7 +465,7 @@ pub(crate) fn journal_decision_refusal_for_id(
         return error;
     };
     let approval_id = approval_id.to_owned();
-    let actor_id = actor.id().to_owned();
+    let actor = actor.clone();
     match approval_call(store, move |pool| async move {
         let mut transaction = pool
             .begin_with("BEGIN IMMEDIATE")
@@ -472,12 +483,7 @@ pub(crate) fn journal_decision_refusal_for_id(
             return Ok(());
         };
         let current = decode_approval(row)?;
-        let payload = refusal_payload(
-            &approval_id,
-            Some(current.action.kind()),
-            &actor_id,
-            refusal,
-        );
+        let payload = refusal_payload(&approval_id, Some(current.action.kind()), &actor, refusal);
         append_durable_event(
             &mut transaction,
             current.action.task_id(),

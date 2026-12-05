@@ -742,15 +742,21 @@ enum JournaledActor {
 }
 
 /// Reads the actor an approval row records. A decision or request carries `event.by` as `{kind, id}`.
-/// A refusal carries only the raw actor id in `by`, so its kind is unknown and only the local
-/// account is recognised.
+/// A refusal carries its raw actor id in `by` and that actor's kind in `actor_kind`. A refusal written
+/// before the kind was recorded has none, so only the local account is recognised there.
 fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     if !row.kind.starts_with("approval.") {
         return None;
     }
     let (kind, id) = match row.payload.pointer("/event/by") {
         Some(by) => (by.get("kind")?.as_str()?, by.get("id")?.as_str()?),
-        None => ("", row.payload.get("by")?.as_str()?),
+        None => (
+            row.payload
+                .get("actor_kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            row.payload.get("by")?.as_str()?,
+        ),
     };
     match kind {
         "user" | "" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),

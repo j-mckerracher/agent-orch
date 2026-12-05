@@ -194,7 +194,7 @@ pub struct ApproverAllowlist {
 
 /// The authority a decision is recorded under: the allowlist entry that admitted the approver,
 /// and the digest of the allowlist in force when the approver decided.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecisionAuthority {
     /// `user:<id>` for the primary user, or `approved:<id>` for an approved identity.
     pub allowlist_entry: String,

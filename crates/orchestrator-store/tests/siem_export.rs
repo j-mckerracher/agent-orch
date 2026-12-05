@@ -15,7 +15,7 @@ use base64::Engine as _;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jsonschema::{Draft, Registry, Validator};
 use orchestrator_core::approval::{
-    Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist, ParameterDigest,
+    Actor, ApprovalAction, ApprovalActionKind, ApprovalError, ApproverAllowlist, ParameterDigest,
 };
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::authorization::ActionKind;
@@ -30,6 +30,7 @@ use orchestrator_store::audit_batch::{signing_payload, verify_signed_batch};
 use orchestrator_store::siem_export::{
     self, ExportError, Exporter, SinkUnavailable, Step, CONFIG_FILE,
 };
+use orchestrator_store::task_timeline;
 use orchestrator_store::{AssumedKeyRows, AuditChainBreak, SqliteStore, Store, StoreError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -138,6 +139,106 @@ fn mixed_profile_batch_is_acknowledged_and_verifies_under_the_configured_key() {
     let seqs: Vec<u64> = (0..batch_events.len() as u64).collect();
     assert_eq!(event_seqs(&body), seqs);
     assert_eq!(exporter.run_once().expect("drained spool"), Step::Idle);
+}
+
+#[test]
+fn a_refused_decision_reaches_the_receiver_as_an_exported_rejection_naming_its_actor() {
+    const CANDIDATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    let allowlist = ApproverAllowlist::new("user-1", ["reviewer-1"]).expect("approver allowlist");
+    let agent = Actor::Agent("agent-1".into());
+    let delivery = ApprovalAction::new(
+        ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
+        ParameterDigest::from_sha256([7; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid delivery action");
+    let policy_change = ApprovalAction::new(
+        ApprovalActionKind::PolicyChange,
+        ParameterDigest::from_sha256([8; 32]),
+        CANDIDATE,
+        TASK,
+    )
+    .expect("valid policy change action");
+    store
+        .request_approval("approval-1", &delivery, &agent, &allowlist)
+        .expect("agent requests delivery");
+    assert!(matches!(
+        store.approve_approval("approval-1", &agent, &allowlist),
+        Err(ApprovalError::UnauthorizedActor { .. })
+    ));
+    assert!(matches!(
+        store.reject_approval("approval-1", &Actor::User("mallory".into()), &allowlist),
+        Err(ApprovalError::UnauthorizedActor { .. })
+    ));
+    assert!(matches!(
+        store.request_approval("policy-1", &policy_change, &agent, &allowlist),
+        Err(ApprovalError::UnauthorizedPolicyChange { .. })
+    ));
+
+    let receiver = FakeReceiver::listen(site.port, Vec::new());
+    let exporter = site.exporter(Arc::clone(&store));
+    loop {
+        match exporter.run_once().expect("export the spool") {
+            Step::Idle => break,
+            Step::Acked(_) => {}
+            other => panic!("export stopped before the spool drained: {other:?}"),
+        }
+    }
+    let exported: Vec<Value> = receiver
+        .batches()
+        .iter()
+        .flat_map(|body| events(body))
+        .collect();
+    let refusals: Vec<&Value> = exported
+        .iter()
+        .filter(|event| event["data"]["event"] == "approval.refused")
+        .collect();
+    assert_eq!(refusals.len(), 3, "{exported:#?}");
+    for refusal in &refusals {
+        assert_eq!(refusal["data"]["outcome"], "rejected");
+        assert_eq!(refusal["data"]["scope"], "task");
+        assert_eq!(refusal["data"]["task_id"], TASK);
+    }
+    let actors: Vec<Value> = refusals
+        .iter()
+        .map(|refusal| refusal["data"]["actor"].clone())
+        .collect();
+    assert_eq!(
+        actors,
+        vec![
+            json!({ "type": "agent", "id": "agent-1" }),
+            json!({ "type": "system", "id": "mcao-daemon" }),
+            json!({ "type": "agent", "id": "agent-1" }),
+        ]
+    );
+    let reasons: Vec<String> = task_timeline(&store, TASK)
+        .expect("task timeline")
+        .into_iter()
+        .filter(|entry| entry.kind == "approval.refused")
+        .map(|entry| {
+            entry.detail["reason"]
+                .as_str()
+                .expect("refusal reason")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "agent_cannot_decide",
+            "unauthorized_actor",
+            "unauthorized_policy_change"
+        ]
+    );
+    let received = String::from_utf8(receiver.batches().concat()).expect("UTF-8 batches");
+    assert!(
+        !received.contains("mallory"),
+        "a raw approver name reached the receiver"
+    );
 }
 
 /// Requests and approves one delivery on TASK, so the spool carries task-scoped approval events.

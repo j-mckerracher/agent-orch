@@ -5,18 +5,19 @@
 //! not approve, reject, or supersede the approval. Approving while a change
 //! request exists is refused in the same transaction that would approve.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use orchestrator_core::approval::{
     self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApprovalStateKind,
-    ApproverAllowlist,
+    ApproverAllowlist, DecisionAuthority,
 };
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use crate::sqlite_approvals::{
-    append_refusal_event, approval_call, authorize_decision, decode_approval,
+    append_refusal_event, approval_call, authorize_decision, decode, decode_approval,
     journal_decision_refusal_for_id, load_approval, persistence, update_approval, validate_actor,
     validate_approval_id, ApprovalRefusal,
 };
@@ -63,6 +64,9 @@ pub struct ApprovalDecisionView {
     pub state: ApprovalStateKind,
     /// The non-agent identity that approved this action, if one did.
     pub approved_by: Option<Actor>,
+    /// The allowlist entry and policy digest that admitted the approver. Absent for an approval with no
+    /// approver, and for one journaled before its authority was recorded.
+    pub authority: Option<DecisionAuthority>,
 }
 
 /// A review mutation failed.
@@ -233,8 +237,8 @@ impl SqliteStore {
         })
     }
 
-    /// Every approval bound to a task, with the state and approver a reviewer reads.
-    /// A superseded grant keeps its approver, so a reviewer still sees who granted it.
+    /// Every approval bound to a task, with the state, approver and authority a reviewer reads.
+    /// A superseded grant keeps its approver and authority, so a reviewer still sees who granted it.
     pub fn approval_decisions_for_task(
         &self,
         task_id: &str,
@@ -242,8 +246,11 @@ impl SqliteStore {
         if task_id.is_empty() {
             return Err(ApprovalError::InvalidTaskId);
         }
-        Ok(self
-            .approval_records_for_task(task_id)?
+        let approvals = self.approval_records_for_task(task_id)?;
+        // Records are read first: an approved record committed with its authority row, so the
+        // later authority read always finds that row.
+        let authorities = self.approved_authorities(task_id)?;
+        Ok(approvals
             .into_iter()
             .map(|approval| {
                 let approved_by = match &approval.state {
@@ -251,14 +258,56 @@ impl SqliteStore {
                     ApprovalState::Superseded { approved_by } => approved_by.clone(),
                     ApprovalState::Requested | ApprovalState::Rejected => None,
                 };
+                let authority = approved_by
+                    .is_some()
+                    .then(|| authorities.get(&approval.id).cloned())
+                    .flatten();
                 ApprovalDecisionView {
                     approval_id: approval.id,
                     action_kind: approval.action.kind().label(),
                     state: approval.state.kind(),
                     approved_by,
+                    authority,
                 }
             })
             .collect())
+    }
+
+    /// The authority each approval was approved under, keyed by approval id and read from the journal's
+    /// `approval.approved` rows. An approval whose row predates the authority has no entry.
+    fn approved_authorities(
+        &self,
+        task_id: &str,
+    ) -> Result<BTreeMap<String, DecisionAuthority>, ApprovalError> {
+        let task_id = task_id.to_owned();
+        approval_call(self, move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT payload FROM durable_events \
+                 WHERE task_id = ? AND kind = 'approval.approved' ORDER BY sequence",
+            )
+            .bind(task_id)
+            .fetch_all(&pool)
+            .await
+            .map_err(persistence)?;
+            let mut authorities = BTreeMap::new();
+            for row in rows {
+                let payload: String = row.try_get("payload").map_err(persistence)?;
+                let payload: Value = decode(&payload)?;
+                if let (Some(approval_id), Some(allowlist_entry), Some(policy_digest)) = (
+                    payload["approval_id"].as_str(),
+                    payload["allowlist_entry"].as_str(),
+                    payload["policy_digest"].as_str(),
+                ) {
+                    authorities
+                        .entry(approval_id.to_owned())
+                        .or_insert_with(|| DecisionAuthority {
+                            allowlist_entry: allowlist_entry.to_owned(),
+                            policy_digest: policy_digest.to_owned(),
+                        });
+                }
+            }
+            Ok(authorities)
+        })
     }
 
     /// Approve a pending action unless the reviewer asked for changes.
@@ -307,7 +356,7 @@ impl SqliteStore {
                             current.action.task_id(),
                             &current.id,
                             Some(current.action.kind()),
-                            actor.id(),
+                            &actor,
                             refusal,
                         )
                         .await?;
@@ -328,7 +377,7 @@ impl SqliteStore {
                                 current.action.task_id(),
                                 &current.id,
                                 Some(current.action.kind()),
-                                actor.id(),
+                                &actor,
                                 refusal,
                             )
                             .await?;
@@ -368,6 +417,7 @@ impl SqliteStore {
         let candidate_commit = candidate_commit.to_owned();
         let feedback = feedback.to_owned();
         let requested_by = actor.id().to_owned();
+        let refusing_actor = actor.clone();
         approval_call_review(self, move |pool| async move {
             let mut transaction = pool
                 .begin_with("BEGIN IMMEDIATE")
@@ -385,7 +435,7 @@ impl SqliteStore {
                     current.action.task_id(),
                     &current.id,
                     Some(current.action.kind()),
-                    &requested_by,
+                    &refusing_actor,
                     ApprovalRefusal::IllegalTransition,
                 )
                 .await?;

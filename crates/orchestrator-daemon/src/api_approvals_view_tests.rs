@@ -91,19 +91,22 @@ fn approvals_for_task_names_the_approver_of_a_superseded_grant() {
                 "approval_id": "approval-1",
                 "action_kind": "delivery.pull_request_create",
                 "state": "superseded",
-                "approved_by": { "kind": "user", "id": "local-user" }
+                "approved_by": { "kind": "user", "id": "local-user" },
+                "authority": { "allowlist_entry": "user:local-user", "policy_digest": allowlist.policy_digest() }
             },
             {
                 "approval_id": "approval-2",
                 "action_kind": "delivery.pull_request_create",
                 "state": "rejected",
-                "approved_by": null
+                "approved_by": null,
+                "authority": null
             },
             {
                 "approval_id": "approval-3",
                 "action_kind": "delivery.pull_request_create",
                 "state": "requested",
-                "approved_by": null
+                "approved_by": null,
+                "authority": null
             }
         ])
     );
