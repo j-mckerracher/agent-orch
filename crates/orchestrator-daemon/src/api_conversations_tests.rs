@@ -1025,7 +1025,7 @@ fn an_unused_conversation_reads_as_empty_not_as_an_error() {
     assert_eq!(page["next_after_sequence"], 0);
 }
 
-// DPES-1105: clearing history and removing project coordinators.
+// DPES-1105: clearing a conversation's history.
 
 fn clear(api: &DaemonApi, target: Value, key: &str) -> Result<Value, RpcError> {
     api.dispatch(
@@ -1163,25 +1163,6 @@ fn a_clear_moves_the_generation_and_a_stale_cursor_is_a_replay_gap() {
     // A message sent after the clear reads as new, under the new generation.
     send(&api, global(), "again", "k3").unwrap();
     assert_eq!(get(&api, global(), 0)["clear_generation"], 1);
-}
-
-/// A project is no conversation target any more: it is refused as invalid params and writes nothing.
-#[test]
-fn a_project_target_is_refused_as_invalid_params() {
-    let (_directory, api) = pinned(TestRuntime::new(Mode::Hold));
-    let project = json!({"kind": "project", "project_id": "p1"});
-    assert_eq!(
-        api.dispatch("conversations.get", json!({"target": project.clone()})),
-        Err(RpcError::InvalidParams)
-    );
-    assert_eq!(
-        send(&api, project, "hi", "k1"),
-        Err(RpcError::InvalidParams)
-    );
-    assert!(get(&api, global(), 0)["entries"]
-        .as_array()
-        .unwrap()
-        .is_empty());
 }
 
 #[test]

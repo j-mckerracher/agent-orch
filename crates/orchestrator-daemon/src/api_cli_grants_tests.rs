@@ -200,7 +200,6 @@ fn cutover_07_make_cli_access_explicit_for_each_role() {
     for role in [
         CliRole::Global,
         CliRole::WorkstreamCoordinator,
-        CliRole::ProjectCoordinator,
         CliRole::Worker,
         CliRole::Reviewer,
     ] {
@@ -239,14 +238,12 @@ fn cutover_07_make_cli_access_explicit_for_each_role() {
 
     let grants = api.store.list_cli_grants(false, now, 50).unwrap();
 
-    // ProjectCoordinator & Worker in ALPHA get both `gh` (project) and `gcloud` (machine).
-    for role in [CliRole::ProjectCoordinator, CliRole::Worker] {
-        let proj = policy.project_for_role(role, &grants, Some(&alpha_code), now);
-        assert!(proj.allowed_clis.contains(&"gh".to_owned()), "{proj:?}");
-        assert!(proj.allowed_clis.contains(&"gcloud".to_owned()), "{proj:?}");
-        assert!(!proj.denied_clis.contains(&"gh".to_owned()));
-        assert!(proj.denied_clis.contains(&"aws".to_owned()));
-    }
+    // Worker in ALPHA gets both `gh` (project) and `gcloud` (machine).
+    let proj = policy.project_for_role(CliRole::Worker, &grants, Some(&alpha_code), now);
+    assert!(proj.allowed_clis.contains(&"gh".to_owned()), "{proj:?}");
+    assert!(proj.allowed_clis.contains(&"gcloud".to_owned()), "{proj:?}");
+    assert!(!proj.denied_clis.contains(&"gh".to_owned()));
+    assert!(proj.denied_clis.contains(&"aws".to_owned()));
 
     // Global and WorkstreamCoordinator get machine-scoped `gcloud`, NOT project-only `gh`.
     for role in [CliRole::Global, CliRole::WorkstreamCoordinator] {

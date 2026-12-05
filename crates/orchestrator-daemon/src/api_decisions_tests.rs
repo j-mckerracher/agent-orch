@@ -1614,33 +1614,3 @@ fn when_every_orchestrator_level_is_down_the_question_is_the_persons_even_under_
         QuestionRouting::User
     );
 }
-
-#[test]
-fn a_waiting_task_of_a_retired_repository_coordinator_has_its_question_held_by_global() {
-    let (directory, api) = new_api();
-    register_project(&api, ALPHA);
-    api.store
-        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
-            question_stance: Some(QuestionStance::DecideWhenConfident),
-            ..Default::default()
-        })
-        .unwrap();
-    let task = super::actions_task_tests::running_task(&api, "s-repo");
-    api.store.thaw_repository_coordination().unwrap();
-    api.store.restore_coordinator(ALPHA).unwrap();
-    api.store.set_task_coordinator(&task, ALPHA, None).unwrap();
-    wait_for_decision(&api, &task, "q-repo", "Which store?");
-    assert_eq!(
-        routing_of(&api, "q-repo"),
-        QuestionRouting::DispatchingOrchestrator
-    );
-
-    super::actions_tests::retire_repository_coordinators(directory.path());
-
-    assert_eq!(api.store.task_supervisor(&task).unwrap(), None);
-    let question = api.store.decision_question("q-repo").unwrap().unwrap();
-    assert_eq!(
-        api.effective_routing(&question).unwrap(),
-        QuestionRouting::GlobalOrchestrator
-    );
-}

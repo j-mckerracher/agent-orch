@@ -977,21 +977,6 @@ fn a_workstream_sets_a_repository_document_only_where_it_declares_the_repository
         Some("repository_not_declared")
     );
 
-    api.store.thaw_repository_coordination().unwrap();
-    api.store.restore_coordinator(ALPHA).unwrap();
-    let coordinator = propose_in(
-        &api,
-        &ConversationTarget::Project(ALPHA.to_owned()),
-        "c-1",
-        PermissionLevel::Restricted,
-        &action_set_in_repository(&code, "from-coordinator", "Coordinator body."),
-    );
-    resolve(&api, &coordinator[0], "approve", "c-1").unwrap();
-    assert_eq!(
-        proposal(&api, &coordinator[0]).error_code.as_deref(),
-        Some("invalid")
-    );
-
     assert_eq!(repository_keys(&api), ["from-declaring", "from-global"]);
 }
 

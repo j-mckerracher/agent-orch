@@ -17,7 +17,7 @@ use orchestrator_core::workstream::{Workstream, WorkstreamState};
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_store::{ConversationUsageReceipt, ReceiptOutcome, TurnTrigger};
 
-use super::super::actions_tests::retire_repository_coordinators;
+use super::super::actions_tests::{create_workstream, propose_in};
 use super::super::conversation_agent::build_prompt;
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, ReplySink, RuntimeFailure, RuntimeIdentity,
@@ -1928,6 +1928,21 @@ fn monitoring_ack_marks_the_scope_seen() {
 }
 
 #[test]
+fn a_retired_project_notice_is_left_out_of_the_unseen_counts() {
+    let f = fixture();
+    f.wake
+        .enqueue(&[
+            wake_record_in("conversation:project:p1", false),
+            wake_record_in(GLOBAL_SCOPE, false),
+        ])
+        .unwrap();
+    assert_eq!(
+        monitoring(&f)["unseen"],
+        json!([{"target": global(), "count": 1}])
+    );
+}
+
+#[test]
 fn a_workstream_event_also_notices_global() {
     let f = fixture();
     f.api
@@ -3597,223 +3612,167 @@ fn the_pause_lifts_thirty_minutes_after_the_newest_failure() {
     assert_eq!(f.probe.started(), 4);
 }
 
-// ---- project coordinators (DPES-1108 phase 7) ---------------------------------------------
+/// A wake record in `scope`, written the way the store writes one: Noticed when `needs_model` is
+/// false, Pending when it is true and monitoring runs turns.
+fn wake_record_in(scope: &str, needs_model: bool) -> orchestrator_store::NewWakeRecord {
+    orchestrator_store::NewWakeRecord {
+        scope: scope.into(),
+        kind: WakeKind::TaskFailed,
+        subject: "t-1".into(),
+        dedupe_key: format!("test:{scope}"),
+        notice: "Task t-1 (one) failed: boom".into(),
+        needs_model,
+        stalled_task_id: None,
+        task_id: None,
+    }
+}
 
-const COORDINATOR_SCOPE: &str = "conversation:project:p";
-
-fn coordinator_records(f: &Fixture) -> Vec<WakeRecord> {
-    f.api
+#[test]
+fn a_retired_project_scope_names_no_target() {
+    let f = fixture();
+    f.wake
+        .enqueue(&[wake_record_in("conversation:project:p1", false)])
+        .unwrap();
+    let records = f
+        .api
         .store
-        .wake_records_page(COORDINATOR_SCOPE, 50)
+        .wake_records_page("conversation:project:p1", 50)
         .unwrap()
-        .0
+        .0;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, WakeState::Noticed);
+    assert!(target_of("conversation:project:p1").is_none());
 }
 
-/// Adds project `p`'s coordinator and makes it the owner of `task_id`.
-fn own(f: &Fixture, task_id: &str) {
-    f.api.store.thaw_repository_coordination().unwrap();
-    f.api.store.restore_coordinator("p").unwrap();
-    f.api
+#[test]
+fn a_pending_record_of_a_retired_project_starts_no_turn_and_stays_pending() {
+    let f = fixture();
+    f.wake
+        .enqueue(&[wake_record_in("conversation:project:p1", true)])
+        .unwrap();
+    start_batch(&f);
+    assert_eq!(f.probe.started(), 0);
+    assert!(running_turn(&f).is_none());
+    let records = f
+        .api
         .store
-        .set_task_coordinator(task_id, "p", None)
-        .unwrap();
+        .wake_records_page("conversation:project:p1", 50)
+        .unwrap()
+        .0;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, WakeState::Pending);
 }
 
-/// Runs the queued, owned task `task_id` to a failed attempt, the way an executor leaves it.
-fn fail_queued_task(f: &Fixture, task_id: &str) {
-    let store = &f.api.store;
-    let attempt = format!("{task_id}-a1");
-    store
-        .add_attempt(
-            task_id,
-            &Attempt {
-                id: attempt.clone(),
-                task_id: task_id.into(),
-                attempt_number: 1,
-                state: AttemptState::Pending,
-                failure_reason: None,
-                summary: None,
-                changed_files: None,
-            },
+/// Migration 0142 freezes repository coordination, so the store refuses a repository row. This
+/// drops the triggers that refuse one, in this test's own database, then writes an unwoken project
+/// request and report as an earlier build left them.
+fn insert_unwoken_legacy_project_rows(directory: &std::path::Path) {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER routed_requests_need_a_coordinator;
+             DROP TRIGGER routed_requests_no_project_target;
+             DROP TRIGGER coordinator_reports_no_project_target;
+             INSERT INTO routed_requests
+                 (id, target_kind, target_id, project_id, work, origin_proposal_id, woken)
+                 VALUES ('r-legacy', 'project', 'p', 'p', 'Fix the old export.', 'origin-legacy', 0);
+             INSERT INTO coordinator_reports
+                 (id, target_kind, target_id, project_id, author, verb, woken)
+                 VALUES ('rep-legacy', 'project', 'p', 'p', 'daemon', 'task_ready', 0);",
         )
+        .execute(&mut connection)
+        .await
         .unwrap();
-    store
-        .update_attempt_state(task_id, &attempt, AttemptState::Running)
+    });
+}
+
+/// The unwoken rows of the retired project target, across the request and report tables.
+fn unwoken_legacy_project_rows(directory: &std::path::Path) -> i64 {
+    use sqlx::Connection;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-    store
-        .transition(task_id, TaskEvent::ExecutionStarted)
-        .unwrap();
-    store
-        .record_attempt_failure(task_id, &attempt, "boom")
-        .unwrap();
-    store
-        .transition(task_id, TaskEvent::ExecutionFailed)
-        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT COUNT(*) FROM routed_requests WHERE target_kind = 'project' AND woken = 0) \
+             + (SELECT COUNT(*) FROM coordinator_reports WHERE target_kind = 'project' AND woken = 0)",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap()
+    })
 }
 
 #[test]
-fn a_retired_repository_coordinator_takes_no_wake_turn_and_its_task_falls_back_to_global() {
+fn the_coordinator_scan_wakes_each_workstream_row_and_leaves_legacy_project_rows_unwoken() {
     let f = fixture();
-    f.probe.replying(Some("The export task failed."));
-    queue_task(&f, "t-c", "Fix the export");
-    own(&f, "t-c");
-    fail_queued_task(&f, "t-c");
-    tick(&f);
-    assert_eq!(coordinator_records(&f).len(), 1, "{:?}", global_records(&f));
-
-    retire_repository_coordinators(f._directory.path());
-
-    assert_eq!(f.api.store.task_supervisor("t-c").unwrap(), None);
-    assert_eq!(
-        f.api.store.task_wake_facts("t-c").unwrap().unwrap().scope,
-        GLOBAL_SCOPE
+    let workstream = create_workstream(&f.api, "Exports", "exports");
+    let route = format!(
+        r#"{{"kind": "coordinator.route", "workstream_id": "{workstream}", "work": "Fix the nightly export."}}"#
     );
-    assert_eq!(start_batch(&f).started, 1);
-    let seen = f.probe.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1, "only Global takes a turn");
-    assert!(
-        !seen[0]
-            .prompt
-            .contains(orchestrator_core::charter::CHARTER_BEGIN),
-        "{}",
-        seen[0].prompt
+    let ids = propose_in(
+        &f.api,
+        &ConversationTarget::Global,
+        "g-route",
+        PermissionLevel::Restricted,
+        &route,
     );
-}
-
-#[test]
-fn a_report_the_retired_coordinator_never_announced_still_reaches_global() {
-    let f = fixture();
-    f.probe.replying(Some("Noted."));
-    queue_task(&f, "t-c", "Fix the export");
-    own(&f, "t-c");
-    fail_queued_task(&f, "t-c");
-    // The fact is recorded, but no scan has told Global yet.
+    assert_eq!(f.api.run_autonomous("g-route", &ids, f.clock.now_ms()), 1);
+    queue_task(&f, "t-1", "one");
+    f.api.store.link_task(&workstream, "t-1", None).unwrap();
     f.api
         .store
         .record_coordinator_facts(&[orchestrator_store::NewCoordinatorFact {
             id: "fact-1".into(),
-            target: orchestrator_store::CoordinatorTarget::Project("p".into()),
+            target: orchestrator_store::CoordinatorTarget::Workstream(workstream.clone()),
             fact: orchestrator_store::CoordinatorFact::TaskFailed,
-            task_id: "t-c".into(),
+            task_id: "t-1".into(),
             key: None,
         }])
         .unwrap();
-    assert_eq!(
-        f.api.store.unwoken_coordinator_reports(10).unwrap().len(),
-        1
-    );
+    insert_unwoken_legacy_project_rows(f._directory.path());
+    let requests = f.api.store.unwoken_routed_requests(10).unwrap();
+    let reports = f.api.store.unwoken_coordinator_reports(10).unwrap();
+    assert_eq!((requests.len(), reports.len()), (1, 1));
 
-    retire_repository_coordinators(f._directory.path());
-    tick(&f);
+    let settings = f.api.store.orchestrator_settings().unwrap();
+    assert_eq!(f.wake.coordinator_scan(&settings, f.clock.now_ms()), Ok(2));
 
-    let reports = records_of(&f, WakeKind::CoordinatorReport);
-    assert_eq!(reports.len(), 1, "{:?}", global_records(&f));
-    assert_eq!(reports[0].task_id.as_deref(), Some("t-c"));
-    assert!(f
+    let scope = format!("conversation:workstream:{workstream}");
+    let records = f.api.store.wake_records_page(&scope, 50).unwrap().0;
+    assert_eq!(records.len(), 2, "{records:?}");
+    let request = records
+        .iter()
+        .find(|record| record.kind == WakeKind::RoutedRequest)
+        .unwrap();
+    assert_eq!(request.subject, requests[0].id);
+    let report = records
+        .iter()
+        .find(|record| record.kind == WakeKind::CoordinatorReport)
+        .unwrap();
+    assert_eq!(report.subject, reports[0].id);
+    let open_requests = f.api.store.unwoken_routed_requests(10).unwrap();
+    let open_reports = f.api.store.unwoken_coordinator_reports(10).unwrap();
+    assert!(open_requests.is_empty());
+    assert!(open_reports.is_empty());
+
+    let legacy = f
         .api
         .store
-        .unwoken_coordinator_reports(10)
+        .wake_records_page("conversation:project:p", 50)
         .unwrap()
-        .is_empty());
-}
-
-#[test]
-fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report() {
-    let f = fixture();
-    f.probe.replying(Some("The export task failed."));
-    queue_task(&f, "t-c", "Fix the export");
-    own(&f, "t-c");
-    fail_queued_task(&f, "t-c");
-    let store = &f.api.store;
-    tick(&f);
-
-    let own_records = coordinator_records(&f);
-    assert_eq!(own_records.len(), 1, "{own_records:?}");
-    assert_eq!(own_records[0].kind, WakeKind::TaskFailed);
-    assert!(own_records[0].needs_model);
-    // Global gets no copy of the task's record, only the parent channel's report.
-    assert!(records_of(&f, WakeKind::TaskFailed).is_empty());
-    let reports = records_of(&f, WakeKind::CoordinatorReport);
-    assert_eq!(reports.len(), 1, "{:?}", global_records(&f));
-    assert!(reports[0].needs_model);
-    // The record names the task it is about, and the wire the Global conversation reads carries it too.
-    assert_eq!(reports[0].task_id.as_deref(), Some("t-c"));
-    assert_eq!(
-        super::super::monitoring::wake_record_wire(&reports[0])["task_id"],
-        "t-c"
-    );
-    assert!(
-        reports[0].notice.contains("task t-c failed"),
-        "{}",
-        reports[0].notice
-    );
-    let stored = store.coordinator_reports("p", 10).unwrap();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].verb, "task_failed");
-    assert_eq!(stored[0].author, "daemon");
-
-    // A replay of the same events writes nothing twice.
-    tick(&f);
-    assert_eq!(store.coordinator_reports("p", 10).unwrap().len(), 1);
-    assert_eq!(records_of(&f, WakeKind::CoordinatorReport).len(), 1);
-
-    // Both conversations get their own turn: the coordinator with its charter, Global with the
-    // report procedure and never the coordinator's conversation.
-    assert_eq!(start_batch(&f).started, 2);
-    let seen = f.probe.seen.lock().unwrap().clone();
-    let coordinator = seen
-        .iter()
-        .find(|turn| {
-            turn.prompt
-                .contains(orchestrator_core::charter::CHARTER_BEGIN)
-        })
-        .expect("a coordinator turn");
-    assert!(coordinator.actions && coordinator.wake);
-    assert!(coordinator
-        .prompt
-        .contains("Procedure, a failed or stalled task"));
-    let global = seen
-        .iter()
-        .find(|turn| {
-            !turn
-                .prompt
-                .contains(orchestrator_core::charter::CHARTER_BEGIN)
-        })
-        .expect("a global turn");
-    assert!(global.prompt.contains("Procedure, a coordinator report"));
-    assert!(
-        global.context.contains("Coordinator reports"),
-        "{}",
-        global.context
-    );
-}
-
-#[test]
-fn an_idle_coordinator_gets_no_work_check_and_a_busy_one_gets_its_own() {
-    let f = fixture();
-    f.probe.replying(Some(QUIET_TOKEN));
-    // Owned but queued work runs nothing: no scope holds work.
-    queue_task(&f, "t-q", "Waiting for capacity");
-    own(&f, "t-q");
-    tick(&f);
-    advance(&f, 11 * MINUTE);
-    tick(&f);
-    assert!(coordinator_records(&f).is_empty());
-    assert!(records_of(&f, WakeKind::WorkCheck).is_empty());
-
-    // A running owned task is the coordinator's work, not Global's.
-    run_task(&f, "t-r", "Working");
-    f.api.store.set_task_coordinator("t-r", "p", None).unwrap();
-    tick(&f);
-    advance(&f, 600 * 1_000 + SLACK);
-    f.pulse.touch_at("t-r-s1", f.clock.now_ms());
-    tick(&f);
-    let checks: Vec<WakeRecord> = coordinator_records(&f)
-        .into_iter()
-        .filter(|record| record.kind == WakeKind::WorkCheck)
-        .collect();
-    assert_eq!(checks.len(), 1, "{:?}", coordinator_records(&f));
-    assert!(records_of(&f, WakeKind::WorkCheck).is_empty());
+        .0;
+    assert!(legacy.is_empty());
+    assert_eq!(unwoken_legacy_project_rows(f._directory.path()), 2);
 }
 
 #[test]

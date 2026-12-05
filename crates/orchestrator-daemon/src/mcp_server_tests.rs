@@ -1264,10 +1264,6 @@ fn knowledge_list_names_an_index_by_scope_and_never_a_body() {
     assert_eq!(same["documents"][0]["key"], json!("pr-size"));
     let other = client.tool("knowledge_list", json!({"workstream_id": "w2"}));
     assert_eq!(code_and_message(&other), (-32602, "not_found".into()));
-
-    let project = start(&store, ConversationTarget::Project(SECRET_ROOT.into()));
-    let refused = authed(&project).tool("knowledge_list", json!({"workstream_id": "w1"}));
-    assert_eq!(code_and_message(&refused).0, -32601, "{refused}");
 }
 
 #[test]
@@ -1596,17 +1592,6 @@ fn reports_list_lists_every_projects_reports_for_the_global_conversation() {
 }
 
 #[test]
-fn reports_list_refuses_a_project_target() {
-    let (_directory, store) = seeded();
-    let server = start(&store, ConversationTarget::Project(SECRET_ROOT.into()));
-    let mut client = authed(&server);
-
-    let refused = client.tool("reports_list", json!({}));
-
-    assert_eq!(code_and_message(&refused), (-32602, "not_found".to_owned()));
-}
-
-#[test]
 fn reports_list_of_a_workstream_with_no_report_is_empty_and_not_truncated() {
     let (_directory, store) = seeded();
     let server = start(&store, ConversationTarget::Workstream("w2".into()));
@@ -1738,22 +1723,6 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
     // Reading a subordinate conversation marks the turn so it cannot originate autonomous work.
     assert!(store.turn_read_report(TURN).unwrap());
 
-    // Global cannot read a project conversation: a project target is invalid params.
-    let code = project_label(SECRET_ROOT)
-        .rsplit('(')
-        .next()
-        .unwrap()
-        .trim_end_matches(')')
-        .to_owned();
-    let proj_refused = global_client.tool(
-        "conversation_messages",
-        json!({"target_kind": "project", "target_id": code}),
-    );
-    assert_eq!(
-        code_and_message(&proj_refused),
-        (-32602, "invalid params".to_owned())
-    );
-
     // Workstream w1 can read its own conversation, but is refused global and w2.
     let w1_server = start(&store, ConversationTarget::Workstream("w1".into()));
     let mut w1_client = authed(&w1_server);
@@ -1805,30 +1774,14 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
             &allowlist,
         )
         .unwrap();
-    // Add a project-scoped pending proposal and verify its root path is never exposed in target.
-    store.thaw_repository_coordination().unwrap();
-    store.restore_coordinator(SECRET_ROOT).unwrap();
-    store
-        .begin_conversation_turn_as(
-            &ConversationTarget::Project(SECRET_ROOT.into()),
-            "turn-proj-prop",
-            "Ask coordinator",
-            "test-runtime",
-            "1.0.0",
-            TurnTrigger::User,
-            Vec::new(),
-        )
-        .unwrap();
+    // A pending proposal of the global conversation: its root path never reaches the target.
     let block = orchestrator_core::orchestrator_action::parse_block(
         "```mcao-actions\n{\"mcao_actions\":1,\"actions\":[{\"kind\":\"task.cancel\",\"task_id\":\"t1\"}]}\n```",
-        orchestrator_core::orchestrator_action::BlockScope::Project(SECRET_ROOT),
+        orchestrator_core::orchestrator_action::BlockScope::Global,
     )
     .unwrap();
     store
-        .complete_conversation_turn(
-            "turn-proj-prop",
-            orchestrator_store::TurnBlock::Accepted(block),
-        )
+        .complete_conversation_turn(TURN, orchestrator_store::TurnBlock::Accepted(block))
         .unwrap();
     assert!(!store.turn_read_report(TURN).unwrap());
     let global_server = start(&store, ConversationTarget::Global);
@@ -1860,10 +1813,7 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
     assert_eq!(approvals[0]["project"], project_label(SECRET_ROOT));
     let proposals = body["proposals"].as_array().unwrap();
     assert_eq!(proposals.len(), 1);
-    assert_eq!(
-        proposals[0]["target"],
-        format!("project:{}", project_label(SECRET_ROOT))
-    );
+    assert_eq!(proposals[0]["target"], "conversation:global");
     assert!(!proposals[0]["target"]
         .as_str()
         .unwrap()
@@ -1890,11 +1840,6 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
     let mut ws_client = authed(&ws_server);
     let denied = ws_client.tool("pending_attention", json!({}));
     assert_eq!(denied["error"]["code"], json!(-32601));
-
-    let proj_server = start(&store, ConversationTarget::Project(SECRET_ROOT.into()));
-    let mut proj_client = authed(&proj_server);
-    let denied_proj = proj_client.tool("pending_attention", json!({}));
-    assert_eq!(denied_proj["error"]["code"], json!(-32601));
 }
 
 #[test]
@@ -1942,34 +1887,6 @@ fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope
         .unwrap();
     store.reject_action_proposal(&pending.id, "user").unwrap();
 
-    // Also add a proposal in a project coordinator conversation to verify scope isolation.
-    store.thaw_repository_coordination().unwrap();
-    store.restore_coordinator(SECRET_ROOT).unwrap();
-    let project_target = ConversationTarget::Project(SECRET_ROOT.into());
-    store
-        .begin_conversation_turn_as(
-            &project_target,
-            "turn-proj-only",
-            "proj work",
-            "test-runtime",
-            "1.0.0",
-            TurnTrigger::User,
-            Vec::new(),
-        )
-        .unwrap();
-    let proj_raw = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"task.cancel\", \"task_id\": \"t1\"}]}\n```";
-    let proj_block = orchestrator_core::orchestrator_action::parse_block(
-        proj_raw,
-        orchestrator_core::orchestrator_action::BlockScope::Project(SECRET_ROOT),
-    )
-    .unwrap();
-    store
-        .complete_conversation_turn(
-            "turn-proj-only",
-            orchestrator_store::TurnBlock::Accepted(proj_block),
-        )
-        .unwrap();
-
     let global_server = start(&store, ConversationTarget::Global);
     let mut global_client = authed(&global_server);
     let body = global_client.body("recent_proposals", json!({}));
@@ -1993,15 +1910,6 @@ fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope
 
     let failed_only = global_client.body("recent_proposals", json!({"state": "failed"}));
     assert_eq!(failed_only["proposals"].as_array().unwrap().len(), 1);
-
-    // Project coordinator only sees its own conversation's proposals.
-    let proj_server = start(&store, project_target);
-    let mut proj_client = authed(&proj_server);
-    let proj_body = proj_client.body("recent_proposals", json!({}));
-    let proj_rows = proj_body["proposals"].as_array().unwrap();
-    assert_eq!(proj_rows.len(), 1, "{proj_rows:?}");
-    assert_eq!(proj_rows[0]["kind"], "task.cancel");
-    assert_eq!(proj_rows[0]["summary"], "t1");
 }
 
 #[test]
@@ -2166,9 +2074,6 @@ fn knowledge_reads_name_a_repository_by_its_code_within_the_declaring_scope() {
     let other = start(&store, ConversationTarget::Workstream("w2".into()));
     let refused = authed(&other).tool("knowledge_list", json!({"project": code}));
     assert_eq!(code_and_message(&refused), (-32602, "not_found".into()));
-    let coordinator = start(&store, ConversationTarget::Project(SECRET_ROOT.into()));
-    let refused = authed(&coordinator).tool("knowledge_list", json!({"project": code}));
-    assert_eq!(code_and_message(&refused).0, -32601);
     let both = authed(&global).tool(
         "knowledge_list",
         json!({"workstream_id": "w1", "project": code}),
