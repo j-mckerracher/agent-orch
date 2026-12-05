@@ -585,11 +585,22 @@ fn assert_refusal_payload(
     let object = event.payload.as_object().expect("object payload");
     let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["action_kind", "approval_id", "by", "reason"]);
+    assert_eq!(keys, ["action_kind", "actor_kind", "approval_id", "by", "reason"]);
+    assert_eq!(object["actor_kind"], actor_kind_of(by));
     assert_eq!(object["approval_id"], approval_id);
     assert_eq!(object["action_kind"], action_kind);
     assert_eq!(object["by"], by);
     assert_eq!(object["reason"], reason);
+}
+
+/// The kind of the actor each refusal fixture names. The fixtures use one identity per kind.
+fn actor_kind_of(by: &str) -> &'static str {
+    match by {
+        "stranger" | "user-1" => "user",
+        "agent-1" => "agent",
+        "reviewer-1" => "approved",
+        other => panic!("no actor kind fixture for {other:?}"),
+    }
 }
 
 fn create_durable_event_failure_trigger(path: &std::path::Path) {
