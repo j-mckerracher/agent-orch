@@ -17,6 +17,9 @@ use sha2_011::Sha256;
 
 use crate::audit_envelope::{IdentitySource, ResolvedIdentity};
 
+/// The daemon's local account: the name its approvals and workstream requests are made under.
+pub const LOCAL_USER: &str = "local-user";
+
 const KEY_FILE: &str = "local-identity.key";
 const KEY_BYTES: usize = 32;
 /// The rollup home id's key: a second per-home secret beside `KEY_FILE`.
