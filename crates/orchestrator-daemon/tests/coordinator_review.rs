@@ -109,6 +109,7 @@ fn coordinator_conversation_survives_daemon_restart_and_grants_no_authority() {
             settings: json!({}),
         })
         .unwrap();
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator("project-1").unwrap();
     drop(store);
 

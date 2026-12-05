@@ -17,6 +17,7 @@ use orchestrator_core::workstream::{Workstream, WorkstreamState};
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_store::{ConversationUsageReceipt, ReceiptOutcome, TurnTrigger};
 
+use super::super::actions_tests::retire_repository_coordinators;
 use super::super::conversation_agent::build_prompt;
 use super::super::conversation_runtime::{
     Choice, ConversationRuntime, ConversationService, ReplySink, RuntimeFailure, RuntimeIdentity,
@@ -3610,6 +3611,7 @@ fn coordinator_records(f: &Fixture) -> Vec<WakeRecord> {
 
 /// Adds project `p`'s coordinator and makes it the owner of `task_id`.
 fn own(f: &Fixture, task_id: &str) {
+    f.api.store.thaw_repository_coordination().unwrap();
     f.api.store.restore_coordinator("p").unwrap();
     f.api
         .store
@@ -3617,20 +3619,16 @@ fn own(f: &Fixture, task_id: &str) {
         .unwrap();
 }
 
-#[test]
-fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report() {
-    let f = fixture();
-    f.probe.replying(Some("The export task failed."));
-    queue_task(&f, "t-c", "Fix the export");
-    own(&f, "t-c");
-    // The rest of a run, from the queued task the owner was written on.
+/// Runs the queued, owned task `task_id` to a failed attempt, the way an executor leaves it.
+fn fail_queued_task(f: &Fixture, task_id: &str) {
     let store = &f.api.store;
+    let attempt = format!("{task_id}-a1");
     store
         .add_attempt(
-            "t-c",
+            task_id,
             &Attempt {
-                id: "t-c-a1".into(),
-                task_id: "t-c".into(),
+                id: attempt.clone(),
+                task_id: task_id.into(),
                 attempt_number: 1,
                 state: AttemptState::Pending,
                 failure_reason: None,
@@ -3640,15 +3638,56 @@ fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report(
         )
         .unwrap();
     store
-        .update_attempt_state("t-c", "t-c-a1", AttemptState::Running)
+        .update_attempt_state(task_id, &attempt, AttemptState::Running)
         .unwrap();
     store
-        .transition("t-c", TaskEvent::ExecutionStarted)
+        .transition(task_id, TaskEvent::ExecutionStarted)
         .unwrap();
     store
-        .record_attempt_failure("t-c", "t-c-a1", "boom")
+        .record_attempt_failure(task_id, &attempt, "boom")
         .unwrap();
-    store.transition("t-c", TaskEvent::ExecutionFailed).unwrap();
+    store
+        .transition(task_id, TaskEvent::ExecutionFailed)
+        .unwrap();
+}
+
+#[test]
+fn a_retired_repository_coordinator_takes_no_wake_turn_and_its_task_falls_back_to_global() {
+    let f = fixture();
+    f.probe.replying(Some("The export task failed."));
+    queue_task(&f, "t-c", "Fix the export");
+    own(&f, "t-c");
+    fail_queued_task(&f, "t-c");
+    tick(&f);
+    assert_eq!(coordinator_records(&f).len(), 1, "{:?}", global_records(&f));
+
+    retire_repository_coordinators(f._directory.path());
+
+    assert_eq!(f.api.store.task_supervisor("t-c").unwrap(), None);
+    assert_eq!(
+        f.api.store.task_wake_facts("t-c").unwrap().unwrap().scope,
+        GLOBAL_SCOPE
+    );
+    assert_eq!(start_batch(&f).started, 1);
+    let seen = f.probe.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "only Global takes a turn");
+    assert!(
+        !seen[0]
+            .prompt
+            .contains(orchestrator_core::charter::CHARTER_BEGIN),
+        "{}",
+        seen[0].prompt
+    );
+}
+
+#[test]
+fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report() {
+    let f = fixture();
+    f.probe.replying(Some("The export task failed."));
+    queue_task(&f, "t-c", "Fix the export");
+    own(&f, "t-c");
+    fail_queued_task(&f, "t-c");
+    let store = &f.api.store;
     tick(&f);
 
     let own_records = coordinator_records(&f);

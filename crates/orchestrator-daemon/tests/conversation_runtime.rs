@@ -322,6 +322,7 @@ fn project_coordinator_replies_keep_history_selection_and_lifecycle() {
             settings: json!({}),
         })
         .unwrap();
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator(project_id).unwrap();
     store
         .append_coordinator_entry(

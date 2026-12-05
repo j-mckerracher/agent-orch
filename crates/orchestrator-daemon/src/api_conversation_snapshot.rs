@@ -2581,6 +2581,7 @@ mod tests {
             "/repo/billing",
             serde_json::json!({}),
         );
+        store.thaw_repository_coordination().unwrap();
         store.restore_coordinator("/repo/billing").unwrap();
         store
             .set_coordinator_scope_sentence("/repo/billing", Some("Billing exports and invoices."))
