@@ -2,7 +2,7 @@
 
 Setup: [00-setup.md](00-setup.md), sections 6, 7 and 8. **Let the orchestrator act on its own** (Settings > Agent Permissions) is on, unless a test says otherwise.
 
-**What changed (DPES-1108).** A repository coordinator can no longer be added. The target picker has no **Add coordinator…** entry, and the daemon refuses `coordinator.restore`. Registering a repository adds no coordinator. Global routes work only to workstreams: to an active workstream the work fits, or to a workstream it creates in the same action block. A coordinator that already exists keeps its conversation. It finishes and reports its open routed work, and you can message it, clear it or remove it. Nothing new is routed to it. A removed coordinator cannot be added back.
+**What changed (DPES-1108, DPES-1286).** A repository coordinator can no longer be added. The target picker has no **Add coordinator…** entry. Registering a repository adds no coordinator. Global routes work only to workstreams: to an active workstream the work fits, or to a workstream it creates in the same action block. The `coordinator.*` RPCs (`send_message`, `propose`, `get`, `clear`, `remove`, `restore`, `set_scope`) are removed from the daemon wire surface; any client that still calls them gets an unknown-method error.
 
 Sources: `docs/chat.md` "Route work from Global" and "Work with a repository coordinator"; `docs/design/firstmate-behavior-decisions.md` "Phase 7" and "Integration" I3 to I8; `crates/orchestrator-daemon/src/wake_events.rs` for the notice texts.
 
