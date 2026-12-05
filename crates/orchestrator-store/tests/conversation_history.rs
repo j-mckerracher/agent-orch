@@ -29,7 +29,9 @@ fn store_path(directory: &Path) -> PathBuf {
 }
 
 fn open(directory: &Path) -> SqliteStore {
-    SqliteStore::new(&store_path(directory)).unwrap()
+    let store = SqliteStore::new(&store_path(directory)).unwrap();
+    store.thaw_repository_coordination().unwrap();
+    store
 }
 
 fn project(id: &str) -> Project {

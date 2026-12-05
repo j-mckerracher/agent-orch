@@ -1711,6 +1711,7 @@ fn cutover_02_scoped_conversation_reads_without_granting_authority() {
             Vec::new(),
         )
         .unwrap();
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator(SECRET_ROOT).unwrap();
     store
         .begin_conversation_turn_as(
@@ -1827,6 +1828,7 @@ fn pending_attention_returns_questions_approvals_and_proposals_for_global_only()
         )
         .unwrap();
     // Add a project-scoped pending proposal and verify its root path is never exposed in target.
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator(SECRET_ROOT).unwrap();
     store
         .begin_conversation_turn_as(
@@ -1963,6 +1965,7 @@ fn recent_proposals_returns_denied_and_rejected_proposals_with_reasons_and_scope
     store.reject_action_proposal(&pending.id, "user").unwrap();
 
     // Also add a proposal in a project coordinator conversation to verify scope isolation.
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator(SECRET_ROOT).unwrap();
     let project_target = ConversationTarget::Project(SECRET_ROOT.into());
     store

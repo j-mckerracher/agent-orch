@@ -316,6 +316,7 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
         directory.path(),
         &[("task-cccc0001", Some(21), Some(("octo", "demo")))],
     );
+    store.thaw_repository_coordination().unwrap();
     store.restore_coordinator("p1").unwrap();
 
     // Global routes work on its own: the route is approved as the agent and runs.

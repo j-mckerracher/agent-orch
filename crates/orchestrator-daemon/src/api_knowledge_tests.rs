@@ -977,6 +977,7 @@ fn a_workstream_sets_a_repository_document_only_where_it_declares_the_repository
         Some("repository_not_declared")
     );
 
+    api.store.thaw_repository_coordination().unwrap();
     api.store.restore_coordinator(ALPHA).unwrap();
     let coordinator = propose_in(
         &api,

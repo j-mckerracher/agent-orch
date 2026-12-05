@@ -30,7 +30,14 @@ uuid = { version = "=1.18.1", features = ["v7"] }
 hmac = "=0.13.0"
 getrandom = "=0.3.4"
 
+[features]
+# Test fixtures for the retired repository coordinators (migration 0142). Never enabled in a
+# shipped build: only dev-dependencies turn it on. Removed with the coordinators in task E4.
+legacy-coordinator-fixtures = []
+
 [dev-dependencies]
+# Lets this crate's integration tests seed repository coordinators with the fixture feature.
+orchestrator-store = { path = ".", features = ["legacy-coordinator-fixtures"] }
 # tempfile isolates SQLite test databases and removes them on drop.
 tempfile = "=3.27.0"
 # jsonschema checks projections against the vendored AEC event schema; tests only.

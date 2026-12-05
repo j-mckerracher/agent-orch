@@ -1487,6 +1487,7 @@ dependencies = [
  "orchestrator-core",
  "orchestrator-diagnostics",
  "orchestrator-private-fs",
+ "orchestrator-store",
  "serde",
  "serde_json",
  "sha2 0.10.9",

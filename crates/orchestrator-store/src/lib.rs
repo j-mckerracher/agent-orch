@@ -71,6 +71,8 @@ mod sqlite_handoff;
 mod sqlite_history;
 mod sqlite_holds;
 mod sqlite_knowledge;
+#[cfg(feature = "legacy-coordinator-fixtures")]
+mod sqlite_legacy_coordinators;
 mod sqlite_lineage;
 mod sqlite_mcp_servers;
 mod sqlite_memory;

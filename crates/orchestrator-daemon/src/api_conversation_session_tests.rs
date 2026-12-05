@@ -197,6 +197,7 @@ fn register_coordinator_project(api: &DaemonApi, id: &str) {
             settings: json!({}),
         })
         .unwrap();
+    api.store.thaw_repository_coordination().unwrap();
     api.store.restore_coordinator(id).unwrap();
 }
 
