@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use orchestrator_cloud::import::{self, ReviewRef};
+use orchestrator_cloud::import::{self, ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::{
     CLOUD_CHECK_CONCURRENCY, CLOUD_IMPORT_CONCURRENCY, CLOUD_RECONCILE_INTERVAL_SECS,
     CLOUD_RECONCILE_PAGE_SIZE, CLOUD_RECONCILE_POLLS_PER_TICK,
@@ -27,6 +27,8 @@ use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
+use orchestrator_engine::candidate_stamp::stamp_review_chain;
+use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store, TaskRecord};
@@ -40,7 +42,12 @@ use crate::executor::{Checkout, Inner};
 /// The production port is the cloud client; tests use a fake.
 pub(super) trait RunPort {
     fn status(&self, run_id: &str) -> Result<Value, CloudError>;
-    fn import(&self, run_id: &str, repo: &Path) -> Result<ReviewRef, ImportError>;
+    fn import(
+        &self,
+        run_id: &str,
+        repo: &Path,
+        stamp: &dyn ReviewStamp,
+    ) -> Result<ReviewRef, ImportError>;
 }
 
 impl RunPort for Client {
@@ -48,10 +55,15 @@ impl RunPort for Client {
         submit::status(self, run_id)
     }
 
-    fn import(&self, run_id: &str, repo: &Path) -> Result<ReviewRef, ImportError> {
+    fn import(
+        &self,
+        run_id: &str,
+        repo: &Path,
+        stamp: &dyn ReviewStamp,
+    ) -> Result<ReviewRef, ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
-            Ok(import::create_review_ref(repo, &fetched)?)
+            Ok(import::create_review_ref(repo, &fetched, stamp)?)
         })
     }
 }
@@ -347,14 +359,15 @@ fn pinned_base(task: &TaskRecord) -> Result<String, String> {
         .ok_or_else(|| "the task has no pinned base commit".to_owned())
 }
 
-/// Imports the succeeded run `run_id` as the candidate of the running task `task_id` (DPES-882 D3).
-/// It fetches and verifies the result, requests the candidate's check approval, and records the
-/// candidate. The task then waits in `Verifying`: nothing is reset or checked until the approval is
-/// granted.
+/// Imports the succeeded run `run_id` as the candidate of the running task `task_id` (DPES-882 D3). It fetches and
+/// verifies the result, stamps its commits with the task's trailers as the local path does (DPES-741), requests the
+/// candidate's check approval, and records the candidate. The task then waits in `Verifying`: nothing is reset or
+/// checked until the approval is granted. `requester` is the home's requester, the identity the stamped commits name.
 pub(super) fn import_candidate<P: RunPort>(
     store: &SqliteStore,
     port: &P,
     approvals: &CandidateApprovals,
+    requester: &str,
     task_id: &str,
     run_id: &str,
 ) -> Result<(), ImportError> {
@@ -363,23 +376,53 @@ pub(super) fn import_candidate<P: RunPort>(
         return Ok(());
     }
     let base = pinned_base(&task).map_err(ImportError::Fail)?;
-    let review = port.import(run_id, Path::new(&task.contract.project_id))?;
+    let attempt = task
+        .attempts
+        .iter()
+        .find(|attempt| attempt.state == AttemptState::Running)
+        .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
+    let correlation_id = store
+        .ensure_attempt_correlation_id(task_id, &attempt.id)
+        .map_err(fail)?;
+    let stamper = CandidateStamper {
+        store,
+        task_id,
+        requester,
+        correlation_id: &correlation_id,
+    };
+    let review = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
     if review.base_sha != base {
         return Err(ImportError::Fail(format!(
             "the imported base {} is not the pinned base {base}",
             review.base_sha
         )));
     }
-    let attempt = task
-        .attempts
-        .iter()
-        .find(|attempt| attempt.state == AttemptState::Running)
-        .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
     approvals.request(store, task_id, run_id, &attempt.id, &base, &review)?;
     store
         .record_cloud_candidate(task_id, run_id, &review.sha)
         .map(|_| ())
         .map_err(fail)
+}
+
+/// Stamps an imported candidate's commits with the task's trailers through the stamp the local path runs, so the commits
+/// resolve to the task by trailer and by record (DPES-741).
+struct CandidateStamper<'a> {
+    store: &'a SqliteStore,
+    task_id: &'a str,
+    requester: &'a str,
+    correlation_id: &'a str,
+}
+
+impl ReviewStamp for CandidateStamper<'_> {
+    fn stamp(&self, repo: &Path, base: &str, tip: &str, branch: &str) -> Result<String, String> {
+        let trailers = CandidateTrailers {
+            task_id: self.task_id,
+            requester: self.requester,
+            correlation_id: self.correlation_id,
+        };
+        stamp_review_chain(self.store, repo, base, tip, branch, &trailers)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// What the approvals of a `Verifying` cloud candidate decide (DPES-882).
@@ -732,7 +775,19 @@ impl Inner {
             ImportError::Retry
         })?;
         let approvals = CandidateApprovals::local().map_err(fail)?;
-        import_candidate(&self.store, &port, &approvals, task_id, run_id)
+        let requester = orchestrator_store::audit_identity::home_requester(
+            &self.config.data_dir,
+            self.config.export_user_id.as_deref(),
+        )
+        .map_err(|error| {
+            self.config.diagnostics.warn(
+                "cloud",
+                "cloud_import_unidentified",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            ImportError::Retry
+        })?;
+        import_candidate(&self.store, &port, &approvals, &requester, task_id, run_id)
     }
 
     /// Counts the consecutive import retries of `task_id`, and fails the import once it has retried

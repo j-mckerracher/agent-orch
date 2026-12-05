@@ -49,6 +49,7 @@ use orchestrator_core::verification_selection::{run_admits_delivery, TESTS_NOT_R
 use orchestrator_core::work_item::SourceKind;
 use orchestrator_git::branch_prefix::{is_safe_branch_name, MAX_BRANCH_NAME_LEN};
 use orchestrator_git::branch_push::{self, PushError};
+use orchestrator_git::commit_trailers::{delivered_commits, TrailerError};
 use orchestrator_git::github::{NewPullRequest, PullRequestView, RepoRef, MAX_TITLE_CHARS};
 use orchestrator_git::pr_evidence::{
     build_evidence_body, program_word, ChangeType, CommitSha, Evidence, ImportStatus, JiraKey,
@@ -60,7 +61,7 @@ use orchestrator_store::audit_identity::resolve_local_identity;
 use orchestrator_store::siem_export;
 use orchestrator_store::{
     HandoffBinding, HandoffClaim, HandoffPullRequest, HandoffReceipt, HandoffState, SqliteStore,
-    Store, StoreError, TaskRecord,
+    StampedCommit, Store, StoreError, TaskRecord,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -826,6 +827,7 @@ impl DaemonApi {
         if head != candidate.commit {
             return Err(fail("sha_mismatch"));
         }
+        let identity = stamped_identity(&self.store, task_id, slot, candidate).map_err(&fail)?;
         let endpoint = match branch_push::single_endpoint(repository, "origin") {
             Ok(Some(url)) => url,
             Ok(None) => return Err(fail("remote_push_url")),
@@ -855,8 +857,16 @@ impl DaemonApi {
             &candidate.approval_id,
         )
         .map_err(&fail)?;
-        let evidence =
-            evidence(&self.store, requester_label, task, candidate, remote, jira).map_err(&fail)?;
+        let evidence = evidence(
+            &self.store,
+            requester_label,
+            identity.correlation_id,
+            task,
+            candidate,
+            remote,
+            jira,
+        )
+        .map_err(&fail)?;
         let body = build_evidence_body(&evidence).map_err(|_| fail("evidence_unavailable"))?;
         let title = pull_request_title(task, jira);
 
@@ -1303,6 +1313,7 @@ fn grant_refusal(error: &orchestrator_core::approval::ApprovalError) -> Refusal 
 fn evidence(
     store: &SqliteStore,
     requester: String,
+    correlation_id: String,
     task: &TaskRecord,
     candidate: &Candidate,
     repo: &RepoRef,
@@ -1313,6 +1324,7 @@ fn evidence(
         task_id: task.contract.id.clone(),
         approval_id: candidate.approval_id.clone(),
         requester,
+        correlation_id,
         run: RunId::parse(&candidate.run_id).map_err(|_| "bad_run_id")?,
         attempt: NonZeroU32::new(candidate.attempt_number).ok_or("bad_attempt")?,
         base: CommitSha::parse(&candidate.base).map_err(|_| "bad_base")?,
@@ -1349,10 +1361,35 @@ pub(super) fn requester(
     // Only the home's own user carries the export identity. Anyone else keeps their own pseudonym.
     let (home_user, _) = crate::api::local_approval_policy().map_err(|_| "internal")?;
     if by == home_user {
-        return crate::api::home_requester(private_dir, export_user_id).map_err(|_| "internal");
+        return orchestrator_store::audit_identity::home_requester(private_dir, export_user_id)
+            .map_err(|_| "internal");
     }
     let identity = resolve_local_identity(private_dir, by.id()).map_err(|_| "internal")?;
     Ok(identity.user_id)
+}
+
+/// The requester and audit id the candidate's commits carry (DPES-741). Every commit the candidate adds must have a
+/// record for `task_id`, so a commit a worker wrote with trailers of its own never names a requester. The newest
+/// record is the candidate's.
+fn stamped_identity(
+    store: &SqliteStore,
+    task_id: &str,
+    slot: &Path,
+    candidate: &Candidate,
+) -> Result<StampedCommit, Refusal> {
+    let commits =
+        delivered_commits(slot, &candidate.commit, &candidate.base).map_err(
+            |error| match error {
+                TrailerError::TruncatedHistory => "truncated_history",
+                _ => "worktree_unreadable",
+            },
+        )?;
+    let newest = commits.last().ok_or("no_task_commits")?;
+    let recorded = store.stamped_commits(task_id).map_err(|_| "internal")?;
+    if commits.iter().any(|commit| !recorded.contains_key(commit)) {
+        return Err("unstamped_candidate");
+    }
+    Ok(recorded[newest].clone())
 }
 
 /// The verifier's record of the candidate commit, from the newest run that checked it. The run must

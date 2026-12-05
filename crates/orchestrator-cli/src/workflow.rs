@@ -39,12 +39,14 @@ use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
 use orchestrator_core::policy_layers::{self, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState};
+use orchestrator_engine::candidate_stamp::stamp_worktree_candidate;
 #[cfg(test)]
 use orchestrator_engine::reconcile::delivery_blocks;
 #[cfg(test)]
 use orchestrator_engine::reconcile::reconcile_before_scheduling_with;
 use orchestrator_engine::reconcile::{reconcile_before_scheduling, reconcile_cancellation_owners};
 use orchestrator_engine::verify::{verify_attempt, Verified};
+use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_git::github::{GhCli, GitHub};
 use orchestrator_git::{
     create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
@@ -56,7 +58,9 @@ use orchestrator_runtime::reconcile::{
     capture_exact_process_identity, capture_process_identity, observe_owner_process,
     observe_process,
 };
+use orchestrator_store::audit_identity::home_requester;
 use orchestrator_store::audit_identity::resolve_rollup_home_id;
+use orchestrator_store::siem_export::load_config;
 use orchestrator_store::{
     task_timeline, CancellationOwner, CancellationStatus, HomeDailyRollup, SqliteStore, Store,
     StoreError,
@@ -736,7 +740,13 @@ pub async fn run_task(
                 store
                     .update_session_state(&task_id, &session_id, SessionState::Exited)
                     .map_err(|error| format!("cannot mark session {session_id} exited: {error}"))?;
-                let commit = match commit_candidate(&metadata, &task_id) {
+                let commit = match commit_candidate(
+                    &store,
+                    &data_target.path,
+                    &metadata,
+                    &task_id,
+                    &attempt_id,
+                ) {
                     Ok(commit) => commit,
                     Err(error) => {
                         metadata.agent_outcome = Some("completed".to_string());
@@ -2274,7 +2284,15 @@ fn path_string(path: &Path) -> Result<String, String> {
     })
 }
 
-fn commit_candidate(metadata: &TaskMetadata, task_id: &str) -> Result<String, String> {
+/// Makes the candidate a commit on the task's branch and stamps its commits with the task's trailers, as the daemon does
+/// (DPES-741). A worktree with no commit of its own has no candidate, so nothing is stamped and the requester is not read.
+fn commit_candidate(
+    store: &SqliteStore,
+    data_dir: &Path,
+    metadata: &TaskMetadata,
+    task_id: &str,
+    attempt_id: &str,
+) -> Result<String, String> {
     let status = git_output(
         &metadata.worktree,
         &["status", "--porcelain", "--untracked-files=all"],
@@ -2298,7 +2316,31 @@ fn commit_candidate(metadata: &TaskMetadata, task_id: &str) -> Result<String, St
             )?;
         }
     }
-    git_text(&metadata.worktree, &["rev-parse", "HEAD"])
+    let head = git_text(&metadata.worktree, &["rev-parse", "HEAD"])?;
+    if head == metadata.base_sha {
+        return Ok(head);
+    }
+    let export_user_id = load_config(data_dir)
+        .map_err(|error| format!("cannot read the audit export config: {error}"))?
+        .map(|config| config.home.user_id);
+    let requester = home_requester(data_dir, export_user_id.as_deref())
+        .map_err(|error| format!("cannot name the requester of the candidate: {error}"))?;
+    let correlation_id = store
+        .ensure_attempt_correlation_id(task_id, attempt_id)
+        .map_err(|error| format!("cannot read the attempt's correlation id: {error}"))?;
+    let trailers = CandidateTrailers {
+        task_id,
+        requester: &requester,
+        correlation_id: &correlation_id,
+    };
+    stamp_worktree_candidate(
+        store,
+        &metadata.worktree,
+        &metadata.base_sha,
+        &metadata.branch,
+        &trailers,
+    )
+    .map_err(|error| format!("cannot stamp the candidate {task_id}: {error}"))
 }
 
 fn git_text(cwd: &Path, args: &[&str]) -> Result<String, String> {

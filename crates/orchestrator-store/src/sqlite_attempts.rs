@@ -8,6 +8,7 @@ use orchestrator_core::task::Attempt;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 use sqlx::SqliteConnection;
+use std::collections::HashMap;
 
 use crate::{SqliteStore, StoreError};
 
@@ -151,6 +152,25 @@ impl SqliteStore {
             .bind(&correlation_id)
             .fetch_optional(&pool)
             .await?)
+        })
+    }
+
+    /// The audit correlation ids of a task's attempts that have one, by attempt id (DPES-741). Read only: an attempt
+    /// without an id keeps none, so a read never mints one.
+    pub fn correlation_ids_by_attempt(
+        &self,
+        task_id: &str,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, correlation_id FROM attempts WHERE task_id = ? AND correlation_id IS NOT NULL",
+            )
+            .bind(&task_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows.into_iter().collect())
         })
     }
 

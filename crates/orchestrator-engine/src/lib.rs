@@ -6,5 +6,6 @@
 //! never be reconciled differently depending on which front end launched the
 //! work.
 
+pub mod candidate_stamp;
 pub mod reconcile;
 pub mod verify;

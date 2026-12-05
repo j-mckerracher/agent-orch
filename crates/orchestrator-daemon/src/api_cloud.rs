@@ -197,8 +197,8 @@ impl DaemonApi {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
             // Checked again after the fetch, so a project archived meanwhile gains no ref.
             let repository = self.registered_repository(&params.repo)?;
-            let review =
-                import::create_review_ref(repository.path(), &fetched).map_err(cloud_error)?;
+            let review = import::create_review_ref(repository.path(), &fetched, &import::Unstamped)
+                .map_err(cloud_error)?;
             Ok(json!({
                 "branch": review.branch,
                 "sha": review.sha,
@@ -277,7 +277,8 @@ impl DaemonApi {
         }
         let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
         let review_guard = ReviewGuard::for_repository(repository).map_err(review_error)?;
-        let review = import::create_review_ref(repository.path(), fetched).map_err(cloud_error)?;
+        let review = import::create_review_ref(repository.path(), fetched, &import::Unstamped)
+            .map_err(cloud_error)?;
         let slot = self.lease_review_slot(repository, &review, &review_guard)?;
         Ok(json!({
             "branch": review.branch,
@@ -2276,7 +2277,7 @@ mod tests {
             &repository,
             &[("returned.txt", "returned\n")],
         );
-        import::create_review_ref(repository.path(), &fetched).unwrap();
+        import::create_review_ref(repository.path(), &fetched, &import::Unstamped).unwrap();
         let (root, treehouse) = api.review_pool().unwrap();
         let other = create_task_worktree(
             &repository,

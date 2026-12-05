@@ -45,7 +45,6 @@ use orchestrator_git::github::GitHub;
 use orchestrator_git::Repository;
 use orchestrator_ipc::{CallContext, Capability, IpcEvent, RpcError, RpcHandler};
 use orchestrator_runtime::reconcile::observe_owner_process;
-use orchestrator_store::audit_identity::{resolve_local_identity, IdentityError};
 use orchestrator_store::{
     ArchiveError, CancellationStatus, DeliveryOutcome as StoredDeliveryOutcome, DeliveryStepRecord,
     MergeState, MessageAuthor, SettingsPatch, SqliteStore, Store, StoreError, WaitError,
@@ -80,19 +79,6 @@ pub(crate) fn local_approval_policy(
         Actor::User(LOCAL_USER.to_owned()),
         ApproverAllowlist::new(LOCAL_USER, std::iter::empty::<String>())?,
     ))
-}
-
-/// The requester of the home's own work, as the commit trailers and the pull request body both name it
-/// (DPES-741): the identity the running audit export carries, or else the pseudonym of the local account.
-/// The daemon reads the export identity once at start, so both match what the exporter emits.
-pub(crate) fn home_requester(
-    private_dir: &Path,
-    export_user_id: Option<&str>,
-) -> Result<String, IdentityError> {
-    if let Some(user_id) = export_user_id {
-        return Ok(user_id.to_owned());
-    }
-    Ok(resolve_local_identity(private_dir, LOCAL_USER)?.user_id)
 }
 
 /// Bound for the explicit Copilot sign-in check, which is one real model call.
@@ -2245,6 +2231,16 @@ impl DaemonApi {
                 .as_str()
                 .and_then(|id| workstream_bytes.get(id));
             attempt["workstream_context_bytes"] = json!(measured);
+        }
+        let correlation_ids = self
+            .store
+            .correlation_ids_by_attempt(&record.contract.id)
+            .map_err(map_store_error)?;
+        for attempt in value["attempts"].as_array_mut().into_iter().flatten() {
+            let correlation = attempt["id"]
+                .as_str()
+                .and_then(|id| correlation_ids.get(id));
+            attempt["correlation_id"] = json!(correlation);
         }
         Ok(value)
     }

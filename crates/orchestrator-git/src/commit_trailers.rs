@@ -159,15 +159,50 @@ pub fn prepare_stamp(
 ) -> Result<Stamp, TrailerError> {
     trailers.check()?;
     require_branch(slot, branch)?;
+    let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
+    stamp_chain(slot, base, branch, &head, excluded, trailers, known)
+}
+
+/// Computes the stamp for the commits from `head` back to `base`, for `branch`, which does not exist yet: the caller
+/// creates it at the stamp's tip once [`ensure_roots_unheld`] passes. No other ref is excluded, so a commit another ref
+/// holds is refused rather than kept, because that ref would keep a commit the stamp replaces.
+pub fn prepare_commit_stamp(
+    slot: &Path,
+    base: &str,
+    head: &str,
+    branch: &str,
+    trailers: &CandidateTrailers<'_>,
+    known: &HashSet<String>,
+) -> Result<Stamp, TrailerError> {
+    trailers.check()?;
+    if !is_ancestor(slot, base, head)? {
+        return Err(TrailerError::Git {
+            step: "stamp base".to_owned(),
+            detail: "the candidate does not descend from its base".to_owned(),
+        });
+    }
+    stamp_chain(slot, base, branch, head, Vec::new(), trailers, known)
+}
+
+/// Writes the trailers onto each commit `head` reaches that neither `base` nor a commit in `excluded` reaches, parents
+/// first. A commit `known` to MCAO keeps its id unless one of its parents moved.
+fn stamp_chain(
+    slot: &Path,
+    base: &str,
+    branch: &str,
+    head: &str,
+    mut excluded: Vec<String>,
+    trailers: &CandidateTrailers<'_>,
+    known: &HashSet<String>,
+) -> Result<Stamp, TrailerError> {
     refuse_truncated(slot)?;
     let lines = trailers.lines();
     let subject = format!("agent-orch candidate {}", trailers.task_id);
-    let head = text(slot, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let mut excluded = ref_tips(slot, Some(&format!("refs/heads/{branch}")))?;
     excluded.push(base.to_owned());
     let mut rewritten: HashMap<String, String> = HashMap::new();
     let mut rewrites = Vec::new();
-    let range = commits_between(slot, &head, &excluded)?;
+    let range = commits_between(slot, head, &excluded)?;
     let mut roots = Vec::new();
     for commit in range {
         let size: u64 = text(slot, &["cat-file", "-s", &commit])?
@@ -228,12 +263,12 @@ pub fn prepare_stamp(
         });
     }
     let tip = rewritten
-        .get(&head)
+        .get(head)
         .cloned()
-        .unwrap_or_else(|| head.clone());
+        .unwrap_or_else(|| head.to_owned());
     Ok(Stamp {
         branch: branch.to_owned(),
-        head,
+        head: head.to_owned(),
         tip,
         rewrites,
         roots,
@@ -259,11 +294,7 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
         return Ok(());
     }
     // A ref created or moved after the exclusions were read may hold a commit the stamp rewrites, and the rewrite would share it.
-    for root in &stamp.roots {
-        if held_elsewhere(slot, &stamp.branch, root)? {
-            return Err(TrailerError::ConcurrentRef);
-        }
-    }
+    ensure_roots_unheld(slot, stamp, &stamp.branch)?;
     run(
         slot,
         &[
@@ -276,6 +307,17 @@ pub fn finish_stamp(slot: &Path, stamp: &Stamp) -> Result<(), TrailerError> {
         ],
         None,
     )?;
+    Ok(())
+}
+
+/// Refuses unless no ref other than `branch` holds a commit the stamp rewrites. Such a ref would keep a commit the stamp
+/// replaces, so the caller must not create or move a ref to the stamp's tip.
+pub fn ensure_roots_unheld(slot: &Path, stamp: &Stamp, branch: &str) -> Result<(), TrailerError> {
+    for root in &stamp.roots {
+        if held_elsewhere(slot, branch, root)? {
+            return Err(TrailerError::ConcurrentRef);
+        }
+    }
     Ok(())
 }
 

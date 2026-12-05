@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
-use orchestrator_cloud::import::ReviewRef;
+use orchestrator_cloud::import::{ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::CLOUD_RECONCILE_POLLS_PER_TICK;
 use orchestrator_cloud::Error as CloudError;
 use orchestrator_core::approval::{Approval, ApprovalState};
@@ -118,7 +118,12 @@ impl RunPort for FakeRuns {
         }
     }
 
-    fn import(&self, _run_id: &str, repo: &Path) -> Result<ReviewRef, ImportError> {
+    fn import(
+        &self,
+        _run_id: &str,
+        repo: &Path,
+        _stamp: &dyn ReviewStamp,
+    ) -> Result<ReviewRef, ImportError> {
         self.imported.borrow_mut().push(repo.to_path_buf());
         let answer = self
             .imports
@@ -321,7 +326,14 @@ impl Candidate {
     /// Imports the run as the import thread does, and settles the outcome.
     fn import(&self) {
         let approvals = CandidateApprovals::local().unwrap();
-        let outcome = import_candidate(&self.store, &self.fake, &approvals, "task-1", "run-1");
+        let outcome = import_candidate(
+            &self.store,
+            &self.fake,
+            &approvals,
+            "requester",
+            "task-1",
+            "run-1",
+        );
         settle_import(&self.store, &Diagnostics::memory(), "task-1", outcome);
     }
 
@@ -776,7 +788,14 @@ fn a_transient_import_keeps_the_task_running_and_the_next_import_completes_it() 
     ]);
     let approvals = CandidateApprovals::local().unwrap();
     for _ in 0..2 {
-        let retried = import_candidate(&c.store, &c.fake, &approvals, "task-1", "run-1");
+        let retried = import_candidate(
+            &c.store,
+            &c.fake,
+            &approvals,
+            "requester",
+            "task-1",
+            "run-1",
+        );
         assert!(matches!(retried, Err(ImportError::Retry)));
         assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Running);
         assert!(

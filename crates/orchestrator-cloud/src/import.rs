@@ -4,8 +4,8 @@
 //! control API and downloads each archive part through its signed GET, checking the recorded size
 //! and sha256 before use. The result, the manifest, the source, the base, and the bundle header must
 //! all describe one attempt. `create_review_ref` then brings the bundle's objects into a repository
-//! with fsck on, applies the strict tree profile, and creates the branch create-only. Neither step
-//! makes a worktree.
+//! with fsck on, applies the strict tree profile, stamps the commits through a `ReviewStamp`, and creates the branch
+//! create-only at the stamped commit. Neither step makes a worktree.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -270,9 +270,42 @@ pub fn fetch(client: &Client, run_id: &str, dest: &Path) -> Result<FetchedResult
     })
 }
 
-/// Creates `refs/heads/cloud-review/<run_id>-a<attempt>` at the verified commit. Create-only: a
+/// Stamps the commits of a verified review and returns the commit the review branch names (DPES-741). `base` is the
+/// commit the run was built on, `tip` the verified commit, and `branch` the review branch. Each commit the stamp writes
+/// is recorded before this returns, because the branch is created at the commit returned.
+pub trait ReviewStamp {
+    fn stamp(
+        &self,
+        repo: &Path,
+        base: &str,
+        tip: &str,
+        branch: &str,
+    ) -> std::result::Result<String, String>;
+}
+
+/// The stamp of an operator's review branch, which names no task and so carries no trailers. An operator makes such a
+/// branch to inspect a result, and the candidate path never delivers it.
+pub struct Unstamped;
+
+impl ReviewStamp for Unstamped {
+    fn stamp(
+        &self,
+        _repo: &Path,
+        _base: &str,
+        tip: &str,
+        _branch: &str,
+    ) -> std::result::Result<String, String> {
+        Ok(tip.to_owned())
+    }
+}
+
+/// Creates `refs/heads/cloud-review/<run_id>-a<attempt>` at the verified commit that `stamp` returns. Create-only: a
 /// branch already at that commit is returned as it is, and one at another commit is refused.
-pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewRef> {
+pub fn create_review_ref(
+    repo: &Path,
+    fetched: &FetchedResult,
+    stamp: &dyn ReviewStamp,
+) -> Result<ReviewRef> {
     if !is_run_id(&fetched.run_id)
         || fetched.attempt == 0
         || !is_oid(&fetched.base_sha)
@@ -285,22 +318,6 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
         return Err(refused("the review branch name is not a safe branch name"));
     }
     let reference = format!("refs/heads/{branch}");
-    let review = ReviewRef {
-        branch,
-        sha: fetched.final_sha.clone(),
-        base_sha: fetched.base_sha.clone(),
-    };
-    if let Some(current) = ref_sha(repo, &reference)? {
-        return if current == fetched.final_sha {
-            check_returned_tree(repo, &fetched.final_sha)?;
-            Ok(review)
-        } else {
-            Err(refused(
-                "the review branch already points at another commit",
-            ))
-        };
-    }
-
     let bundle = std::path::absolute(&fetched.bundle)
         .map_err(|_| local("the returned work path is not usable"))?;
     let file = File::open(&bundle).map_err(|_| local("the returned work could not be read"))?;
@@ -340,17 +357,29 @@ pub fn create_review_ref(repo: &Path, fetched: &FetchedResult) -> Result<ReviewR
         ));
     }
     check_returned_tree(repo, &fetched.final_sha)?;
+    let tip = stamp
+        .stamp(repo, &fetched.base_sha, &fetched.final_sha, &branch)
+        .map_err(|reason| local(&reason))?;
+    let review = ReviewRef {
+        branch,
+        sha: tip.clone(),
+        base_sha: fetched.base_sha.clone(),
+    };
+    if let Some(current) = ref_sha(repo, &reference)? {
+        return if current == tip {
+            Ok(review)
+        } else {
+            Err(refused(
+                "the review branch already points at another commit",
+            ))
+        };
+    }
 
     // shortcut: no import journal or lock; a crash after the fetch and before update-ref leaves
     // unreferenced objects and no ref, and a rerun repairs it, so upgrade before the import writes
     // a worktree or a receipt.
     run(
-        slot_git_command(repo).args([
-            "update-ref",
-            reference.as_str(),
-            fetched.final_sha.as_str(),
-            ZERO_OID,
-        ]),
+        slot_git_command(repo).args(["update-ref", reference.as_str(), tip.as_str(), ZERO_OID]),
         "update-ref",
     )?;
     Ok(review)
@@ -900,10 +929,10 @@ mod tests {
         let repos = Repos::new("100644");
         let remote = served_run(&repos, "succeeded", &repos.tip, false);
         let fetched = fetch_from(remote, &repos.out()).expect("a verified result");
-        let review = create_review_ref(&repos.local, &fetched).expect("the review ref");
+        let review = create_review_ref(&repos.local, &fetched, &Unstamped).expect("the review ref");
         assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
         assert_eq!(
-            create_review_ref(&repos.local, &fetched).expect("a repeat"),
+            create_review_ref(&repos.local, &fetched, &Unstamped).expect("a repeat"),
             review
         );
     }
@@ -913,12 +942,12 @@ mod tests {
         let repos = Repos::new("100644");
         let remote = served_run(&repos, "succeeded", &repos.tip, false);
         let fetched = fetch_from(remote, &repos.out()).expect("a verified result");
-        create_review_ref(&repos.local, &fetched).expect("the review ref");
+        create_review_ref(&repos.local, &fetched, &Unstamped).expect("the review ref");
         let other = FetchedResult {
             final_sha: repos.base.clone(),
             ..fetched
         };
-        assert!(create_review_ref(&repos.local, &other).is_err());
+        assert!(create_review_ref(&repos.local, &other, &Unstamped).is_err());
         assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
 
@@ -951,7 +980,7 @@ mod tests {
         let repos = Repos::new("120000");
         let remote = served_run(&repos, "succeeded", &repos.tip, false);
         let fetched = fetch_from(remote, &repos.out()).expect("a verified result");
-        assert!(create_review_ref(&repos.local, &fetched).is_err());
+        assert!(create_review_ref(&repos.local, &fetched, &Unstamped).is_err());
         assert_eq!(review_sha(&repos.local), None);
     }
 
@@ -967,7 +996,7 @@ mod tests {
                 (path, "100644", content),
                 ("returned", "100644", "returned\n"),
             ]);
-            let refused = create_review_ref(&repos.local, &repos.fetched());
+            let refused = create_review_ref(&repos.local, &repos.fetched(), &Unstamped);
             assert!(
                 matches!(refused, Err(Error::Refused(_))),
                 "{path}: {refused:?}"
@@ -982,7 +1011,7 @@ mod tests {
             (".GITATTRIBUTES", "100644", "*.bin filter=custom\n"),
             ("returned", "100644", "returned\n"),
         ]);
-        let refused = create_review_ref(&repos.local, &repos.fetched());
+        let refused = create_review_ref(&repos.local, &repos.fetched(), &Unstamped);
         assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
         assert_eq!(review_sha(&repos.local), None);
     }
@@ -1000,7 +1029,7 @@ mod tests {
         );
         let reference = format!("refs/heads/cloud-review/{RUN}-a1");
         git(&repos.local, &["update-ref", &reference, &repos.tip]);
-        let refused = create_review_ref(&repos.local, &repos.fetched());
+        let refused = create_review_ref(&repos.local, &repos.fetched(), &Unstamped);
         assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
         assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
@@ -1019,7 +1048,7 @@ mod tests {
         );
         let reference = format!("refs/heads/cloud-review/{RUN}-a1");
         git(&repos.local, &["update-ref", &reference, &repos.tip]);
-        let refused = create_review_ref(&repos.local, &repos.fetched());
+        let refused = create_review_ref(&repos.local, &repos.fetched(), &Unstamped);
         assert!(matches!(refused, Err(Error::Refused(_))), "{refused:?}");
         assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
@@ -1034,7 +1063,8 @@ mod tests {
             ),
             ("returned", "100644", "returned\n"),
         ]);
-        let review = create_review_ref(&repos.local, &repos.fetched()).expect("the review ref");
+        let review =
+            create_review_ref(&repos.local, &repos.fetched(), &Unstamped).expect("the review ref");
         assert_eq!(review.sha, repos.tip);
     }
 }
