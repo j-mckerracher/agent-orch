@@ -7339,3 +7339,38 @@ fn the_notes_number_each_pictured_reply_in_the_order_its_pictures_follow_the_pro
         ]
     );
 }
+
+#[test]
+fn a_launch_carries_only_the_pictures_of_its_messages_and_only_to_omp() {
+    let picture = |message: i64, bytes: usize| {
+        (
+            message,
+            orchestrator_store::TaskMessageImage {
+                mime_type: "image/png".to_owned(),
+                data: vec![0; bytes],
+            },
+        )
+    };
+    let waiting = vec![picture(1, 16), picture(2, 16), picture(2, 16), picture(3, 16)];
+    // A retry that delivers messages 1 and 2 carries their three pictures, in message order. Message 3 stays out.
+    let sent = pictures_for_delivery(OMP_AGENT, &[1, 2], waiting.clone()).unwrap();
+    assert_eq!(
+        sent.iter().map(|(message, _)| *message).collect::<Vec<_>>(),
+        vec![1, 2, 2]
+    );
+    // A launch on another agent cannot carry them, so it is refused rather than sent as text alone.
+    assert_eq!(
+        pictures_for_delivery("claude", &[1, 2], waiting.clone()).err(),
+        Some(PICTURES_NEED_OMP)
+    );
+    // With no picture of a delivered message waiting, any agent may launch.
+    assert!(pictures_for_delivery("claude", &[], waiting.clone())
+        .unwrap()
+        .is_empty());
+    // Pictures past the frame budget are refused.
+    let large = vec![picture(1, 600 * 1024), picture(2, 600 * 1024)];
+    assert_eq!(
+        pictures_for_delivery(OMP_AGENT, &[1, 2], large).err(),
+        Some(PICTURES_TOO_LARGE)
+    );
+}

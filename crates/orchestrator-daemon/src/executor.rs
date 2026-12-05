@@ -2233,20 +2233,8 @@ impl Inner {
         let (checkout, status_file, launch, workstream) = match prepared {
             Ok(prepared) => prepared,
             Err((reason, detail)) => {
-                // No process exists yet: take the attempt through Running so
-                // it can end Failed, and fail the task so it can be retried.
-                store
-                    .transition(&task_id, TaskEvent::ExecutionStarted)
-                    .map_err(|e| format!("cannot start task: {e}"))?;
-                store
-                    .update_attempt_state(&task_id, &job.attempt_id, AttemptState::Running)
-                    .map_err(|e| format!("cannot start attempt: {e}"))?;
-                store
-                    .record_attempt_failure(&task_id, &job.attempt_id, reason)
-                    .map_err(|e| format!("cannot fail attempt: {e}"))?;
-                store
-                    .transition(&task_id, TaskEvent::ExecutionFailed)
-                    .map_err(|e| format!("cannot fail task: {e}"))?;
+                // No process exists yet, so the attempt ends Failed and the task can be retried.
+                fail_unstarted_attempt(store, &task_id, &job.attempt_id, reason)?;
                 return Err(detail);
             }
         };
@@ -2259,6 +2247,18 @@ impl Inner {
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the user's messages: {error}"))?;
         let early_ids: Vec<i64> = early.iter().map(|reply| reply.id).collect();
+        // The pictures of those messages go with the launch's first prompt, so a launch that delivers a message
+        // delivers its pictures too. A launch that cannot carry them fails here, before any message is marked delivered.
+        let waiting = store
+            .undelivered_message_images(&task_id)
+            .map_err(|error| format!("cannot read the pictures: {error}"))?;
+        let pictures = match pictures_for_delivery(&job.agent, &early_ids, waiting) {
+            Ok(pictures) => pictures,
+            Err(reason) => {
+                fail_unstarted_attempt(store, &task_id, &job.attempt_id, reason)?;
+                return Err(reason.to_owned());
+            }
+        };
         let cli_guard = cli_guard_for_task_launch(store, &job);
         let pull_request_base = job
             .owns_pull_request
@@ -2294,9 +2294,22 @@ impl Inner {
             .record_attempt_workstream_bytes(&task_id, &job.attempt_id, workstream_bytes as u64)
             .map_err(|error| format!("cannot record the workstream context size: {error}"))?;
         job.objective = objective;
-        let early = replies_for_worker(&early, &job.project_id, &job.status_dir);
+        let mut early_replies = replies_for_worker(&early, &job.project_id, &job.status_dir);
+        for (reply, note) in early_replies.iter_mut().zip(picture_notes(&early, &pictures)) {
+            if let Some(note) = note {
+                reply.text.push_str("\n\n");
+                reply.text.push_str(&note);
+            }
+        }
         job.objective
-            .push_str(&orchestrator_core::brief::render_launch_messages(&early));
+            .push_str(&orchestrator_core::brief::render_launch_messages(&early_replies));
+        let images: Vec<orchestrator_agents::ImageInput> =
+            pictures.into_iter().map(|(_, image)| image).collect();
+        if !images.is_empty() && !prompt_fits_frame(&job.objective, &images) {
+            fail_unstarted_attempt(store, &task_id, &job.attempt_id, PROMPT_TOO_LARGE)?;
+            return Err(PROMPT_TOO_LARGE.to_owned());
+        }
+        job.images = Arc::from(images);
         let path = checkout.path.display().to_string();
         let workspace = if in_place {
             Workspace::in_place(workspace_id, task_id.clone(), path)
@@ -2511,14 +2524,16 @@ impl Inner {
                 )
             }
         };
-        // The pictures waiting for the task, in the order of their replies. The queue keeps them within one frame, so
-        // every undelivered reply goes in this turn: the store refuses a resume that delivers only some of them.
-        let pictures: Vec<_> = store
+        // The pictures of the messages this resume delivers go with its prompt. A refusal here fails the task before
+        // any message is marked delivered.
+        let delivered_ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+        let waiting = store
             .undelivered_message_images(&task_id)
-            .map_err(|error| format!("cannot read the pictures: {error}"))?
-            .into_iter()
-            .filter(|(message, _)| replies.iter().any(|reply| reply.id == *message))
-            .collect();
+            .map_err(|error| format!("cannot read the pictures: {error}"))?;
+        let pictures = match pictures_for_delivery(&agent, &delivered_ids, waiting) {
+            Ok(pictures) => pictures,
+            Err(reason) => return fail(reason),
+        };
         for (reply, note) in rendered.iter_mut().zip(picture_notes(&replies, &pictures)) {
             if let Some(note) = note {
                 reply.text.push_str("\n\n");
@@ -2531,22 +2546,10 @@ impl Inner {
         if delivered_count != replies.len() {
             return fail("the replies are too long to send in one turn");
         }
-        let picture_bytes: usize = pictures
-            .iter()
-            .map(|(_, picture)| base64_len(picture.data.len()))
-            .sum();
-        if picture_bytes > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
-            return fail("the pictures waiting for this task are too large to send in one turn");
-        }
-        let pictures: Vec<orchestrator_agents::ImageInput> = pictures
-            .into_iter()
-            .map(|(_, picture)| orchestrator_agents::ImageInput {
-                mime_type: picture.mime_type,
-                data: picture.data,
-            })
-            .collect();
-        if !pictures.is_empty() && agent != OMP_AGENT {
-            return fail("its agent cannot take the message's pictures");
+        let pictures: Vec<orchestrator_agents::ImageInput> =
+            pictures.into_iter().map(|(_, image)| image).collect();
+        if !pictures.is_empty() && !prompt_fits_frame(&prompt, &pictures) {
+            return fail(PROMPT_TOO_LARGE);
         }
         let number = target.attempt_number;
         // A missing worktree is permanent, so it fails the task instead of being planned again
@@ -2646,9 +2649,9 @@ impl Inner {
 
 /// The note each reply with pictures gets: the turn's picture numbers for it. The pictures follow the prompt in
 /// the order of the replies, so the notes let the agent match each picture to its message.
-fn picture_notes(
+fn picture_notes<T>(
     replies: &[orchestrator_store::PendingReply],
-    pictures: &[(i64, orchestrator_store::TaskMessageImage)],
+    pictures: &[(i64, T)],
 ) -> Vec<Option<String>> {
     let mut next = 1;
     replies
@@ -2677,6 +2680,85 @@ fn picture_notes(
 fn base64_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
+
+/// Takes an attempt that has no process yet through Running, so it ends Failed, and fails its task so it can be
+/// retried. The messages it did not deliver stay waiting.
+fn fail_unstarted_attempt(
+    store: &SqliteStore,
+    task_id: &str,
+    attempt_id: &str,
+    reason: &str,
+) -> Result<(), String> {
+    store
+        .transition(task_id, TaskEvent::ExecutionStarted)
+        .map_err(|e| format!("cannot start task: {e}"))?;
+    store
+        .update_attempt_state(task_id, attempt_id, AttemptState::Running)
+        .map_err(|e| format!("cannot start attempt: {e}"))?;
+    store
+        .record_attempt_failure(task_id, attempt_id, reason)
+        .map_err(|e| format!("cannot fail attempt: {e}"))?;
+    store
+        .transition(task_id, TaskEvent::ExecutionFailed)
+        .map_err(|e| format!("cannot fail task: {e}"))?;
+    Ok(())
+}
+
+/// The waiting pictures a launch or a resume delivers with the messages it marks delivered, each tagged with its
+/// message. Pictures go only to OMP, and their text must fit the budget the pictures share with the prompt.
+fn pictures_for_delivery(
+    agent: &str,
+    delivered: &[i64],
+    waiting: Vec<(i64, orchestrator_store::TaskMessageImage)>,
+) -> Result<Vec<(i64, orchestrator_agents::ImageInput)>, &'static str> {
+    let mine: Vec<_> = waiting
+        .into_iter()
+        .filter(|(message, _)| delivered.contains(message))
+        .collect();
+    if mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    if agent != OMP_AGENT {
+        return Err(PICTURES_NEED_OMP);
+    }
+    let text: usize = mine
+        .iter()
+        .map(|(_, picture)| base64_len(picture.data.len()))
+        .sum();
+    if text > orchestrator_agents::omp::IMAGE_TEXT_BUDGET {
+        return Err(PICTURES_TOO_LARGE);
+    }
+    Ok(mine
+        .into_iter()
+        .map(|(message, picture)| {
+            (
+                message,
+                orchestrator_agents::ImageInput {
+                    mime_type: picture.mime_type,
+                    data: picture.data,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Whether a prompt with its pictures fits one OMP frame. The frame is what OMP reads in one line.
+fn prompt_fits_frame(prompt: &str, images: &[orchestrator_agents::ImageInput]) -> bool {
+    orchestrator_agents::omp::prompt_command(prompt, images)
+        .to_string()
+        .len()
+        <= orchestrator_agents::omp::FRAME_BYTES
+}
+
+/// The reason a refused launch shows when no message of it was delivered.
+pub(crate) const PROMPT_REFUSED: &str =
+    "The agent did not read the task's prompt. The daemon log has the reason. Retry the task.";
+/// The reason a refused launch shows when it carried messages. They are marked delivered, so Retry does not send them
+/// again; the user sends them in a new message.
+pub(crate) const PROMPT_REFUSED_AFTER_MESSAGES: &str = "The agent did not read the prompt that carried the messages sent to this task. They are marked delivered, so Retry does not send them again. Send them again in a new message.";
+const PICTURES_NEED_OMP: &str = "The pictures waiting for this task go only to OMP, and this attempt would run on another agent. Retry once OMP can run the task.";
+const PICTURES_TOO_LARGE: &str = "The pictures waiting for this task are too large to send in one turn.";
+const PROMPT_TOO_LARGE: &str = "The messages and their pictures are too large to send in one turn.";
 
 /// The stored replies as the worker reads them. A user message that invokes a skill points the
 /// worker at a copy staged in `status_dir`. Skill folders are read only when some user message
@@ -3352,6 +3434,9 @@ async fn spawn_copilot(
 enum LaunchFailure {
     Compatibility(CompatibilityError),
     Other(String),
+    /// The launch's prompt was refused before the agent read it: the agent or its launcher rejected it, or it was
+    /// too large for one frame. Run agent turns this into the reason the task shows.
+    Prompt(String),
 }
 
 impl From<CompatibilityError> for LaunchFailure {
@@ -3502,6 +3587,7 @@ pub(crate) async fn launch_harness_check(
         Ok((handle, _support)) => Ok(handle),
         Err(LaunchFailure::Compatibility(error)) => Err(error.to_string()),
         Err(LaunchFailure::Other(detail)) => Err(detail),
+        Err(LaunchFailure::Prompt(detail)) => Err(detail),
     }
 }
 
@@ -3591,7 +3677,7 @@ async fn spawn_omp(
         .map_err(|e| LaunchFailure::Other(e.to_string()))?;
     let payload = orchestrator_agents::omp::prompt_command(&job.objective, &job.images);
     if payload.to_string().len() > orchestrator_agents::omp::FRAME_BYTES {
-        return Err(LaunchFailure::Other(format!(
+        return Err(LaunchFailure::Prompt(format!(
             "the prompt and its pictures take more than OMP's {}-byte frame",
             orchestrator_agents::omp::FRAME_BYTES
         )));
@@ -3604,9 +3690,7 @@ async fn spawn_omp(
         let reason = response
             .error
             .unwrap_or_else(|| "no reason given".to_owned());
-        return Err(LaunchFailure::Other(format!(
-            "OMP rejected the prompt: {reason}. The message is recorded and the agent did not read it; send it again."
-        )));
+        return Err(LaunchFailure::Prompt(format!("OMP rejected the prompt: {reason}")));
     }
     Ok((
         Box::new(handle),
@@ -3653,6 +3737,25 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     (format!("{} task at {} permission did not start. {detail}", job.agent, job.permission.as_str()), detail)
                 }
                 LaunchFailure::Other(detail) => ("The daemon could not start the selected agent. Check that its CLI is installed and signed in, then retry; see the daemon log for details.".to_owned(), detail),
+                LaunchFailure::Prompt(detail) => {
+                    let delivered = match store.messages_delivered_to_session(&job.session_id) {
+                        Ok(delivered) => delivered,
+                        Err(error) => {
+                            job.diag.error(
+                                LOG,
+                                "delivered_messages_unreadable",
+                                &job.event_fields(&[("error", &error.to_string())]),
+                            );
+                            false
+                        }
+                    };
+                    let reason = if delivered {
+                        PROMPT_REFUSED_AFTER_MESSAGES
+                    } else {
+                        PROMPT_REFUSED
+                    };
+                    (reason.to_owned(), detail)
+                }
             };
             fail_before_agent_exit(store, job, Some(&reason));
             let (worktree, uncommitted) = preserved_work(job);
