@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orchestrator_store::{CoordinatorTarget, SqliteStore};
+use orchestrator_store::{CoordinatorTarget, OpenItemKind, SqliteStore};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
@@ -55,7 +55,9 @@ INSERT INTO action_proposals (id, scope, turn_id, idx, kind, params_json, digest
     ('prop-executed', 'conversation:project:p1', 'turn-p1', 1, 'task.propose', '{}',
      '0000000000000000000000000000000000000000000000000000000000000003', 's3', 'executed'),
     ('prop-global', 'conversation:global', 'turn-g', 0, 'task.propose', '{}',
-     '0000000000000000000000000000000000000000000000000000000000000004', 's4', 'pending');
+     '0000000000000000000000000000000000000000000000000000000000000004', 's4', 'pending'),
+    ('prop-approved', 'conversation:project:p1', 'turn-p1', 2, 'task.propose', '{}',
+     '0000000000000000000000000000000000000000000000000000000000000005', 's5', 'approved');
 INSERT INTO decision_holds (id, subject_kind, subject_id, until_date, until_ms, set_by) VALUES
     ('hold-pending', 'proposal', 'prop-pending', '2026-11-18', 1795046399999, 'user'),
     ('hold-global', 'proposal', 'prop-global', '2026-11-18', 1795046399999, 'user');
@@ -221,7 +223,8 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
     // No conversation, entry, turn, request, report, task or kept memory row changed.
     assert_eq!(history(&path), before);
 
-    // Unwoken repository rows are woken. A workstream request is not touched.
+    // Unwoken repository requests are woken, because no coordinator is left to wake. A workstream
+    // request is not touched, and no report is: the next scan tells Global about each one.
     assert_eq!(
         scalars(
             &path,
@@ -234,21 +237,43 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
             &path,
             "SELECT json_array(id, woken) FROM coordinator_reports ORDER BY id"
         ),
-        [r#"["rep-project",1]"#, r#"["rep-ws",0]"#]
+        [r#"["rep-project",0]"#, r#"["rep-ws",0]"#]
     );
+    let mut unwoken: Vec<String> = store
+        .unwoken_coordinator_reports(10)
+        .unwrap()
+        .into_iter()
+        .map(|report| report.id)
+        .collect();
+    unwoken.sort();
+    assert_eq!(unwoken, ["rep-project", "rep-ws"]);
 
-    // A waiting proposal of a repository conversation expires and its hold is released. A
-    // decided one, and one in the global conversation with its hold, stay as they were.
+    // An open proposal of a repository conversation can never run. A pending one expires and its
+    // hold is released, and an approved one that has not run fails. A decided one, and one in the
+    // global conversation with its hold, stay as they were.
     assert_eq!(
         scalars(
             &path,
-            "SELECT json_array(id, state) FROM action_proposals ORDER BY id"
+            "SELECT json_array(id, state, error_code) FROM action_proposals ORDER BY id"
         ),
         [
-            r#"["prop-executed","executed"]"#,
-            r#"["prop-global","pending"]"#,
-            r#"["prop-pending","expired"]"#,
-            r#"["prop-pending-2","expired"]"#
+            r#"["prop-approved","failed","repository_coordinator_retired"]"#,
+            r#"["prop-executed","executed",null]"#,
+            r#"["prop-global","pending",null]"#,
+            r#"["prop-pending","expired",null]"#,
+            r#"["prop-pending-2","expired",null]"#
+        ]
+    );
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT json_array(proposal_id, scope, from_state, to_state, actor, error_code, digest)
+             FROM action_proposal_events ORDER BY proposal_id"
+        ),
+        [
+            r#"["prop-approved","conversation:project:p1","approved","failed","agent","repository_coordinator_retired","0000000000000000000000000000000000000000000000000000000000000005"]"#,
+            r#"["prop-pending","conversation:project:p1","pending","expired","agent",null,"0000000000000000000000000000000000000000000000000000000000000001"]"#,
+            r#"["prop-pending-2","conversation:project:p2","pending","expired","agent",null,"0000000000000000000000000000000000000000000000000000000000000002"]"#
         ]
     );
     assert_eq!(
@@ -261,6 +286,21 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
             r#"["hold-pending","released",1]"#
         ]
     );
+
+    // A retired coordinator's requests are history, not open work for Global. The sub-workstream's
+    // request still is.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let open_requests: Vec<String> = store
+        .global_open_items(now, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.kind == OpenItemKind::RoutedRequest)
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(open_requests, ["r-ws"]);
 
     // The brief and the commitment are archived once each and leave the live document.
     assert_eq!(

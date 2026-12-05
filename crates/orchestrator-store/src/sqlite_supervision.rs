@@ -516,8 +516,9 @@ impl SqliteStore {
     /// items (DPES-1108 Section D). A task is open while it is queued, waiting, failed or failed
     /// verification, unless it is archived or discarded. A proposal is open while pending and for
     /// a day after it failed. A question is open unless it is deferred at `now_ms`. A routed
-    /// request is open until a coordinator answers it. A pull request is open while its checks
-    /// fail, it conflicts, or its review feedback is unhandled.
+    /// request is open until a coordinator answers it, unless its repository coordinator is
+    /// retired. A pull request is open while its checks fail, it conflicts, or its review
+    /// feedback is unhandled.
     pub fn global_open_items(
         &self,
         now_ms: u64,
@@ -661,12 +662,16 @@ impl SqliteStore {
                     since_ms: millis(row.try_get("since_ms")?),
                 });
             }
+            // A request of a retired repository coordinator can never be answered, so it is
+            // history, not open work.
             let requests = sqlx::query(
                 "SELECT r.id, r.target_kind, r.target_id, r.work, \
                         CAST(strftime('%s', r.created_at) AS INTEGER) * 1000 AS since_ms \
                  FROM routed_requests r \
                  WHERE NOT EXISTS (SELECT 1 FROM coordinator_reports c \
                    WHERE c.request_id = r.id AND c.verb = 'answer') \
+                   AND (r.target_kind <> 'project' OR EXISTS (SELECT 1 FROM coordinator_scopes s \
+                     WHERE s.project_id = r.target_id AND s.removed = 0)) \
                  ORDER BY since_ms LIMIT ?",
             )
             .bind(row_limit)

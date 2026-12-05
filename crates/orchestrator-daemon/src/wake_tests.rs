@@ -3681,6 +3681,43 @@ fn a_retired_repository_coordinator_takes_no_wake_turn_and_its_task_falls_back_t
 }
 
 #[test]
+fn a_report_the_retired_coordinator_never_announced_still_reaches_global() {
+    let f = fixture();
+    f.probe.replying(Some("Noted."));
+    queue_task(&f, "t-c", "Fix the export");
+    own(&f, "t-c");
+    fail_queued_task(&f, "t-c");
+    // The fact is recorded, but no scan has told Global yet.
+    f.api
+        .store
+        .record_coordinator_facts(&[orchestrator_store::NewCoordinatorFact {
+            id: "fact-1".into(),
+            target: orchestrator_store::CoordinatorTarget::Project("p".into()),
+            fact: orchestrator_store::CoordinatorFact::TaskFailed,
+            task_id: "t-c".into(),
+            key: None,
+        }])
+        .unwrap();
+    assert_eq!(
+        f.api.store.unwoken_coordinator_reports(10).unwrap().len(),
+        1
+    );
+
+    retire_repository_coordinators(f._directory.path());
+    tick(&f);
+
+    let reports = records_of(&f, WakeKind::CoordinatorReport);
+    assert_eq!(reports.len(), 1, "{:?}", global_records(&f));
+    assert_eq!(reports[0].task_id.as_deref(), Some("t-c"));
+    assert!(f
+        .api
+        .store
+        .unwoken_coordinator_reports(10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn a_coordinator_task_wakes_its_coordinator_and_reaches_global_only_as_a_report() {
     let f = fixture();
     f.probe.replying(Some("The export task failed."));

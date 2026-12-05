@@ -8,10 +8,10 @@
 -- (supervision falls back to Global, wakes for a removed scope are dropped, begin-turn is refused)
 -- then do the rest.
 --
--- No table is rebuilt. Conversations, entries, turns, routed requests, reports, wake records,
--- idempotency records and the legacy coordinator entries are untouched, and so is every CHECK that
--- names 'project'. Workstream and sub-workstream rows are never matched: each trigger below
--- names a project target or owner.
+-- No table is rebuilt and no history row is deleted. Conversations, entries, turns, reports, wake
+-- records, idempotency records and the legacy coordinator entries are untouched, and so is every
+-- CHECK that names 'project'. Workstream and sub-workstream rows are never matched: each trigger
+-- below names a project target or owner.
 --
 -- A task that a retired coordinator owns keeps coordinator_project_id as history and carries on
 -- under Global. Forward-only: there is no down migration.
@@ -29,22 +29,41 @@ UPDATE coordinator_scopes
 SET removed = 1, clear_generation = clear_generation + 1, changed_at = CURRENT_TIMESTAMP
 WHERE removed = 0;
 
--- 2. Nothing is left to wake. Marking a routed request or a report as woken is the one change
--- their guards allow.
+-- 2. No coordinator is left to wake for a routed request, so each unwoken one is marked woken,
+-- the one change its guard allows. A coordinator report is left alone: the wake service writes
+-- its notice for Global, not for the coordinator, so an undelivered failure, question or caveat
+-- still reaches Global on the next scan.
 UPDATE routed_requests SET woken = 1 WHERE woken = 0 AND target_kind = 'project';
-UPDATE coordinator_reports SET woken = 1 WHERE woken = 0 AND target_kind = 'project';
 
--- 3. A proposal that still waits in a repository conversation can never be decided. Its active
--- hold is released first, then the proposal expires (a legal pending to expired transition).
+-- 3. A proposal that is still open in a repository conversation can never be decided or run.
+-- A pending one expires (its active hold is released first) and an approved one that has not run
+-- fails, so the startup replay of approved proposals cannot create a task nobody owns. Each
+-- transition gets the audit event the store writes for it.
 UPDATE decision_holds
 SET state = 'released', released_at = CURRENT_TIMESTAMP
 WHERE state = 'active' AND subject_kind = 'proposal'
   AND subject_id IN (SELECT id FROM action_proposals
                      WHERE scope GLOB 'conversation:project:*' AND state = 'pending');
 
+INSERT INTO action_proposal_events (proposal_id, scope, from_state, to_state, actor, digest, error_code)
+SELECT id, scope, 'pending', 'expired', 'agent', digest, NULL
+FROM action_proposals
+WHERE scope GLOB 'conversation:project:*' AND state = 'pending'
+ORDER BY rowid;
+
+INSERT INTO action_proposal_events (proposal_id, scope, from_state, to_state, actor, digest, error_code)
+SELECT id, scope, 'approved', 'failed', 'agent', digest, 'repository_coordinator_retired'
+FROM action_proposals
+WHERE scope GLOB 'conversation:project:*' AND state = 'approved'
+ORDER BY rowid;
+
 UPDATE action_proposals
 SET state = 'expired', updated_at = CURRENT_TIMESTAMP
 WHERE scope GLOB 'conversation:project:*' AND state = 'pending';
+
+UPDATE action_proposals
+SET state = 'failed', error_code = 'repository_coordinator_retired', updated_at = CURRENT_TIMESTAMP
+WHERE scope GLOB 'conversation:project:*' AND state = 'approved';
 
 -- 4. A brief and a commitment belong to the coordinator and have no reader after it retires.
 -- Each is archived once as 'removed', so the person can restate it in a workstream, and then
