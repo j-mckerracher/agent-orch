@@ -162,6 +162,36 @@ describe("Review queue in fixture mode", () => {
     expect(withoutDetail.querySelector(".rq-detail")).toBeNull();
   });
 
+  it("names the queued create that a pending route's workstream_ref points to, in its Details", async () => {
+    const wire = (id: string, kind: string, params: Record<string, unknown>, dependsOn: string | null) => ({
+      id,
+      turn_id: "turn-1",
+      index: 0,
+      kind,
+      params,
+      digest: `digest-${id}`,
+      depends_on: dependsOn,
+      state: "pending",
+      result_ref: null,
+      error_code: null,
+      target: null,
+      scope: { kind: "global" },
+      created_at: "2026-11-30T02:24:00Z",
+      updated_at: "2026-11-30T02:24:00Z",
+    });
+    await connected((f) => {
+      f.stub("actions.pending", {
+        proposals: [
+          wire("create-1", "workstream.create", { title: "Post-MVP work", summary: "" }, null),
+          wire("route-1", "coordinator.route", { workstream_ref: "create-1", work: "Fix the build." }, "create-1"),
+        ],
+        more: false,
+      });
+    });
+    const row = (await screen.findByText(/Global orchestrator · Fix the build\./)).closest("li")!;
+    expect(within(row).getByText("The workstream from “Create workstream: Post-MVP work”")).toBeTruthy();
+  });
+
   it("names the full folder of a row's project in its Details, from the project rows", async () => {
     await connected((f) => {
       f.projects = [{ id: "/work/motif-mcao-cloud", code: "p-6d9c819f" }];

@@ -855,7 +855,7 @@ const route = proposal({
   id: "proposal-11",
   kind: "coordinator.route",
   params: { workstream_id: "ws-1", work: "Write the troubleshooting page.\nCover sign-in failures." },
-  target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream" },
+  target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamActive: true },
 });
 const report = proposal({
   id: "proposal-12",
@@ -877,14 +877,18 @@ describe("coordinator route and report card copy", () => {
     expect([done(route), done(report)]).toEqual(["Routed", "Reported"]);
   });
 
-  it("phase7_route_card_shows_the_workstream_and_the_whole_work", () => {
+  it("phase7_route_card_shows_the_workstream_whether_it_is_active_and_the_whole_work", () => {
     expect(fieldsOf(route, NAMES, null)).toEqual([
       { label: "Workstream", value: "Alpha stream (ws-1)" },
+      { label: "Workstream state", value: "Active" },
       { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
     ]);
+    const archived = { ...route, target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamActive: false } };
+    expect(fieldsOf(archived, NAMES, null)[1]).toEqual({ label: "Workstream state", value: "Archived. This work cannot be routed here." });
     const gone = { ...route, target: null };
     expect(fieldsOf(gone, NAMES, null)).toEqual([
       { label: "Workstream", value: "ws-1" },
+      { label: "Workstream state", value: "(not available)" },
       { label: "Work", value: ["Write the troubleshooting page.", "Cover sign-in failures."] },
     ]);
   });
@@ -904,6 +908,7 @@ describe("coordinator route and report card copy", () => {
     });
     expect(fieldsOf(byRef, NAMES, create)).toEqual([
       { label: "Workstream", value: "The workstream from “Create workstream: Post-MVP work”" },
+      { label: "Workstream state", value: "(not available)" },
       { label: "Work", value: ["Fix the build."] },
     ]);
   });
@@ -914,14 +919,17 @@ describe("coordinator route and report card copy", () => {
     );
   });
 
-  it("a_route_stored_before_workstream_routing_names_no_workstream", () => {
+  it("a_route_stored_before_workstream_routing_names_its_repository_as_removed", () => {
     const legacy = proposal({ id: "proposal-14", kind: "coordinator.route", params: { project: "p-3fa9c1d2", work: "Fix the build." } });
-    expect(cardTitle("coordinator.route", legacy.params)).toBe("Proposed: Route work to a workstream");
+    expect(cardTitle("coordinator.route", legacy.params)).toBe("Proposed: Route work to a removed repository coordinator");
+    expect(cardTitle("coordinator.route", legacy.params, true)).toBe("Proposed: Route work to a removed repository coordinator");
     expect(fieldsOf(legacy, NAMES, null)).toEqual([
-      { label: "Workstream", value: "(none)" },
+      { label: "Repository", value: "p-3fa9c1d2" },
       { label: "Work", value: ["Fix the build."] },
     ]);
-    expect(viewOf({ ...legacy, state: "executed" }, null, LIVE).message.text).toBe("Routed to a workstream.");
+    expect(viewOf({ ...legacy, state: "executed" }, null, LIVE).message.text).toBe(
+      "Routed to the “p-3fa9c1d2” repository coordinator, which has since been removed.",
+    );
   });
 
   it("phase7_report_card_shows_the_verb_the_note_and_the_routed_request", () => {
@@ -984,7 +992,7 @@ describe("Ask about this drafts", () => {
       id: "proposal-7",
       kind: "coordinator.route",
       params: { workstream_id: "ws-1", work: "Fix the login redirect" },
-      target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream" },
+      target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream", workstreamActive: true },
     });
     expect(discussDraft(routed, NAMES)).toBe('About your pending card "Route work to a workstream: Alpha stream" (proposal proposal-7): ');
   });
@@ -1362,7 +1370,7 @@ describe("sub-workstream cards", () => {
     const toChild = proposal({
       kind: "coordinator.route",
       params: { workstream_id: "ws-child", work: "Fix the nightly export." },
-      target: { workstreamId: "ws-child", workstreamTitle: "Export fixes" },
+      target: { workstreamId: "ws-child", workstreamTitle: "Export fixes", workstreamActive: true },
     });
     expect(cardTitle(toChild.kind, toChild.params, true)).toBe("Proposed: Route work to a sub-workstream");
     expect(cardTitle(toChild.kind, toChild.params, false)).toBe("Proposed: Route work to a workstream");

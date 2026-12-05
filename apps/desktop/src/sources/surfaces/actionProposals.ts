@@ -77,6 +77,7 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
           pull: wire.target.pull === undefined ? undefined : mapPullFacts(wire.target.pull),
           workstreamId: wire.target.workstream_id,
           workstreamTitle: wire.target.workstream_title,
+          workstreamActive: wire.target.coordinator_active,
           requestWork: wire.target.request_work,
           requestAnswered: wire.target.request_answered,
           repositoryNames: wire.target.repository_names,

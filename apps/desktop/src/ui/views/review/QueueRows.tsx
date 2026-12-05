@@ -61,6 +61,8 @@ export interface RowEnv {
   discussTask: (projectId: string, taskId: string, questionId: string, text: string) => void;
   /** Whether the Workspace offers this chat. A chat it does not offer would open a different one, so its rows have no Ask about this. */
   canOpen: (target: ConversationTarget) => boolean;
+  /** The queued proposal that a card depends on, such as the create a route names by `workstream_ref`; null when it is not queued. */
+  parentOf: (proposal: ActionProposal) => ActionProposal | null;
   /** Adds a repository to a workstream, for a pending card that names one the workstream does not declare. Live only. */
   declareRepository?: (workstreamId: string, revision: number, projectId: string, repoName: string) => Promise<void>;
 }
@@ -107,9 +109,9 @@ function Release({ item, env, label }: { item: QueueItem; env: RowEnv; label: st
   );
 }
 
-function FieldList({ proposal, names, folders }: { proposal: ActionProposal; names: WorkstreamNames; folders: ProjectFolders }) {
+function FieldList({ proposal, parent, names, folders }: { proposal: ActionProposal; parent: ActionProposal | null; names: WorkstreamNames; folders: ProjectFolders }) {
   const folder = projectFolderField(proposal, folders);
-  const fields = folder === null ? fieldsOf(proposal, names, null) : [...fieldsOf(proposal, names, null), folder];
+  const fields = folder === null ? fieldsOf(proposal, names, parent) : [...fieldsOf(proposal, names, parent), folder];
   return <ProposalFields fields={fields} className="rq-fields" />;
 }
 
@@ -277,7 +279,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
         </Notice>
       )}
       <Disclosure summary="Details">
-        <FieldList proposal={proposal} names={env.names} folders={env.projectFolders} />
+        <FieldList proposal={proposal} parent={env.parentOf(proposal)} names={env.names} folders={env.projectFolders} />
       </Disclosure>
     </Row>
   );

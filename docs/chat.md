@@ -10,7 +10,7 @@ Workstreams answer through the same agent runtime as Global, using your chosen m
 
 ## Ask about a Review item
 
-In Review, **Ask about this** on an approval or a question opens the agent's chat (or the task page for a task's question) with a draft that names the item; the card stays open for Approve or Reject while you discuss it. The chat scrolls to the card and focuses the message box. On a task page the box answers the question you asked about, even when the task has several open. An item has no button when its chat is not one the Workspace offers, such as a suspended workstream's. An old decided proposal that a removed repository coordinator made is labelled "Removed repository coordinator" and has no chat to open.
+In Review, **Ask about this** on an approval or a question opens the agent's chat (or the task page for a task's question) with a draft that names the item; the card stays open for Approve or Reject while you discuss it. The chat scrolls to the card and focuses the message box. On a task page the box answers the question you asked about, even when the task has several open. An item has no button when its chat is not one the Workspace offers, such as a suspended workstream's. Review lists only proposals that still wait for you, so it shows no history of a removed repository coordinator. If one of its proposals still waits, the row is labelled "Removed repository coordinator" and has no chat to open.
 
 ## Route work from Global
 

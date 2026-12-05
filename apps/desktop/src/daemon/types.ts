@@ -1175,6 +1175,8 @@ export interface ProposalTargetWire {
   /** Present only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
   workstream_id?: string;
   workstream_title?: string;
+  /** Present only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived, so it cannot take the work. */
+  coordinator_active?: boolean;
   /** Present only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   request_work?: string;
   request_answered?: boolean;

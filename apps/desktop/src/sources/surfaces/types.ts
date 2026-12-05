@@ -350,6 +350,8 @@ export interface ProposalTarget {
   /** Only on a `coordinator.route` card (DPES-1108): the routed workstream's id and title now. The target is null when it is not created yet or is gone. */
   workstreamId?: string;
   workstreamTitle?: string;
+  /** Only on a `coordinator.route` card (DPES-1108): false when the routed workstream is archived, so it cannot take the work. */
+  workstreamActive?: boolean;
   /** Only on a `coordinator.report` card that names a routed request: its work and whether it is answered. */
   requestWork?: string;
   requestAnswered?: boolean;
