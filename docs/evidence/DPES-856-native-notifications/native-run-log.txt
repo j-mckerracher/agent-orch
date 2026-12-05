@@ -1,0 +1,24 @@
+20:00:24Z +    0.0s run start identifier=com.agent-orch.desktop.smoke app=$HOME/cargo-target/motif-mcao/release/bundle/macos/MCAO.app data-dir=/tmp/mcao-d856/r1
+20:00:28Z +    4.1s daemon started pid=26122 (IPC accepting)
+20:00:28Z +    4.1s approver handshake=True approvals.list count=0
+20:00:28Z +    4.2s before app launch (no settings file yet): state-file=absent | badge=not-registered-in-launchservices
+20:00:28Z +    4.4s app launched pids=[28369]
+20:00:58Z +   34.5s A0 app up, default settings, no decision yet: state-file=absent | badge="StatusLabel"=[ NULL ]
+20:00:58Z +   34.6s approval A requested via review.request_approval state=requested
+20:01:29Z +   64.7s P1 A pending 30s after request, notifications off by default: enabled=False interval_min=240 onboarding_answered=False enable_notice_owed=False markers=1 [A requested_at=1796500858 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="1" }
+20:01:29Z +   64.8s app stop signalled to 1 pid(s); remaining=0
+20:01:29Z +   64.8s settings file written (0600): enabled=True interval=5 enable_notice_owed=True
+20:01:29Z +   65.0s app launched pids=[41908]
+20:01:59Z +   95.1s P2 relaunch with enabled=true interval=5: A still pending across restart: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=1 [A requested_at=1796500858 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="1" }
+20:01:59Z +   95.3s approval B requested via review.request_approval state=requested
+20:02:29Z +  125.4s P3 B pending while enabled, OS answer not given: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=2 [A requested_at=1796500858 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] [B requested_at=1796500919 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="2" }
+20:06:28Z +  364.6s P4 t0+330s: first reminder would be due; nothing may be recorded without an OS answer: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=2 [A requested_at=1796500858 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] [B requested_at=1796500919 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="2" }
+20:11:58Z +  694.6s P5 t0+660s: second reminder would be due; nothing may be recorded without an OS answer: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=2 [A requested_at=1796500858 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] [B requested_at=1796500919 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="2" }
+20:11:58Z +  694.6s approval A reject via approvals.resolve state={'state': 'rejected'}
+20:12:14Z +  709.7s P6 after reject A: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=1 [B requested_at=1796500919 attempted=False notified=None reminded=None ack=False silenced=False deferred=None] | badge="StatusLabel"={ "label"="1" }
+20:12:14Z +  709.7s approval B reject via approvals.resolve state={'state': 'rejected'}
+20:12:29Z +  724.9s P7 after reject B: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=0 | badge="StatusLabel"={ "label"=kCFNULL }
+20:12:29Z +  725.0s app stop signalled to 1 pid(s); remaining=0
+20:12:29Z +  725.1s P8 app stopped: enabled=True interval_min=5 onboarding_answered=True enable_notice_owed=True markers=0 | badge=not-registered-in-launchservices
+20:12:29Z +  725.1s daemon stopped rc=0
+20:12:29Z +  725.1s DONE
