@@ -180,6 +180,7 @@ export function WorkstreamsView() {
           onCreated={(id) => {
             setFilter("");
             setSelected(id);
+            router.navigate({ name: "global", view: "workstreams", workstreamId: id });
           }}
         />
         {menu}
@@ -256,7 +257,10 @@ export function WorkstreamsView() {
               now={now}
               nested={nested}
               parentTitle={item.parentId === null ? null : (titles.get(item.parentId) ?? null)}
-              onOpen={() => setSelected(item.id)}
+              onOpen={() => {
+                setSelected(item.id);
+                router.navigate({ name: "global", view: "workstreams", workstreamId: item.id });
+              }}
             />
           ))}
         </ul>
@@ -305,7 +309,10 @@ export function WorkstreamsView() {
               setSelected(null);
               router.navigate({ name: "global", view: "workstreams" });
             }}
-            onOpenWorkstream={setSelected}
+            onOpenWorkstream={(id) => {
+              setSelected(id);
+              router.navigate({ name: "global", view: "workstreams", workstreamId: id });
+            }}
             tab={tab}
             onTab={(next) => router.navigate({ name: "global", view: "workstreams", workstreamId: current.id, tab: next })}
           />

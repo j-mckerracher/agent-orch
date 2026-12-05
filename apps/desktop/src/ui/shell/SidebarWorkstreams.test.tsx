@@ -85,6 +85,15 @@ describe("sidebar Workstreams group", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams" });
   });
 
+  it("marks the Open Workstreams page link as current section rather than page on a detail route", async () => {
+    await mount(daemonWith([ws("ws-a", "Alpha stream")]), {
+      route: { name: "global", view: "workstreams", workstreamId: "ws-a" },
+    });
+    await screen.findByRole("heading", { level: 1, name: "Alpha stream" });
+    expect(screen.getByRole("link", { name: "Open Workstreams page" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("link", { name: "Alpha stream" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("shows the list again from the arrow while a workstream is open", async () => {
     const { user } = await mount(daemonWith([ws("ws-a", "Alpha stream")]), {
       route: { name: "global", view: "workstreams", workstreamId: "ws-a" },

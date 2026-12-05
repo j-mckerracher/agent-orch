@@ -145,6 +145,7 @@
 .shell-ws-status {
   display: grid;
   flex: 0 0 100%;
+  order: 1;
   gap: 4px;
   font-size: 12px;
 }
@@ -154,8 +155,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   padding: 4px 6px 6px;
   border-bottom: 1px solid var(--line);
+}
+
+.shell-ws-menu-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .shell-ws-more a {

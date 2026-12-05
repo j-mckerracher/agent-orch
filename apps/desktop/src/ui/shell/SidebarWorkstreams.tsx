@@ -183,7 +183,7 @@ export function SidebarWorkstreams({ route }: { route: Route }) {
           </span>
           <span className="shell-nav-label">Workstreams</span>
         </button>
-        <NavLink to={PAGE} current={onPage} className="shell-ws-open" aria-label="Open Workstreams page">
+        <NavLink to={PAGE} current={onPage ? (openId ? "true" : true) : false} className="shell-ws-open" aria-label="Open Workstreams page">
           ›
         </NavLink>
       </div>
