@@ -28,7 +28,7 @@ use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::candidate_stamp::{review_chain_held, stamp_review_chain, StampError};
-use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
+use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError, Writer};
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store, TaskRecord};
@@ -444,7 +444,16 @@ impl ReviewStamp for CandidateStamper<'_> {
             requester: self.requester,
             correlation_id: &correlation_id,
         };
-        stamp_review_chain(self.store, repo, base, tip, branch, &trailers).map_err(|error| {
+        stamp_review_chain(
+            self.store,
+            repo,
+            base,
+            tip,
+            branch,
+            &trailers,
+            Writer::CloudWorker,
+        )
+        .map_err(|error| {
             self.diag.warn(
                 "cloud",
                 "cloud_candidate_stamp_refused",
@@ -475,6 +484,7 @@ impl ReviewStamp for CandidateStamper<'_> {
 const TRUNCATED_HISTORY_REASON: &str = "This repository's history is shallow or grafted, so MCAO cannot see every commit the imported result adds, and refused it. For a shallow clone, run `git fetch --unshallow`. For grafts, remove their entries from `.git/info/grafts`. Then run the task again.";
 const TRAILER_VALUE_REASON: &str = "MCAO refused the requester or audit id it would write into the imported commits. Check the home account's export identity, then run the task again.";
 const FOREIGN_TRAILERS_REASON: &str = "A commit in the imported result names trailers MCAO did not write, so MCAO refused it. Run the task again; a worker must not write Task, Requester or Correlation-Id trailers.";
+const MISMATCHED_TRAILERS_REASON: &str = "A commit in the imported result names a task, requester or audit id other than this candidate's, so MCAO refused it. Run the task again.";
 const TRAILER_CONFIG_REASON: &str = "This repository's Git configuration does not read the trailers MCAO writes, so MCAO refused the imported result. Check the trailer.separators setting, then run the task again.";
 const OVERSIZED_REASON: &str = "A commit in the imported result is larger than MCAO reads, so MCAO refused it. Run the task again after the worker shortens that commit's message.";
 const MERGE_TAG_REASON: &str = "A merge in the imported result embeds a signed tag over a commit MCAO would rewrite, so MCAO refused it. Run the task again after the worker rebuilds that merge without the tag.";
@@ -491,6 +501,7 @@ fn stamp_reason(error: &StampError) -> &'static str {
         StampError::Trailer(TrailerError::TruncatedHistory) => TRUNCATED_HISTORY_REASON,
         StampError::Trailer(TrailerError::InvalidValue { .. }) => TRAILER_VALUE_REASON,
         StampError::Trailer(TrailerError::ForeignTrailers) => FOREIGN_TRAILERS_REASON,
+        StampError::Trailer(TrailerError::MismatchedTrailers) => MISMATCHED_TRAILERS_REASON,
         StampError::Trailer(TrailerError::Unreadable) => TRAILER_CONFIG_REASON,
         StampError::Trailer(TrailerError::Oversized) => OVERSIZED_REASON,
         StampError::Trailer(TrailerError::MergeTagNamesRewrite) => MERGE_TAG_REASON,

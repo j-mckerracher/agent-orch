@@ -164,6 +164,8 @@ impl SqliteStore {
 
     /// Creates the request row for `task_id` with `candidate_uuid` unless one exists, then returns the
     /// stored uuid. The first uuid wins, so a restarted daemon replays it (DPES-882 decision 002-3).
+    /// Refuses `candidate_uuid` if it is already used by another task's pending cloud request or an
+    /// existing attempt's correlation id, so a collision is rejected before any remote submission.
     pub fn ensure_cloud_request(
         &self,
         task_id: &str,
@@ -172,26 +174,46 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         let candidate_uuid = candidate_uuid.to_owned();
         self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id = ?")
                 .bind(task_id.clone())
-                .fetch_optional(&pool)
+                .fetch_optional(&mut *transaction)
                 .await?;
             if exists.is_none() {
                 return Err(StoreError::NotFound(task_id));
             }
-            sqlx::query(
-                "INSERT OR IGNORE INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
-            )
-            .bind(task_id.clone())
-            .bind(candidate_uuid)
-            .execute(&pool)
-            .await?;
-            Ok(sqlx::query_scalar::<_, String>(
+            if let Some(existing) = sqlx::query_scalar::<_, String>(
                 "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
             )
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await?)
+            .bind(task_id.clone())
+            .fetch_optional(&mut *transaction)
+            .await?
+            {
+                transaction.commit().await?;
+                return Ok(existing);
+            }
+            let collision: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM cloud_requests WHERE request_uuid = ? \
+                 UNION ALL \
+                 SELECT 1 FROM attempts WHERE correlation_id = ? \
+                 LIMIT 1",
+            )
+            .bind(candidate_uuid.clone())
+            .bind(candidate_uuid.clone())
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if collision.is_some() {
+                return Err(StoreError::AlreadyExists(candidate_uuid));
+            }
+            sqlx::query(
+                "INSERT INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
+            )
+            .bind(task_id.clone())
+            .bind(candidate_uuid.clone())
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+            Ok(candidate_uuid)
         })
     }
 
@@ -294,6 +316,27 @@ impl SqliteStore {
     /// (DPES-881). The task's cloud attempt is recorded as `Running`, all in one transaction with the state change
     /// (DPES-882).
     pub fn start_cloud_run(&self, task_id: &str, run_id: &str) -> Result<AuditEvent, StoreError> {
+        self.start_run(task_id, run_id, false)
+    }
+
+    /// Starts a cloud task like [`Self::start_cloud_run`], and binds the started attempt's audit correlation id to the
+    /// task's request uuid (DPES-741). The run's create named that uuid to the worker as its correlation id, so the commit
+    /// the worker returns carries the attempt's id. A start sets the row's run id and the attempt in one transaction, and
+    /// needs that run id unset, so one request uuid never backs two attempts.
+    pub fn start_attributed_cloud_run(
+        &self,
+        task_id: &str,
+        run_id: &str,
+    ) -> Result<AuditEvent, StoreError> {
+        self.start_run(task_id, run_id, true)
+    }
+
+    fn start_run(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        attributed: bool,
+    ) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
         let run_id = run_id.to_owned();
         self.call(move |pool| async move {
@@ -311,7 +354,25 @@ impl SqliteStore {
                     id: task_id,
                 });
             }
-            record_cloud_attempt(&mut transaction, &task_id, AttemptState::Running, None).await?;
+            let correlation_id = if attributed {
+                let request_uuid = sqlx::query_scalar::<_, String>(
+                    "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
+                )
+                .bind(task_id.clone())
+                .fetch_one(&mut *transaction)
+                .await?;
+                Some(request_uuid)
+            } else {
+                None
+            };
+            record_cloud_attempt(
+                &mut transaction,
+                &task_id,
+                AttemptState::Running,
+                None,
+                correlation_id.as_deref(),
+            )
+            .await?;
             let audit = apply_task_event_with_fields_in(
                 &mut transaction,
                 &task_id,
@@ -428,6 +489,7 @@ impl SqliteStore {
                         &task_id,
                         AttemptState::Failed,
                         Some(&reason),
+                        None,
                     )
                     .await?;
                     TaskEvent::CloudLaunchFailed
@@ -575,11 +637,13 @@ async fn require_cloud_task(
 
 /// Records a cloud attempt numbered after the task's last one, journaled as `attempt.created`. A started run records a
 /// `Running` attempt; a launch that fails before its run records a `Failed` one with its reason (DPES-882).
+/// An attributed start passes the request uuid as `correlation_id`, which becomes the attempt's audit id (DPES-741).
 async fn record_cloud_attempt(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     task_id: &str,
     state: AttemptState,
     failure_reason: Option<&str>,
+    correlation_id: Option<&str>,
 ) -> Result<(), StoreError> {
     let number = sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(MAX(attempt_number), 0) + 1 FROM attempts WHERE task_id = ?",
@@ -589,13 +653,14 @@ async fn record_cloud_attempt(
     .await?;
     let attempt_id = format!("{task_id}-cloud-a{number}");
     sqlx::query(
-        "INSERT INTO attempts (id, task_id, attempt_number, state, failure_reason) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO attempts (id, task_id, attempt_number, state, failure_reason, correlation_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&attempt_id)
     .bind(task_id)
     .bind(number)
     .bind(encode(&state)?)
     .bind(failure_reason)
+    .bind(correlation_id)
     .execute(&mut **transaction)
     .await?;
     bump_task_version(transaction, task_id).await?;

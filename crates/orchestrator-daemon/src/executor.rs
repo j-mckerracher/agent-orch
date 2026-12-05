@@ -248,13 +248,16 @@ impl CloudConfig {
     }
 }
 
-/// The cloud run settings a run needs beyond the origin and invoker: the target and the toolchain
-/// profile. The daemon reads them from its environment at startup and a caller never sets them. A value
-/// that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
+/// The cloud run settings a run needs beyond the origin and invoker: the target, the toolchain profile, and whether a run
+/// names its requester (DPES-741). The daemon reads them from its environment at startup and a caller never sets them. A
+/// value that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CloudRunSettings {
     pub(crate) target: String,
     pub(crate) toolchain_profile: String,
+    /// Whether each run names the home requester and its request id, which the worker writes as commit trailers. Only a
+    /// controller that accepts those fields may run with it on.
+    pub(crate) attribution: bool,
 }
 
 /// A cloud run setting the daemon's environment does not supply, or supplies invalid.
@@ -266,6 +269,8 @@ pub(crate) enum CloudRunSettingsError {
 
 const CLOUD_TARGET_ENV: &str = "AGENT_ORCH_CLOUD_TARGET";
 const CLOUD_TOOLCHAIN_PROFILE_ENV: &str = "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE";
+/// `1` turns attribution on; unset or `0` leaves it off; any other value refuses every cloud launch by name.
+const CLOUD_ATTRIBUTION_ENV: &str = "AGENT_ORCH_CLOUD_ATTRIBUTION";
 
 impl CloudRunSettings {
     /// Reads and validates both settings with the client's rules. Nothing here panics: the daemon starts
@@ -285,9 +290,18 @@ impl CloudRunSettings {
         if !is_toolchain_profile(&toolchain_profile) {
             return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV));
         }
+        let attribution = match std::env::var(CLOUD_ATTRIBUTION_ENV) {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "0" => false,
+            Ok(value) if value == "1" => true,
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(CloudRunSettingsError::Invalid(CLOUD_ATTRIBUTION_ENV))
+            }
+        };
         Ok(Self {
             target,
             toolchain_profile,
+            attribution,
         })
     }
 }
@@ -5265,7 +5279,7 @@ impl From<String> for CandidateFailure {
 fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
     let reason = match error {
         TrailerError::WrongBranch => BRANCH_REASON,
-        TrailerError::ForeignTrailers => FOREIGN_TRAILERS_REASON,
+        TrailerError::ForeignTrailers | TrailerError::MismatchedTrailers => FOREIGN_TRAILERS_REASON,
         TrailerError::InvalidValue { .. } => TRAILER_VALUE_REASON,
         TrailerError::Unreadable => TRAILER_CONFIG_REASON,
         TrailerError::TruncatedHistory => TRUNCATED_HISTORY_REASON,

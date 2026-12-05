@@ -172,6 +172,7 @@ fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitReq
         origin_repository: "mc-innersource/motif-mcao".to_owned(),
         assignment_id: None,
         request_uuid: request_uuid.map(str::to_owned),
+        requester: None,
     }
 }
 

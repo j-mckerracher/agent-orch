@@ -466,6 +466,7 @@ fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
         toolchain_profile: "profile-one".to_owned(),
+        attribution: false,
     });
     api.config.cloud = configured_cloud();
     project_at(&api, &repository.path().display().to_string(), true);
@@ -698,6 +699,7 @@ fn submit_request() -> submit::SubmitRequest {
         origin_repository: "octo/demo".to_owned(),
         assignment_id: None,
         request_uuid: Some("uuid-1".to_owned()),
+        requester: None,
     }
 }
 
@@ -2336,6 +2338,7 @@ fn a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound() {
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
         toolchain_profile: "profile-one".to_owned(),
+        attribution: false,
     });
     let uploads = Arc::clone(&config.cloud_uploads);
     let mut api = DaemonApi::with_executor(directory.path(), config).unwrap();
@@ -2572,4 +2575,91 @@ fn a_dispatch_hold_keeps_a_queued_cloud_task_from_starting_a_worker() {
     assert_eq!(spawns.get(), 0);
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+/// The requester an attributed dispatch names in these tests: a GitHub login the trailers admit.
+const REQUESTER: &str = "requester-login";
+
+#[test]
+fn a_dispatch_without_attribution_sends_no_requester_and_binds_no_correlation() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap();
+    let sent = uploader.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].requester, None);
+    assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), None);
+}
+
+#[test]
+fn an_attributed_dispatch_names_the_requester_and_binds_the_attempt_to_its_request_id() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        attribution: true,
+    });
+    api.config.export_user_id = Some(REQUESTER.to_owned());
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap();
+    let sent = uploader.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].requester.as_deref(), Some(REQUESTER));
+    assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), Some(id));
+}
+
+#[test]
+fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        attribution: true,
+    });
+    api.config.export_user_id = Some(REQUESTER.to_owned());
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let mut second_params = submit_params(Some("cloud"));
+    second_params["idempotency_key"] = json!("cloud-2");
+    api.submit_task(second_params).unwrap();
+    let tasks = api.store.list().unwrap();
+    let first = tasks[0].contract.id.clone();
+    let second = tasks[1].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(
+        &api,
+        json!({"task_id": first, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap();
+    assert_eq!(uploader.sent.borrow().len(), 1);
+
+    let err = submit_with(
+        &api,
+        json!({"task_id": second, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap_err();
+    assert!(matches!(err, RpcError::InvalidParamsDetail(_)), "{err:?}");
+    assert_eq!(
+        uploader.sent.borrow().len(),
+        1,
+        "collision must be rejected before any remote submission"
+    );
 }

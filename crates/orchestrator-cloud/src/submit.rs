@@ -25,6 +25,8 @@ pub const MODELS: [&str; 1] = ["gemini-3.8-flash"];
 pub const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
 const MIN_RUNTIME_SECONDS: u64 = 60;
 const MAX_LOG_LIMIT: u32 = 500;
+/// The longest requester the create accepts, in bytes: the protocol's `MAX_REQUESTER_LENGTH`.
+const MAX_REQUESTER_BYTES: usize = 128;
 /// Run states a submit replay answers with the run's receipt: those after an accepted start, and the terminal
 /// ones, whose receipt is the run's original result. Any other state did not start.
 const STARTED_STATES: [&str; 10] = [
@@ -64,6 +66,10 @@ pub struct SubmitRequest {
     /// Optional lookup id for `GET /v1/assignments/{id}`, bound to this request.
     pub assignment_id: Option<String>,
     pub request_uuid: Option<String>,
+    /// The home requester the run names (DPES-741). The create then also names this request's id as the audit correlation
+    /// id, and the worker writes `Task`, `Requester` and `Correlation-Id` trailers on the commit it returns. Send it only to
+    /// a controller that accepts those fields.
+    pub requester: Option<String>,
 }
 
 /// Creates the run, uploads its source, and starts it. Returns `{run_id, request_uuid, status}`.
@@ -231,6 +237,10 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
     if let Some(assignment_id) = &request.assignment_id {
         body["assignment_id"] = json!(assignment_id);
     }
+    if let Some(requester) = &request.requester {
+        body["requester"] = json!(requester);
+        body["correlation_id"] = json!(request_id);
+    }
     let digest = canonical_digest(&body);
     body["canonical_digest"] = json!(digest);
     Ok(Plan {
@@ -270,6 +280,12 @@ fn check(request: &SubmitRequest) -> Result<()> {
         request.assignment_id.as_deref().is_none_or(is_task_id),
         "assignment_id must be 1 to 128 characters: a letter, then letters, digits, or _.:-",
     )?;
+    if let Some(requester) = &request.requester {
+        rule(
+            is_requester(requester),
+            "requester must be 1 to 128 printable characters with no space",
+        )?;
+    }
     rule(
         (MIN_RUNTIME_SECONDS..=CLOUD_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
         "max_runtime_seconds must be 60 to 7200",
@@ -514,6 +530,12 @@ fn is_task_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
 }
 
+/// A requester the cloud admits: 1 to `MAX_REQUESTER_BYTES` printable ASCII characters, with no space.
+fn is_requester(value: &str) -> bool {
+    (1..=MAX_REQUESTER_BYTES).contains(&value.len())
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 /// A workflow correlation: 1 to 128 letters, digits, or `_.:/-`.
 fn is_correlation(value: &str) -> bool {
     (1..=128).contains(&value.len())
@@ -710,6 +732,7 @@ mod tests {
             origin_repository: "mc-innersource/motif-mcao".to_owned(),
             assignment_id: None,
             request_uuid: request_uuid.map(str::to_owned),
+            requester: None,
         }
     }
 
@@ -1248,5 +1271,35 @@ mod tests {
             pages[1].target.contains("cursor=cursor-2"),
             "the second page follows the first page's cursor"
         );
+    }
+
+    #[test]
+    fn an_attributed_create_names_the_requester_and_its_own_request_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = submit_request(export(&dir), Some(REQUEST_ID));
+        request.requester = Some("requester-login".to_owned());
+        let planned = plan(&request).unwrap();
+        assert_eq!(planned.body["requester"], "requester-login");
+        assert_eq!(planned.body["correlation_id"], REQUEST_ID);
+    }
+
+    #[test]
+    fn an_unattributed_create_names_neither_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = plan(&submit_request(export(&dir), Some(REQUEST_ID))).unwrap();
+        assert!(planned.body.get("requester").is_none());
+        assert!(planned.body.get("correlation_id").is_none());
+    }
+
+    #[test]
+    fn a_requester_the_cloud_would_refuse_is_refused_before_any_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = submit_request(export(&dir), Some(REQUEST_ID));
+        request.requester = Some(String::new());
+        assert!(plan(&request).is_err());
+        request.requester = Some("two words".to_owned());
+        assert!(plan(&request).is_err());
+        request.requester = Some("r".repeat(MAX_REQUESTER_BYTES + 1));
+        assert!(plan(&request).is_err());
     }
 }

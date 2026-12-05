@@ -750,10 +750,15 @@ impl DaemonApi {
             return Ok(receipt);
         }
         let candidate = supplied.map_or_else(submit::new_request_id, str::to_owned);
-        let request_uuid = self
-            .store
-            .ensure_cloud_request(task_id, &candidate)
-            .map_err(map_store_error)?;
+        let request_uuid = match self.store.ensure_cloud_request(task_id, &candidate) {
+            Ok(uuid) => uuid,
+            Err(StoreError::AlreadyExists(_)) => {
+                return Err(cloud_refusal(CloudRefusal::InvalidRequest {
+                    field: "request_uuid",
+                }));
+            }
+            Err(error) => return Err(map_store_error(error)),
+        };
         if supplied.is_some_and(|sent| sent != request_uuid.as_str()) {
             return Err(cloud_refusal(CloudRefusal::InvalidRequest {
                 field: "request_uuid",
@@ -768,8 +773,7 @@ impl DaemonApi {
         })
         .and_then(|answer| {
             let run_id = run_id_of(&answer)?;
-            self.store
-                .start_cloud_run(task_id, run_id)
+            start_submitted_run(&self.store, &self.config, task_id, run_id)
                 .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
             // An expired id was rotated during the submit; the reply names the stored id, so a replay matches it.
             let stored = self
@@ -1305,7 +1309,7 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Proceed => {}
     }
     let failure = match launch(store, config, task_id, &task, connect) {
-        Ok(run_id) => match store.start_cloud_run(task_id, &run_id) {
+        Ok(run_id) => match start_submitted_run(store, config, task_id, &run_id) {
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
         },
@@ -1358,6 +1362,8 @@ struct Derived {
     task_id: String,
     workflow_correlation: String,
     origin_repository: String,
+    /// The home requester an attributed run names, or none when attribution is off (DPES-741).
+    requester: Option<String>,
 }
 
 /// Derives the submit values of `task` (DPES-882 decision 008). Launch and `cloud.submit` both derive them here,
@@ -1401,6 +1407,11 @@ fn derive_submit(
             "the cloud run needs a model and a thinking level".to_owned(),
         )));
     };
+    let requester = if settings.attribution {
+        Some(attributed_requester(config)?)
+    } else {
+        None
+    };
     Ok(Derived {
         repo: PathBuf::from(&project.root_path),
         commit,
@@ -1414,7 +1425,52 @@ fn derive_submit(
         task_id: contract.id.clone(),
         workflow_correlation: contract.id.clone(),
         origin_repository,
+        requester,
     })
+}
+
+/// The home requester an attributed run names: the identity the imported commits are stamped with, read by the daemon and
+/// never taken from a caller (DPES-741). An identity the trailers would refuse fails the launch before any upload.
+fn attributed_requester(config: &ExecutorConfig) -> Result<String, LaunchFailure> {
+    let requester = orchestrator_store::audit_identity::home_requester(
+        &config.data_dir,
+        config.export_user_id.as_deref(),
+    )
+    .map_err(|error| {
+        config.diagnostics.error(
+            "cloud",
+            "cloud_requester_unnamed",
+            &[("error", &error.to_string())],
+        );
+        LaunchFailure::Fault(RpcError::Internal)
+    })?;
+    if !orchestrator_git::commit_trailers::valid_requester(&requester) {
+        config
+            .diagnostics
+            .error("cloud", "cloud_requester_invalid", &[]);
+        return Err(LaunchFailure::Fault(RpcError::Internal));
+    }
+    Ok(requester)
+}
+
+/// Starts the run a submit made. An attributed run also binds its attempt's correlation id to the request id the create
+/// named to the worker (DPES-741).
+fn start_submitted_run(
+    store: &SqliteStore,
+    config: &ExecutorConfig,
+    task_id: &str,
+    run_id: &str,
+) -> Result<(), StoreError> {
+    let attributed = config
+        .cloud_run
+        .as_ref()
+        .is_ok_and(|settings| settings.attribution);
+    let started = if attributed {
+        store.start_attributed_cloud_run(task_id, run_id)
+    } else {
+        store.start_cloud_run(task_id, run_id)
+    };
+    started.map(|_| ())
 }
 
 /// Refuses the first field the caller sent that differs from the derived value, naming it (DPES-882 decision 008).
@@ -1496,6 +1552,7 @@ fn run_request(
         origin_repository: derived.origin_repository,
         assignment_id: None,
         request_uuid: Some(request_uuid),
+        requester: derived.requester,
     }
 }
 

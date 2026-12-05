@@ -7,7 +7,7 @@ use std::process::Command;
 use orchestrator_engine::candidate_stamp::{
     review_chain_held, stamp_review_chain, stamp_worktree_candidate, StampError,
 };
-use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
+use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError, Writer};
 use orchestrator_store::SqliteStore;
 
 const TASK: &str = "task-stamp";
@@ -147,6 +147,7 @@ fn a_review_chain_is_stamped_and_recorded_without_any_ref_moving_to_it() {
         &returned,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap();
 
@@ -190,6 +191,7 @@ fn a_review_chain_another_ref_holds_is_refused_and_nothing_is_recorded() {
         &returned,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap_err();
 
@@ -215,6 +217,7 @@ fn a_review_chain_held_by_a_ref_of_the_review_name_is_refused_and_nothing_is_rec
         &returned,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap_err();
 
@@ -238,6 +241,7 @@ fn a_recorded_prefix_held_elsewhere_is_not_a_competing_chain() {
         &first,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap();
     // The second chain builds on the stamped prefix, which the store records for the task.
@@ -299,6 +303,7 @@ fn a_signed_commit_is_refused_and_nothing_is_recorded() {
         &signed_commit,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap_err();
 
@@ -325,6 +330,7 @@ fn a_retry_of_an_attempts_review_chain_keeps_the_requester_of_its_first_stamp() 
         &returned,
         REVIEW,
         &trailers(),
+        Writer::Agent,
     )
     .unwrap();
 
@@ -335,6 +341,7 @@ fn a_retry_of_an_attempts_review_chain_keeps_the_requester_of_its_first_stamp() 
         &returned,
         REVIEW,
         &other_trailers(),
+        Writer::Agent,
     )
     .unwrap();
 
@@ -344,4 +351,88 @@ fn a_retry_of_an_attempts_review_chain_keeps_the_requester_of_its_first_stamp() 
         recorded.get(&first).map(|record| record.requester.as_str()),
         Some(REQUESTER)
     );
+}
+
+fn cloud_message(requester: &str, correlation: &str) -> String {
+    format!("mao-cloud: returned work\n\nTask: {TASK}\nRequester: {requester}\nCorrelation-Id: {correlation}")
+}
+
+fn commit_message(dir: &Path, file: &str, message: &str) -> String {
+    std::fs::write(dir.join(file), file).unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-q", "-m", message]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_review_commit_the_cloud_worker_wrote_for_this_candidate_is_recorded_as_written() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["checkout", "-q", "--detach", &fixture.base],
+    );
+    let returned = commit_message(
+        &fixture.repo,
+        "returned.txt",
+        &cloud_message(REQUESTER, CORRELATION),
+    );
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+
+    let tip = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &returned,
+        REVIEW,
+        &trailers(),
+        Writer::CloudWorker,
+    )
+    .unwrap();
+
+    assert_eq!(tip, returned);
+    let recorded = fixture.store.stamped_commits(TASK).unwrap();
+    assert_eq!(
+        recorded
+            .get(&returned)
+            .map(|record| record.requester.as_str()),
+        Some(REQUESTER)
+    );
+    assert_eq!(
+        recorded
+            .get(&returned)
+            .map(|record| record.correlation_id.as_str()),
+        Some(CORRELATION)
+    );
+}
+
+#[test]
+fn a_cloud_review_commit_naming_another_requester_is_refused_and_nothing_is_recorded() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["checkout", "-q", "--detach", &fixture.base],
+    );
+    let returned = commit_message(
+        &fixture.repo,
+        "returned.txt",
+        &cloud_message(REQUESTER, CORRELATION),
+    );
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+
+    let error = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &returned,
+        REVIEW,
+        &other_trailers(),
+        Writer::CloudWorker,
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, StampError::Trailer(TrailerError::MismatchedTrailers)),
+        "{error}"
+    );
+    assert!(fixture.store.stamped_commits(TASK).unwrap().is_empty());
 }
