@@ -129,19 +129,20 @@ The frame limits and signing input are owned by the AEC release.
 | `tool.call_started` | status | Projects its recorded session; outcome `not_applicable` |
 | `tool.call_finished` | status | Projects its recorded session; outcome `success` or `failure` from the adapter's flag; refused with `MissingToolSuccess` without one |
 | `daemon.health`, `watcher.health`, `tool.call_finished` in `process_audit` | none | Journal only, never projected: these facts have no session. Daemon and watcher rows are written on each state change and once per hour while the state holds. Conversation-turn tool rows are described in `tool-activity-coverage.md`. |
-| `task.created`, `task.transition`, `workspace.added` | Unassigned | Current rows have no session; refused with `SessionRequired` |
-| `attempt.created`, `attempt.state_changed` | Unassigned | Current rows have no session; refused with `SessionRequired` |
-| `approval.*`, `delivery.*`, `review.changes_requested` | Unassigned | Current rows have no session; refused with `SessionRequired` |
-| `policy.changed` | Unassigned | Task-only, journaled on the replaced task in the same transaction as its replacement (`SqliteStore::replace_tasks`, reached through `workstreams.set_task_policy`); refused with `SessionRequired` |
-| `task.stalled` | Unassigned | Task-only, journaled by the wake loop with the stall's dedupe key; refused with `SessionRequired` |
+| `task.created`, `task.transition`, `workspace.added` | Unassigned | Task-only and not projected: the spool walks past these rows without a record. No reviewed mapping exists yet. |
+| `attempt.created`, `attempt.state_changed` | Unassigned | Task-only and not projected: walked past. Attempt identity has no member in the v2 task scope. |
+| `approval.requested`, `approval.approved`, `approval.superseded` | `supervision` | Task-scoped `mcao.siem.event/v2` (`data.scope` `task`), outcome `not_applicable`. `data.user` is the home's trusted requester pseudonym. `actor` is `user` with that pseudonym for a decision by the daemon's local account, and `agent` with the agent identifier for an agent request. Any other row is recorded by the daemon, and no raw approver name is emitted. |
+| `approval.rejected`, `approval.refused` | `supervision` | Task-scoped `mcao.siem.event/v2`, outcome `rejected`. The actor rule of the row above applies. A refusal records only the raw actor id, so only the local account is recognised there; any other actor is recorded by the daemon. |
+| `delivery.*`, `review.changes_requested` | Unassigned | Task-only and not projected: walked past. Delivery categories and the `commit` member need their own review. |
+| `policy.changed` | `supervision` | Task-scoped `mcao.siem.event/v2` on the replaced task, outcome `not_applicable`. The journal names no policy, so `scope` `policy` is not used and the replacement task is not carried. |
+| `task.stalled` | `supervision` | Task-scoped `mcao.siem.event/v2`, outcome `not_applicable`. The dedupe key stays in the journal. |
 | Any new session-scoped kind | Unassigned | Refused with `UnmappedKind` until reviewed mapping exists |
+| Any new task-only kind | Unassigned | Walked past without a record until reviewed mapping exists |
 
 A task can have multiple attempts and sessions. The mapper must not attach the latest session to a
-task-only fact or mint a session ID to make that fact fit the released activity schema. Missing
-session provenance requires a producer change or an authoritative contract decision. This task
-publishes that boundary; instrumentation and shipping are subsequent board scope. DPES-739 adds the
-`session.relaunch_requested`, `policy.changed` and `task.stalled` producers. The last two are
-task-only and stay unprojected; no delivery authority changes.
+task-only fact or mint a session ID to make that fact fit the released activity schema. Task-only
+facts use the v2 task scope instead, which names the task and carries no session. Missing session
+provenance on any other fact still requires a producer change or an authoritative contract decision.
 
 ## Compatibility and privacy
 
@@ -221,9 +222,10 @@ diff -r extracted docs/audit-envelope/fixtures/aec-v2.0.0
 
 Exporter impact of v2.0.0:
 
-- **Emission is unchanged.** The exporter emits only `mcao.siem.event/v1` `audit.activity` events
-  in `motif.audit.signed-batch/v2` frames. v1 is byte-identical in v2.0.0, and the v1 corpus,
-  canonical cases and batch vectors are unchanged. The exporter's signed bytes match the vectors.
+- **Emission gains task-scoped events (DPES-739).** Session-scoped rows still emit
+  `mcao.siem.event/v1`. Task-only approval decisions, policy changes and task stalls emit
+  `mcao.siem.event/v2` with `scope` `task` in the same `motif.audit.signed-batch/v2` frames. v1 is
+  byte-identical in v2.0.0, so the v1 corpus, canonical cases and batch vectors still apply.
 - **Chain semantics already hold.** The spool hashes the exact stored canonical bytes of the
   previous entry, with a `sha256:` prefix and no domain prefix, from `seq` 0 with a null `prev_hash`.
   That is the hash input the v2 specification states for both versions.
@@ -232,6 +234,14 @@ Exporter impact of v2.0.0:
   scope presence rules (`session`, `task`, `policy`). Without this change a conformant batch with a
   v2 event fails frame validation. Application/cloud v2 events are still refused, as the release
   states.
-- **Not required, not done.** Emitting v2 events needs a journal mapping for `approval.*`,
-  `policy.changed` and `task.stalled` that the contract leaves to the producer, and the release's
-  reader-first adoption sequence says producers enable only after a deployed accepting reader.
+- **Producer mapping and adoption (DPES-739).** The release leaves the category of `approval.*`,
+  `policy.changed` and `task.stalled` to the producer. This repository uses `supervision`, with
+  outcome `rejected` for a rejected or refused approval. Under the reader-first adoption sequence, a
+  receiver must accept `mcao.siem.event/v2` before a home runs this build. The spool is one ordered,
+  hash-chained stream per home, and the exporter resends stored bytes unchanged. A receiver that
+  answers a v2 record with `rejected` or `quarantined`, or refuses the batch, leaves the cursor in
+  place, so every later record, including v1 session events, waits behind it. Reverting this release
+  does not remove the stored record. Recovery requires a receiver that accepts the queued
+  `mcao.siem.event/v2` records. `siem-disarm` does not help, since it leaves the spool and cursor
+  untouched, and `quarantine_poison_rows` covers only rows MCAO refuses itself (see
+  `docs/siem-export.md`).

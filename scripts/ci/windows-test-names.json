@@ -2121,7 +2121,7 @@
    "empty_source_task_id_projects_to_null_that_the_released_schema_accepts",
    "every_lifecycle_transition_journals_its_audit_event",
    "driven_lifecycle_flows_journal_only_reviewed_kinds",
-   "policy_change_is_journaled_on_the_replaced_task_and_refuses_projection",
+   "policy_change_is_journaled_on_the_replaced_task_and_projects_task_scoped",
    "relaunch_projects_as_supervision_with_the_local_account_as_requester",
    "signed_batch_of_released_rows_verifies_and_carries_no_credentials",
    "stored_release_row_masks_credentials_in_operator_reason",

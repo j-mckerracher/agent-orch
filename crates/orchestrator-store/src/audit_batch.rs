@@ -1,12 +1,12 @@
 //! Signed batches for AEC `motif.audit.signed-batch/v2`.
 //!
 //! Builds the closed batch frame from rows the caller selected for one task, projects each row
-//! into its `mcao.siem.event/v1` envelope, signs the canonical unsigned frame with Ed25519, and
+//! into its released envelope, signs the canonical unsigned frame with Ed25519, and
 //! verifies received bytes. Key storage, the receiver's authenticated key registry, and delivery
 //! belong to their owners and are not implemented here. A passing verification checks the frame
 //! and the signature only: it accepts no event, whose profile, producer, and authorization checks
 //! stay separate. Verification admits `mcao.siem.event/v1` and `mcao.siem.event/v2` events, as the
-//! v2.0.0 contract registers both. Building emits `mcao.siem.event/v1` only.
+//! v2.0.0 contract registers both. Building emits both profiles, as each row's scope selects.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,7 @@ use thiserror::Error;
 
 use crate::audit_canonical::{self, CanonicalError, Json};
 use crate::audit_envelope::{
-    project_session_activity, AuditActivity, ProjectionError, TrustedContext, WriterFields,
+    project_activity, ProjectedActivity, ProjectionError, TrustedContext, WriterFields,
 };
 use crate::TaskDurableEvent;
 
@@ -83,7 +83,7 @@ pub fn build_signed_batch(
 ) -> Result<Vec<u8>, BatchError> {
     let mut projected = Vec::with_capacity(events.len());
     for (row, writer) in events {
-        let activity = project_session_activity(row, contract, context, writer)?;
+        let activity = project_activity(row, contract, context, writer)?;
         projected.push(from_value(&serde_json::to_value(&activity)?));
     }
     Ok(sign_canonical_events(header, projected, key)?.frame)
@@ -96,7 +96,8 @@ pub(crate) struct SignedBatch {
     pub(crate) batch_sha256: String,
 }
 
-/// Signs already-projected events. Each event is a canonical `mcao.siem.event/v1` object.
+/// Signs already-projected events. Each event is a canonical object in a registered
+/// `mcao.siem.event` profile.
 pub(crate) fn sign_canonical_events(
     header: &BatchHeader<'_>,
     events: Vec<Json>,
@@ -136,7 +137,7 @@ pub(crate) fn sign_canonical_bytes<'a>(
 }
 
 /// Canonical bytes of one projected activity: the form the spool stores and the batch carries.
-pub(crate) fn canonical_activity(activity: &AuditActivity) -> Result<Vec<u8>, BatchError> {
+pub(crate) fn canonical_activity(activity: &ProjectedActivity) -> Result<Vec<u8>, BatchError> {
     match from_value(&serde_json::to_value(activity)?) {
         Json::Object(members) => Ok(audit_canonical::canonical_members(&members)),
         _ => Err(BatchError::Frame("event is not an object")),
