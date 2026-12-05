@@ -51,8 +51,8 @@ const MAX_PR_URL_CHARS: usize = 512;
 const MAX_REPOSITORY_CHARS: usize = 201;
 
 const HANDOFF_COLUMNS: &str = "task_id, run_id, attempt, base_sha, candidate_sha, branch, state, \
-     reason, pr_number, pr_url, repository, base_branch, pushed_sha, version, created_at, \
-     updated_at, correlation_id";
+     reason, hold_reason, pr_number, pr_url, repository, base_branch, pushed_sha, version, \
+     created_at, updated_at, correlation_id";
 
 /// State of one handoff receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +144,9 @@ pub struct HandoffReceipt {
     pub state: HandoffState,
     /// Set when failed.
     pub reason: Option<String>,
+    /// Why an open receipt waits, when a guard holds it (migration 0143). Kept only on `pending` and
+    /// `adopted`, and cleared when the receipt moves on. A short code, never text from the forge.
+    pub hold_reason: Option<String>,
     /// Set when `pr_opened`: the pull request the receipt opened.
     pub pull_request: Option<HandoffPullRequest>,
     /// 1 when written, plus one on every state change.
@@ -179,6 +182,9 @@ pub enum HandoffError {
     /// A failed receipt needs a reason of 1 to 64 characters of `a-z`, `0-9` and `_`; the other
     /// states take none.
     BadReason,
+    /// A hold is a code of 1 to 64 characters of `a-z`, `0-9` and `_`, and only a pending or adopted
+    /// receipt takes one.
+    BadHold,
     /// The task already has an open receipt or a pull request. A second one is refused.
     TaskBusy,
     /// The key is stored with another base, candidate or branch. Nothing was written.
@@ -197,6 +203,7 @@ impl fmt::Display for HandoffError {
             Self::BadSha => "a commit is 40 lower-case hex characters",
             Self::BadBranch => "a branch name is 1 to 255 characters without controls",
             Self::BadReason => "a failed receipt needs a short reason code, others none",
+            Self::BadHold => "a hold is a short code kept only on a pending or adopted receipt",
             Self::TaskBusy => "the task already has an open handoff receipt or a pull request",
             Self::BindingChanged => "the stored handoff receipt has another binding",
             Self::IllegalTransition => "illegal handoff receipt transition",
@@ -299,8 +306,8 @@ impl SqliteStore {
                 return Err(StoreError::from(HandoffError::IllegalTransition));
             }
             let moved = sqlx::query(
-                "UPDATE handoff_receipts SET state = ?, reason = ?, version = version + 1, \
-                 updated_at = CURRENT_TIMESTAMP \
+                "UPDATE handoff_receipts SET state = ?, reason = ?, hold_reason = NULL, \
+                 version = version + 1, updated_at = CURRENT_TIMESTAMP \
                  WHERE task_id = ? AND run_id = ? AND attempt = ? AND state = ?",
             )
             .bind(to.as_str())
@@ -315,6 +322,53 @@ impl SqliteStore {
             if moved != 1 {
                 return Err(StoreError::from(HandoffError::IllegalTransition));
             }
+            let saved = read_receipt(&mut transaction, &task_id, &run_id, attempt)
+                .await?
+                .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            transaction.commit().await?;
+            Ok(saved)
+        })
+    }
+
+    /// Sets or clears the reason an open receipt waits on (migration 0143). A hold is not a transition:
+    /// the state and the version stay as they are. `Some(code)` takes a code of 1 to 64 characters of
+    /// `a-z`, `0-9` and `_`, and only a `pending` or `adopted` receipt takes one. `None` clears it. An
+    /// unknown receipt fails with `RecordNotFound`.
+    pub fn set_handoff_hold(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        attempt: u32,
+        hold: Option<&str>,
+    ) -> Result<HandoffReceipt, StoreError> {
+        if hold.is_some_and(|code| !valid_reason(code)) {
+            return Err(HandoffError::BadHold.into());
+        }
+        let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
+        let hold = hold.map(str::to_owned);
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let current = read_receipt(&mut transaction, &task_id, &run_id, attempt)
+                .await?
+                .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
+            let open = matches!(current.state, HandoffState::Pending | HandoffState::Adopted);
+            if hold.is_some() && !open {
+                return Err(StoreError::from(HandoffError::BadHold));
+            }
+            if current.hold_reason == hold {
+                transaction.commit().await?;
+                return Ok(current);
+            }
+            sqlx::query(
+                "UPDATE handoff_receipts SET hold_reason = ? \
+                 WHERE task_id = ? AND run_id = ? AND attempt = ?",
+            )
+            .bind(&hold)
+            .bind(&task_id)
+            .bind(&run_id)
+            .bind(i64::from(attempt))
+            .execute(&mut *transaction)
+            .await?;
             let saved = read_receipt(&mut transaction, &task_id, &run_id, attempt)
                 .await?
                 .ok_or_else(|| missing(&task_id, &run_id, attempt))?;
@@ -414,7 +468,7 @@ impl SqliteStore {
                 return Ok(false);
             }
             let moved = sqlx::query(
-                "UPDATE handoff_receipts SET state = 'pr_pending', version = version + 1, \
+                "UPDATE handoff_receipts SET state = 'pr_pending', hold_reason = NULL, version = version + 1, \
                  updated_at = CURRENT_TIMESTAMP \
                  WHERE task_id = ? AND run_id = ? AND attempt = ? AND state = 'adopted'",
             )
@@ -461,7 +515,7 @@ impl SqliteStore {
                 return Err(StoreError::from(HandoffError::BadPullRequest));
             }
             let moved = sqlx::query(
-                "UPDATE handoff_receipts SET state = 'pr_opened', version = version + 1, \
+                "UPDATE handoff_receipts SET state = 'pr_opened', hold_reason = NULL, version = version + 1, \
                  pr_number = ?, pr_url = ?, repository = ?, base_branch = ?, pushed_sha = ?, \
                  updated_at = CURRENT_TIMESTAMP \
                  WHERE task_id = ? AND run_id = ? AND attempt = ? AND state = 'pr_pending'",
@@ -792,6 +846,7 @@ fn handoff_from_row(row: &SqliteRow) -> Result<HandoffReceipt, StoreError> {
         state: HandoffState::parse(&state)
             .ok_or_else(|| corrupt("a stored handoff receipt state is unknown".to_owned()))?,
         reason: row.try_get("reason")?,
+        hold_reason: row.try_get("hold_reason")?,
         pull_request,
         version: small(row, "version")?,
         created_at: crate::instant::instant(row, "created_at")?,
