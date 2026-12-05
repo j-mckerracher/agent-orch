@@ -857,6 +857,21 @@ impl SqliteStore {
         })
     }
 
+    /// Whether a message was marked delivered to this session. A launch whose prompt the agent refused leaves its
+    /// messages delivered and unread, so the failure must say they need sending again.
+    pub fn messages_delivered_to_session(&self, session_id: &str) -> Result<bool, StoreError> {
+        let session_id = session_id.to_owned();
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM task_messages WHERE delivered_session_id = ?)",
+            )
+            .bind(&session_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
+        })
+    }
+
     /// The undelivered replies of a task, oldest first, with the text the worker reads.
     pub fn pending_replies(&self, task_id: &str) -> Result<Vec<PendingReply>, StoreError> {
         let task_id = task_id.to_owned();
