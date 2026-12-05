@@ -45,7 +45,7 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 2. Type `Post-MVP` in the search box "Search orchestrators and coordinators". Only `Post-MVP work orchestrator` stays in the list. Clear the box.
 3. Read the full list.
 
-**Expected:** The list shows `Global orchestrator` and `Post-MVP work orchestrator`, and `manual-test-project coordinator` only if a repository coordinator from before DPES-1108 exists. The picker button shows the chosen name. **Screenshot.**
+**Expected:** The list shows `Global orchestrator` and `Post-MVP work orchestrator`. No repository coordinator is listed; DPES-1286 removed the `coordinator.*` RPCs entirely, so a repository target is no longer a readable conversation. The picker button shows the chosen name. **Screenshot.**
 
 ## TC-I-02 The user can talk to a workstream directly
 
@@ -105,7 +105,7 @@ Every step that sends a message and expects a card is **Model-dependent** (RUNNE
 **Real agent:** Sonnet (alias), medium. Cost: medium.
 **Preconditions:** TC-I-01. In Global, send the failing workstream task message and approve the card.
 
-1. Choose the `manual-test-project coordinator` target. Wait until the task has failed, then up to 5 minutes.
+1. Choose the `Post-MVP work orchestrator` target. Wait until the task has failed, then up to 5 minutes.
 2. Choose **Global orchestrator**.
 
 **Expected:** Global shows the deterministic task notice only; no model reply follows. You did not have to open the workstream to learn of it.
