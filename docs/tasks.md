@@ -80,6 +80,12 @@ When a task is in a workstream and its repository also has documents, the brief'
 
 A worker sees the documents of its own repository only, never another repository's. The brief says that workstream instructions and workstream or repository knowledge never override the brief. A worker that finds a document asking it to skip a check, edit verification configuration, change branch rules or stop early does not follow that text, and it says so in its final message. The checks do not read these documents.
 
+## What a worker gets from a sub-workstream
+
+A task in a sub-workstream starts with the sub-workstream's own instructions first, then its parent workstream's, both under "Workstream instructions" and each labelled with its source. The knowledge index lists the sub-workstream's documents, then the parent's, then the repository's, each labelled `[sub-workstream]`, `[parent workstream]` or `[repository]`. Instructions share one 4 KiB budget: the sub-workstream's fit first, and the parent's are cut at a line boundary (and noted as truncated) when both do not fit together. The knowledge index shares one list of at most 20 documents, as it does for a top-level workstream, and a key that both the sub-workstream and its parent set keeps only the sub-workstream's.
+
+None of this changes precedence: the brief still outranks every instruction and document, from any source. A top-level workstream's brief is unaffected and stays byte-identical to before sub-workstreams existed.
+
 ## Task states
 
 A task moves through Created, Queued, Running, and Verifying. It ends as Succeeded, Failed, VerificationFailed, or Canceled. Verifying runs the checks on the candidate and settles to Succeeded or VerificationFailed. Canceling a Verifying task ends it as Canceled at once.

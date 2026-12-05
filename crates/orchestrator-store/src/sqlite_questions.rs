@@ -15,7 +15,7 @@ use std::fmt;
 use std::io;
 
 use orchestrator_core::question::{
-    QuestionOption, QuestionRouting, QuestionStance, check_question_detailed, check_reply,
+    check_question_detailed, check_reply, QuestionOption, QuestionRouting, QuestionStance,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
@@ -28,7 +28,7 @@ use crate::{SqliteStore, StoreError};
 /// 2100-01-01 in milliseconds; migration 0064 bounds `until_ms` by the same number.
 const MAX_UNTIL_MS: i64 = 4_102_444_800_000;
 const COLUMNS: &str = "id, subject_id, set_by, state, created_at, question, options_json, \
-     question_key, question_scope, question_turn_id, recommended_option, routing, stance";
+     question_key, question_scope, question_turn_id, recommended_option, routing, stance, routed_at_ms";
 
 /// Who raised a question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,8 @@ pub struct DecisionQuestion {
     pub routing: QuestionRouting,
     /// The stance in force when the question was raised. Escalation follows this, not the setting now.
     pub stance: QuestionStance,
+    /// When the question reached its current tier, in Unix milliseconds. Idle escalation measures from it.
+    pub routed_at_ms: i64,
     pub created_at: String,
     /// `None` while the question is open.
     pub closing: Option<QuestionClosing>,
@@ -327,8 +329,8 @@ impl SqliteStore {
             sqlx::query(
                 "INSERT INTO decision_holds \
                  (id, subject_kind, subject_id, set_by, question, options_json, question_key, \
-                  question_scope, question_turn_id, recommended_option, routing, stance) \
-                 VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  question_scope, question_turn_id, recommended_option, routing, stance, routed_at_ms) \
+                 VALUES (?, 'question', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
             )
             .bind(&id)
             .bind(&subject_id)
@@ -397,11 +399,13 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             open_question(&mut transaction, &question_id).await?;
+            let routed_at_ms = i64::try_from(audit.created_at_ms).unwrap_or(i64::MAX);
             let moved = sqlx::query(
-                "UPDATE decision_holds SET routing = ? \
+                "UPDATE decision_holds SET routing = ?, routed_at_ms = ? \
                  WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = ?",
             )
             .bind(to.as_str())
+            .bind(routed_at_ms)
             .bind(&question_id)
             .bind(from.as_str())
             .execute(&mut *transaction)
@@ -535,12 +539,14 @@ impl SqliteStore {
                 // Migration 0116 rejects updating `stance` when it is already `always_decide`,
                 // so legacy user-routed rows created under always_decide update `routing` only.
                 let sql = if stance == "always_decide" {
-                    "UPDATE decision_holds SET routing = CASE \
+                    "UPDATE decision_holds SET routed_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000, \
+                     routing = CASE \
                      WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
                      THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
                      WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"
                 } else {
-                    "UPDATE decision_holds SET stance = 'always_decide', routing = CASE \
+                    "UPDATE decision_holds SET stance = 'always_decide', \
+                     routed_at_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000, routing = CASE \
                      WHEN question_scope IS NULL OR question_scope = 'conversation:global' \
                      THEN 'global_orchestrator' ELSE 'dispatching_orchestrator' END \
                      WHERE id = ? AND subject_kind = 'question' AND state = 'active' AND routing = 'user'"
@@ -791,6 +797,7 @@ fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
             .ok_or_else(|| corrupt(format!("unknown question routing {routing_raw:?}")))?,
         stance: QuestionStance::parse(&stance_raw)
             .ok_or_else(|| corrupt(format!("unknown question stance {stance_raw:?}")))?,
+        routed_at_ms: row.try_get("routed_at_ms")?,
         created_at: crate::instant::instant(&row, "created_at")?,
         closing: None,
         deferred_until: None,

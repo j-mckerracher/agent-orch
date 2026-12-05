@@ -4,13 +4,17 @@
 //! autonomy pass directly, as the matcher thread does. No agent CLI is launched: the project
 //! roots do not exist.
 
+use std::sync::Arc;
+
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
 use orchestrator_core::question::QuestionStance;
+use orchestrator_core::supervision::ManualClock;
 use orchestrator_core::workstream::{Objective, Workstream, MAX_CHILD_WORKSTREAMS};
+use orchestrator_diagnostics::Diagnostics;
 use orchestrator_store::{
     ConversationTarget, CoordinatorTarget, ProposalState, SettingsPatch, TurnBlock, TurnPermission,
-    TurnTrigger,
+    TurnTrigger, WakeKind,
 };
 
 use super::actions::project_code;
@@ -22,7 +26,9 @@ use super::conversation_runtime::{
     TurnControl, TurnRequest,
 };
 use super::conversation_snapshot::build_snapshot;
+use super::wake::WakeService;
 use super::*;
+use crate::activity::ActivityBoard;
 
 const BETA: &str = "/private/canary-root/beta";
 const WORDS: &str = "Split the work.";
@@ -703,4 +709,194 @@ fn a_top_level_reply_that_splits_stores_the_card_with_its_parent_filled_in() {
     );
     let counts = api.store.workstream_cap_hit_counts("ws-top").unwrap();
     assert_eq!((counts.depth, counts.breadth), (0, 0));
+}
+
+/// The wake service of `api` on `clock`, whose time the test moves by hand.
+fn wake_on(api: &DaemonApi, clock: &Arc<ManualClock>) -> WakeService {
+    WakeService::new(
+        api.store.clone(),
+        api.conversations.clone(),
+        Arc::new(ActivityBoard::default()),
+        clock.clone(),
+        api.config.load.clone(),
+        Diagnostics::memory(),
+        api.stalls.clone(),
+    )
+}
+
+/// A top-level `ws-top` that splits one child off and routes to it on its own wake turn. Returns the
+/// child's id and the id of the request routed to it.
+fn split_off_and_route(api: &DaemonApi) -> (String, String) {
+    top_declaring_alpha(api, "ws-top");
+    let code = project_code(ALPHA);
+    let actions = format!(
+        r#"{create}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}}"#,
+        create = create_in(&code, r#", "ref": "a""#),
+    );
+    begin_turn(
+        api,
+        &ConversationTarget::Workstream("ws-top".into()),
+        "wake-1",
+        TurnTrigger::Wake,
+    );
+    let ids = complete_workstream_turn(api, "ws-top", "wake-1", &actions);
+    assert_eq!(run(api, "wake-1", &ids), 2);
+    let child = proposal(api, &ids[0]).result_ref.unwrap();
+    let request = proposal(api, &ids[1])
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+    (child, request)
+}
+
+#[test]
+fn a_stalled_sub_workstream_gives_its_parent_exactly_one_notice() {
+    let (_directory, api) = new_api();
+    split_off_and_route(&api);
+    let clock = Arc::new(ManualClock::new(crate::executor::unix_now_ms()));
+    let base_interval_secs = api
+        .store
+        .orchestrator_settings()
+        .unwrap()
+        .supervision
+        .base_interval_secs;
+    clock.advance(u64::from(base_interval_secs) * 2 * 1000 + 60_000);
+    let wake = wake_on(&api, &clock);
+    wake.tick().unwrap();
+    wake.tick().unwrap();
+
+    let parent = api
+        .store
+        .wake_records_page("conversation:workstream:ws-top", 50)
+        .unwrap()
+        .0;
+    let notices: Vec<_> = parent
+        .iter()
+        .filter(|record| record.dedupe_key.starts_with("child_stall:"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{parent:?}");
+    assert_eq!(notices[0].kind, WakeKind::CoordinatorReport);
+    let global = api
+        .store
+        .wake_records_page("conversation:global", 50)
+        .unwrap()
+        .0;
+    assert!(global
+        .iter()
+        .all(|record| !record.dedupe_key.starts_with("child_stall:")));
+}
+
+#[test]
+fn a_sub_workstreams_report_wakes_its_parent_and_never_global() {
+    let (_directory, api) = new_api();
+    let (child, request) = split_off_and_route(&api);
+    begin_turn(
+        &api,
+        &ConversationTarget::Workstream(child.clone()),
+        "wake-kid",
+        TurnTrigger::Wake,
+    );
+    let report = format!(
+        r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request}", "note": "The export runs again."}}"#
+    );
+    let block = parse_block(&held(&report), BlockScope::SubWorkstream(&child)).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn("wake-kid", TurnBlock::Accepted(block))
+        .unwrap()
+        .expect("the turn is open");
+    assert_eq!(run(&api, "wake-kid", &ids), 1);
+
+    let clock = Arc::new(ManualClock::new(crate::executor::unix_now_ms()));
+    wake_on(&api, &clock).tick().unwrap();
+    let parent = api
+        .store
+        .wake_records_page("conversation:workstream:ws-top", 50)
+        .unwrap()
+        .0;
+    assert!(
+        parent
+            .iter()
+            .any(|record| record.kind == WakeKind::CoordinatorReport),
+        "{parent:?}"
+    );
+    let global = api
+        .store
+        .wake_records_page("conversation:global", 50)
+        .unwrap()
+        .0;
+    assert!(
+        global
+            .iter()
+            .all(|record| record.kind != WakeKind::CoordinatorReport),
+        "{global:?}"
+    );
+}
+
+#[test]
+fn a_top_level_workstreams_report_still_wakes_global() {
+    let (_directory, api) = new_api();
+    top_declaring_alpha(&api, "ws-top");
+    api.store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            "g-wake",
+            WORDS,
+            "test-runtime",
+            "1.0.0",
+            TurnTrigger::Wake,
+            Vec::new(),
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            "g-wake",
+            TurnPermission {
+                level: PermissionLevel::Auto,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let route = r#"{"kind": "coordinator.route", "workstream_id": "ws-top", "work": "Fix the nightly export."}"#;
+    let block = parse_block(&held(route), BlockScope::Global).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn("g-wake", TurnBlock::Accepted(block))
+        .unwrap()
+        .expect("the turn is open");
+    assert_eq!(run(&api, "g-wake", &ids), 1);
+    let request = proposal(&api, &ids[0])
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+
+    begin_turn(
+        &api,
+        &ConversationTarget::Workstream("ws-top".into()),
+        "wake-top",
+        TurnTrigger::Wake,
+    );
+    let report = format!(
+        r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{request}", "note": "The export runs again."}}"#
+    );
+    let ids = complete_workstream_turn(&api, "ws-top", "wake-top", &report);
+    assert_eq!(run(&api, "wake-top", &ids), 1);
+
+    let clock = Arc::new(ManualClock::new(crate::executor::unix_now_ms()));
+    wake_on(&api, &clock).tick().unwrap();
+    let global = api
+        .store
+        .wake_records_page("conversation:global", 50)
+        .unwrap()
+        .0;
+    assert!(
+        global
+            .iter()
+            .any(|record| record.kind == WakeKind::CoordinatorReport),
+        "{global:?}"
+    );
 }
