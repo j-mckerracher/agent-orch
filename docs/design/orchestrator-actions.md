@@ -88,6 +88,7 @@ Events the daemon records as wake candidates:
 | Credential or sign-in needed | Catalog and runtime failures | Deterministic notice. |
 | Daemon start after downtime | Reconcile | One catch-up model turn. |
 | Active work check | Workload-scaled timer, when monitoring is on, quiet or away | Restricted model turn with the current snapshot. No timer at zero work. |
+| Action proposal failed | Action execution | Model turn, routed into the orchestrator's own session: explain the failure and propose a fixed retry. Skipped for a dependency cascade failure and for pause, autonomy-off or web-content refusals; capped at 2 consecutive unattended retries per scope, then one notice-only entry. |
 
 Rules:
 
