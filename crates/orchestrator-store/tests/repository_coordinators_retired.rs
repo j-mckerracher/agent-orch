@@ -7,12 +7,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orchestrator_store::{CoordinatorTarget, OpenItemKind, SqliteStore};
+use orchestrator_core::contract::{
+    AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
+};
+use orchestrator_core::question::QuestionRouting;
+use orchestrator_store::{ConversationTarget, CoordinatorTarget, OpenItemKind, SqliteStore};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
 
 const RETIRE: i64 = 142;
+
+/// The clock the open-item reads take. No seeded row depends on it.
+const NOW: u64 = 1_794_901_798_000;
 
 /// Two repository coordinators and one already retired. `p1` owns a Waiting task and an open
 /// request, `p2` is idle. Under workstream `w1` sits sub-workstream `w1-kid` with its own routed
@@ -224,7 +231,7 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
     assert_eq!(history(&path), before);
 
     // Unwoken repository requests are woken, because no coordinator is left to wake. A workstream
-    // request is not touched, and no report is: the next scan tells Global about each one.
+    // request is not touched. A repository report is not touched either, and no wake scan reads it.
     assert_eq!(
         scalars(
             &path,
@@ -246,7 +253,7 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
         .map(|report| report.id)
         .collect();
     unwoken.sort();
-    assert_eq!(unwoken, ["rep-project", "rep-ws"]);
+    assert_eq!(unwoken, ["rep-ws"]);
 
     // An open proposal of a repository conversation can never run. A pending one expires and its
     // hold is released, and an approved one that has not run fails. A decided one, and one in the
@@ -343,10 +350,6 @@ fn a_task_of_a_retired_coordinator_has_no_supervisor_and_a_workstream_task_keeps
 
     // The Waiting task keeps its owner as history and goes to Global: there is no active scope.
     assert_eq!(store.task_supervisor("t-busy").unwrap(), None);
-    assert_eq!(
-        store.task_coordinator("t-busy").unwrap(),
-        Some(("p1".to_owned(), Some("r-open".to_owned())))
-    );
     assert_eq!(store.task_supervisor("t-idle").unwrap(), None);
     // A task of the sub-workstream stays with it, and so does the request it serves.
     assert_eq!(
@@ -481,4 +484,207 @@ fn a_store_with_no_coordinators_is_left_as_it_was() {
     ] {
         assert_eq!(scalars(&path, statement), ["0"], "{statement}");
     }
+}
+
+/// A valid contract, so the store can read the wake facts of a task seeded in this file.
+fn contract(id: &str, project_id: &str) -> TaskContract {
+    TaskContract {
+        id: id.into(),
+        project_id: project_id.into(),
+        parent_id: None,
+        objective: "Export the report.".into(),
+        kind: TaskKind::Implement,
+        agent: "codex".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::LocalReview,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        work_item: None,
+        permission: Default::default(),
+        execution_target: Some(ExecutionTarget::Local),
+        title: None,
+    }
+}
+
+/// Inserts a task before 0142, owned by `owner` when given. `state` is the stored JSON of a
+/// `TaskState`, such as `"Waiting"`.
+fn insert_task(path: &Path, state: &str, contract: &TaskContract, owner: Option<&str>) {
+    let contract_json = serde_json::to_string(contract).unwrap();
+    let mut connection = connect(path);
+    runtime().block_on(async {
+        sqlx::query(
+            "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, \
+             coordinator_project_id) VALUES (?, ?, NULL, ?, ?, 1, ?)",
+        )
+        .bind(&contract.id)
+        .bind(&contract.project_id)
+        .bind(state)
+        .bind(contract_json)
+        .bind(owner)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    });
+}
+
+/// AC4, store side. A Waiting task of a retired coordinator, with no workstream and an open
+/// question, has no supervisor, and its wake facts name Global.
+#[test]
+fn a_waiting_task_of_a_retired_coordinator_is_supervised_by_global() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    insert_task(&path, r#""Waiting""#, &contract("t-asks", "p1"), Some("p1"));
+    accepted(
+        &path,
+        r#"INSERT INTO decision_holds
+            (id, subject_kind, subject_id, set_by, question, options_json, routing)
+           VALUES ('q-asks', 'question', 't-asks', 'worker', 'Which format?',
+                   '["csv","json"]', 'dispatching_orchestrator')"#,
+    );
+    let store = SqliteStore::new(&path).unwrap();
+
+    assert_eq!(store.task_supervisor("t-asks").unwrap(), None);
+    let facts = store.task_wake_facts("t-asks").unwrap().unwrap();
+    assert_eq!(facts.scope, "conversation:global");
+    assert_eq!(
+        facts.question_routing,
+        Some(QuestionRouting::DispatchingOrchestrator)
+    );
+}
+
+/// AC5. A Running task of a retired coordinator, with no workstream, is Global's work, and no
+/// scope names a repository conversation.
+#[test]
+fn a_running_task_of_a_retired_coordinator_counts_as_global_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    insert_task(&path, r#""Running""#, &contract("t-run", "p1"), Some("p1"));
+    let store = SqliteStore::new(&path).unwrap();
+
+    let loads = store.supervision_load().unwrap();
+    let global = loads
+        .iter()
+        .find(|load| load.scope == "conversation:global")
+        .unwrap();
+    assert_eq!(global.running_tasks, 1);
+    assert!(
+        loads
+            .iter()
+            .all(|load| !load.scope.starts_with("conversation:project:"))
+    );
+}
+
+/// AC6. A request of a retired repository coordinator is history, so no open item lists it.
+#[test]
+fn a_request_of_a_retired_coordinator_is_not_open_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    let store = SqliteStore::new(&path).unwrap();
+
+    let requests: Vec<String> = store
+        .global_open_items(NOW, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.kind == OpenItemKind::RoutedRequest)
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(requests, ["r-ws"]);
+}
+
+/// AC8. A legacy repository request and report read as nothing, and a workstream's still read.
+#[test]
+fn a_legacy_request_and_report_read_as_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    let store = SqliteStore::new(&path).unwrap();
+
+    assert!(store.routed_request("r-open").unwrap().is_none());
+    assert!(store.coordinator_report("rep-project").unwrap().is_none());
+    assert!(store.routed_request("r-ws").unwrap().is_some());
+    assert!(store.coordinator_report("rep-ws").unwrap().is_some());
+}
+
+/// Legacy rows of the kinds the repository coordinators left, added to [`SEED`] before 0142.
+const LEGACY_ROWS: &str = r#"
+INSERT INTO coordinator_entries (id, project_id, kind, author, body) VALUES
+    ('ce-legacy', 'p1', 'message', 'user', 'Legacy note.');
+INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, needs_model, state)
+    VALUES ('wake-legacy', 'conversation:project:p1', 'task_failed', 't-busy', 'legacy-wake',
+            'Task t-busy waits.', 1, 'pending');
+INSERT INTO idempotency_records (key, method, fingerprint, result) VALUES
+    ('k-legacy', 'coordinator.send_message',
+     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+     '{"status":"success","body":{"entry_id":"ce-legacy"}}');
+INSERT INTO conversation_audit (action, scope, entries_deleted, turns_deleted) VALUES
+    ('clear', 'conversation:project:p1', 3, 1);
+"#;
+
+/// The tables migration 0142 leaves in place, each counted as one JSON row.
+const COUNTED: [&str; 13] = [
+    "SELECT json_array('routed_requests', COUNT(*)) FROM routed_requests",
+    "SELECT json_array('coordinator_reports', COUNT(*)) FROM coordinator_reports",
+    "SELECT json_array('coordinator_scopes', COUNT(*)) FROM coordinator_scopes",
+    "SELECT json_array('conversations', COUNT(*)) FROM conversations",
+    "SELECT json_array('conversation_entries', COUNT(*)) FROM conversation_entries",
+    "SELECT json_array('conversation_turns', COUNT(*)) FROM conversation_turns",
+    "SELECT json_array('coordinator_entries', COUNT(*)) FROM coordinator_entries",
+    "SELECT json_array('wake_records', COUNT(*)) FROM wake_records",
+    "SELECT json_array('idempotency_records', COUNT(*)) FROM idempotency_records",
+    "SELECT json_array('action_proposals', COUNT(*)) FROM action_proposals",
+    "SELECT json_array('memory_entries', COUNT(*)) FROM memory_entries",
+    "SELECT json_array('memory_archive', COUNT(*)) FROM memory_archive",
+    "SELECT json_array('conversation_audit', COUNT(*)) FROM conversation_audit",
+];
+
+fn row_counts(path: &Path) -> Vec<String> {
+    let mut counts = Vec::new();
+    for statement in COUNTED {
+        counts.extend(scalars(path, statement));
+    }
+    counts
+}
+
+/// AC10. A store migrated through 0142 and seeded with legacy project rows keeps every one of
+/// them when the E4 read and clear paths run against it. Migration 0142 moves two memory rows
+/// and writes its own remove audits, so the counts are taken once it has applied.
+#[test]
+fn the_e4_read_and_clear_paths_keep_every_legacy_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    accepted(&path, LEGACY_ROWS);
+    let store = SqliteStore::new(&path).unwrap();
+    let before = row_counts(&path);
+
+    assert!(store.routed_request("r-open").unwrap().is_none());
+    assert!(store.coordinator_report("rep-project").unwrap().is_none());
+    assert_eq!(store.task_supervisor("t-busy").unwrap(), None);
+    let requests: Vec<String> = store
+        .unwoken_routed_requests(10)
+        .unwrap()
+        .into_iter()
+        .map(|request| request.id)
+        .collect();
+    assert_eq!(requests, ["r-ws"]);
+    let reports: Vec<String> = store
+        .unwoken_coordinator_reports(10)
+        .unwrap()
+        .into_iter()
+        .map(|report| report.id)
+        .collect();
+    assert_eq!(reports, ["rep-ws"]);
+    store.supervision_load().unwrap();
+    store.global_open_items(NOW, 100).unwrap();
+
+    // Both workstream conversations hold nothing, so each clear is a no-op with no audit row.
+    for id in ["w1", "w1-kid"] {
+        let outcome = store
+            .clear_conversation_history(&ConversationTarget::Workstream(id.to_owned()))
+            .unwrap();
+        assert!(!outcome.cleared, "{id}");
+    }
+
+    assert_eq!(row_counts(&path), before);
 }

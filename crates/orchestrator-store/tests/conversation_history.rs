@@ -1,4 +1,4 @@
-//! Clearing conversation history and removing project coordinators (DPES-1105).
+//! Clearing conversation history (DPES-1105).
 //!
 //! These tests use the store's public API and raw SQLite connections, so they see
 //! what the daemon sees: the migrations, the triggers, and every file in the data
@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use orchestrator_core::orchestrator_action::{parse_block, proposal_id, BlockScope};
-use orchestrator_core::records::Project;
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
     ConversationError, ConversationTarget, IdempotencyStart, NewAttachment, ProposalState,
     SqliteStore, TurnBlock, TurnOutcome, TurnTrigger,
@@ -19,8 +19,7 @@ use sqlx::Connection;
 
 const GLOBAL_MESSAGE: &str = "MARKER-GLOBAL-MESSAGE-7f3a";
 const GLOBAL_REPLY: &str = "MARKER-GLOBAL-REPLY-91bc";
-const COORDINATOR_NOTE: &str = "MARKER-COORDINATOR-NOTE-2c8d";
-const COORDINATOR_PROPOSAL: &str = "MARKER-COORDINATOR-PROPOSAL-5e0f";
+const WORKSTREAM_MESSAGE: &str = "MARKER-WORKSTREAM-MESSAGE-0b6c";
 const ACTION_MARKER: &str = "MARKER-ACTION-TITLE-4d7e";
 const MARKED_CREATE: &str = r#"{"kind": "workstream.create", "title": "MARKER-ACTION-TITLE-4d7e"}"#;
 
@@ -29,17 +28,16 @@ fn store_path(directory: &Path) -> PathBuf {
 }
 
 fn open(directory: &Path) -> SqliteStore {
-    let store = SqliteStore::new(&store_path(directory)).unwrap();
-    store.thaw_repository_coordination().unwrap();
-    store
+    SqliteStore::new(&store_path(directory)).unwrap()
 }
 
-fn project(id: &str) -> Project {
-    Project {
-        id: id.into(),
-        root_path: format!("/work/{id}"),
-        settings: json!({}),
-    }
+/// A store with workstream `w1`, the workstream the tests in this file write to.
+fn open_with_workstream(directory: &Path) -> SqliteStore {
+    let store = open(directory);
+    store
+        .create_workstream(&Workstream::new("w1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    store
 }
 
 fn fingerprint(seed: u64) -> String {
@@ -50,6 +48,19 @@ fn begin_global(store: &SqliteStore, turn: &str, text: &str) {
     store
         .begin_conversation_turn(
             &ConversationTarget::Global,
+            turn,
+            text,
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+}
+
+/// Begins a turn in workstream `w1`, which [`open_with_workstream`] creates.
+fn begin_workstream(store: &SqliteStore, turn: &str, text: &str) {
+    store
+        .begin_conversation_turn(
+            &ConversationTarget::Workstream("w1".to_owned()),
             turn,
             text,
             "test-runtime",
@@ -104,6 +115,14 @@ fn raw_scalar(directory: &Path, sql: &'static str) -> String {
         .unwrap()
 }
 
+/// Every text value of one column read over a raw connection.
+fn raw_rows(directory: &Path, sql: &'static str) -> Vec<String> {
+    let rt = runtime();
+    let mut connection = raw_connect(&store_path(directory));
+    rt.block_on(sqlx::query_scalar::<_, String>(sql).fetch_all(&mut connection))
+        .unwrap()
+}
+
 /// Runs one statement on a raw connection and reports whether the database accepted it.
 fn accepted(path: &Path, sql: &'static str) -> bool {
     let runtime = runtime();
@@ -116,26 +135,15 @@ fn accepted(path: &Path, sql: &'static str) -> bool {
 #[test]
 fn a_cleared_conversation_leaves_its_text_in_no_file_of_the_data_directory() {
     let directory = tempfile::tempdir().unwrap();
-    let store = open(directory.path());
-    store.register_project(&project("p1")).unwrap();
-    store.restore_coordinator("p1").unwrap();
+    let store = open_with_workstream(directory.path());
     begin_global(&store, "t1", GLOBAL_MESSAGE);
     store.append_reply_chunk("t1", GLOBAL_REPLY).unwrap();
     store
         .finish_conversation_turn("t1", &TurnOutcome::Completed)
         .unwrap();
+    begin_workstream(&store, "t2", WORKSTREAM_MESSAGE);
     store
-        .append_coordinator_entry("c1", "p1", "message", "user", COORDINATOR_NOTE, None)
-        .unwrap();
-    store
-        .append_coordinator_entry(
-            "c2",
-            "p1",
-            "proposal",
-            "coordinator",
-            COORDINATOR_PROPOSAL,
-            Some(&json!({"status": "invalid", "errors": []})),
-        )
+        .finish_conversation_turn("t2", &TurnOutcome::Completed)
         .unwrap();
     // Idempotency rows for both sends, as the daemon writes them: references in the
     // result and a fingerprint that stands in for the request.
@@ -151,24 +159,19 @@ fn a_cleared_conversation_leaves_its_text_in_no_file_of_the_data_directory() {
         )
         .unwrap();
     store
-        .begin_idempotency("k-note", "coordinator.send_message", &fingerprint(2))
+        .begin_idempotency("k-workstream", "conversations.send", &fingerprint(2))
         .unwrap();
     store
         .complete_idempotency(
-            "k-note",
-            "coordinator.send_message",
+            "k-workstream",
+            "conversations.send",
             &fingerprint(2),
-            &json!({"status": "success", "body": {"entry_id": "c1"}}),
+            &json!({"status": "success", "body": {"entry_id": "t2:user", "turn_id": "t2"}}),
         )
         .unwrap();
 
     // Control: before the clear, the text is on disk, so the search below means something.
-    for marker in [
-        GLOBAL_MESSAGE,
-        GLOBAL_REPLY,
-        COORDINATOR_NOTE,
-        COORDINATOR_PROPOSAL,
-    ] {
+    for marker in [GLOBAL_MESSAGE, GLOBAL_REPLY, WORKSTREAM_MESSAGE] {
         assert!(
             !files_containing(directory.path(), marker).is_empty(),
             "{marker} not on disk"
@@ -178,14 +181,11 @@ fn a_cleared_conversation_leaves_its_text_in_no_file_of_the_data_directory() {
     store
         .clear_conversation_history(&ConversationTarget::Global)
         .unwrap();
-    store.clear_coordinator_history("p1").unwrap();
+    store
+        .clear_conversation_history(&ConversationTarget::Workstream("w1".to_owned()))
+        .unwrap();
 
-    for marker in [
-        GLOBAL_MESSAGE,
-        GLOBAL_REPLY,
-        COORDINATOR_NOTE,
-        COORDINATOR_PROPOSAL,
-    ] {
+    for marker in [GLOBAL_MESSAGE, GLOBAL_REPLY, WORKSTREAM_MESSAGE] {
         assert_eq!(
             files_containing(directory.path(), marker),
             Vec::<PathBuf>::new(),
@@ -197,14 +197,14 @@ fn a_cleared_conversation_leaves_its_text_in_no_file_of_the_data_directory() {
 #[test]
 fn a_clear_deletes_only_its_conversation_and_records_counts_without_content() {
     let directory = tempfile::tempdir().unwrap();
-    let store = open(directory.path());
-    store.register_project(&project("p1")).unwrap();
+    let store = open_with_workstream(directory.path());
     begin_global(&store, "t1", GLOBAL_MESSAGE);
     store
         .finish_conversation_turn("t1", &TurnOutcome::Completed)
         .unwrap();
+    begin_workstream(&store, "t2", WORKSTREAM_MESSAGE);
     store
-        .append_coordinator_entry("c1", "p1", "message", "user", COORDINATOR_NOTE, None)
+        .finish_conversation_turn("t2", &TurnOutcome::Completed)
         .unwrap();
 
     let outcome = store
@@ -221,9 +221,11 @@ fn a_clear_deletes_only_its_conversation_and_records_counts_without_content() {
     assert!(page.entries.is_empty());
     assert_eq!(page.clear_generation, 1);
     assert!(store.conversation_entry("t1:user").unwrap().is_none());
-    // The project's coordinator log is another conversation and stays.
-    let notes = store.coordinator_entries_after("p1", 0, 100).unwrap();
-    assert_eq!(notes.len(), 1);
+    // The workstream's conversation is another conversation, and it stays.
+    let page = store
+        .conversation_page(&ConversationTarget::Workstream("w1".to_owned()), 0, 100)
+        .unwrap();
+    assert_eq!(page.entries.len(), 2);
 
     let audit = store.conversation_audit().unwrap();
     assert_eq!(audit.len(), 1);
@@ -323,115 +325,6 @@ fn a_cleared_send_keeps_its_key_spent_with_a_tombstone_fingerprint() {
 }
 
 #[test]
-fn a_removed_coordinator_stays_removed_across_a_reopen_and_restores_empty() {
-    let directory = tempfile::tempdir().unwrap();
-    {
-        let store = open(directory.path());
-        store.register_project(&project("p1")).unwrap();
-        store.restore_coordinator("p1").unwrap();
-        store
-            .append_coordinator_entry("c1", "p1", "message", "user", COORDINATOR_NOTE, None)
-            .unwrap();
-        let change = store.remove_coordinator("p1").unwrap();
-        assert!(change.changed && change.removed);
-        assert_eq!(change.entries_deleted, 1);
-        assert_eq!(change.clear_generation, 1);
-        // Idempotent: removing again changes nothing.
-        let again = store.remove_coordinator("p1").unwrap();
-        assert!(!again.changed && again.removed);
-        assert_eq!(again.clear_generation, 1);
-    }
-
-    let store = open(directory.path());
-    assert!(store.coordinator_scope("p1").unwrap().removed);
-    assert_eq!(
-        store.projects_without_coordinator().unwrap(),
-        vec!["p1".to_owned()]
-    );
-    assert!(store
-        .coordinator_entries_after("p1", 0, 100)
-        .unwrap()
-        .is_empty());
-    assert!(store.clear_coordinator_history("p1").is_err());
-
-    let restored = store.restore_coordinator("p1").unwrap();
-    assert!(restored.changed && !restored.removed);
-    assert!(!store.coordinator_scope("p1").unwrap().removed);
-    assert!(store
-        .coordinator_entries_after("p1", 0, 100)
-        .unwrap()
-        .is_empty());
-    assert!(!store.restore_coordinator("p1").unwrap().changed);
-
-    let actions: Vec<String> = store
-        .conversation_audit()
-        .unwrap()
-        .into_iter()
-        .map(|record| format!("{}:{}", record.action, record.scope))
-        .collect();
-    assert_eq!(
-        actions,
-        vec![
-            "restore:coordinator:p1",
-            "remove:coordinator:p1",
-            "restore:coordinator:p1"
-        ]
-    );
-    // The project and its registration are untouched.
-    assert_eq!(store.get_project("p1").unwrap().id, "p1");
-}
-
-#[test]
-fn a_coordinator_clear_keeps_the_project_and_is_refused_once_removed() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = open(directory.path());
-    store.register_project(&project("p1")).unwrap();
-    store.restore_coordinator("p1").unwrap();
-    store
-        .append_coordinator_entry("c1", "p1", "message", "user", COORDINATOR_NOTE, None)
-        .unwrap();
-    let outcome = store.clear_coordinator_history("p1").unwrap();
-    assert!(outcome.cleared);
-    assert_eq!(outcome.clear_generation, 1);
-    assert_eq!(store.get_project("p1").unwrap().id, "p1");
-    assert!(store.coordinator_entry("c1").unwrap().is_none());
-    // Nothing is left to clear, so a second clear is a no-op.
-    assert!(!store.clear_coordinator_history("p1").unwrap().cleared);
-    assert!(store.clear_coordinator_history("missing").is_err());
-}
-
-#[test]
-fn a_registered_project_has_no_coordinator_until_one_is_added() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = open(directory.path());
-    store.register_project(&project("p1")).unwrap();
-
-    let scope = store.coordinator_scope("p1").unwrap();
-    assert!(scope.removed);
-    assert_eq!(scope.clear_generation, 0);
-    assert_eq!(
-        store.projects_without_coordinator().unwrap(),
-        vec!["p1".to_owned()]
-    );
-    assert!(store.clear_coordinator_history("p1").is_err());
-    let removed = store.remove_coordinator("p1").unwrap();
-    assert!(!removed.changed && removed.removed);
-
-    let added = store.restore_coordinator("p1").unwrap();
-    assert!(added.changed && !added.removed);
-    assert_eq!(added.clear_generation, 0);
-    assert!(!store.coordinator_scope("p1").unwrap().removed);
-    assert!(store.projects_without_coordinator().unwrap().is_empty());
-    let actions: Vec<String> = store
-        .conversation_audit()
-        .unwrap()
-        .into_iter()
-        .map(|record| format!("{}:{}", record.action, record.scope))
-        .collect();
-    assert_eq!(actions, vec!["restore:coordinator:p1"]);
-}
-
-#[test]
 fn the_opt_in_migration_removes_every_coordinator_that_existed_and_its_notes() {
     const LEGACY_NOTE: &str = "MARKER-PRE-OPT-IN-NOTE-6a1b";
     let directory = tempfile::tempdir().unwrap();
@@ -491,20 +384,28 @@ fn the_opt_in_migration_removes_every_coordinator_that_existed_and_its_notes() {
     assert!(!files_containing(directory.path(), LEGACY_NOTE).is_empty());
 
     let store = open(directory.path());
-    let scopes: Vec<(bool, i64)> = ["p1", "p2", "p3"]
-        .iter()
-        .map(|id| {
-            let scope = store.coordinator_scope(id).unwrap();
-            (scope.removed, scope.clear_generation)
-        })
-        .collect();
-    assert_eq!(scopes, vec![(true, 1), (true, 3), (true, 4)]);
     assert_eq!(
-        store.projects_without_coordinator().unwrap(),
-        vec!["p1".to_owned(), "p2".to_owned(), "p3".to_owned()]
+        raw_rows(
+            directory.path(),
+            "SELECT json_array(project_id, removed, clear_generation) FROM coordinator_scopes \
+             ORDER BY project_id"
+        ),
+        [r#"["p1",1,1]"#, r#"["p2",1,3]"#, r#"["p3",1,4]"#]
     );
-    assert!(store.coordinator_entry("c1").unwrap().is_none());
-    assert!(store.coordinator_entry("c2").unwrap().is_none());
+    assert_eq!(
+        raw_rows(
+            directory.path(),
+            "SELECT project_id FROM coordinator_scopes WHERE removed = 1 ORDER BY project_id"
+        ),
+        ["p1", "p2", "p3"]
+    );
+    assert_eq!(
+        raw_scalar(
+            directory.path(),
+            "SELECT CAST(COUNT(*) AS TEXT) FROM coordinator_entries"
+        ),
+        "0"
+    );
     let audit: Vec<(String, String, i64)> = store
         .conversation_audit()
         .unwrap()
@@ -537,34 +438,29 @@ fn the_opt_in_migration_removes_every_coordinator_that_existed_and_its_notes() {
         Vec::<PathBuf>::new()
     );
 
-    // A project's coordinator can still be added back, empty.
-    assert!(store.restore_coordinator("p1").unwrap().changed);
-    assert!(store
-        .coordinator_entries_after("p1", 0, 100)
-        .unwrap()
-        .is_empty());
+    // A retired coordinator cannot be added back, even empty.
+    assert!(!accepted(
+        &path,
+        "UPDATE coordinator_scopes SET removed = 0 WHERE project_id = 'p1'"
+    ));
 }
 
 #[test]
 fn history_rows_are_only_deleted_by_a_clear_and_audit_rows_never() {
     let directory = tempfile::tempdir().unwrap();
     let path = store_path(directory.path());
-    let store = open(directory.path());
-    store.register_project(&project("p1")).unwrap();
-    store.restore_coordinator("p1").unwrap();
+    let store = open_with_workstream(directory.path());
     begin_global(&store, "t1", GLOBAL_MESSAGE);
     store
         .finish_conversation_turn("t1", &TurnOutcome::Completed)
         .unwrap();
+    begin_workstream(&store, "t2", WORKSTREAM_MESSAGE);
     store
-        .append_coordinator_entry("c1", "p1", "message", "user", COORDINATOR_NOTE, None)
+        .finish_conversation_turn("t2", &TurnOutcome::Completed)
         .unwrap();
-    // A second project keeps a coordinator log, so the coordinator delete has a row to hit.
-    store.register_project(&project("p2")).unwrap();
     store
-        .append_coordinator_entry("c2", "p2", "message", "user", "KEPT-NOTE", None)
+        .clear_conversation_history(&ConversationTarget::Global)
         .unwrap();
-    store.remove_coordinator("p1").unwrap();
     drop(store);
 
     assert!(!accepted(
@@ -573,7 +469,6 @@ fn history_rows_are_only_deleted_by_a_clear_and_audit_rows_never() {
     ));
     assert!(!accepted(&path, "DELETE FROM conversation_entries"));
     assert!(!accepted(&path, "DELETE FROM conversation_turns"));
-    assert!(!accepted(&path, "DELETE FROM coordinator_entries"));
     assert!(!accepted(
         &path,
         "UPDATE conversation_audit SET action = 'clear'"
@@ -716,7 +611,13 @@ fn a_database_from_before_the_clear_migrations_is_migrated_and_its_replies_scrub
         store.conversation_entry("t1:user").unwrap().unwrap().body,
         "LEGACY-MESSAGE"
     );
-    assert!(store.coordinator_entry("c1").unwrap().is_none());
+    assert_eq!(
+        raw_scalar(
+            directory.path(),
+            "SELECT CAST(COUNT(*) AS TEXT) FROM coordinator_entries WHERE id = 'c1'"
+        ),
+        "0"
+    );
     drop(store);
 
     let rt = runtime();
@@ -946,43 +847,25 @@ fn a_database_from_0036_is_migrated_with_its_turns_and_no_action_block() {
         store.conversation_turn("t1").unwrap().unwrap().action_block,
         None
     );
-    let target = ConversationTarget::Project("p1".into());
     assert_eq!(
-        store
-            .conversation_page(&target, 0, 100)
-            .unwrap()
-            .clear_generation,
-        4
-    );
-    assert_eq!(store.coordinator_scope("p1").unwrap().clear_generation, 4);
-    assert!(store.coordinator_scope("p1").unwrap().removed);
-    store.restore_coordinator("p1").unwrap();
-    store
-        .begin_conversation_turn(
-            &target,
-            "project-turn",
-            COORDINATOR_NOTE,
-            "test-runtime",
-            "1.0.0",
-        )
-        .unwrap();
-    store
-        .finish_conversation_turn("project-turn", &TurnOutcome::Completed)
-        .unwrap();
-    assert_eq!(
-        store
-            .clear_coordinator_history("p1")
-            .unwrap()
-            .clear_generation,
-        5
+        raw_scalar(
+            directory.path(),
+            "SELECT CAST(clear_generation AS TEXT) FROM coordinator_scopes WHERE project_id = 'p1'"
+        ),
+        "4"
     );
     assert_eq!(
-        store
-            .conversation_page(&target, 0, 100)
-            .unwrap()
-            .clear_generation,
-        5
+        raw_scalar(
+            directory.path(),
+            "SELECT CAST(removed AS TEXT) FROM coordinator_scopes WHERE project_id = 'p1'"
+        ),
+        "1"
     );
+    // A retired coordinator cannot be added back.
+    assert!(!accepted(
+        &path,
+        "UPDATE coordinator_scopes SET removed = 0 WHERE project_id = 'p1'"
+    ));
     assert_eq!(
         raw_scalar(
             directory.path(),
@@ -1055,5 +938,61 @@ fn a_clear_removes_the_images_of_its_messages_and_their_bytes() {
         files_containing(directory.path(), IMAGE),
         Vec::<PathBuf>::new(),
         "image survived the clear"
+    );
+}
+
+/// AC9. A clear deletes the two entries and the one turn of a conversation that holds them, and
+/// audits the scope it cleared, for Global and for a workstream alike.
+#[test]
+fn a_clear_audits_its_counts_under_the_scope_it_cleared() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open_with_workstream(directory.path());
+    begin_global(&store, "t1", GLOBAL_MESSAGE);
+    store
+        .finish_conversation_turn("t1", &TurnOutcome::Completed)
+        .unwrap();
+    begin_workstream(&store, "t2", WORKSTREAM_MESSAGE);
+    store
+        .finish_conversation_turn("t2", &TurnOutcome::Completed)
+        .unwrap();
+
+    let global = store
+        .clear_conversation_history(&ConversationTarget::Global)
+        .unwrap();
+    assert!(global.cleared);
+    assert_eq!((global.entries_deleted, global.turns_deleted), (2, 1));
+    let workstream = store
+        .clear_conversation_history(&ConversationTarget::Workstream("w1".to_owned()))
+        .unwrap();
+    assert!(workstream.cleared);
+    assert_eq!(
+        (workstream.entries_deleted, workstream.turns_deleted),
+        (2, 1)
+    );
+
+    let audit: Vec<(String, String, i64, i64)> = store
+        .conversation_audit()
+        .unwrap()
+        .into_iter()
+        .map(|record| {
+            (
+                record.action,
+                record.scope,
+                record.entries_deleted,
+                record.turns_deleted,
+            )
+        })
+        .collect();
+    assert_eq!(
+        audit,
+        [
+            ("clear".to_owned(), "conversation:global".to_owned(), 2, 1),
+            (
+                "clear".to_owned(),
+                "conversation:workstream:w1".to_owned(),
+                2,
+                1
+            ),
+        ]
     );
 }

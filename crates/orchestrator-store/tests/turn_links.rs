@@ -12,9 +12,10 @@ use orchestrator_core::landing::{CheckState, PrState};
 use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
 use orchestrator_core::records::Project;
 use orchestrator_core::supervision::MonitoringMode;
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
-    ConversationTarget, NewWakeRecord, PullRequestLink, PullRequestSeen, SqliteStore, Store,
-    StoredCheck, TurnBlock, TurnTrigger, WakeKind, MAX_TURN_LINKS,
+    ConversationTarget, CoordinatorTarget, NewWakeRecord, PullRequestLink, PullRequestSeen,
+    SqliteStore, Store, StoredCheck, TurnBlock, TurnTrigger, WakeKind, MAX_TURN_LINKS,
 };
 use serde_json::json;
 use sqlx::migrate::Migrator;
@@ -316,8 +317,10 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
         directory.path(),
         &[("task-cccc0001", Some(21), Some(("octo", "demo")))],
     );
-    store.thaw_repository_coordination().unwrap();
-    store.restore_coordinator("p1").unwrap();
+    store
+        .create_workstream(&Workstream::new("ws-1", "Initiative", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("ws-1", "task-cccc0001", None).unwrap();
 
     // Global routes work on its own: the route is approved as the agent and runs.
     store
@@ -332,17 +335,22 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
         .unwrap();
     store.approve_action_proposal(&route[0], "agent").unwrap();
     let request = store
-        .create_routed_request("r-0123456789abcdef", "p1", "Fix it.", &route[0])
+        .create_routed_request_for_target(
+            "r-0123456789abcdef",
+            &CoordinatorTarget::Workstream("ws-1".to_owned()),
+            "Fix it.",
+            &route[0],
+        )
         .unwrap();
     store
-        .set_task_coordinator("task-cccc0001", "p1", Some(&request.id))
+        .set_task_workstream_request("task-cccc0001", "ws-1", &request.id)
         .unwrap();
 
     // The coordinator answers on its own; its turn links the task serving the request.
-    let project = ConversationTarget::Project("p1".to_owned());
+    let workstream = ConversationTarget::Workstream("ws-1".to_owned());
     store
         .begin_conversation_turn_as(
-            &project,
+            &workstream,
             "c1",
             "update",
             "rt",
@@ -357,7 +365,7 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
     let report = store
         .complete_conversation_turn(
             "c1",
-            TurnBlock::Accepted(parse_block(held, BlockScope::Project("p-3fa9c1d2")).unwrap()),
+            TurnBlock::Accepted(parse_block(held, BlockScope::Workstream("ws-1")).unwrap()),
         )
         .unwrap()
         .unwrap();
@@ -367,9 +375,9 @@ fn a_coordinator_report_links_the_pull_requests_of_the_tasks_serving_its_request
     );
     store.approve_action_proposal(&report[0], "agent").unwrap();
     let answer = store
-        .record_coordinator_report(
+        .record_coordinator_report_for_target(
             "rep-1",
-            "p1",
+            &CoordinatorTarget::Workstream("ws-1".to_owned()),
             orchestrator_core::charter::ReportVerb::Answer,
             Some(&request.id),
             None,
