@@ -13,7 +13,7 @@ M7-25 (see "M7-25: the agent runtime" below).
 | Runtime that ships | M7-08 shipped `UnavailableRuntime` (every turn failed with `runtime_unavailable`). **M7-25 replaced it** with `AgentRuntime` (`api_conversation_agent.rs`), which launches an installed agent. When no agent is launchable the turn still fails closed with `runtime_unavailable`. |
 | Version pin | **Mandatory.** `ConversationService` takes the list of accepted `RuntimeIdentity` values (name + exact version). A runtime that requires a pin and has an empty list gets `runtime_unpinned`. An identity not in the list gets `version_mismatch`. In both cases the runtime never receives the message. M7-25 pins the versions it was live-checked against (see below). |
 | Persistence and recovery owner | The **daemon** owns the transcript (SQLite, migration `0031_conversations.sql`, renumbered from 0030 at integration). Runtime state is never trusted or resumed. On startup `with_config` marks every `running` turn `failed` with `interrupted_by_restart`. |
-| Authority | **None.** Conversation methods only read and write conversation rows. Text (user or runtime) is data and is never parsed into methods, with one exception: a completed reply may end with one `mcao-actions` block, which the daemon parses into pending proposals. The block is parsed only for a Restricted turn sent by a session that negotiated `orchestrator_actions`; any other turn strips it (`action_block` is `stripped`) and creates no proposals. A proposal carries no authority of its own. It runs when the user approves it, when a standing approval covers it, or, while the user's `autonomous_actions` switch is on, when the daemon runs an autonomous-class action itself inside the bounds of [security.md section 6](security.md). The legacy `coordinator.propose` note method still goes through engine validation and has no authority. Every response carries `"authority": "none"`. |
+| Authority | **None.** Conversation methods only read and write conversation rows. Text (user or runtime) is data and is never parsed into methods, with one exception: a completed reply may end with one `mcao-actions` block, which the daemon parses into pending proposals. The block is parsed only for a Restricted turn sent by a session that negotiated `orchestrator_actions`; any other turn strips it (`action_block` is `stripped`) and creates no proposals. A proposal carries no authority of its own. It runs when the user approves it, when a standing approval covers it, or, while the user's `autonomous_actions` switch is on, when the daemon runs an autonomous-class action itself inside the bounds of [security.md section 6](security.md). Every response carries `"authority": "none"`. |
 
 ## Data model
 
@@ -572,6 +572,11 @@ needs `conversation_images` (DPES-1250). An older daemon does not advertise it
 and rejects the unknown fields as invalid params, so the desktop hides the attach
 control and blocks a send that already holds attachments. A send with neither
 field needs no capability.
+
+**Task images capability.** `tasks.message` with `images` needs `task_images`
+(DPES-1250), offered only for an OMP task; an older daemon rejects the unknown
+field, so the desktop offers no picture control for an agent or a daemon that
+does not advertise it.
 
 **Permission levels (DPES-1105).** `conversations.send` takes an optional
 `permission`: `restricted`, `extended`, `auto` or `full`, the level the message
@@ -1184,6 +1189,16 @@ waits by ending its turn; a reply reaches it by resuming its own CLI session. Th
   orchestrator may propose `task.message` (`task_id`, `text` up to 4,096 bytes); like every
   action it waits for the user's approval in this build, and only a waiting task takes one,
   at most two undelivered at a time.
+- **Pictures on a reply (DPES-1250).** `tasks.message` takes an optional `images`, checked and
+  decoded the way `conversations.send`'s are (`conversation_images`), plus OMP's own 960 KiB
+  (`omp::IMAGE_TEXT_BUDGET`) of base64 per message: OMP's 1 MiB frame (`omp::FRAME_BYTES`) less
+  a 64 KiB envelope (`omp::FRAME_ENVELOPE_BYTES`). Pictures reach only a task that is `Waiting`
+  or finished (a reopen), whose run would be OMP; a running task, `steer`, or any other agent
+  is refused, leading `images_not_queueable:` or `images_unsupported:`. The budget is checked
+  when the message is queued, in the transaction that writes it, so every undelivered reply
+  fits one resume turn together; a resume that still cannot fit fails the task with a reason
+  instead of stalling. A message with pictures may have an empty `text`. The daemon advertises
+  `task_images`; an older daemon rejects the unknown field.
 - **Resume.** A waiting task with a reply and no open question is planned by the scheduler
   under the same caps and load gate as a start. The daemon resumes the same CLI session in
   the same worktree at the same permission level, with the replies as the next prompt (at

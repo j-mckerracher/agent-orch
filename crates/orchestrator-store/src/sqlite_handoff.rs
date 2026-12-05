@@ -144,7 +144,7 @@ pub struct HandoffReceipt {
     pub state: HandoffState,
     /// Set when failed.
     pub reason: Option<String>,
-    /// Why an open receipt waits, when a guard holds it (migration 0143). Kept only on `pending` and
+    /// Why an open receipt waits, when a guard holds it (migration 0144). Kept only on `pending` and
     /// `adopted`, and cleared when the receipt moves on. A short code, never text from the forge.
     pub hold_reason: Option<String>,
     /// Set when `pr_opened`: the pull request the receipt opened.
@@ -330,7 +330,7 @@ impl SqliteStore {
         })
     }
 
-    /// Sets or clears the reason an open receipt waits on (migration 0143). A hold is not a transition:
+    /// Sets or clears the reason an open receipt waits on (migration 0144). A hold is not a transition:
     /// the state and the version stay as they are. `Some(code)` takes a code of 1 to 64 characters of
     /// `a-z`, `0-9` and `_`, and only a `pending` or `adopted` receipt takes one. `None` clears it. An
     /// unknown receipt fails with `RecordNotFound`.

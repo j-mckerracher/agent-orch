@@ -43,6 +43,10 @@ A task in a suspended workstream does not start. A queued task stays queued and 
 
 A top-level workstream's orchestrator can split off its own sub-workstream for a self-contained chunk of its work, without a card: it creates the sub-workstream (declaring only repositories it already declares), moves unstarted objectives and tasks into it, and routes work to it, all in one turn. At most 8 sub-workstreams are open under one parent at a time, and a sub-workstream cannot create, route to, or move work into one of its own; it asks its parent to split sideways instead. A create card for a sub-workstream names the parent it belongs to.
 
+## Workstreams in the sidebar
+
+The sidebar's **Workstreams** group lists your workstreams without leaving the page you are on. Click **Workstreams** to expand or collapse the list; the choice is remembered. Click the arrow beside it to open the full **Workstreams** page. Each row links to its workstream, shows nested sub-workstreams under their parent, and dims a suspended workstream. A row's "⋯" menu has **Suspend workstream** (or **Resume workstream**), **Prioritize**, and **Archive workstream**, the same actions as the Workstreams page. A row's "+" menu opens the workstream directly on one of its six tabs: Overview, Tasks, Objectives, Dependencies, Activity, or Knowledge. The list shows at most 8 top-level workstreams, with "Show N more" linking to the full page for the rest.
+
 ## Workstream repositories
 
 A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
@@ -131,6 +135,8 @@ Open the task to see attempts, sessions, and the timeline. Click Review candidat
 Open a task in Agents and it lands on the Chat tab, the first of Chat, Output, Attempts and Event feed, every time. Chat shows the agent's conversation like the Orchestrator Workspace: the session's live activity, its retained output as plain text, and the messages and answers you send from the page. Type in the box at the bottom and press Enter to send, or Shift+Enter for a new line. A draft you have not sent is kept for the task. The box is on unless the agent is working or being verified; when it is off, the reason shows under it. A running task cannot be steered, but its thread stays readable. A finished task is reopened by a message and continues its earlier session, or refuses the message if it has no session the agent can resume. A task that has not started yet gets the message as its first instructions.
 
 The thread shows activity first, then output, then what you said in this window, with the live status line last. The daemon gives activity and output no times, so the app cannot interleave them. When a task has more than one session, the Session picker above the tabs chooses which session's thread Chat shows. A message goes to the task, not to the session the picker shows, so the picker does not change who receives it.
+
+For a task whose agent is OMP (DPES-1250), the reply box also takes pictures: paste one or use the attach control, and each staged picture shows a thumbnail with a Remove button before you send. A picture-only message is allowed. A sent picture renders inline under its message as "Attached image N". A picture is refused, with the draft and the staged pictures left in place, when the task is running, when it is not OMP's, or when the pictures would not fit OMP's frame. Other agents and running tasks offer no picture control; see [Worker status, waits and steering](m7-08-conversation-service.md#worker-status-waits-and-steering-dpes-1108-phase-4) for the daemon side.
 
 ## Live activity
 

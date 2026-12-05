@@ -1,7 +1,7 @@
 //! Holds a pull request handoff at the point it would mutate (DPES-880, AC4 and AC9).
 //!
 //! A guard that stops a push or a create keeps the receipt where it is and records one short code on
-//! it (`HandoffReceipt::hold_reason`, migration 0143): the reason it waits. The codes are fixed here,
+//! it (`HandoffReceipt::hold_reason`, migration 0144): the reason it waits. The codes are fixed here,
 //! so no token, URL, path or returned text can reach a receipt or an audit row. A held receipt is
 //! retried on a later pass, and its hold clears once the guard passes.
 //!
