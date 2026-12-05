@@ -143,6 +143,8 @@ pub(crate) struct DaemonApi {
     wake: Option<Arc<wake::WakeService>>,
     /// Stall verdicts for running tasks, read by `tasks.list` and `queue.snapshot`.
     stalls: Arc<wake::StallBoard>,
+    /// Writes the `tasks.list` slimming warning once per daemon start (DPES-1106).
+    slimming: slimming::SlimmingTrigger,
     /// The standing-grant matcher thread (DPES-1105 phase 5). Started by `main` once the API is
     /// in an `Arc`; stopped by `shutdown`.
     grant_matcher: Mutex<Option<grant_matcher::GrantMatcherHandle>>,
@@ -573,6 +575,7 @@ impl DaemonApi {
             omp_logins: Arc::default(),
             wake: None,
             stalls: Arc::new(wake::StallBoard::default()),
+            slimming: slimming::SlimmingTrigger::default(),
             grant_matcher: Mutex::new(None),
             grant_try_state: Mutex::new(grant_matcher::TryState::default()),
             github,
@@ -2255,6 +2258,7 @@ impl DaemonApi {
             .into_iter()
             .filter(|task| !archived.contains(&task.contract.id))
             .collect();
+        self.slimming.note(&self.config.diagnostics, tasks.len());
         let task_ids: Vec<String> = tasks.iter().map(|task| task.contract.id.clone()).collect();
         let correlation_ids = self
             .store
@@ -3941,6 +3945,8 @@ mod settings;
 pub(crate) mod skills;
 #[path = "api_skills_manage.rs"]
 mod skills_manage;
+#[path = "api_slimming.rs"]
+mod slimming;
 #[path = "split_nudge.rs"]
 mod split_nudge;
 #[path = "api_storage.rs"]

@@ -126,6 +126,10 @@ New tasks wait while the machine is busy, and running tasks are never stopped. B
 
 A task that Succeeded, Failed, VerificationFailed, or Canceled can be archived. Archiving hides it from the task lists and from its workstream, and keeps its attempts, sessions, and timeline. Archive one task from its page or from the workstream table, or archive every finished task at once from the Workstreams view. Archived tasks are not restored from the desktop app. A task that is still queued or running cannot be archived.
 
+## Task list limits
+
+`tasks.list` sends every task that is not archived in one reply, and the reply must fit the session's negotiated IPC frame (1 MiB by default, up to a 16 MiB maximum when the peer negotiates `max_body`). At about 6 KB a task, a 16 MiB reply reaches that ceiling at a few thousand tasks. When a list read finds 1,000 tasks, the daemon writes one `slimming_trigger_reached` warning to `daemon.log`, once per daemon start. The warning names the count and the `TASK_LIST_SLIMMING_TRIGGER` constant, and it is the signal to slim the list. The warning itself does not fail the read, though because it runs before the reply is serialized, an oversized list can still fail on the same read; archived tasks are not counted.
+
 ## Review and retry
 
 Open the task to see attempts, sessions, and the timeline. Click Review candidate when the task has a pending approval. A Failed or VerificationFailed task can be retried from its page.
