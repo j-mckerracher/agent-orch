@@ -67,7 +67,7 @@ The daemon inherits the app environment and exits about a minute after it goes i
 
 If the first-run dialog for notifications appears on macOS, the runner clicks **Not now**, which records the answer, leaves notifications as they were saved, and does not ask macOS, or **Turn on notifications** when the scenario needs notifications, and then continues. The dialog returns on each launch until it is answered.
 
-Expected: the app window opens. The sidebar has Workspace, Workstreams, Agents, Review, and Settings. No page shows "Fixture data".
+Expected: the app window opens. The sidebar has Workspace, Repositories, an expandable Workstreams group, Agents, Skills, Review, MCP, and Settings, in that order. No page shows "Fixture data".
 
 ## 5. Register the repositories
 

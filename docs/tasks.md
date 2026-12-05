@@ -43,6 +43,10 @@ A task in a suspended workstream does not start. A queued task stays queued and 
 
 A top-level workstream's orchestrator can split off its own sub-workstream for a self-contained chunk of its work, without a card: it creates the sub-workstream (declaring only repositories it already declares), moves unstarted objectives and tasks into it, and routes work to it, all in one turn. At most 8 sub-workstreams are open under one parent at a time, and a sub-workstream cannot create, route to, or move work into one of its own; it asks its parent to split sideways instead. A create card for a sub-workstream names the parent it belongs to.
 
+## Workstreams in the sidebar
+
+The sidebar's **Workstreams** group lists your workstreams without leaving the page you are on. Click **Workstreams** to expand or collapse the list; the choice is remembered. Click the arrow beside it to open the full **Workstreams** page. Each row links to its workstream, shows nested sub-workstreams under their parent, and dims a suspended workstream. A row's "⋯" menu has **Suspend workstream** (or **Resume workstream**), **Prioritize**, and **Archive workstream**, the same actions as the Workstreams page. A row's "+" menu opens the workstream directly on one of its six tabs: Overview, Tasks, Objectives, Dependencies, Activity, or Knowledge. The list shows at most 8 top-level workstreams, with "Show N more" linking to the full page for the rest.
+
 ## Workstream repositories
 
 A workstream can declare the repositories it covers. Open the workstream in **Workstreams**. The **Repositories** panel on its Overview tab lists them by folder name, with the full path beside each.
