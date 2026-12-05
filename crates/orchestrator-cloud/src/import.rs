@@ -293,14 +293,15 @@ pub trait ReviewStamp {
         Ok(existing == tip)
     }
 
-    /// Revalidates the chain `base..head` once the review ref names its stamp. A ref another party made for a chain
-    /// commit after `stamp` ran holds the chain this import writes, so an error refuses the import and takes the review
-    /// ref back. The default accepts.
+    /// Revalidates the chain `base..head` for review `branch`, once the review ref names its stamp. A ref another party
+    /// made for a chain commit since `stamp` ran holds the chain this import writes, so an error refuses the import, and
+    /// a branch this call created is taken back. The default accepts.
     fn revalidate(
         &self,
         _repo: &Path,
         _base: &str,
         _head: &str,
+        _branch: &str,
     ) -> std::result::Result<(), String> {
         Ok(())
     }
@@ -334,7 +335,9 @@ impl ReviewStamp for Unstamped {
 }
 
 /// Creates `refs/heads/cloud-review/<run_id>-a<attempt>` at the verified commit that `stamp` returns. Create-only: a
-/// branch already at that commit is returned as it is, and one at another commit is refused.
+/// branch already at that commit is returned as it is, and one at another commit is refused. A branch this call creates
+/// is taken back when `stamp` refuses the chain once the branch exists, so a caller that shares review branches with
+/// checkouts holds its lock across the call.
 pub fn create_review_ref(
     repo: &Path,
     fetched: &FetchedResult,
@@ -403,16 +406,19 @@ pub fn create_review_ref(
         let accepted = stamp
             .accepts_existing(repo, &current, &tip)
             .map_err(|reason| local(&reason))?;
-        return if accepted {
-            Ok(ReviewRef {
-                sha: current,
-                ..review
-            })
-        } else {
-            Err(refused(
+        if !accepted {
+            return Err(refused(
                 "the review branch already points at another commit",
-            ))
-        };
+            ));
+        }
+        // The branch predates this call, so a refused chain leaves it where it is.
+        stamp
+            .revalidate(repo, &fetched.base_sha, &fetched.final_sha, &review.branch)
+            .map_err(|reason| local(&reason))?;
+        return Ok(ReviewRef {
+            sha: current,
+            ..review
+        });
     }
 
     // shortcut: no import journal or lock; a crash after the fetch and before update-ref leaves
@@ -422,7 +428,9 @@ pub fn create_review_ref(
         slot_git_command(repo).args(["update-ref", reference.as_str(), tip.as_str(), ZERO_OID]),
         "update-ref",
     )?;
-    if let Err(reason) = stamp.revalidate(repo, &fetched.base_sha, &fetched.final_sha) {
+    if let Err(reason) =
+        stamp.revalidate(repo, &fetched.base_sha, &fetched.final_sha, &review.branch)
+    {
         run(
             slot_git_command(repo).args(["update-ref", "-d", reference.as_str(), tip.as_str()]),
             "update-ref",
@@ -1177,6 +1185,7 @@ mod tests {
             _repo: &Path,
             _base: &str,
             _head: &str,
+            _branch: &str,
         ) -> std::result::Result<(), String> {
             Err("held".to_owned())
         }
@@ -1191,5 +1200,17 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(review_sha(&repos.local), None);
+    }
+
+    #[test]
+    fn an_existing_review_ref_is_revalidated_and_kept_when_its_chain_is_held() {
+        let repos = Repos::with_entries(&[("returned", "100644", "returned\n")]);
+        create_review_ref(&repos.local, &repos.fetched(), &Unstamped).expect("the review ref");
+        let refused = create_review_ref(&repos.local, &repos.fetched(), &HeldAfterCreate);
+        assert!(
+            matches!(&refused, Err(Error::Local(reason)) if reason == "held"),
+            "{refused:?}"
+        );
+        assert_eq!(review_sha(&repos.local), Some(repos.tip.clone()));
     }
 }

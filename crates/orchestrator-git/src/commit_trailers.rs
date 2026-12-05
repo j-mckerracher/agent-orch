@@ -336,23 +336,36 @@ pub fn ensure_roots_unheld(
     Ok(())
 }
 
-/// Whether a ref other than the review ref holds a root of the chain `base..head`. A ref that holds any chain commit
-/// holds every root of that commit's chain, so the roots decide. Read after the review ref exists: that ref names the
-/// stamped chain, which holds none of the original commits.
-pub fn chain_held(slot: &Path, base: &str, head: &str) -> Result<bool, TrailerError> {
+/// Whether a ref other than `own_branch` holds a root of the commits `base..head` that a stamp rewrites: those `slot` has
+/// no recorded commit for. A recorded commit is kept as it is, so it names no competing chain, and the review's own ref
+/// may hold it. A ref holding any rewritten commit holds the rewritten roots of that commit's chain, so the roots decide.
+pub fn rewritten_roots_held(
+    slot: &Path,
+    base: &str,
+    head: &str,
+    recorded: &HashSet<String>,
+    own_branch: &str,
+) -> Result<bool, TrailerError> {
     let range = format!("{base}..{head}");
     let listed = text(slot, &["rev-list", "--parents", range.as_str()])?;
     let rows: Vec<Vec<&str>> = listed
         .lines()
         .map(|line| line.split_whitespace().collect())
         .collect();
-    let members: HashSet<&str> = rows.iter().filter_map(|row| row.first().copied()).collect();
+    let rewritten: HashSet<&str> = rows
+        .iter()
+        .filter_map(|row| row.first().copied())
+        .filter(|commit| !recorded.contains(*commit))
+        .collect();
     for row in &rows {
         let Some((commit, parents)) = row.split_first() else {
             continue;
         };
-        let root = parents.iter().all(|parent| !members.contains(parent));
-        if root && held_elsewhere(slot, None, commit)? {
+        if !rewritten.contains(commit) {
+            continue;
+        }
+        let root = parents.iter().all(|parent| !rewritten.contains(parent));
+        if root && held_elsewhere(slot, Some(own_branch), commit)? {
             return Ok(true);
         }
     }

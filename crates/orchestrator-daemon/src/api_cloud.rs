@@ -197,6 +197,9 @@ impl DaemonApi {
             let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
             // Checked again after the fetch, so a project archived meanwhile gains no ref.
             let repository = self.registered_repository(&params.repo)?;
+            // Under the review checkout lock, like every other creation of a review branch: no checkout leases the branch
+            // while it is created.
+            let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
             let review = import::create_review_ref(repository.path(), &fetched, &import::Unstamped)
                 .map_err(cloud_error)?;
             Ok(json!({

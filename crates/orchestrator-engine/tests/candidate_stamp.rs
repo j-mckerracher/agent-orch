@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use orchestrator_engine::candidate_stamp::{
-    stamp_review_chain, stamp_worktree_candidate, StampError,
+    review_chain_held, stamp_review_chain, stamp_worktree_candidate, StampError,
 };
 use orchestrator_git::commit_trailers::CandidateTrailers;
 use orchestrator_store::SqliteStore;
@@ -220,6 +220,59 @@ fn a_review_chain_held_by_a_ref_of_the_review_name_is_refused_and_nothing_is_rec
 
     assert!(matches!(error, StampError::HeldElsewhere), "{error}");
     assert!(fixture.store.stamped_commits(TASK).unwrap().is_empty());
+}
+
+#[test]
+fn a_recorded_prefix_held_elsewhere_is_not_a_competing_chain() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.repo,
+        &["checkout", "-q", "--detach", &fixture.base],
+    );
+    let first = commit(&fixture.repo, "first.txt");
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+    let prefix = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &first,
+        REVIEW,
+        &trailers(),
+    )
+    .unwrap();
+    // The second chain builds on the stamped prefix, which the store records for the task.
+    git(&fixture.repo, &["checkout", "-q", "--detach", &prefix]);
+    let second = commit(&fixture.repo, "second.txt");
+    git(&fixture.repo, &["checkout", "-q", "main"]);
+    // Another ref holds the recorded prefix. The prefix is kept as it is, so it names no competing chain.
+    git(&fixture.repo, &["branch", "elsewhere", &prefix]);
+    let held = |branch: &str| {
+        review_chain_held(
+            &fixture.store,
+            TASK,
+            &fixture.repo,
+            &fixture.base,
+            &second,
+            branch,
+        )
+        .unwrap()
+    };
+    assert!(
+        !held(REVIEW),
+        "a recorded prefix held elsewhere is not a competing chain"
+    );
+    // The review's own ref is not a competing holder either.
+    git(&fixture.repo, &["branch", REVIEW, &second]);
+    assert!(
+        !held(REVIEW),
+        "the review's own ref is not a competing holder"
+    );
+    // A rival holding the rewritten commit is.
+    git(&fixture.repo, &["branch", "rival", &second]);
+    assert!(
+        held(REVIEW),
+        "a rival holding the rewritten commit is a competing holder"
+    );
 }
 
 #[test]

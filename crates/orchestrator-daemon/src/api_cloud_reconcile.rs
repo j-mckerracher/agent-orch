@@ -63,6 +63,9 @@ impl RunPort for Client {
     ) -> Result<ReviewRef, ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
+            // Creation, revalidation and any rollback run under the review checkout lock, so no checkout leases the
+            // branch while it is created or taken back.
+            let _guard = crate::executor::lock(&super::REVIEW_CHECKOUTS);
             Ok(import::create_review_ref(repo, &fetched, stamp)?)
         })
     }
@@ -450,8 +453,8 @@ impl ReviewStamp for CandidateStamper<'_> {
         })
     }
 
-    fn revalidate(&self, repo: &Path, base: &str, head: &str) -> Result<(), String> {
-        match review_chain_held(repo, base, head) {
+    fn revalidate(&self, repo: &Path, base: &str, head: &str, branch: &str) -> Result<(), String> {
+        match review_chain_held(self.store, self.task_id, repo, base, head, branch) {
             Ok(false) => Ok(()),
             Ok(true) => Err(HELD_REASON.to_owned()),
             Err(error) => {

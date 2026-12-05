@@ -72,10 +72,20 @@ pub fn stamp_review_chain(
     Ok(stamp.tip().to_owned())
 }
 
-/// Whether a ref other than the review ref holds the chain `base..head` of a review, read after the review ref exists.
-/// A chain a ref holds is refused, as stamping refuses it before the record.
-pub fn review_chain_held(repo: &Path, base: &str, head: &str) -> Result<bool, StampError> {
-    commit_trailers::chain_held(repo, base, head).map_err(StampError::Trailer)
+/// Whether a ref other than `branch` holds a root of the commits a review stamp rewrites: those of `base..head` the task
+/// has no record of. A recorded commit is kept as it is and names no competing chain. Read after the review ref exists,
+/// so a holder created since the stamp refuses the import.
+pub fn review_chain_held(
+    store: &SqliteStore,
+    task_id: &str,
+    repo: &Path,
+    base: &str,
+    head: &str,
+    branch: &str,
+) -> Result<bool, StampError> {
+    let recorded = known_commits(&recorded_commits(store, task_id)?);
+    commit_trailers::rewritten_roots_held(repo, base, head, &recorded, branch)
+        .map_err(StampError::Trailer)
 }
 
 fn recorded_commits(
