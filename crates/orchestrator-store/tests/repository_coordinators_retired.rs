@@ -254,14 +254,14 @@ fn retiring_keeps_every_history_row_and_closes_what_has_no_one_to_act_on_it() {
     assert_eq!(
         scalars(
             &path,
-            "SELECT json_array(id, state, error_code) FROM action_proposals ORDER BY id"
+            "SELECT json_array(id, state, error_code, failure_woken) FROM action_proposals ORDER BY id"
         ),
         [
-            r#"["prop-approved","failed","repository_coordinator_retired"]"#,
-            r#"["prop-executed","executed",null]"#,
-            r#"["prop-global","pending",null]"#,
-            r#"["prop-pending","expired",null]"#,
-            r#"["prop-pending-2","expired",null]"#
+            r#"["prop-approved","failed","repository_coordinator_retired",1]"#,
+            r#"["prop-executed","executed",null,0]"#,
+            r#"["prop-global","pending",null,0]"#,
+            r#"["prop-pending","expired",null,0]"#,
+            r#"["prop-pending-2","expired",null,0]"#
         ]
     );
     assert_eq!(

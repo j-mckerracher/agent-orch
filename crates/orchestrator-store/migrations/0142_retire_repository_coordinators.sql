@@ -37,8 +37,9 @@ UPDATE routed_requests SET woken = 1 WHERE woken = 0 AND target_kind = 'project'
 
 -- 3. A proposal that is still open in a repository conversation can never be decided or run.
 -- A pending one expires (its active hold is released first) and an approved one that has not run
--- fails, so the startup replay of approved proposals cannot create a task nobody owns. Each
--- transition gets the audit event the store writes for it.
+-- fails, so the startup replay of approved proposals cannot create a task nobody owns. The failed
+-- ones count as woken, as 0141 counted every earlier failure: no retry wake goes to a retired
+-- coordinator's conversation. Each transition gets the audit event the store writes for it.
 UPDATE decision_holds
 SET state = 'released', released_at = CURRENT_TIMESTAMP
 WHERE state = 'active' AND subject_kind = 'proposal'
@@ -62,7 +63,8 @@ SET state = 'expired', updated_at = CURRENT_TIMESTAMP
 WHERE scope GLOB 'conversation:project:*' AND state = 'pending';
 
 UPDATE action_proposals
-SET state = 'failed', error_code = 'repository_coordinator_retired', updated_at = CURRENT_TIMESTAMP
+SET state = 'failed', error_code = 'repository_coordinator_retired', failure_woken = 1,
+    updated_at = CURRENT_TIMESTAMP
 WHERE scope GLOB 'conversation:project:*' AND state = 'approved';
 
 -- 4. A brief and a commitment belong to the coordinator and have no reader after it retires.
