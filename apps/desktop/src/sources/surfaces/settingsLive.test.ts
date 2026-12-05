@@ -268,4 +268,20 @@ describe("live D17 settings adapter", () => {
       expect(result.data.supervision?.idleCheckMinutes).toBeUndefined();
     }
   });
+
+  it("reads_an_older_daemon_without_low_battery_fields_and_sends_a_pause_as_work_paused_alone", async () => {
+    const fake = new FakeDaemon();
+    const older = { ...WIRE, work_paused: false };
+    fake.stub("settings.get", older);
+    fake.stub("settings.set", older);
+    const source = await settingsOf(fake);
+    const result = await source.get();
+    expect(result).toMatchObject({ status: "ok", data: { workPaused: false } });
+    if (result.status === "ok") {
+      expect(result.data).not.toHaveProperty("lowBatteryThresholdPercent");
+      expect(result.data).not.toHaveProperty("lowBattery");
+    }
+    await source.setGroups({ workPaused: true });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: true });
+  });
 });
