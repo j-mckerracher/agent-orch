@@ -7,7 +7,7 @@ use std::process::Command;
 use orchestrator_engine::candidate_stamp::{
     review_chain_held, stamp_review_chain, stamp_worktree_candidate, StampError,
 };
-use orchestrator_git::commit_trailers::CandidateTrailers;
+use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError};
 use orchestrator_store::SqliteStore;
 
 const TASK: &str = "task-stamp";
@@ -273,6 +273,40 @@ fn a_recorded_prefix_held_elsewhere_is_not_a_competing_chain() {
         held(REVIEW),
         "a rival holding the rewritten commit is a competing holder"
     );
+}
+
+#[test]
+fn a_signed_commit_is_refused_and_nothing_is_recorded() {
+    let fixture = Fixture::new();
+    let tree_spec = format!("{}^{{tree}}", fixture.base);
+    let tree = git(&fixture.repo, &["rev-parse", tree_spec.as_str()]);
+    // A commit carrying a signature header, as a signing repository writes one. The signature need not verify: the
+    // stamp refuses the header before it reads anything else.
+    let signed = format!(
+        "tree {tree}\nparent {base}\nauthor Test <test@example.com> 1700000000 +0000\ncommitter Test <test@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n dummy\n -----END PGP SIGNATURE-----\n\nsigned\n",
+        base = fixture.base
+    );
+    std::fs::write(fixture.repo.join("signed.commit"), signed).unwrap();
+    let signed_commit = git(
+        &fixture.repo,
+        &["hash-object", "-t", "commit", "-w", "signed.commit"],
+    );
+
+    let error = stamp_review_chain(
+        &fixture.store,
+        &fixture.repo,
+        &fixture.base,
+        &signed_commit,
+        REVIEW,
+        &trailers(),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, StampError::Trailer(TrailerError::SignedCommit)),
+        "{error}"
+    );
+    assert!(fixture.store.stamped_commits(TASK).unwrap().is_empty());
 }
 
 #[test]

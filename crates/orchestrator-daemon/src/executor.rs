@@ -5022,6 +5022,7 @@ const CONCURRENT_REF_REASON: &str = "A ref outside this task was created or move
 const BRANCH_MOVED_REASON: &str = "The task's branch moved while MCAO stamped the candidate, so MCAO refused the stamp and left the branch as it was. Run the task again.";
 const MERGE_TAG_REASON: &str = "A merge on the task's branch embeds a signed tag over a commit MCAO would rewrite, so MCAO refused the candidate. Keep a ref on the tagged commit, or rebuild the merge without the tag, then retry the task.";
 const TOO_MANY_COMMITS_REASON: &str = "The candidate adds more commits than MCAO stamps in one pass, so MCAO refused it. Split the work into smaller tasks, then retry the task.";
+const SIGNED_COMMIT_REASON: &str = "A commit on the task's branch is signed, and MCAO would drop its signature when it stamps the commit, so MCAO refused the candidate. Commit the candidate unsigned, then retry the task.";
 
 impl From<String> for CandidateFailure {
     fn from(detail: String) -> Self {
@@ -5045,6 +5046,7 @@ fn refused(error: &TrailerError, detail: String) -> CandidateFailure {
         TrailerError::BranchMoved => BRANCH_MOVED_REASON,
         TrailerError::MergeTagNamesRewrite => MERGE_TAG_REASON,
         TrailerError::TooManyCommits { .. } => TOO_MANY_COMMITS_REASON,
+        TrailerError::SignedCommit => SIGNED_COMMIT_REASON,
         TrailerError::Git { .. } | TrailerError::MalformedCommit => CANDIDATE_REASON,
     };
     CandidateFailure { reason, detail }
@@ -5097,7 +5099,17 @@ fn commit_candidate(
             let email = format!("user.email={}", orchestrator_git::AGENT_EMAIL);
             git_checked(
                 worktree,
-                &["-c", &name, "-c", &email, "commit", "-m", &message],
+                &[
+                    "-c",
+                    &name,
+                    "-c",
+                    &email,
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    &message,
+                ],
             )?;
         }
     }

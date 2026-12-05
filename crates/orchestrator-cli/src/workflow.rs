@@ -2324,6 +2324,8 @@ fn commit_candidate(
                     "user.name=Agent Orchestrator",
                     "-c",
                     "user.email=agent-orch@localhost",
+                    "-c",
+                    "commit.gpgsign=false",
                     "commit",
                     "-m",
                     &format!("agent-orch candidate {task_id}"),

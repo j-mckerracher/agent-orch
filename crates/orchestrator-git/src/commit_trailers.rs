@@ -84,6 +84,8 @@ pub enum TrailerError {
     BranchMoved,
     #[error("a merge on the task's branch embeds a signed tag over a commit the stamp would rewrite, so MCAO refused the stamp and left the branch as it was")]
     MergeTagNamesRewrite,
+    #[error("a commit on the task's branch is signed, and MCAO would drop its signature when it stamps the commit, so the candidate is refused")]
+    SignedCommit,
     #[error("the candidate adds more than {limit} commits, which MCAO stamps in one pass, so it is refused")]
     TooManyCommits { limit: usize },
 }
@@ -622,7 +624,9 @@ impl CommitObject {
                 tree = Some(String::from_utf8_lossy(value).into_owned());
             } else if let Some(value) = entry.strip_prefix(b"parent ") {
                 parents.push(String::from_utf8_lossy(value).into_owned());
-            } else if !(entry.starts_with(b"gpgsig ") || entry.starts_with(b"gpgsig-sha256 ")) {
+            } else if entry.starts_with(b"gpgsig ") || entry.starts_with(b"gpgsig-sha256 ") {
+                return Err(TrailerError::SignedCommit);
+            } else {
                 headers.push(entry);
             }
         }

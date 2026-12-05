@@ -482,6 +482,7 @@ const CONCURRENT_REF_REASON: &str = "A ref outside this task moved while MCAO st
 const HELD_REASON: &str = "Another ref already holds the imported result's commits, for example a review branch made for this run, so MCAO refused to stamp them. Delete that ref, then run the task again.";
 const STAMP_STORE_REASON: &str = "MCAO could not record the stamped commits of the imported result, so it refused it. Run the task again.";
 const STAMP_REASON: &str = "MCAO could not stamp the imported result, so it refused it. Run the task again; the detail is in the diagnostics.";
+const SIGNED_COMMIT_REASON: &str = "A commit in the imported result is signed, and MCAO would drop its signature when it stamps the commit, so MCAO refused it. Ask the worker for unsigned commits, then run the task again.";
 
 /// The failure reason for a refused stamp, from its kind alone.
 fn stamp_reason(error: &StampError) -> &'static str {
@@ -492,6 +493,7 @@ fn stamp_reason(error: &StampError) -> &'static str {
         StampError::Trailer(TrailerError::Unreadable) => TRAILER_CONFIG_REASON,
         StampError::Trailer(TrailerError::Oversized) => OVERSIZED_REASON,
         StampError::Trailer(TrailerError::MergeTagNamesRewrite) => MERGE_TAG_REASON,
+        StampError::Trailer(TrailerError::SignedCommit) => SIGNED_COMMIT_REASON,
         StampError::Trailer(TrailerError::TooManyCommits { .. }) => TOO_MANY_COMMITS_REASON,
         StampError::Trailer(TrailerError::ConcurrentRef) => CONCURRENT_REF_REASON,
         StampError::Trailer(
