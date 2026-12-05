@@ -1466,8 +1466,16 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
     );
 
     let ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+    // The reopened task waits on its second attempt, so a session of attempt one is refused.
+    let target = store.resume_target("t1").unwrap().unwrap();
+    let session = Session {
+        id: "t1-s2".into(),
+        attempt_id: target.attempt_id,
+        adapter: "codex".into(),
+        state: SessionState::Spawning,
+    };
     store
-        .begin_resume("t1", &resumed_session("t1", 2), "abc-123", &ids)
+        .begin_resume("t1", &session, "abc-123", &ids)
         .unwrap();
     assert!(store.undelivered_message_images("t1").unwrap().is_empty());
 }
