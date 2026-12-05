@@ -32,6 +32,32 @@ export interface TurnImage {
 /** The agents whose task route carries a message's pictures. The daemon refuses a message's pictures for any other agent. */
 export const TASK_IMAGE_AGENTS: readonly string[] = ["omp"];
 
+/** The task states whose messages may carry pictures: the daemon keeps a picture only for a task waiting for its reply or one that has finished. */
+const PICTURE_STATES: readonly TaskState[] = ["Waiting", "Succeeded", "Failed", "VerificationFailed", "Cancelled"];
+
+/** Whether a task in this state takes a message's pictures. */
+function takesPictures(state: TaskState): boolean {
+  return PICTURE_STATES.includes(state);
+}
+
+/** A message as it was sent. An unknown outcome keeps it, so Retry sends exactly this request again. */
+interface MessageRequest {
+  text: string;
+  /** `queue` when the agent was running, otherwise the daemon's default. */
+  delivery: "queue" | undefined;
+  /** The pictures in the order they were sent, as this window shows them. */
+  pictures: readonly TurnImage[];
+  /** The task's state when the message was sent. It words the notice that follows the send. */
+  state: TaskState;
+}
+
+/** The pictures of a request in the daemon's wire form, or none when the message carries none. */
+function wireImages(pictures: readonly TurnImage[]) {
+  return pictures.length === 0
+    ? undefined
+    : pictures.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
+}
+
 /** What the reply box can do right now: why it is off, the open question it answers, the question list, and the task's state. */
 export interface TaskReplyModel {
   reason: string | null;
@@ -117,29 +143,46 @@ export function TaskReply({
   const [interrupting, setInterrupting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
+  // The message whose outcome is unknown, as it was sent. Sending again replays it exactly, so the daemon's request key
+  // matches the first send even if the task has changed state since.
+  const [unsettled, setUnsettled] = useState<MessageRequest | null>(null);
   const staged = pictures.attachments;
   const running = state === "Running" && !question;
   const busy = question ? questions.busy !== null : sending;
   // A different text would mint a new key while the old send may still have queued, so the text stays put until it settles.
   const locked = sending || error?.indeterminate === true;
   const offerPictures = !question && !locked && TASK_IMAGE_AGENTS.includes(agent) && gate.can("task_images");
-  // Pictures go only with a message that starts a run: the daemon refuses them with `queue` or `steer`. An answer is text.
+  // A message carries pictures only to a task that takes them. An answer is text, and it leaves staged pictures alone.
   let pictureBlock: string | null = null;
-  if (staged.length > 0 && !gate.can("task_images")) {
+  if (!question && staged.length > 0 && !gate.can("task_images")) {
     pictureBlock = "This daemon cannot receive pictures on a task message. Remove them, or update the daemon.";
-  } else if (staged.length > 0 && question) {
-    pictureBlock = "An answer is text only. Remove the pictures to answer.";
-  } else if (staged.length > 0 && running) {
-    pictureBlock = "Pictures send when the agent is waiting for you. Wait for it to finish, or remove them.";
-  } else if (pictures.reading) {
+  } else if (!question && staged.length > 0 && !takesPictures(state)) {
+    pictureBlock = running
+      ? "Pictures send when the agent is waiting for you. Wait for it to finish, or remove them."
+      : "Pictures send once the agent is waiting for you. Wait for it to start, or remove them.";
+  } else if (!question && pictures.reading) {
     pictureBlock = "Pictures are still being read. Send once they appear under the message.";
   }
-  const canSend = reason === null && !busy && (text.trim() !== "" || staged.length > 0) && pictureBlock === null;
+  // An unknown outcome is replayed by sending again, so the stored request is never rebuilt from the task's new state.
+  const replaying = !question && unsettled !== null;
+  const canSend = replaying
+    ? reason === null && !sending
+    : reason === null &&
+      !busy &&
+      pictureBlock === null &&
+      (question ? text.trim() !== "" : text.trim() !== "" || staged.length > 0);
   // The skills a message can invoke with `/name`, read each time the draft starts with `/` and again when the daemon
   // connects. An answer invokes none.
   const [skills, setSkills] = useState<readonly SkillSummary[]>([]);
   const slashDraft = !question && text.startsWith("/");
   useEffect(() => setSkills([]), [taskId]);
+  // The box stays mounted across questions. A notice about one message does not follow into the next question, but an
+  // unknown outcome does: its lock and its Retry stay until the request settles.
+  const questionId = question?.id;
+  useEffect(() => {
+    setSent(null);
+    setError((current) => (current?.indeterminate === true ? current : null));
+  }, [questionId]);
   useEffect(() => {
     if (!slashDraft || !connected) return;
     let current = true;
@@ -154,6 +197,36 @@ export function TaskReply({
     };
   }, [data, taskId, slashDraft, connected]);
 
+  // Sends a message and settles it. An unknown outcome keeps the request, so Retry sends exactly the same one.
+  const submit = async (request: MessageRequest) => {
+    setUnsettled(request);
+    setSending(true);
+    setSent(null);
+    setError(null);
+    const result = await data.messageTask(taskId, request.text, request.delivery, wireImages(request.pictures));
+    setSending(false);
+    if (!result.ok) {
+      if (!result.error.indeterminate) setUnsettled(null);
+      setError(result.error);
+      return;
+    }
+    setUnsettled(null);
+    if (request.text !== "") history.push(historyKey, request.text);
+    onTurns([
+      {
+        key: `message-${nextMessage++}`,
+        from: "you",
+        text: request.text,
+        at: new Date().toISOString(),
+        ...(request.pictures.length > 0 ? { images: request.pictures } : {}),
+      },
+    ]);
+    // The message has its own draft, whatever question is open now. Pictures staged since the send began stay.
+    drafts.setTaskDraft(taskId, "");
+    for (const image of request.pictures) pictures.remove(image.id);
+    setSent(sentNotice(request.state));
+  };
+
   const send = async () => {
     if (question) {
       if (await reply.answer(question, text)) {
@@ -166,39 +239,22 @@ export function TaskReply({
       }
       return;
     }
-    setSending(true);
-    setSent(null);
-    setError(null);
-    const images =
-      staged.length === 0
-        ? undefined
-        : staged.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
-    const result = await data.messageTask(taskId, text, running ? "queue" : undefined, images);
-    setSending(false);
-    if (result.ok) {
-      if (text !== "") history.push(historyKey, text);
-      const pictured = staged.map((image) => ({
+    // Sending again while the outcome is unknown replays the stored request as it was, whatever the task's state is now.
+    if (unsettled !== null) {
+      await submit(unsettled);
+      return;
+    }
+    await submit({
+      text,
+      delivery: running ? "queue" : undefined,
+      pictures: staged.map((image) => ({
         id: image.id,
         mimeType: image.mimeType,
         byteSize: image.byteSize,
         base64: image.base64,
-      }));
-      onTurns([
-        {
-          key: `message-${nextMessage++}`,
-          from: "you",
-          text,
-          at: new Date().toISOString(),
-          ...(pictured.length > 0 ? { images: pictured } : {}),
-        },
-      ]);
-      setText("");
-      // The pictures went with this message. Any staged since the send began stay.
-      for (const image of staged) pictures.remove(image.id);
-      setSent(sentNotice(state));
-    } else {
-      setError(result.error);
-    }
+      })),
+      state,
+    });
   };
 
   const steer = async () => {

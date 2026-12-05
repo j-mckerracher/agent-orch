@@ -83,7 +83,8 @@ export function TaskConversation({ taskId, questionId, projectId, state, session
           {said}
         </SessionThread>
       )}
-      <TaskReply key={reply.question?.id ?? "message"} taskId={taskId} agent={agentId} reply={reply} pictures={pictures} onTurns={(added) => setTurns((current) => [...current, ...added])} />
+      {/* Not keyed by question: an unsettled message keeps its lock and Retry while a question opens or closes. */}
+      <TaskReply taskId={taskId} agent={agentId} reply={reply} pictures={pictures} onTurns={(added) => setTurns((current) => [...current, ...added])} />
     </section>
   );
 }

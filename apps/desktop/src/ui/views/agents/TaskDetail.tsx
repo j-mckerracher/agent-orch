@@ -140,6 +140,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
                 {/* The session picker above picks the thread. `tasks.message` addresses the task: the daemon queues the
                     text for the task's next run and has no per-session or live-steering message. */}
                 <TaskConversation
+                  key={row.id}
                   taskId={row.id}
                   state={row.state}
                   sessionId={session?.id ?? null}

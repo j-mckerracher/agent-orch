@@ -363,6 +363,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
                   </p>
                 )}
                 <TaskConversation
+                  key={taskId}
                   taskId={taskId}
                   questionId={questionId}
                   projectId={projectId}
