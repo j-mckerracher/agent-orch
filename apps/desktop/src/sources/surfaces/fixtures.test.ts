@@ -68,12 +68,12 @@ describe("fixture surfaces (D9-D16)", () => {
     for (const id of ids) expect(id.startsWith("fixture:"), id).toBe(true);
   });
 
-  it("serves the global and project transcripts separately", async () => {
+  it("serves the global and workstream transcripts separately", async () => {
     const s = createFixtureSurfaces({ now: clock });
     const global = await s.conversation.transcript({ kind: "global" });
-    const project = await s.conversation.transcript({ kind: "project", projectId: "fixture:project-alpha" });
+    const workstream = await s.conversation.transcript({ kind: "workstream", workstreamId: "fixture:ws-infra" });
     expect(global.status === "ok" && global.data.entries.map((e) => e.id)).toEqual(["fixture:msg-1", "fixture:msg-2", "fixture:wake-msg-1", "fixture:wake-turn-1:reply"]);
-    expect(project.status === "ok" && project.data.entries.map((e) => e.kind)).toEqual(["message", "proposal"]);
+    expect(workstream.status === "ok" && workstream.data.entries.map((e) => e.kind)).toEqual(["message", "proposal"]);
   });
 
   it("simulates a proposal decision without changing the fixture card", async () => {
@@ -139,17 +139,15 @@ describe("fixture surfaces (D9-D16)", () => {
     expect(empty.status === "ok" && empty.data.proposals).toEqual([]);
   });
 
-  it("keeps workstream transcripts unknown instead of showing project notes", async () => {
+  it("serves a workstream transcript without Global cards or wake notices", async () => {
     const target = { kind: "workstream", workstreamId: "fixture:ws-infra" } as const;
     const s = createFixtureSurfaces({ now: clock });
     const transcript = await s.conversation.transcript(target);
-    expect(transcript).toMatchObject({ status: "unknown", provenance: { kind: "fixture" } });
-    expect(transcript).not.toHaveProperty("data");
+    expect(transcript).toMatchObject({ status: "ok", provenance: { kind: "fixture" }, data: { proposals: [], wake: [] } });
     const receipt = await s.conversation.send(target, "hi");
     expect(receipt.notice).toContain("a workstream");
-    expect(receipt.notice).not.toContain("a repository");
     const empty = createFixtureSurfaces({ scenario: "empty", now: clock });
-    expect(await empty.conversation.transcript(target)).toMatchObject({ status: "unknown" });
+    expect(await empty.conversation.transcript(target)).toMatchObject({ status: "ok", data: { entries: [] } });
   });
 
   it("shows an unknown objective and an unsupported GPU rather than inventing values", async () => {

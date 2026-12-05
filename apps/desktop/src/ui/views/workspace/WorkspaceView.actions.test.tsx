@@ -46,7 +46,7 @@ afterEach(() => {
 async function pickTarget(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
   const button = screen.getByRole("button", { name: /Choose conversation target/ });
   if (button.getAttribute("aria-expanded") !== "true") await user.click(button);
-  await user.click(screen.getByRole("radio", { name }));
+  await user.click(await screen.findByRole("radio", { name }));
 }
 
 async function pickGlobal(user: ReturnType<typeof userEvent.setup>) {
@@ -235,7 +235,7 @@ describe("orchestrator action cards over the daemon stub", () => {
     const release = gateResolve(services);
 
     await user.click(await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" }));
-    await pickTarget(user, /alpha coordinator/);
+    await pickTarget(user, /Session hardening orchestrator/);
     await pickTarget(user, /Global orchestrator/);
 
     const approve = await screen.findByRole("button", { name: "Approve: create workstream Post-MVP work" });
@@ -348,7 +348,7 @@ describe("orchestrator action cards over the daemon stub", () => {
 
   it("names the full folder of a card's project in its Details, and no folder for a project no row names", async () => {
     const fake = liveDaemon();
-    fake.projects = [{ id: "/work/alpha", code: "p-3fa9c1d2", coordinator_active: true }];
+    fake.projects = [{ id: "/work/alpha", code: "p-3fa9c1d2" }];
     const state = stubConversation(fake, "completed");
     state.proposals = [
       taskProposal(),

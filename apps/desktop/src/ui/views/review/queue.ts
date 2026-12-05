@@ -4,6 +4,9 @@ import type { Approval } from "../../../daemon/types";
 import type { HeldSets } from "../../../sources/surfaces/holds";
 import type { ConversationTarget, HoldItem, ProposalItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
 
+/** The origin of an old decided proposal that a repository coordinator made before E1 retired them. */
+export const REMOVED_COORDINATOR_LABEL = "Removed repository coordinator";
+
 export type ItemType = "approval" | "question" | "candidate" | "pr";
 export type QueueTab = "needs" | "held" | "resolved";
 
@@ -183,8 +186,6 @@ export function projectsOf(items: readonly QueueItem[]): string[] {
  */
 export function questionTarget(scope: string | null): ConversationTarget | null {
   if (scope === "conversation:global") return { kind: "global" };
-  const projectId = scope?.match(/^conversation:project:(.+)$/)?.[1];
-  if (projectId !== undefined) return { kind: "project", projectId };
   const workstreamId = scope?.match(/^conversation:workstream:(.+)$/)?.[1];
   if (workstreamId !== undefined) return { kind: "workstream", workstreamId };
   return null;

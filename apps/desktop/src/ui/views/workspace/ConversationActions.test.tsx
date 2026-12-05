@@ -8,11 +8,11 @@ import {
 } from "./ConversationActions";
 import { GLOBAL_TARGET, type TargetOption } from "./targets";
 
-const coordinator: TargetOption = {
-  key: "project:auth",
-  target: { kind: "project", projectId: "auth" },
-  label: "auth coordinator",
-  scope: "auth",
+const workstream: TargetOption = {
+  key: "workstream:ws-1",
+  target: { kind: "workstream", workstreamId: "ws-1" },
+  label: "Session hardening orchestrator",
+  scope: "ws-1",
   placeholder: false,
 };
 const global: TargetOption = {
@@ -25,14 +25,13 @@ const global: TargetOption = {
 
 function actions(overrides: Partial<ConversationActionsProps> = {}) {
   const props: ConversationActionsProps = {
-    option: coordinator,
+    option: global,
     live: true,
     connected: true,
     supported: true,
     running: false,
     busy: false,
     onClear: vi.fn(),
-    onRemove: vi.fn(),
     ...overrides,
   };
   render(<ConversationActions {...props} />);
@@ -67,7 +66,7 @@ describe("historyActionReason", () => {
 });
 
 describe("conversation actions menu", () => {
-  it("offers clear for Global and clear plus remove for a project coordinator", async () => {
+  it("offers only Clear history for Global", async () => {
     const u = user();
     render(<ConversationActions option={global} live connected supported running={false} busy={false} onClear={vi.fn()} />);
     expect(within(await openMenu(u)).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
@@ -75,11 +74,12 @@ describe("conversation actions menu", () => {
     ]);
   });
 
-  it("lists remove after clear for a project coordinator", async () => {
+  it("offers no history action for a workstream conversation, and still shows its scope in the menu", async () => {
     const u = user();
-    actions();
-    const items = within(await openMenu(u)).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Clear history…", "Remove coordinator…"]);
+    actions({ option: workstream, history: false, children: <p>Scope: Session hardening</p> });
+    await u.click(trigger());
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByText("Scope: Session hardening")).toBeVisible();
   });
 
   it("opens and closes with the trigger and Escape, and returns focus to the trigger", async () => {
@@ -124,16 +124,14 @@ describe("conversation actions menu", () => {
     expect(screen.getByRole("menu", { hidden: true })).not.toBeVisible();
   });
 
-  it("moves between items with the arrow keys", async () => {
+  it("keeps focus on the only action when the arrow and End keys are pressed", async () => {
     const u = user();
     actions();
     await openMenu(u);
     await u.keyboard("{ArrowDown}");
-    expect(screen.getByRole("menuitem", { name: "Remove coordinator…" })).toHaveFocus();
-    await u.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Clear history…" })).toHaveFocus();
     await u.keyboard("{End}");
-    expect(screen.getByRole("menuitem", { name: "Remove coordinator…" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Clear history…" })).toHaveFocus();
   });
 
   it.each([
@@ -147,7 +145,6 @@ describe("conversation actions menu", () => {
     const clear = within(menu).getByRole("menuitem", { name: "Clear history…" });
     expect(clear).toHaveAttribute("aria-disabled", "true");
     expect(clear).toHaveAccessibleDescription(reason);
-    expect(within(menu).getByRole("menuitem", { name: "Remove coordinator…" })).toHaveAttribute("aria-disabled", "true");
     expect(within(menu).getByText(reason)).toBeVisible();
     await u.click(clear);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -168,7 +165,7 @@ describe("clear history confirmation", () => {
     actions();
     await openMenu(u);
     await u.click(screen.getByRole("menuitem", { name: "Clear history…" }));
-    const dialog = screen.getByRole("dialog", { name: "Clear history for auth coordinator?" });
+    const dialog = screen.getByRole("dialog", { name: "Clear history for Global orchestrator?" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(within(dialog).getByText(/cannot be undone/)).toBeVisible();
     expect(within(dialog).getByText(/Other conversations, the repository and its tasks are not changed/)).toBeVisible();
@@ -214,21 +211,6 @@ describe("clear history confirmation", () => {
     expect(props.onClear).toHaveBeenCalledTimes(1);
   });
 
-  it("holds the remove confirm pending until the removal ends", async () => {
-    const u = user();
-    let finish = (): void => {};
-    const props = actions({
-      onRemove: vi.fn(() => new Promise<void>((resolve) => (finish = () => resolve()))),
-    });
-    await openMenu(u);
-    await u.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
-    await u.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
-    expect(screen.getByRole("button", { name: "Remove coordinator permanently" })).toHaveAttribute("aria-busy", "true");
-    finish();
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(props.onRemove).toHaveBeenCalledTimes(1);
-  });
-
   it("keeps Tab and Shift+Tab inside the dialog", async () => {
     const u = user();
     actions();
@@ -251,24 +233,5 @@ describe("clear history confirmation", () => {
     await openMenu(u);
     await u.click(screen.getByRole("menuitem", { name: "Clear history…" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("PLACEHOLDER DATA");
-  });
-});
-
-describe("remove coordinator confirmation", () => {
-  it("states the conversation is deleted, the repository, scope and preferences stay, and a removed coordinator cannot be added back", async () => {
-    const u = user();
-    const props = actions();
-    await openMenu(u);
-    await u.click(screen.getByRole("menuitem", { name: "Remove coordinator…" }));
-    const dialog = screen.getByRole("dialog", { name: "Remove auth coordinator?" });
-    expect(within(dialog).getByText(/permanently deletes every message and reply in its conversation/)).toBeVisible();
-    expect(
-      within(dialog).getByText(/its tasks, the coordinator's scope sentence and the repository's preferences and learnings are kept/),
-    ).toBeVisible();
-    expect(within(dialog).getByText(/cannot be added back/)).toBeVisible();
-    expect(dialog).not.toHaveTextContent(/notes/);
-    await u.click(screen.getByRole("button", { name: "Remove coordinator permanently" }));
-    expect(props.onRemove).toHaveBeenCalledTimes(1);
-    expect(props.onClear).not.toHaveBeenCalled();
   });
 });

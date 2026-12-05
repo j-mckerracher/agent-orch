@@ -1,6 +1,6 @@
 /** Per-target sent message history; survives navigation and disconnects, and window reload when storage is given. */
 import { Store } from "../daemon/store";
-import type { DraftStorage } from "./drafts";
+import { isRemovedTargetKey, type DraftStorage } from "./drafts";
 
 export const HISTORY_STORAGE_KEY = "agent-orch.history.v1";
 export const MAX_HISTORY_PER_TARGET = 100;
@@ -21,7 +21,7 @@ function loadHistory(storage: DraftStorage): HistorySnapshot | null {
     if (typeof rawTargets !== "object" || rawTargets === null || Array.isArray(rawTargets)) return null;
     const byTarget: Record<string, string[]> = {};
     for (const [key, list] of Object.entries(rawTargets)) {
-      if (!Array.isArray(list)) continue;
+      if (!Array.isArray(list) || isRemovedTargetKey(key)) continue;
       const items = list.filter((item): item is string => typeof item === "string" && item.trim() !== "");
       if (items.length > 0) byTarget[key] = items.slice(-MAX_HISTORY_PER_TARGET);
     }

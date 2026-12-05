@@ -1,6 +1,5 @@
 /** Conversation targets of the Orchestrator Workspace and the keys that store their drafts. */
 import type { ConversationTarget } from "../../../sources/surfaces/types";
-import { basename } from "../../format";
 
 export const GLOBAL_TARGET: ConversationTarget = { kind: "global" };
 
@@ -21,31 +20,23 @@ export interface TargetOption {
   parentTitle?: string | null;
 }
 
-/** Stable key for a target; also the draft key. The `project:` and `workstream:` prefixes keep them apart from `global`. */
+/** Stable key for a target; also the draft key. The `workstream:` prefix keeps workstreams apart from `global`. */
 export function targetKey(target: ConversationTarget): string {
-  if (target.kind === "global") return "global";
-  return target.kind === "project" ? `project:${target.projectId}` : `workstream:${target.workstreamId}`;
+  return target.kind === "global" ? "global" : `workstream:${target.workstreamId}`;
 }
 
+/** The target a stored key names. Any other key, such as a removed repository's `project:` key, names none. */
 export function parseTargetKey(key: string | null): ConversationTarget | null {
   if (key === "global") return GLOBAL_TARGET;
-  if (key?.startsWith("project:") && key.length > "project:".length) {
-    return { kind: "project", projectId: key.slice("project:".length) };
-  }
   if (key?.startsWith("workstream:") && key.length > "workstream:".length) {
     return { kind: "workstream", workstreamId: key.slice("workstream:".length) };
   }
   return null;
 }
 
-export function projectLabel(projectId: string): string {
-  return `${basename(projectId)} coordinator`;
-}
-
 /** The id that names the target in the daemon; Global has none. */
 export function targetId(target: ConversationTarget): string | null {
-  if (target.kind === "global") return null;
-  return target.kind === "project" ? target.projectId : target.workstreamId;
+  return target.kind === "global" ? null : target.workstreamId;
 }
 
 /** Case-insensitive substring match over the option's label and scope. */

@@ -18,11 +18,9 @@ export interface ConversationActionsProps {
   busy: boolean;
   /** Resolves when the clear ends; the dialog's confirm button shows pending until then. */
   onClear: () => Promise<void>;
-  /** Present for project coordinators only. Resolves when the removal ends. */
-  onRemove?: () => Promise<void>;
-  /** A workstream conversation has no history actions: its menu holds only `children`. */
+  /** Only Global has a history to clear; a workstream conversation has no history actions. */
   history?: boolean;
-  /** Scope, monitoring and coordinator controls, shown above the actions in the menu. */
+  /** Scope and monitoring controls, shown above the actions in the menu. */
   children?: ReactNode;
 }
 
@@ -42,10 +40,9 @@ export function historyActionReason(
 }
 
 /**
- * The conversation header's "⋯" menu (DPES-1105): the conversation's scope, monitoring and coordinator controls
- * (`children`), "Clear history…" for every Global or project conversation, and "Remove coordinator…" for a project
- * coordinator. Each action opens a confirmation dialog that names the conversation. Escape closes the menu and
- * returns focus to its button; arrow keys move between the actions.
+ * The conversation header's "⋯" menu (DPES-1105): the conversation's scope and monitoring controls (`children`) and
+ * "Clear history…" for Global. The action opens a confirmation dialog that names the conversation. Escape closes the
+ * menu and returns focus to its button; arrow keys move between the actions.
  */
 export function ConversationActions({
   option,
@@ -55,7 +52,6 @@ export function ConversationActions({
   running,
   busy,
   onClear,
-  onRemove,
   history = true,
   children,
 }: ConversationActionsProps) {
@@ -66,7 +62,7 @@ export function ConversationActions({
   const popover = usePopover(() =>
     panelRef.current?.querySelector<HTMLElement>('[role="menuitem"], button, input, a[href]')?.focus(),
   );
-  const [dialog, setDialog] = useState<"clear" | "remove" | null>(null);
+  const [clearing, setClearing] = useState(false);
   // The confirm button runs its action and keeps the dialog open, with its own spinner, until the action ends.
   const [confirming, setConfirming] = useState(false);
   const reason = historyActionReason({ live, connected, supported, running, busy });
@@ -76,16 +72,16 @@ export function ConversationActions({
       await action();
     } finally {
       setConfirming(false);
-      setDialog(null);
+      setClearing(false);
     }
   };
 
-  const choose = (action: "clear" | "remove") => {
+  const chooseClear = () => {
     if (reason !== null) return;
     // Focus the trigger before the dialog opens, so the dialog returns focus to it on close.
     popover.setOpen(false);
     popover.buttonRef.current?.focus();
-    setDialog(action);
+    setClearing(true);
   };
 
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -141,22 +137,10 @@ export function ConversationActions({
                 className="ws-actions-item"
                 aria-disabled={reason !== null || undefined}
                 aria-describedby={reason !== null ? reasonId : undefined}
-                onClick={() => choose("clear")}
+                onClick={chooseClear}
               >
                 Clear history…
               </button>
-              {option.target.kind === "project" && onRemove && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="ws-actions-item"
-                  aria-disabled={reason !== null || undefined}
-                  aria-describedby={reason !== null ? reasonId : undefined}
-                  onClick={() => choose("remove")}
-                >
-                  Remove coordinator…
-                </button>
-              )}
               {reason !== null && (
                 <p id={reasonId} className="ws-actions-reason">
                   {reason}
@@ -167,15 +151,15 @@ export function ConversationActions({
         </div>
       </div>
 
-      {dialog === "clear" && (
+      {clearing && (
         <Dialog
           title={`Clear history for ${option.label}?`}
           onClose={() => {
-            if (!confirming) setDialog(null);
+            if (!confirming) setClearing(false);
           }}
           footer={
             <>
-              <Button variant="secondary" disabled={confirming} onClick={() => setDialog(null)}>
+              <Button variant="secondary" disabled={confirming} onClick={() => setClearing(false)}>
                 Cancel
               </Button>
               <Button variant="danger" pending={confirming} onClick={() => void confirm(onClear)}>
@@ -188,35 +172,6 @@ export function ConversationActions({
             This permanently deletes every message and reply in this conversation. It cannot be undone.
           </p>
           <p>Other conversations, the repository and its tasks are not changed. Drafts you have not sent are kept.</p>
-          {fixtureNote}
-        </Dialog>
-      )}
-
-      {dialog === "remove" && onRemove && (
-        <Dialog
-          title={`Remove ${option.label}?`}
-          onClose={() => {
-            if (!confirming) setDialog(null);
-          }}
-          footer={
-            <>
-              <Button variant="secondary" disabled={confirming} onClick={() => setDialog(null)}>
-                Cancel
-              </Button>
-              <Button variant="danger" pending={confirming} onClick={() => void confirm(onRemove)}>
-                Remove coordinator permanently
-              </Button>
-            </>
-          }
-        >
-          <p>
-            This permanently deletes every message and reply in its conversation. It cannot be undone. The coordinator
-            leaves the conversation targets.
-          </p>
-          <p>
-            The repository, its tasks, the coordinator&apos;s scope sentence and the repository&apos;s preferences and learnings are
-            kept. A removed coordinator cannot be added back.
-          </p>
           {fixtureNote}
         </Dialog>
       )}

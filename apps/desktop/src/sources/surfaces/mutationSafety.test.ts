@@ -69,7 +69,7 @@ describe("D9 mutation safety", () => {
   });
 });
 
-const targets: ConversationTarget[] = [{ kind: "global" }, { kind: "workstream", workstreamId: "ws-1" }, { kind: "project", projectId: "/repos/alpha" }];
+const targets: ConversationTarget[] = [{ kind: "global" }, { kind: "workstream", workstreamId: "ws-1" }];
 describe("D10 mutation safety", () => {
   it.each(targets)("rejects failed sends for $kind without fixture fallback", async (target) => {
     const { surfaces, fake } = await setup();
@@ -88,12 +88,10 @@ describe("D10 mutation safety", () => {
     for (const start of [true, false]) {
       const { surfaces, fake } = await setup(start);
       const before = fake.calls.length;
-      const badTargets: ConversationTarget[] = [{ kind: "project", projectId: id }, { kind: "workstream", workstreamId: id }];
-      for (const target of badTargets) {
-        await expect(surfaces.conversation.send(target, "hello")).rejects.toMatchObject({ kind: "invalid-params" });
-        if (target.kind === "workstream") await expect(surfaces.conversation.cancel!(target, "turn-1")).rejects.toMatchObject({ kind: "invalid-params" });
-      }
-      for (const target of targets.slice(0, 2)) await expect(surfaces.conversation.cancel!(target, id)).rejects.toMatchObject({ kind: "invalid-params" });
+      const target: ConversationTarget = { kind: "workstream", workstreamId: id };
+      await expect(surfaces.conversation.send(target, "hello")).rejects.toMatchObject({ kind: "invalid-params" });
+      await expect(surfaces.conversation.cancel!(target, "turn-1")).rejects.toMatchObject({ kind: "invalid-params" });
+      for (const known of targets) await expect(surfaces.conversation.cancel!(known, id)).rejects.toMatchObject({ kind: "invalid-params" });
       expect(fake.calls.length).toBe(before);
     }
   });

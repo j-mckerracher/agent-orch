@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import type { CoordinatorReport, CoordinatorState, RoutedRequest } from "../../../sources/surfaces/types";
 import {
   COORDINATOR_MAX_ROWS,
@@ -10,9 +9,6 @@ import {
   reportLabel,
   reportsOf,
   requestLabel,
-  scopeError,
-  scopeLockReason,
-  scopeToSend,
   stateFrom,
   verbText,
 } from "./coordinatorModel";
@@ -82,34 +78,5 @@ describe("coordinatorModel", () => {
     expect(noteText(report("p-1"))).toBeNull();
     expect(noteText(report("p-2", { note: "  " }))).toBeNull();
     expect(noteText(report("p-3", { note: "**Done**\u202e\nnext" }))).toBe("**Done** next");
-  });
-
-  it("coordinator_scope_check_counts_bytes_and_refuses_lines_and_hidden_characters", () => {
-    expect(scopeError("")).toBeNull();
-    expect(scopeError("Owns the user documentation.")).toBeNull();
-    expect(scopeError("a".repeat(300))).toBeNull();
-    expect(scopeError("a".repeat(301))).toMatch(/too long: 301 bytes/);
-    // 150 two-byte letters are 150 UTF-16 units but 300 bytes; one more is over the daemon's limit.
-    expect(scopeError("é".repeat(150))).toBeNull();
-    expect(scopeError("é".repeat(151))).toMatch(/302 bytes/);
-    expect(scopeError("one\ntwo")).toBe("The scope must be one line.");
-    expect(scopeError("tab\there")).toBe("The scope must be one line.");
-    expect(scopeError("bidi\u202eflip")).toMatch(/hidden or control character/);
-    expect(scopeError("zero\u200bwidth")).toMatch(/hidden or control character/);
-    expect(scopeError("joined\u200demoji")).toBeNull();
-  });
-
-  it("coordinator_scope_sends_the_trimmed_sentence_or_null_to_clear_it", () => {
-    expect(scopeToSend("  Owns docs.  ")).toBe("Owns docs.");
-    expect(scopeToSend("   ")).toBeNull();
-  });
-
-  it("coordinator_scope_lock_reason_needs_a_connected_approver_session_with_the_capability", () => {
-    const ok = { live: true, connected: true, supported: true, approver: true };
-    expect(scopeLockReason(ok)).toBeNull();
-    expect(scopeLockReason({ ...ok, live: false, connected: false })).toBeNull();
-    expect(scopeLockReason({ ...ok, connected: false })).toMatch(/^Offline/);
-    expect(scopeLockReason({ ...ok, supported: false })).toMatch(/older/);
-    expect(scopeLockReason({ ...ok, approver: false })).toBe(APPROVER_REQUIRED_NOTICE);
   });
 });

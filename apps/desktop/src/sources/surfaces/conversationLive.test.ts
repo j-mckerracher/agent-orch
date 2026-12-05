@@ -686,16 +686,14 @@ describe("live conversation adapter", () => {
     expect(transcript.status === "ok" && transcript.data.entries.at(-1)).toMatchObject({ kind: "status" });
   });
 
-  it("reads legacy project notes and the shared runtime transcript", async () => {
+  it("reads a workstream's transcript from conversations.get on that workstream's target", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake);
     const s = await live(fake);
-    const result = await s.conversation.transcript({ kind: "project", projectId: "/repos/alpha" });
+    const result = await s.conversation.transcript({ kind: "workstream", workstreamId: "ws-1" });
     expect(result.status).toBe("ok");
-    expect(fake.callsTo("conversations.get")[0]!.params).toMatchObject({
-      target: { kind: "project", project_id: "/repos/alpha" },
-    });
-    expect(fake.callsTo("coordinator.get")).toHaveLength(1);
+    expect(fake.callsTo("conversations.get")).toHaveLength(1);
+    expect(fake.callsTo("conversations.get")[0]!.params).toMatchObject({ target: { kind: "workstream", workstream_id: "ws-1" } });
   });
 });
 

@@ -6,7 +6,7 @@ import { FakeDaemon, mkTask } from "../test/fakeDaemon";
 import { REPO, mount } from "../test/render";
 import { ErrorNotice, Notice, PlaceholderBadge, StateText } from "./widgets";
 
-const FIXTURE: Provenance = { kind: "fixture", id: "D5", fixture: "test" };
+const FIXTURE: Provenance = { kind: "fixture", id: "D6", fixture: "test" };
 const DAEMON: Provenance = { kind: "daemon", id: "D2" };
 const glyphOf = (testId: string) => screen.getByTestId(testId).querySelector(".conn-glyph")?.textContent;
 
@@ -33,8 +33,8 @@ describe("M7-15 restyled project screens: widgets", () => {
         <PlaceholderBadge provenance={DAEMON} />
       </>,
     );
-    expect(screen.getByTestId("badge-D5")).toHaveTextContent("PLACEHOLDER DATA (D5)");
-    expect(screen.getByTestId("badge-D5")).toHaveClass("ui-tone-placeholder");
+    expect(screen.getByTestId("badge-D6")).toHaveTextContent("PLACEHOLDER DATA (D6)");
+    expect(screen.getByTestId("badge-D6")).toHaveClass("ui-tone-placeholder");
     expect(screen.getByTestId("badge-D2")).toHaveTextContent("DAEMON (D2)");
     expect(screen.getByTestId("badge-D2")).not.toHaveClass("ui-tone-placeholder");
   });

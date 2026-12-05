@@ -29,7 +29,7 @@ export interface ConversationStub {
   outcome: Outcome;
   /** Set by a test to send `proposals` on `conversations.get`; left out by default, like an older daemon. */
   proposals?: ActionProposalWire[];
-  /** Set by a test to send a project coordinator's state on `conversations.get` (DPES-1108); left out by default. */
+  /** Set by a test to send a workstream's coordinator state on `conversations.get` (DPES-1108); left out by default. */
   coordinator?: ConversationCoordinatorWire;
   /** Set by a test to send `clear_generation` on `conversations.get`; left out by default, like the older stubs. */
   clearGeneration?: number;
@@ -281,9 +281,6 @@ function conversationTarget(params: Record<string, unknown>): ConversationWireTa
   if (typeof target !== "object" || target === null) return GLOBAL;
   const candidate = target as Partial<ConversationWireTarget>;
   if (candidate.kind === "global") return GLOBAL;
-  if (candidate.kind === "project" && typeof candidate.project_id === "string") {
-    return { kind: "project", project_id: candidate.project_id };
-  }
   if (candidate.kind === "workstream" && typeof candidate.workstream_id === "string") {
     return { kind: "workstream", workstream_id: candidate.workstream_id };
   }

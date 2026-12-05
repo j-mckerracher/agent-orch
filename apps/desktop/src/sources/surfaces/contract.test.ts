@@ -4,7 +4,7 @@ import { installFakeWorkstreams } from "../../test/fakeWorkstreams";
 import { stubConversation } from "../../test/m724Stubs";
 import { createFixtureSurfaces } from "./fixtures";
 import { notOk, observation } from "./result";
-import { ALPHA, READ_METHODS, clock, connect, populate } from "./testkit";
+import { READ_METHODS, clock, connect, populate } from "./testkit";
 import type { ConversationTarget, SurfaceResult, SurfaceSources } from "./types";
 
 /**
@@ -35,7 +35,7 @@ const fixtureHarness: Harness = {
     const mapped = scenario === "ok" ? "success" : scenario === "error" ? "unavailable" : scenario;
     return {
       surfaces: createFixtureSurfaces({ scenario: mapped, now: clock }),
-      target: { kind: "project", projectId: "fixture:project-alpha" },
+      target: { kind: "workstream", workstreamId: "fixture:ws-infra" },
     };
   },
 };
@@ -77,18 +77,17 @@ const derivedHarness: Harness = {
     if (scenario === "empty") {
       fake.stub("agents.capabilities", []);
       installFakeWorkstreams(fake);
-      fake.stub("coordinator.get", { project_id: ALPHA, entries: [], more: false, next_after_sequence: 0 });
       fake.stub("host.metrics", { schema_version: 1, sample_interval_ms: 2000, meters: [] });
     }
     if (scenario === "unsupported") {
-      for (const method of [...READ_METHODS, "usage.summary"]) fake.failNext(method, { code: -32601, message: "method unavailable" }, 20);
+      for (const method of [...READ_METHODS, "usage.summary", "conversations.get"]) fake.failNext(method, { code: -32601, message: "method unavailable" }, 20);
     }
     if (scenario === "error") {
-      for (const method of [...READ_METHODS, "usage.summary"]) fake.failNext(method, { code: -32603, message: "boom" }, 20);
+      for (const method of [...READ_METHODS, "usage.summary", "conversations.get"]) fake.failNext(method, { code: -32603, message: "boom" }, 20);
     }
     const { surfaces, stop } = await connect(fake, scenario !== "unavailable");
     stops.push(stop);
-    return { surfaces, target: { kind: "project", projectId: ALPHA }, fake };
+    return { surfaces, target: { kind: "workstream", workstreamId: "ws-1" }, fake };
   },
 };
 

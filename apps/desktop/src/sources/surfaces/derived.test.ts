@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonError } from "../../daemon/errors";
-import { ALL_CAPABILITIES, type ActionProposalWire } from "../../daemon/types";
+import type { ActionProposalWire } from "../../daemon/types";
 import { FakeDaemon, mkApproval, mkTask } from "../../test/fakeDaemon";
 import { stubConversation } from "../../test/m724Stubs";
+import { MAX_LIVE_CONVERSATION_PAGES } from "./conversationLive";
 import { ALPHA, BETA, WORKSTREAM_STATE, connect, populate } from "./testkit";
 
 const stops: Array<() => void> = [];
@@ -101,47 +102,48 @@ describe("derived D9 workstreams", () => {
 });
 
 describe("derived D10 conversation", () => {
-  it("preserves legacy notes alongside a live project conversation", async () => {
+  it("shows a workstream message beside the runtime's reply", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake, "completed");
     const s = await live(fake);
-    await s.conversation.send({ kind: "project", projectId: ALPHA }, "new question");
-    const result = await s.conversation.transcript({ kind: "project", projectId: ALPHA });
+    const target = { kind: "workstream", workstreamId: "ws-1" } as const;
+    await s.conversation.send(target, "new question");
+    const result = await s.conversation.transcript(target);
     expect(result).toMatchObject({
       status: "ok",
-      data: { repliesExpected: true, truncated: false, entries: [
-        { id: "c-1", role: "user", text: "hello", kind: "message" },
-        { role: "user", text: "new question" },
-        { role: "coordinator", text: "Hello from the runtime." },
-      ] },
+      data: {
+        truncated: false,
+        entries: [
+          { kind: "message", role: "user", text: "new question" },
+          { kind: "message", role: "coordinator", text: "Hello from the runtime." },
+        ],
+      },
     });
   });
 
   it("flags a transcript that hit the paging limit as truncated", async () => {
     const fake = new FakeDaemon();
-    stubConversation(fake);
-    let sequence = 0;
-    fake.stub("coordinator.get", (params: Record<string, unknown>) => {
-      sequence += 1;
-      return {
-        project_id: params.project_id,
-        entries: [{ sequence, id: `c-${sequence}`, project_id: ALPHA, kind: "message", author: "user", body: "x", validation: null, created_at: "2026-01-01T00:00:00Z" }],
-        more: true,
-        next_after_sequence: sequence,
-      };
+    fake.stub("conversations.get", {
+      authority: "none",
+      target: { kind: "global" },
+      entries: [],
+      more: true,
+      next_after_sequence: 0,
+      latest_sequence: 0,
+      turn: null,
+      epoch: "e",
     });
-    const result = await (await live(fake)).conversation.transcript({ kind: "project", projectId: ALPHA });
+    const result = await (await live(fake)).conversation.transcript({ kind: "global" });
     expect(result.status === "ok" && result.data.truncated).toBe(true);
-    expect(fake.callsTo("coordinator.get")).toHaveLength(50);
+    expect(fake.callsTo("conversations.get")).toHaveLength(MAX_LIVE_CONVERSATION_PAGES + 1);
   });
 
-  it("answers a global transcript from conversations.get and never touches the project coordinator", async () => {
+  it("answers a global transcript from conversations.get", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake);
     const result = await (await live(fake)).conversation.transcript({ kind: "global" });
     expect(result).toMatchObject({ status: "ok", data: { entries: [], turn: null }, provenance: { methods: ["conversations.get", "conversations.send", "conversations.attachment", "conversations.cancel", "conversations.clear", "actions.resolve"] } });
     expect(fake.callsTo("conversations.get")).toHaveLength(1);
-    expect(fake.callsTo("coordinator.get")).toHaveLength(0);
   });
 
   it("says a daemon without conversations.get does not support a global transcript", async () => {
@@ -149,40 +151,30 @@ describe("derived D10 conversation", () => {
     expect(result.status).toBe("unsupported");
   });
 
-  it("sends a project message and reuses the key after an indeterminate failure", async () => {
+  it("sends a workstream message and reuses the key after an indeterminate failure", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake, "completed");
     fake.failNext("conversations.send", "hang");
     const s = await live(fake);
-    await expect(s.conversation.send({ kind: "project", projectId: ALPHA }, "ship it")).rejects.toMatchObject({ kind: "timeout" });
-    const receipt = await s.conversation.send({ kind: "project", projectId: ALPHA }, "ship it");
+    const target = { kind: "workstream", workstreamId: "ws-1" } as const;
+    await expect(s.conversation.send(target, "ship it")).rejects.toMatchObject({ kind: "timeout" });
+    const receipt = await s.conversation.send(target, "ship it");
     expect(receipt).toMatchObject({ simulated: false, turn: { state: "completed" }, provenance: { kind: "daemon", id: "D10" } });
-    const keys = fake.callsTo("conversations.send").map((call) => (call.params as { idempotency_key: string }).idempotency_key);
+    const keys = fake.callsTo("conversations.send").map((call) => {
+      const params = call.params;
+      return typeof params === "object" && params !== null && "idempotency_key" in params ? params.idempotency_key : undefined;
+    });
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
   });
 
-  it("refuses project sends on old daemons rather than silently saving notes", async () => {
-    const fake = populate(new FakeDaemon());
-    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "project_conversations");
-    stubConversation(fake);
-    const s = await live(fake);
-    const choice = { agent: "codex", model: "gpt-a" };
-    await expect(s.conversation.send({ kind: "project", projectId: ALPHA }, "note", choice)).rejects.toMatchObject({
-      kind: "capability-unavailable",
-    });
-    expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
-    expect(fake.callsTo("conversations.send")).toHaveLength(0);
-  });
-
-  it("sends a global message through conversations.send, not coordinator.send_message", async () => {
+  it("sends a global message through conversations.send", async () => {
     const fake = populate(new FakeDaemon());
     stubConversation(fake);
     const s = await live(fake);
     const receipt = await s.conversation.send({ kind: "global" }, "hi");
     expect(receipt).toMatchObject({ simulated: false, turn: { state: "failed", errorCode: "runtime_unavailable" } });
     expect(receipt.notice).toBe("Recorded by the daemon.");
-    expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
     expect(fake.callsTo("conversations.send")).toHaveLength(1);
   });
 });
@@ -290,7 +282,7 @@ describe("derived D16 decisions", () => {
     expect(fake.callsTo("actions.pending")).toHaveLength(1);
   });
 
-  it("queue_names_a_coordinator_card_by_its_project_conversation_and_reads_its_display_facts", async () => {
+  it("queue_names_a_coordinator_card_by_its_workstream_conversation_and_reads_its_display_facts", async () => {
     const fake = populate(new FakeDaemon());
     fake.stub("actions.pending", {
       proposals: [
@@ -300,20 +292,20 @@ describe("derived D16 decisions", () => {
             params: { kind: "coordinator.report", verb: "answer", note: "Done.", request: "r-0123456789abcdef" },
             target: { request_work: "Write the page.", request_answered: false },
           }),
-          scope: { kind: "project", project_id: ALPHA },
+          scope: { kind: "workstream", workstream_id: "ws-1" },
         },
       ],
       more: false,
     });
     const result = await (await live(fake)).decisions.queue();
     if (result.status !== "ok") throw new Error("queue not ok");
-    expect(result.data.proposals[0]!.scope).toEqual({ kind: "project", projectId: ALPHA });
+    expect(result.data.proposals[0]!.scope).toEqual({ kind: "workstream", workstreamId: "ws-1" });
     expect(result.data.proposals[0]!.proposal.target).toMatchObject({ requestWork: "Write the page.", requestAnswered: false });
   });
 
-  it("coordinator_state_is_read_from_the_project_conversation_and_each_settled_scope_save_gets_a_new_key", async () => {
+  it("reads a workstream coordinator's state from the workstream conversation", async () => {
     const fake = populate(new FakeDaemon());
-    const conversation = stubConversation(fake, "completed");
+    const conversation = stubConversation(fake);
     conversation.coordinator = {
       scope_sentence: "Owns docs.",
       open_tasks: 2,
@@ -323,9 +315,7 @@ describe("derived D16 decisions", () => {
         { id: "rep-1", author: "daemon", verb: "task_done", request_id: null, task_id: "t-run", key: null, note: null, created_at: "2026-11-16T21:04:11Z" },
       ],
     };
-    fake.stub("coordinator.get", { project_id: ALPHA, entries: [], more: false, next_after_sequence: 0, clear_generation: 0 });
-    const s = await live(fake);
-    const result = await s.conversation.transcript({ kind: "project", projectId: ALPHA });
+    const result = await (await live(fake)).conversation.transcript({ kind: "workstream", workstreamId: "ws-1" });
     if (result.status !== "ok") throw new Error("transcript not ok");
     expect(result.data.coordinator).toEqual({
       scopeSentence: "Owns docs.",
@@ -336,18 +326,6 @@ describe("derived D16 decisions", () => {
         { id: "rep-1", author: "daemon", verb: "task_done", requestId: null, taskId: "t-run", key: null, note: null, createdAt: "2026-11-16T21:04:11Z" },
       ],
     });
-
-    fake.failNext("coordinator.set_scope", { code: -32010, message: "not found" });
-    await expect(s.conversation.setCoordinatorScope!(ALPHA, "Owns docs and notes.")).rejects.toMatchObject({ kind: "not-found" });
-    fake.stub("coordinator.set_scope", (params: Record<string, unknown>) => ({ project_id: params.project_id, scope_sentence: params.scope_sentence }));
-    const saved = await s.conversation.setCoordinatorScope!(ALPHA, "Owns docs and notes.");
-    expect(saved).toMatchObject({ simulated: false, scopeSentence: "Owns docs and notes." });
-    const cleared = await s.conversation.setCoordinatorScope!(ALPHA, null);
-    expect(cleared.scopeSentence).toBeNull();
-    const calls = fake.callsTo("coordinator.set_scope").map((call) => call.params as Record<string, unknown>);
-    expect(calls.map((call) => call.scope_sentence)).toEqual(["Owns docs and notes.", "Owns docs and notes.", null]);
-    expect(calls[0]!.idempotency_key).not.toBe(calls[1]!.idempotency_key);
-    expect(calls[2]!.idempotency_key).not.toBe(calls[1]!.idempotency_key);
   });
 
   it("queue_has_no_proposals_and_no_failure_when_the_daemon_has_no_actions_pending", async () => {
@@ -366,22 +344,22 @@ describe("derived D16 decisions", () => {
 });
 
 describe("fixture ids cannot reach a real mutation", () => {
-  it("refuses a fixture: project id before any request, connected or not", async () => {
+  it("refuses a fixture: workstream id before any request, connected or not", async () => {
     for (const start of [true, false]) {
       const fake = populate(new FakeDaemon());
       const s = await live(fake, start);
-      await expect(s.conversation.send({ kind: "project", projectId: "fixture:project-alpha" }, "x")).rejects.toMatchObject({
+      await expect(s.conversation.send({ kind: "workstream", workstreamId: "fixture:ws-1" }, "x")).rejects.toMatchObject({
         kind: "invalid-params",
       });
-      expect(fake.callsTo("coordinator.send_message")).toHaveLength(0);
+      expect(fake.callsTo("conversations.send")).toHaveLength(0);
     }
   });
 
-  it("answers a fixture: transcript as unsupported without calling coordinator.get", async () => {
+  it("answers a fixture: workstream transcript as unsupported without calling conversations.get", async () => {
     const fake = populate(new FakeDaemon());
-    const result = await (await live(fake)).conversation.transcript({ kind: "project", projectId: "fixture:project-alpha" });
+    const result = await (await live(fake)).conversation.transcript({ kind: "workstream", workstreamId: "fixture:ws-1" });
     expect(result.status).toBe("unsupported");
-    expect(fake.callsTo("coordinator.get")).toHaveLength(0);
+    expect(fake.callsTo("conversations.get")).toHaveLength(0);
   });
 
   it("rejects every simulated action on derived adapters and sends nothing", async () => {
@@ -405,13 +383,13 @@ describe("fixture ids cannot reach a real mutation", () => {
 describe("a failed live call never falls back to fixtures", () => {
   it("returns non-ok daemon results with no data when the daemon errors", async () => {
     const fake = populate(new FakeDaemon());
-    for (const method of ["workstreams.list", "tasks.list", "approvals.list", "queue.snapshot", "agents.capabilities", "coordinator.get"]) {
+    for (const method of ["workstreams.list", "tasks.list", "approvals.list", "queue.snapshot", "agents.capabilities", "conversations.get"]) {
       fake.failNext(method, { code: -32603, message: "boom" }, 10);
     }
     const s = await live(fake);
     const results = [
       await s.workstreams.workstreams(),
-      await s.conversation.transcript({ kind: "project", projectId: ALPHA }),
+      await s.conversation.transcript({ kind: "workstream", workstreamId: "ws-1" }),
       await s.activity.activity(),
       await s.models.catalog(),
       await s.search.search("task"),

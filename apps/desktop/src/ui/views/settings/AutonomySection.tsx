@@ -16,7 +16,7 @@ import type { SettingsModel } from "./useSettings";
 
 export const AUTONOMOUS_LABEL = "Let the orchestrator act on its own";
 export const AUTONOMOUS_CONSEQUENCE =
-  "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks, organizes workstreams, records learnings and hands work to repository coordinators by itself after your messages, and a coordinator starts the tasks for work handed to it. Revising a task, merging, removing a repository, holding a decision and saving a preference are never done on its own. When this is off, every action waits for your approval, unless a standing approval covers it.";
+  "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks, organizes workstreams, records learnings and routes work to workstreams by itself after your messages, and a workstream's coordinator starts the tasks for work routed to it. Revising a task, merging, removing a repository, holding a decision and saving a preference are never done on its own. When this is off, every action waits for your approval, unless a standing approval covers it.";
 export const CHAT_PR_LABEL = "Propose tasks that end in a pull request";
 export const CHAT_PR_CONSEQUENCE =
   "When this is off, chat can only propose a report or a review on this machine. When it is on, a task you approve from chat can end in a pull request, in a repository set to a pull request mode.";

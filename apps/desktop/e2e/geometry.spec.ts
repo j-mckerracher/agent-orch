@@ -21,10 +21,10 @@ for (const { width, area } of [{ width: 960, area: "text" }, { width: 1280, area
     await openFixture(page, width);
     const picker = page.getByRole("button", { name: /Choose conversation target/ });
     const globalMessage = "Which workstreams need attention today?";
-    const projectMessage = "Please split the docs work into smaller tasks.";
+    const workstreamMessage = "Please split the docs work into smaller tasks.";
     await page.getByRole("textbox", { name: "Message Global orchestrator", exact: true }).fill("global draft");
 
-    for (const label of ["Auth hardening coordinator", "Global orchestrator", "Docs refresh coordinator"]) {
+    for (const label of ["Auth hardening orchestrator", "Global orchestrator", "Docs refresh orchestrator"]) {
       await picker.click();
       const row = page.locator(".ws-target-option").filter({ hasText: label });
       if (area === "text") {
@@ -37,8 +37,8 @@ for (const { width, area } of [{ width: 960, area: "text" }, { width: 1280, area
       await expect(page.getByRole("heading", { name: `Talking to: ${label}`, exact: true })).toBeVisible();
       const log = page.getByRole("log", { name: `Conversation with ${label}`, exact: true });
       const global = label === "Global orchestrator";
-      await expect(log).toContainText(global ? globalMessage : projectMessage);
-      await expect(log).not.toContainText(global ? projectMessage : globalMessage);
+      await expect(log).toContainText(global ? globalMessage : workstreamMessage);
+      await expect(log).not.toContainText(global ? workstreamMessage : globalMessage);
       await expect(page.getByRole("textbox", { name: `Message ${label}`, exact: true }))
         .toHaveValue(global ? "global draft" : "");
       await expect(picker).toHaveAttribute("aria-expanded", "false");
@@ -230,7 +230,7 @@ const censusRoutes = [
   "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/open",
   "#/project/fixture%3Aproject-alpha/task/fixture%3Atask-auth-1",
   "#/project/fixture%3Aproject-alpha/preview/fixture%3Atask-auth-1",
-  "#/project/fixture%3Aproject-alpha/coordinator", "#/project/fixture%3Aproject-alpha/defaults",
+  "#/project/fixture%3Aproject-alpha/defaults",
   "#/project/fixture%3Aproject-alpha/review/fixture%3Atask-auth-1",
 ];
 

@@ -5,7 +5,7 @@
 //! `Bridge` starts the daemon itself through `launch::spawn` (the detached
 //! launch path of the installed app) and talks to it over the platform's
 //! authenticated local transport, a Unix socket or a Windows named pipe. Every
-//! method below is the daemon's own `coordinator.*`, `review.*`, `approvals.*`,
+//! method below is the daemon's own `review.*`, `approvals.*`,
 //! `workspaces.*` or `delivery.*` method; an unknown id is refused by the
 //! daemon, never answered from canned data. Runs in `cargo test` with no GUI.
 //!
@@ -360,7 +360,6 @@ fn delivery_params(seeded: &Value, approval_id: &str, key: &str) -> Value {
 const FORBIDDEN: i64 = -32012;
 const CONFLICT: i64 = -32011;
 const NOT_FOUND: i64 = -32010;
-const INVALID_PARAMS: i64 = -32602;
 const NOT_NEGOTIATED: i64 = -32004;
 const PROPOSAL_NOT_FOUND: i64 = -32021;
 
@@ -370,7 +369,6 @@ fn the_host_launches_the_real_daemon_and_drives_an_approval_to_delivery() {
     let seeded = &fixture.seeded[0];
     let task_id = seeded["task_id"].as_str().unwrap();
     let candidate = seeded["candidate_commit"].as_str().unwrap();
-    let project_id = seeded["project_id"].as_str().unwrap();
 
     let (opened, mut frames) = fixture.open("main", &Capability::ALL);
     assert!(opened.launched_by_host, "the host starts the daemon itself");
@@ -388,49 +386,6 @@ fn the_host_launches_the_real_daemon_and_drives_an_approval_to_delivery() {
     }
     let bridge = &fixture.bridge;
     let connection = opened.connection_id;
-
-    // Coordinator: the real conversation store, no authority. A registered project has no
-    // coordinator, and the daemon refuses to add one (DPES-1108).
-    assert_eq!(
-        frames.error_code(
-            bridge,
-            connection,
-            "coordinator.get",
-            json!({"project_id": project_id, "after_sequence": null}),
-        ),
-        NOT_FOUND,
-        "a registered project has no coordinator"
-    );
-    assert_eq!(
-        frames.error_code(
-            bridge,
-            connection,
-            "coordinator.restore",
-            json!({"project_id": project_id, "idempotency_key": "coordinator-add-1"}),
-        ),
-        INVALID_PARAMS,
-        "a repository coordinator cannot be added"
-    );
-    assert_eq!(
-        frames.error_code(
-            bridge,
-            connection,
-            "coordinator.send_message",
-            json!({"project_id": project_id, "text": "Review it", "idempotency_key": "msg-1"}),
-        ),
-        NOT_FOUND,
-        "a registered project with no coordinator takes no message"
-    );
-    assert_eq!(
-        frames.error_code(
-            bridge,
-            connection,
-            "coordinator.get",
-            json!({"project_id": "no-such-project", "after_sequence": null}),
-        ),
-        NOT_FOUND,
-        "an unknown project is refused, not invented"
-    );
 
     // Review: nothing requested yet, and delivery is refused without approval.
     let evidence = frames.result(
@@ -651,7 +606,7 @@ fn the_host_forwards_capability_and_token_gating_from_the_real_daemon() {
     let bridge = &fixture.bridge;
     let task_id = fixture.seeded[0]["task_id"].as_str().unwrap();
 
-    // A window that negotiated only `events` is refused review, coordinator,
+    // A window that negotiated only `events` is refused review,
     // approval and delivery methods by the daemon itself.
     let (opened, mut frames) = fixture.open("main", &[Capability::Events]);
     assert!(opened.launched_by_host);
@@ -663,8 +618,6 @@ fn the_host_forwards_capability_and_token_gating_from_the_real_daemon() {
         ("review.evidence", json!({"task_id": task_id})),
         ("review.request_approval", json!({})),
         ("review.request_changes", json!({})),
-        ("coordinator.get", json!({"project_id": "e2e-project"})),
-        ("coordinator.send_message", json!({})),
         ("approvals.list", Value::Null),
         ("approvals.resolve", json!({})),
         ("delivery.request", json!({})),
