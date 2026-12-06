@@ -125,7 +125,8 @@ The frame limits and signing input are owned by the AEC release.
 | `session.created` | lifecycle | Projects its recorded session |
 | `session.state_changed` | lifecycle | Projects its recorded session, including the cancellation-confirmation producer |
 | `cancellation.owner_manually_released` | supervision | Projects its recorded session; a user actor must use the resolved pseudonym |
-| `session.relaunch_requested` | supervision | Projects its recorded session; a retry on a task with no session journals no row |
+| `session.relaunch_requested` | supervision | Projects its recorded session |
+| `task.relaunch_requested` | supervision | Task-scoped `mcao.siem.event/v2`, outcome `not_applicable`. Journaled when the newest attempt being retried never spawned a session, so no session can be attached; carries the attempt id. |
 | `tool.call_started` | status | Projects its recorded session; outcome `not_applicable` |
 | `tool.call_finished` | status | Projects its recorded session; outcome `success` or `failure` from the adapter's flag; refused with `MissingToolSuccess` without one |
 | `daemon.health`, `watcher.health`, `tool.call_finished` in `process_audit` | none | Journal only, never projected: these facts have no session. Daemon and watcher rows are written on each state change and once per hour while the state holds. Conversation-turn tool rows are described in `tool-activity-coverage.md`. |
