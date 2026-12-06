@@ -17,9 +17,9 @@ use orchestrator_core::task::{
 use orchestrator_core::worker_status::{PullRequestReport, StatusLine, StatusVerb};
 use orchestrator_core::Project;
 use orchestrator_store::{
-    MessageAuthor, PullRequestChange, PullRequestClaim, PullRequestSeen, QuestionError,
-    QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError, TaskMessageImage, WaitError,
-    WorkerQuestion, MAX_QUEUED_MESSAGES,
+    MessageAuthor, OutcomeCounts, PullRequestChange, PullRequestClaim, PullRequestError,
+    PullRequestSeen, QuestionError, QuestionRaiser, ReplyKind, SqliteStore, Store, StoreError,
+    TaskMessageImage, WaitError, WorkerQuestion, MAX_QUEUED_MESSAGES,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -1283,6 +1283,144 @@ fn a_closed_outcome_survives_the_adoption_of_its_replacement() {
         })
         .collect();
     assert_eq!(counts, [("2026-11-27", 0, 1), ("2026-11-28", 1, 0)]);
+}
+
+/// A closed observation of pull request `number`, closed on `day` (`YYYY-MM-DD`).
+fn closed_on(number: u64, branch: &str, day: &str) -> PullRequestSeen {
+    let mut closed = observed(number, branch, PrState::Closed);
+    closed.closed_at = Some(format!("{day}T09:30:00Z"));
+    closed
+}
+
+/// Task t1 follows pull request 7, which is open, and its replacement 8 is refused.
+fn follow_seven_and_refuse_eight(store: &SqliteStore) {
+    run_task(store, "t1");
+    store
+        .record_pull_request_claims(
+            "t1",
+            "t1-a1",
+            &[reported(7, "feat/x"), reported(8, "feat/y")],
+            1_000,
+        )
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let claims = store.claims_to_check(10).unwrap();
+    let first = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/7"))
+        .unwrap();
+    let replacement = claims
+        .iter()
+        .find(|claim| claim.url.ends_with("/8"))
+        .unwrap();
+    store
+        .adopt_pull_request_claim(first, &observed(7, "feat/x", PrState::Open), 2_000)
+        .unwrap();
+    let refused = store
+        .adopt_pull_request_claim(replacement, &observed(8, "feat/y", PrState::Open), 3_000)
+        .unwrap_err();
+    assert_eq!(
+        PullRequestError::of(&refused),
+        Some(PullRequestError::Retargeted)
+    );
+    assert_eq!(store.pull_request("t1").unwrap().unwrap().number, 7);
+}
+
+#[test]
+fn a_refused_replacement_leaves_the_open_pull_request_counted_once_when_it_merges() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    follow_seven_and_refuse_eight(&store);
+    let mut merged = observed(7, "feat/x", PrState::Merged);
+    merged.merged_at = Some("2026-11-28T10:00:00Z".to_owned());
+    store.observe_pull_request(&merged, 4_000).unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+    assert_eq!(outcomes.days.len(), 1);
+    assert_eq!(outcomes.days[0].period, "2026-11-28");
+    assert_eq!(
+        outcomes.days[0].counts,
+        OutcomeCounts {
+            merged: 1,
+            closed_unmerged: 0,
+            reverted: 0
+        }
+    );
+}
+
+#[test]
+fn a_refused_replacement_leaves_the_open_pull_request_counted_once_when_it_closes() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    follow_seven_and_refuse_eight(&store);
+    store
+        .observe_pull_request(&closed_on(7, "feat/x", "2026-11-27"), 4_000)
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+    assert_eq!(outcomes.days.len(), 1);
+    assert_eq!(outcomes.days[0].period, "2026-11-27");
+    assert_eq!(
+        outcomes.days[0].counts,
+        OutcomeCounts {
+            merged: 0,
+            closed_unmerged: 1,
+            reverted: 0
+        }
+    );
+}
+
+#[test]
+fn a_task_adopted_three_times_counts_each_pull_request_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_pull_request_claims(
+            "t1",
+            "t1-a1",
+            &[
+                reported(7, "feat/x"),
+                reported(8, "feat/y"),
+                reported(9, "feat/z"),
+            ],
+            1_000,
+        )
+        .unwrap();
+    store
+        .enter_waiting("t1", "t1-a1", "t1-s1", WaitReason::PullRequest, &[])
+        .unwrap();
+    let claims = store.claims_to_check(10).unwrap();
+    let pulls = [
+        (7, "feat/x", "2026-11-26"),
+        (8, "feat/y", "2026-11-27"),
+        (9, "feat/z", "2026-11-28"),
+    ];
+    for (number, branch, day) in pulls {
+        let claim = claims
+            .iter()
+            .find(|claim| claim.url.ends_with(&format!("/{number}")))
+            .unwrap();
+        store
+            .adopt_pull_request_claim(claim, &observed(number, branch, PrState::Open), 2_000)
+            .unwrap();
+        store
+            .observe_pull_request(&closed_on(number, branch, day), 3_000)
+            .unwrap();
+    }
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+    let closed: Vec<_> = outcomes
+        .days
+        .iter()
+        .map(|day| (day.period.as_str(), day.counts.closed_unmerged))
+        .collect();
+    assert_eq!(
+        closed,
+        [("2026-11-26", 1), ("2026-11-27", 1), ("2026-11-28", 1)]
+    );
 }
 
 #[test]

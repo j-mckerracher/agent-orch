@@ -208,8 +208,8 @@ impl SqliteStore {
                    SELECT h.project_id, h.number, h.state, h.merged_at, h.closed_at, h.base_branch \
                    FROM pull_request_outcome_history h \
                    WHERE (?1 IS NULL OR h.project_id = ?1) \
-                     AND NOT EXISTS (SELECT 1 FROM pull_requests p \
-                                     WHERE p.project_id = h.project_id AND p.number = h.number)) \
+                    AND NOT EXISTS (SELECT 1 FROM pull_requests p \
+                                    WHERE p.project_id = h.project_id AND p.number = h.number AND p.state != 'open')) \
                  SELECT o.state, o.merged_at, o.closed_at, EXISTS ( \
                    SELECT 1 FROM pull_request_reverts r \
                    WHERE r.project_id = o.project_id AND r.base_branch = o.base_branch \
