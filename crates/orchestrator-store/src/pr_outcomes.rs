@@ -265,16 +265,18 @@ impl SqliteStore {
             .await?;
             Ok(rows
                 .into_iter()
-                .map(|(project_id, base_branch, scanned_at, complete)| RevertCoverage {
-                    project_id,
-                    base_branch,
-                    state: match complete {
-                        None => RevertCoverageState::NotScanned,
-                        Some(0) => RevertCoverageState::Incomplete,
-                        Some(_) => RevertCoverageState::Complete,
+                .map(
+                    |(project_id, base_branch, scanned_at, complete)| RevertCoverage {
+                        project_id,
+                        base_branch,
+                        state: match complete {
+                            None => RevertCoverageState::NotScanned,
+                            Some(0) => RevertCoverageState::Incomplete,
+                            Some(_) => RevertCoverageState::Complete,
+                        },
+                        scanned_at,
                     },
-                    scanned_at,
-                })
+                )
                 .collect())
         })
     }

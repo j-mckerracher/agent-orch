@@ -96,12 +96,7 @@ impl DaemonApi {
     /// finished read of `base` when that is earlier. A daemon that was off for longer than the
     /// lookback would otherwise never list the reverts that landed meanwhile, and its coverage would
     /// still read complete.
-    fn read_start_ms(
-        &self,
-        project_id: &str,
-        base: &str,
-        now_ms: u64,
-    ) -> Result<u64, GitHubError> {
+    fn read_start_ms(&self, project_id: &str, base: &str, now_ms: u64) -> Result<u64, GitHubError> {
         let lookback_start = now_ms.saturating_sub(REVERT_LOOKBACK_MS);
         let last_read = self
             .store
