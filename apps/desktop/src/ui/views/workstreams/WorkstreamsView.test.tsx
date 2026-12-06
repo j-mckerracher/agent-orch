@@ -997,6 +997,20 @@ describe("live mutations", () => {
     expect(state.applied).toEqual([]);
   });
 
+  it("shows the daemon's reason when open work blocks an archive, not the generic refresh advice", async () => {
+    const fake = daemon();
+    const { user } = await mountOpen(fake);
+    const reason =
+      "A workstream with open work cannot be archived. It has an unfinished task, an unanswered request or a sub-workstream that is not archived.";
+    fake.failNext("workstreams.update", { code: -32602, message: reason });
+    await chooseAction(user, "Workstream actions", "Archive workstream");
+    await user.click(screen.getByRole("button", { name: /Confirm archive/ }));
+    const alert = await within(screen.getByTestId("workstreams-view")).findByRole("alert");
+    expect(alert).toHaveTextContent(reason);
+    expect(alert).not.toHaveTextContent(/Refresh to see the current state|Check the entered values/);
+    expect(screen.getByTestId("ws-status")).not.toHaveTextContent("Archived");
+  });
+
   it("locks every write while the data is stale because the connection is down", async () => {
     const fake = daemon();
     const { user } = await mountOpen(fake);

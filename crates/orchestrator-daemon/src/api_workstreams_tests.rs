@@ -4,6 +4,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::workstream::Workstream;
 use orchestrator_store::Store;
 use serde_json::json;
 
@@ -280,6 +281,44 @@ fn archived_is_terminal_and_illegal_transitions_conflict() {
     };
     set_state("k2", 1, "archived").unwrap();
     assert_eq!(set_state("k3", 2, "active"), Err(RpcError::Conflict));
+}
+
+#[test]
+fn archiving_a_workstream_with_open_work_says_why_while_a_stale_write_still_conflicts() {
+    let (_dir, api) = new_api();
+    let id = create_workstream(&api, "k1")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    api.store
+        .create_workstream(
+            &Workstream::new("kid", "Kid", "")
+                .unwrap()
+                .with_parent(&id)
+                .unwrap(),
+            "user",
+        )
+        .unwrap();
+    let archive = |key: &str, revision: i64| {
+        call(
+            &api,
+            "workstreams.update",
+            json!({
+                "workstream_id": id,
+                "expected_revision": revision,
+                "state": "archived",
+                "idempotency_key": key
+            }),
+        )
+    };
+    let refused = archive("k2", 1).unwrap_err();
+    assert!(
+        matches!(&refused, RpcError::InvalidParamsDetail(words) if words.contains("open work")),
+        "{refused:?}"
+    );
+    assert_eq!(archive("k3", 9), Err(RpcError::Conflict));
+    let got = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap();
+    assert_eq!(got["workstream"]["state"], "active");
 }
 
 #[test]
