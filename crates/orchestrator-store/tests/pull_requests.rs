@@ -1552,7 +1552,7 @@ fn pr_outcomes_report_each_base_branch_as_not_scanned_then_complete_then_incompl
         coverage(&store),
         [main_coverage(
             RevertCoverageState::Incomplete,
-            Some("2026-12-01T12:00:00Z")
+            Some("2026-11-30T12:00:00Z")
         )]
     );
 }
