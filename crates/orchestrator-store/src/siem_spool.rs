@@ -1734,7 +1734,10 @@ mod tests {
             actors_of("approval.requested"),
             vec![daemon.clone(), daemon.clone(), daemon.clone()]
         );
-        assert_eq!(actors_of("approval.superseded"), vec![daemon]);
+        assert_eq!(
+            actors_of("approval.superseded"),
+            vec![daemon.clone(), daemon]
+        );
         assert_eq!(actors_of("approval.approved"), vec![user.clone()]);
         assert_eq!(actors_of("approval.rejected"), vec![user.clone()]);
         assert_eq!(actors_of("approval.refused"), vec![user]);
