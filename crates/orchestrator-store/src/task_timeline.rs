@@ -32,6 +32,7 @@ const MAX_ID_CHARS: usize = 256;
 /// excluded because it carries command text. `reason` is filtered by [`keeps_value`].
 const DETAIL_PAYLOAD_KEYS: &[&str] = &[
     "state",
+    "attempt_id",
     "approval_id",
     "action_kind",
     "outcome",
@@ -129,6 +130,8 @@ fn is_known_kind(kind: &str) -> bool {
             // Backfilled by migration 0006 for sessions that predate the journal.
             | "session.snapshot"
             | "session.relaunch_requested"
+            // Written when a retry ends an attempt that never spawned, so it has no session.
+            | "task.relaunch_requested"
             | "workspace.added"
             | "cancellation.owner_manually_released"
             | "pr.changed"
@@ -210,6 +213,9 @@ fn string_bound(key: &str) -> usize {
 /// excluded key into the detail. A string must be an identifier, and `reason` must also be one of
 /// its kind's closed codes.
 fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
+    if key == "attempt_id" && kind != "task.relaunch_requested" {
+        return false;
+    }
     if key == "reason" {
         return value
             .as_str()
