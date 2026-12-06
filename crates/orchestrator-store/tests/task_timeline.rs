@@ -942,3 +942,27 @@ fn timeline_bounds_tool_names_to_the_daemon_limit() {
         .collect();
     assert_eq!(names, [Some(json!(longest)), None]);
 }
+
+#[test]
+fn timeline_keeps_attempt_id_on_session_less_relaunch() {
+    let (_dir, db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+    insert_raw_event(
+        &db_path,
+        TASK,
+        None,
+        "task.relaunch_requested",
+        &json!({"attempt_id": "attempt-1"}),
+    );
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let relaunch = timeline
+        .iter()
+        .find(|entry| entry.kind == "task.relaunch_requested")
+        .expect("task.relaunch_requested timeline entry");
+    assert_eq!(relaunch.session_id, None);
+    assert_eq!(relaunch.detail.get("attempt_id"), Some(&json!("attempt-1")));
+}

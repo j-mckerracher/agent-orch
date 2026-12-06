@@ -506,6 +506,41 @@ fn synthetic_sensitive_content_never_reaches_the_receiver_on_any_attempt() {
 }
 
 #[test]
+fn session_less_relaunch_exports_with_journal_event_id_task_scope_and_requester() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    store
+        .transition(TASK, TaskEvent::ExecutionFailed)
+        .expect("fail session-less attempt");
+    store
+        .transition(TASK, TaskEvent::RetryRequested)
+        .expect("retry session-less attempt");
+
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Accept]);
+    let exporter = site.exporter(store);
+    assert_eq!(exporter.run_once().expect("export relaunch"), Step::Acked(1));
+
+    let accepted = receiver.batches();
+    assert_eq!(accepted.len(), 1);
+    let exported = events(&accepted[0]);
+    assert_eq!(exported.len(), 1);
+    let relaunch = &exported[0];
+    let database = site.dir.path().join("store.sqlite");
+    let journal_id = journal_rows(&database, TASK, TASK)
+        .into_iter()
+        .find(|(kind, _)| kind == "task.relaunch_requested")
+        .map(|(_, id)| id)
+        .expect("task.relaunch_requested journal row");
+    assert_eq!(relaunch["id"], journal_id);
+    assert_eq!(relaunch["data"]["event"], "task.relaunch_requested");
+    assert_eq!(relaunch["data"]["scope"]["kind"], "task");
+    assert_eq!(relaunch["data"]["user"]["id"], USER_ID);
+    assert_eq!(relaunch["data"]["actor"]["type"], "user");
+    assert_eq!(relaunch["data"]["actor"]["id"], USER_ID);
+}
+
+#[test]
 fn unavailable_receiver_keeps_the_records_and_resends_the_same_events_in_order() {
     let site = Site::new();
     let store = site.open_store();

@@ -32,6 +32,7 @@ const MAX_ID_CHARS: usize = 256;
 /// excluded because it carries command text. `reason` is filtered by [`keeps_value`].
 const DETAIL_PAYLOAD_KEYS: &[&str] = &[
     "state",
+    "attempt_id",
     "approval_id",
     "action_kind",
     "outcome",
