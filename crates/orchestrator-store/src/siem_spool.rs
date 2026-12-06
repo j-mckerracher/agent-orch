@@ -1608,37 +1608,57 @@ mod tests {
         seed_running_session(&store, "task-a", "session-a");
         let allowlist =
             ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        let colliding_agent = Actor::Agent(LOCAL_USER.into());
         store
             .request_approval(
                 "approval-1",
                 &delivery_approval(ActionKind::LocalReviewMerge, 7),
-                &Actor::Agent("agent-1".into()),
+                &colliding_agent,
                 &allowlist,
             )
-            .expect("agent requests approval");
+            .expect("agent named like local account requests approval");
+        store
+            .request_approval(
+                "approval-2",
+                &delivery_approval(ActionKind::LocalReviewMerge, 8),
+                &colliding_agent,
+                &allowlist,
+            )
+            .expect("agent named like local account supersedes approval");
         assert!(store
-            .approve_approval("approval-1", &Actor::Agent(LOCAL_USER.into()), &allowlist)
+            .approve_approval("approval-2", &colliding_agent, &allowlist)
             .is_err());
         store
             .siem_project_pending(&context(), KEY_ID)
-            .expect("project the refusal");
+            .expect("project the colliding-agent events");
         let records = store
             .siem_unacked(1000, usize::MAX)
             .expect("read the spool");
         assert_chain(&records);
-        let refusal = records
+        let daemon = json!({"type": "system", "id": DAEMON_ACTOR_ID});
+        let approval_events: Vec<Value> = records
             .iter()
             .map(stored_json)
-            .find(|event| event["data"]["event"] == "approval.refused")
-            .expect("refusal is spooled");
-        assert_eq!(
-            refusal["data"]["actor"],
-            json!({"type": "system", "id": DAEMON_ACTOR_ID})
-        );
-        assert!(
-            !refusal.to_string().contains(LOCAL_USER),
-            "the local account's raw name reached the envelope: {refusal}"
-        );
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        for kind in ["approval.requested", "approval.superseded", "approval.refused"] {
+            let matching: Vec<&Value> = approval_events
+                .iter()
+                .filter(|event| event["data"]["event"].as_str() == Some(kind))
+                .collect();
+            assert!(!matching.is_empty(), "expected at least one {kind} event");
+            for event in matching {
+                assert_eq!(event["data"]["actor"], daemon, "wrong actor for {kind}");
+                assert!(
+                    !event.to_string().contains(LOCAL_USER),
+                    "the local account's raw name reached the envelope: {event}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1675,6 +1695,17 @@ mod tests {
             .reject_approval("approval-1", &local_user, &allowlist)
             .is_err());
         store
+            .request_approval(
+                "approval-3",
+                &delivery_approval(ActionKind::LocalReviewMerge, 10),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request a pending approval to reject");
+        store
+            .reject_approval("approval-3", &local_user, &allowlist)
+            .expect("local user rejects the pending approval");
+        store
             .siem_project_pending(&context(), KEY_ID)
             .expect("project the approval rows");
         let records = store
@@ -1701,10 +1732,11 @@ mod tests {
         let user = json!({"type": "user", "id": USER_ID});
         assert_eq!(
             actors_of("approval.requested"),
-            vec![daemon.clone(), daemon.clone()]
+            vec![daemon.clone(), daemon.clone(), daemon.clone()]
         );
         assert_eq!(actors_of("approval.superseded"), vec![daemon]);
         assert_eq!(actors_of("approval.approved"), vec![user.clone()]);
+        assert_eq!(actors_of("approval.rejected"), vec![user.clone()]);
         assert_eq!(actors_of("approval.refused"), vec![user]);
         for decision in &decisions {
             assert_eq!(decision["data"]["user"]["id"], USER_ID);
