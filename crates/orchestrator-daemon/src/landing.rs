@@ -216,9 +216,14 @@ impl DaemonApi {
         let (flag, wake) = &*self.landing.signal;
         lock(flag).stop = true;
         wake.notify_all();
-        let _ = thread.join();
-        // The thread is joined, so it writes nothing more: the stop row is the watcher's last word.
-        // A crash stops without a row, which is correct: nothing is fabricated.
+        if thread.join().is_err() {
+            self.config
+                .diagnostics
+                .warn(LOG, "landing_thread_panicked", &[]);
+            return;
+        }
+        // The thread joined cleanly, so it writes nothing more: the stop row is the watcher's last word.
+        // A panic or crash stops without a row, which is correct: nothing is fabricated.
         if let Err(error) = self
             .store
             .record_watcher_health(WatcherHealth::Stopped, HealthCause::Changed)
