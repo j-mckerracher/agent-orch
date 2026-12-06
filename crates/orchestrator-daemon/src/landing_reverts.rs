@@ -1,5 +1,6 @@
 //! The revert scan (DPES-748). A pass reads the reverts that a base branch of a project's stored
-//! pull requests received in the last `REVERT_LOOKBACK_DAYS`, through the operator's own `gh` (see
+//! pull requests received in the last `REVERT_LOOKBACK_DAYS`, or since its last finished read when
+//! that is earlier, through the operator's own `gh` (see
 //! `orchestrator_git::github::RevertScan`), and stores them with the time of the read and whether
 //! it was complete. The outcome counts then say which merged pull requests were reverted. The pass
 //! never writes to the forge.
@@ -19,8 +20,8 @@ use super::monitoring::rfc3339;
 use super::*;
 
 const LOG: &str = "pr_reverts";
-/// How far back each read of a base branch looks. Every scan repeats, so a revert is found while it
-/// is inside this window at a scan.
+/// How far back a read of a base branch looks before now, or before the last finished read of it
+/// when that is earlier. Every scan repeats, so a revert is found while it is inside the window.
 pub(super) const REVERT_LOOKBACK_DAYS: u64 = 14;
 pub(super) const REVERT_LOOKBACK_MS: u64 = REVERT_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
 /// Milliseconds between two scans of one (project, base branch) pair after a read.
@@ -91,6 +92,32 @@ impl DaemonApi {
             .insert((project_id, base), now_ms + wait);
     }
 
+    /// Where a read of `base` starts: `REVERT_LOOKBACK_MS` before `now_ms`, or before the last
+    /// finished read of `base` when that is earlier. A daemon that was off for longer than the
+    /// lookback would otherwise never list the reverts that landed meanwhile, and its coverage would
+    /// still read complete.
+    fn read_start_ms(
+        &self,
+        project_id: &str,
+        base: &str,
+        now_ms: u64,
+    ) -> Result<u64, GitHubError> {
+        let lookback_start = now_ms.saturating_sub(REVERT_LOOKBACK_MS);
+        let last_read = self
+            .store
+            .pull_request_revert_coverage(Some(project_id))
+            .map_err(|_| GitHubError::Failed("store"))?
+            .into_iter()
+            .find(|entry| entry.base_branch == base)
+            .and_then(|entry| entry.scanned_at)
+            .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+            .and_then(|at| u64::try_from(at.as_millisecond()).ok());
+        Ok(match last_read {
+            Some(scanned_ms) => lookback_start.min(scanned_ms.saturating_sub(REVERT_LOOKBACK_MS)),
+            None => lookback_start,
+        })
+    }
+
     /// Reads the reverts of `base` in the repository of `project_id` since the lookback, and stores
     /// them with the time of the read and whether it was complete. A store write holds the serving
     /// gate, so a closed gate stores nothing.
@@ -112,7 +139,7 @@ impl DaemonApi {
             );
             return Ok(());
         }
-        let since = rfc3339(now_ms.saturating_sub(REVERT_LOOKBACK_MS));
+        let since = rfc3339(self.read_start_ms(project_id, base, now_ms)?);
         let scan = self.github.recent_reverts(&repo, base, &since)?;
         if !scan.complete {
             self.config.diagnostics.warn(
