@@ -2625,6 +2625,31 @@ fn an_attributed_dispatch_names_the_requester_and_binds_the_attempt_to_its_reque
 }
 
 #[test]
+fn an_attributed_dispatch_whose_requester_the_trailers_cannot_name_refuses_before_any_upload() {
+    let (_repository, _directory, mut api) = granted_repository();
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        attribution: true,
+    });
+    // Neither a GitHub login nor an `hmac-sha256:` pseudonym: `valid_requester` refuses it.
+    api.config.export_user_id = Some("not a valid login!".to_owned());
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let err = submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap_err();
+    assert_eq!(err, RpcError::Internal);
+    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), None);
+}
+
+#[test]
 fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
