@@ -339,13 +339,15 @@ fn a_history_longer_than_one_store_page_is_folded_in_full() {
     // The store reads the journal 1024 rows a page. These totals run one row past a page, fill
     // two pages exactly, and run one row past two pages; the day changes inside the second page.
     const DAY_ONE_ROWS: usize = 1500;
-    for appended in [1025_usize, 2048, 2049] {
+    for total_rows in [1025_usize, 2048, 2049] {
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = seeded(dir.path(), &["t1"]);
         let seeded_rows = stamp_all(&path, &store, DAY_ONE);
+        let seeded_count = seeded_rows as usize;
+        let appended = total_rows - seeded_count;
         let rows: Vec<(&str, &str, &str)> = (0..appended)
             .map(|index| {
-                let observed_at = if index < DAY_ONE_ROWS {
+                let observed_at = if seeded_count + index < DAY_ONE_ROWS {
                     DAY_ONE
                 } else {
                     DAY_TWO
@@ -357,17 +359,17 @@ fn a_history_longer_than_one_store_page_is_folded_in_full() {
 
         let rollups = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
 
-        let early = appended.min(DAY_ONE_ROWS) as u64;
-        let late = (appended - appended.min(DAY_ONE_ROWS)) as u64;
-        let mut expected = vec![("2026-01-05", seeded_rows + early)];
-        if late > 0 {
-            expected.push(("2026-01-06", late));
+        let day_one = total_rows.min(DAY_ONE_ROWS) as u64;
+        let day_two = (total_rows - total_rows.min(DAY_ONE_ROWS)) as u64;
+        let mut expected = vec![("2026-01-05", day_one)];
+        if day_two > 0 {
+            expected.push(("2026-01-06", day_two));
         }
         let days: Vec<(&str, u64)> = rollups
             .iter()
             .map(|day| (day.rollup.day.as_str(), day.rollup.event_count))
             .collect();
-        assert_eq!(days, expected, "{appended} appended rows");
+        assert_eq!(days, expected, "{total_rows} total rows");
     }
 }
 

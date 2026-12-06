@@ -5,8 +5,8 @@ on 2026-12-06. No DPES-745 evidence document existed on origin/main; this is the
 
 Merged slices:
 
-- 745-1, pure daily rollup builder: PR https://github.com/mc-innersource/motif-mcao/pull/1054
-- 745-2, per-home rollups with the join key and `home_id`: PR https://github.com/mc-innersource/motif-mcao/pull/1976
+- 745-1, pure daily rollup builder: [PR #1054](https://github.com/mc-innersource/motif-mcao/pull/1054)
+- 745-2, per-home rollups with the join key and `home_id`: [PR #1976](https://github.com/mc-innersource/motif-mcao/pull/1976)
 
 Held slices:
 
