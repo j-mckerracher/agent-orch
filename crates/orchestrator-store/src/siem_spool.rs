@@ -743,7 +743,8 @@ enum JournaledActor {
 
 /// Reads the actor an approval row records. A decision or request carries `event.by` as `{kind, id}`.
 /// A refusal carries its raw actor id in `by` and that actor's kind in `actor_kind`. A refusal written
-/// before the kind was recorded has none, so only the local account is recognised there.
+/// before the kind was recorded names no actor. An agent whose id is the local account's name is not
+/// attributed either, so that name never reaches the envelope.
 fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     if !row.kind.starts_with("approval.") {
         return None;
@@ -751,16 +752,13 @@ fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     let (kind, id) = match row.payload.pointer("/event/by") {
         Some(by) => (by.get("kind")?.as_str()?, by.get("id")?.as_str()?),
         None => (
-            row.payload
-                .get("actor_kind")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(""),
+            row.payload.get("actor_kind")?.as_str()?,
             row.payload.get("by")?.as_str()?,
         ),
     };
     match kind {
-        "user" | "" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),
-        "agent" if !id.is_empty() => Some(JournaledActor::Agent(id.to_owned())),
+        "user" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),
+        "agent" if !id.is_empty() && id != LOCAL_USER => Some(JournaledActor::Agent(id.to_owned())),
         _ => None,
     }
 }
@@ -823,6 +821,7 @@ mod tests {
     use super::*;
     use crate::audit_canonical::{canonical_members, decode_object};
     use crate::audit_envelope::{AgentRole, IdentitySource, ResolvedIdentity};
+    use crate::sqlite_events::append_durable_event;
     use crate::sqlite_ops::CancellationOwner;
     use crate::Store;
 
@@ -1530,6 +1529,106 @@ mod tests {
         assert_eq!(
             actor_of("approval.approved"),
             json!({"type": "user", "id": USER_ID})
+        );
+    }
+
+    fn delivery_approval(kind: ActionKind, digest: u8) -> ApprovalAction {
+        ApprovalAction::new(
+            ApprovalActionKind::Delivery(kind),
+            ParameterDigest::from_sha256([digest; 32]),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "task-a",
+        )
+        .expect("valid delivery action")
+    }
+
+    #[test]
+    fn a_refusal_journaled_without_an_actor_kind_is_recorded_by_the_daemon() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        // The shape a refusal had before its actor kind was journaled: the raw id and no kind.
+        store
+            .call(|pool| async move {
+                let mut transaction = pool.begin().await?;
+                append_durable_event(
+                    &mut transaction,
+                    "task-a",
+                    None,
+                    "approval.refused",
+                    &json!({
+                        "approval_id": "approval-1",
+                        "action_kind": "delivery",
+                        "by": LOCAL_USER,
+                        "reason": "agent_cannot_decide",
+                    }),
+                )
+                .await?;
+                transaction.commit().await?;
+                Ok::<(), StoreError>(())
+            })
+            .expect("journal the refusal");
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the refusal");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let refusal = records
+            .iter()
+            .map(stored_json)
+            .find(|event| event["data"]["event"] == "approval.refused")
+            .expect("refusal is spooled");
+        assert_eq!(
+            refusal["data"]["actor"],
+            json!({"type": "system", "id": DAEMON_ACTOR_ID})
+        );
+        assert!(
+            !refusal.to_string().contains(LOCAL_USER),
+            "the local account's raw name reached the envelope: {refusal}"
+        );
+    }
+
+    #[test]
+    fn a_refused_agent_named_like_the_local_account_is_not_exported_under_that_name() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let allowlist =
+            ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        store
+            .request_approval(
+                "approval-1",
+                &delivery_approval(ActionKind::LocalReviewMerge, 7),
+                &Actor::Agent("agent-1".into()),
+                &allowlist,
+            )
+            .expect("agent requests approval");
+        assert!(store
+            .approve_approval("approval-1", &Actor::Agent(LOCAL_USER.into()), &allowlist)
+            .is_err());
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the refusal");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let refusal = records
+            .iter()
+            .map(stored_json)
+            .find(|event| event["data"]["event"] == "approval.refused")
+            .expect("refusal is spooled");
+        assert_eq!(
+            refusal["data"]["actor"],
+            json!({"type": "system", "id": DAEMON_ACTOR_ID})
+        );
+        assert!(
+            !refusal.to_string().contains(LOCAL_USER),
+            "the local account's raw name reached the envelope: {refusal}"
         );
     }
 }
