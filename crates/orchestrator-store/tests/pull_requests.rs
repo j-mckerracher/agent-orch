@@ -1715,3 +1715,29 @@ fn pr_outcomes_keep_an_archived_projects_last_scan_in_the_coverage() {
         }]
     );
 }
+
+#[test]
+fn pr_outcomes_count_a_live_pull_request_over_a_stale_history_row_for_its_number() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 7, 'closed', NULL, '2026-11-27T09:30:00Z', 'main')",
+    )
+    .unwrap();
+    // The history row is an older observation of pull request 7; the live row is the current one.
+    settle(
+        &store,
+        "t1",
+        "p1",
+        7,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-28", 1, 0)]);
+}

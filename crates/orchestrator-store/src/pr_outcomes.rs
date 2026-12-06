@@ -27,7 +27,8 @@
 //!   either, but its last finished scan stays in the coverage, so the age of its counts shows.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
 //!   `pull_request_outcome_history`. A retried task replaces its closed row, and the history keeps
-//!   that outcome by pull request, so the count does not drop. A row exists only for a task MCAO
+//!   that outcome by pull request, so the count does not drop. A pull request with a row of its own
+//!   counts from that row, and its history row is ignored. A row exists only for a task MCAO
 //!   recorded, either because MCAO opened the pull request for that task or because it adopted the
 //!   pull request a worker opened for it. Human-authored pull requests have no task and no row, so
 //!   they are excluded by construction.
@@ -203,12 +204,12 @@ impl SqliteStore {
                    SELECT p.project_id, p.number, p.state, p.merged_at, p.closed_at, p.base_branch \
                    FROM pull_requests p \
                    WHERE p.state != 'open' AND (?1 IS NULL OR p.project_id = ?1) \
-                     AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
-                                     WHERE h.project_id = p.project_id AND h.number = p.number) \
                    UNION ALL \
-                   SELECT project_id, number, state, merged_at, closed_at, base_branch \
-                   FROM pull_request_outcome_history \
-                   WHERE ?1 IS NULL OR project_id = ?1) \
+                   SELECT h.project_id, h.number, h.state, h.merged_at, h.closed_at, h.base_branch \
+                   FROM pull_request_outcome_history h \
+                   WHERE (?1 IS NULL OR h.project_id = ?1) \
+                     AND NOT EXISTS (SELECT 1 FROM pull_requests p \
+                                     WHERE p.project_id = h.project_id AND p.number = h.number)) \
                  SELECT o.state, o.merged_at, o.closed_at, EXISTS ( \
                    SELECT 1 FROM pull_request_reverts r \
                    WHERE r.project_id = o.project_id AND r.base_branch = o.base_branch \
