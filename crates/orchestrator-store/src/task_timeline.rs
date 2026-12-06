@@ -213,6 +213,9 @@ fn string_bound(key: &str) -> usize {
 /// excluded key into the detail. A string must be an identifier, and `reason` must also be one of
 /// its kind's closed codes.
 fn keeps_value(kind: &str, key: &str, value: &Value) -> bool {
+    if key == "attempt_id" && kind != "task.relaunch_requested" {
+        return false;
+    }
     if key == "reason" {
         return value
             .as_str()
