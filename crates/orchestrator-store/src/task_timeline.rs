@@ -129,6 +129,8 @@ fn is_known_kind(kind: &str) -> bool {
             // Backfilled by migration 0006 for sessions that predate the journal.
             | "session.snapshot"
             | "session.relaunch_requested"
+            // Written when a retry ends an attempt that never spawned, so it has no session.
+            | "task.relaunch_requested"
             | "workspace.added"
             | "cancellation.owner_manually_released"
             | "pr.changed"

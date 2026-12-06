@@ -392,7 +392,9 @@ fn task_kind_mapping(kind: &str) -> Option<(&'static str, &'static str)> {
             Some(("supervision", "not_applicable"))
         }
         "approval.rejected" | "approval.refused" => Some(("supervision", "rejected")),
-        "policy.changed" | "task.stalled" => Some(("supervision", "not_applicable")),
+        "policy.changed" | "task.stalled" | "task.relaunch_requested" => {
+            Some(("supervision", "not_applicable"))
+        }
         _ => None,
     }
 }
