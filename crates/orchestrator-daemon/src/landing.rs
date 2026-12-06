@@ -32,7 +32,7 @@ use orchestrator_core::orchestrator_action::{Action, ActionKind as ProposalKind}
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_git::github::{GitHubError, PullRequestView, RepoRef};
 use orchestrator_store::{
-    PullRequestChange, PullRequestRow, PullRequestSeen, StoredCheck, WatcherHealth,
+    HealthCause, PullRequestChange, PullRequestRow, PullRequestSeen, StoredCheck, WatcherHealth,
 };
 
 use super::*;
@@ -217,6 +217,18 @@ impl DaemonApi {
         lock(flag).stop = true;
         wake.notify_all();
         let _ = thread.join();
+        // The thread is joined, so it writes nothing more: the stop row is the watcher's last word.
+        // A crash stops without a row, which is correct: nothing is fabricated.
+        if let Err(error) = self
+            .store
+            .record_watcher_health(WatcherHealth::Stopped, HealthCause::Changed)
+        {
+            self.config.diagnostics.warn(
+                LOG,
+                "cannot_record_watcher_health",
+                &[("error", &error.to_string())],
+            );
+        }
     }
 
     /// Asks the landing thread to run a pass now: an approved merge is waiting.
