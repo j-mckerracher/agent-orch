@@ -41,6 +41,8 @@ A task the global orchestrator proposes joins the "Global tasks" workstream, whi
 
 A task in a suspended workstream does not start. A queued task stays queued and a waiting task does not resume until you make the workstream active again. Suspending a workstream does not stop a task that is already running; cancel it if it should stop.
 
+A workstream with open work cannot be archived. Open work is an unfinished task, a request routed to the workstream that its coordinator has not answered, or a sub-workstream that is not archived. **Archive workstream** then fails and the alert names this rule. Finish the task, have the coordinator answer the request, or archive the sub-workstream, then archive again.
+
 A top-level workstream's orchestrator can split off its own sub-workstream for a self-contained chunk of its work, without a card: it creates the sub-workstream (declaring only repositories it already declares), moves unstarted objectives and tasks into it, and routes work to it, all in one turn. At most 8 sub-workstreams are open under one parent at a time, and a sub-workstream cannot create, route to, or move work into one of its own; it asks its parent to split sideways instead. A create card for a sub-workstream names the parent it belongs to.
 
 ## Workstreams in the sidebar

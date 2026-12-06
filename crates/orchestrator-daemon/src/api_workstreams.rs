@@ -18,6 +18,10 @@ use orchestrator_store::{WorkstreamStoreError, WorkstreamTask};
 
 use super::*;
 
+/// Refusal for an archive while the workstream owns open work. It names the rule and the next step and
+/// travels as `InvalidParamsDetail`, so the operator is not told to refresh a state that will not change.
+const ARCHIVE_OPEN_WORK: &str = "A workstream with open work cannot be archived. It has an unfinished task, an unanswered request or a sub-workstream that is not archived. Finish the task, have its coordinator answer the request, or archive the sub-workstream, then archive again.";
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GateParams {
@@ -650,7 +654,7 @@ pub(super) fn map_workstream_error(error: WorkstreamStoreError) -> RpcError {
             if orchestrator_store::CoordinatorError::of(&error)
                 == Some(orchestrator_store::CoordinatorError::OpenWork)
             {
-                RpcError::Conflict
+                RpcError::InvalidParamsDetail(ARCHIVE_OPEN_WORK.to_owned())
             } else {
                 map_store_error(error)
             }
