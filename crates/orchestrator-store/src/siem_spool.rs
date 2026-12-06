@@ -741,6 +741,12 @@ enum JournaledActor {
     Agent(String),
 }
 
+/// Approval kinds a local-account actor decided. The daemon files requests and supersessions under the
+/// same local policy, and the journal does not record who initiated them, so they are not attributed to
+/// the local account.
+const LOCAL_DECISION_KINDS: [&str; 3] =
+    ["approval.approved", "approval.rejected", "approval.refused"];
+
 /// Reads the actor an approval row records. A decision or request carries `event.by` as `{kind, id}`.
 /// A refusal carries its raw actor id in `by` and that actor's kind in `actor_kind`. A refusal written
 /// before the kind was recorded names no actor. An agent whose id is the local account's name is not
@@ -757,15 +763,18 @@ fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
         ),
     };
     match kind {
-        "user" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),
+        "user" if id == LOCAL_USER && LOCAL_DECISION_KINDS.contains(&row.kind.as_str()) => {
+            Some(JournaledActor::LocalAccount)
+        }
         "agent" if !id.is_empty() && id != LOCAL_USER => Some(JournaledActor::Agent(id.to_owned())),
         _ => None,
     }
 }
 
 /// Who performed a journaled row. The daemon's local account decides approvals, so its decisions carry
-/// the home's trusted pseudonym, and an agent request names the agent. Every other row is recorded by
-/// the daemon. A raw approver name is never emitted.
+/// the home's trusted pseudonym. The requests and supersessions it files under the same policy are
+/// recorded by the daemon. An agent request names the agent. Every other row is recorded by the daemon,
+/// and no raw approver name is emitted.
 fn actor_for(row: &TaskDurableEvent, context: &TrustedContext) -> (ActorType, String) {
     match (
         row.kind.as_str(),
@@ -1630,5 +1639,79 @@ mod tests {
             !refusal.to_string().contains(LOCAL_USER),
             "the local account's raw name reached the envelope: {refusal}"
         );
+    }
+
+    #[test]
+    fn requests_and_supersessions_under_the_local_policy_are_recorded_by_the_daemon() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let allowlist =
+            ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        let local_user = Actor::User(LOCAL_USER.into());
+        // The daemon files these requests under the local policy in its background passes. The second
+        // request is for another action on the same task, so it supersedes the first.
+        store
+            .request_approval(
+                "approval-1",
+                &delivery_approval(ActionKind::LocalReviewMerge, 7),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request the first approval");
+        store
+            .request_approval(
+                "approval-2",
+                &delivery_approval(ActionKind::LocalReviewMerge, 9),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request the replacement approval");
+        store
+            .approve_approval("approval-2", &local_user, &allowlist)
+            .expect("local user approves the replacement");
+        assert!(store
+            .reject_approval("approval-1", &local_user, &allowlist)
+            .is_err());
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the approval rows");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let decisions: Vec<Value> = records
+            .iter()
+            .map(stored_json)
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        let actors_of = |kind: &str| -> Vec<Value> {
+            decisions
+                .iter()
+                .filter(|event| event["data"]["event"].as_str() == Some(kind))
+                .map(|event| event["data"]["actor"].clone())
+                .collect()
+        };
+        let daemon = json!({"type": "system", "id": DAEMON_ACTOR_ID});
+        let user = json!({"type": "user", "id": USER_ID});
+        assert_eq!(
+            actors_of("approval.requested"),
+            vec![daemon.clone(), daemon.clone()]
+        );
+        assert_eq!(actors_of("approval.superseded"), vec![daemon]);
+        assert_eq!(actors_of("approval.approved"), vec![user.clone()]);
+        assert_eq!(actors_of("approval.refused"), vec![user]);
+        for decision in &decisions {
+            assert_eq!(decision["data"]["user"]["id"], USER_ID);
+            assert!(
+                !decision.to_string().contains(LOCAL_USER),
+                "the local account's raw name reached the envelope: {decision}"
+            );
+        }
     }
 }
