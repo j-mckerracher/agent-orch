@@ -342,7 +342,8 @@ impl SqliteStore {
                 "INSERT INTO pull_request_revert_scans (project_id, base_branch, scanned_at, complete) \
                  VALUES (?1, ?2, ?3, ?4) \
                  ON CONFLICT (project_id, base_branch) DO UPDATE \
-                 SET scanned_at = excluded.scanned_at, complete = excluded.complete",
+                 SET scanned_at = CASE WHEN excluded.complete = 1 THEN excluded.scanned_at ELSE pull_request_revert_scans.scanned_at END, \
+                     complete = excluded.complete",
             )
             .bind(&project_id)
             .bind(&base)

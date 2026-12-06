@@ -1591,7 +1591,9 @@ fn a_revert_scan_that_finds_nothing_still_records_that_it_completed() {
 fn pr_outcomes_keep_the_mark_of_a_pull_request_whose_revert_was_itself_reverted() {
     let directory = tempfile::tempdir().unwrap();
     let (store, _path) = seeded(directory.path());
-    for (task, number) in [("t1", 1), ("t2", 2), ("t3", 3)] {
+    let extra = contract("t4", "p1");
+    store.create(&extra, &assignment_for(&extra)).unwrap();
+    for (task, number) in [("t1", 1), ("t2", 2), ("t4", 3)] {
         settle(
             &store,
             task,
