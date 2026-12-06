@@ -23,7 +23,8 @@
 //!   last finished scan read every list to its end. `incomplete` means that a bound stopped it, so
 //!   a revert may be missing. `not_scanned` means that no scan has finished, so the `reverted`
 //!   count of that base is unknown, not zero. A project that is local-only, or whose stored pull
-//!   requests belong to another repository, is not scanned.
+//!   requests belong to another repository, is not scanned. An archived project is not scanned
+//!   either, but its last finished scan stays in the coverage, so the age of its counts shows.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
 //!   `pull_request_outcome_history`. A retried task replaces its closed row, and the history keeps
 //!   that outcome by pull request, so the count does not drop. A row exists only for a task MCAO
@@ -242,7 +243,8 @@ impl SqliteStore {
     }
 
     /// The revert scan coverage of every (project, base branch) pair that stored pull requests merge
-    /// into, or of one project. Writes nothing.
+    /// into, or of one project. An archived project keeps its last scan here, so its age shows.
+    /// Writes nothing.
     pub fn pull_request_revert_coverage(
         &self,
         project_id: Option<&str>,
@@ -252,8 +254,7 @@ impl SqliteStore {
             let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<i64>)>(
                 "SELECT t.project_id, t.base_branch, s.scanned_at, s.complete \
                  FROM (SELECT DISTINCT project_id, base_branch FROM pull_requests \
-                       WHERE project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
-                         AND (?1 IS NULL OR project_id = ?1)) t \
+                       WHERE (?1 IS NULL OR project_id = ?1)) t \
                  LEFT JOIN pull_request_revert_scans s \
                    ON s.project_id = t.project_id AND s.base_branch = t.base_branch \
                  ORDER BY t.project_id, t.base_branch",

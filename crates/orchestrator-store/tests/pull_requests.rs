@@ -1680,3 +1680,38 @@ fn pr_outcomes_put_a_timestamp_with_an_offset_on_its_utc_day_and_week() {
     assert_eq!(outcomes.days, [period("2026-11-29", 1, 0)]);
     assert_eq!(outcomes.weeks, [period("2026-11-23", 1, 0)]);
 }
+
+#[test]
+fn pr_outcomes_keep_an_archived_projects_last_scan_in_the_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts("p1", "main", &[], true, "2026-11-30T12:00:00Z")
+        .unwrap();
+    try_sql(
+        &path,
+        "UPDATE projects SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'p1'",
+    )
+    .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 0)]);
+    assert_eq!(
+        outcomes.revert_coverage,
+        [RevertCoverage {
+            project_id: "p1".to_owned(),
+            base_branch: "main".to_owned(),
+            state: RevertCoverageState::Complete,
+            scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
+        }]
+    );
+}
