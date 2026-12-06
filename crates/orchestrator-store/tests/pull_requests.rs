@@ -1765,3 +1765,24 @@ fn pr_outcomes_count_a_live_pull_request_over_a_stale_history_row_for_its_number
 
     assert_eq!(outcomes.days, [period("2026-11-28", 1, 0)]);
 }
+
+#[test]
+fn pr_outcomes_keep_history_while_a_reopened_pull_request_is_open_in_live_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 7, 'closed', NULL, '2026-11-27T09:30:00Z', 'main')",
+    )
+    .unwrap();
+    // Re-adopted as an open PR: history stays visible until the live row settles.
+    store
+        .observe_pull_request(&seen("t1", "p1", 7), NOW)
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-27", 0, 1)]);
+}
