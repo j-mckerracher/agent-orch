@@ -682,6 +682,52 @@ fn session_less_relaunch_projects_task_scoped_with_requester_identity() {
 }
 
 #[test]
+fn every_session_move_journals_session_state_changed() {
+    // The moves `SESSION_MOVE` allows in orchestrator-core. Each one must reach the journal with
+    // its target state, so a clean exit and an aborted process stay distinct in the record.
+    for (from, to) in [
+        (SessionState::Spawning, SessionState::Running),
+        (SessionState::Spawning, SessionState::Exited),
+        (SessionState::Spawning, SessionState::Aborted),
+        (SessionState::Running, SessionState::Exited),
+        (SessionState::Running, SessionState::Aborted),
+    ] {
+        let (_directory, store) = new_store();
+        drive_lifecycle(
+            &store,
+            TASK,
+            &[TaskEvent::Admit, TaskEvent::ExecutionStarted],
+        );
+        store
+            .add_session(
+                TASK,
+                &Session {
+                    id: SESSION.into(),
+                    attempt_id: format!("{TASK}-attempt-1"),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add session");
+        if from == SessionState::Running {
+            store
+                .update_session_state(TASK, SESSION, SessionState::Running)
+                .expect("start session");
+        }
+        store
+            .update_session_state(TASK, SESSION, to)
+            .expect("move session");
+        let journaled = store
+            .task_events_after(TASK, 0, 100)
+            .expect("query task journal")
+            .into_iter()
+            .rfind(|row| row.kind == "session.state_changed")
+            .expect("session move row");
+        assert_eq!(journaled.payload["state"], json!(to), "{from:?} -> {to:?}");
+    }
+}
+
+#[test]
 fn policy_change_is_journaled_on_the_replaced_task_and_projects_task_scoped() {
     let (_directory, store) = new_store();
     record_task_stream(&store);
