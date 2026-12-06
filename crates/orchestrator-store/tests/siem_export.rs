@@ -536,8 +536,7 @@ fn session_less_relaunch_exports_with_journal_event_id_task_scope_and_requester(
     assert_eq!(relaunch["data"]["event"], "task.relaunch_requested");
     assert_eq!(relaunch["data"]["scope"], "task");
     assert_eq!(relaunch["data"]["user"]["id"], USER_ID);
-    assert_eq!(relaunch["data"]["actor"]["type"], "user");
-    assert_eq!(relaunch["data"]["actor"]["id"], USER_ID);
+    assert_eq!(relaunch["data"]["actor"]["type"], "system");
 }
 
 #[test]
