@@ -497,16 +497,34 @@ mod tests {
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
         store
             .call(move |pool| async move {
-                Ok(sqlx::query(
+                sqlx::query(
+                    "INSERT INTO conversations (id, target_kind) VALUES ('conversation:global', 'global')",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
+                     VALUES ('turn-1', 'conversation:global', 'completed', 'test-runtime', '1.0.0')",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO action_proposals \
+                     (id, scope, turn_id, idx, kind, params_json, digest, subject, state) \
+                     VALUES ('proposal-p', 'conversation:global', 'turn-1', 0, 'project.remove', '{}', \
+                             '0000000000000000000000000000000000000000000000000000000000000001', 'Subject', 'pending')",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
                     "INSERT INTO decision_holds \
                      (id, subject_kind, subject_id, until_date, until_ms, set_by) \
                      VALUES ('hold-p', 'proposal', 'proposal-p', '1970-01-01', 86399999, 'user')",
                 )
                 .execute(&pool)
-                .await
-                .map(|_| ()))
+                .await?;
+                Ok(())
             })
-            .unwrap()
             .unwrap();
         store.release_decision_hold("hold-p").unwrap();
         store.release_decision_hold("hold-p").unwrap();

@@ -1060,17 +1060,22 @@ mod tests {
         seed_running_session(&store, "task-a", "session-a");
         store
             .call(move |pool| async move {
-                Ok(sqlx::query(
+                sqlx::query(
+                    "INSERT INTO approvals (id, task_id, action, status, granted_by) \
+                     VALUES ('approval-hold-a', 'task-a', '{}', 'requested', NULL)",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
                     "INSERT INTO decision_holds \
                      (id, subject_kind, subject_id, until_date, until_ms, set_by) \
                      VALUES ('hold-a', 'approval', 'task-a', '1970-01-01', 86399999, 'user')",
                 )
                 .execute(&pool)
-                .await
-                .map(|_| ()))
+                .await?;
+                Ok(())
             })
-            .expect("insert the hold")
-            .expect("insert the hold row");
+            .expect("insert the hold");
         store
             .release_decision_hold("hold-a")
             .expect("release the hold");
