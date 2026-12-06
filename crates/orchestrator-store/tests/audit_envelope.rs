@@ -628,6 +628,106 @@ fn relaunch_projects_as_supervision_with_the_local_account_as_requester() {
 }
 
 #[test]
+fn session_less_relaunch_projects_task_scoped_with_requester_identity() {
+    let (_directory, store) = new_store();
+    drive_lifecycle(
+        &store,
+        TASK,
+        &[
+            TaskEvent::Admit,
+            TaskEvent::ExecutionStarted,
+            TaskEvent::ExecutionFailed,
+            TaskEvent::RetryRequested,
+        ],
+    );
+    let rows = store
+        .task_events_after(TASK, 0, 100)
+        .expect("query task journal");
+    let relaunch = rows
+        .iter()
+        .find(|row| row.kind == "task.relaunch_requested")
+        .expect("task-scoped relaunch row");
+    assert_eq!(relaunch.session_id, None);
+    assert_eq!(
+        relaunch.payload,
+        json!({"attempt_id": format!("{TASK}-attempt-1")})
+    );
+    let home = TempDir::new().expect("create home");
+    let identity =
+        resolve_local_identity(home.path(), "local-user").expect("resolve local account identity");
+    let user_id = identity.user_id.clone();
+    let context = TrustedContext {
+        identity: Some(identity),
+        ..trusted_context()
+    };
+    let requester = WriterFields {
+        event_id: RELAUNCH_EVENT_ID.into(),
+        seq: 0,
+        prev_hash: None,
+        ts: "2026-01-03T04:05:06.789Z".into(),
+        actor_type: ActorType::User,
+        actor_id: user_id.clone(),
+    };
+    let projected = project_activity(relaunch, &task_contract(TASK), &context, &requester)
+        .expect("project task-scoped relaunch");
+    let value = serde_json::to_value(projected).expect("serialize relaunch");
+    assert_eq!(value["schema"], "mcao.siem.event/v2");
+    assert_eq!(value["data"]["event"], "task.relaunch_requested");
+    assert_eq!(value["data"]["scope"], "task");
+    assert_eq!(value["data"]["task_id"], TASK);
+    assert_eq!(value["data"]["category"], "supervision");
+    assert_eq!(value["data"]["user"]["id"], user_id);
+    assert!(value["data"].get("session_id").is_none());
+    assert!(!value.to_string().contains("local-user"));
+}
+
+#[test]
+fn every_session_move_journals_session_state_changed() {
+    // The moves `SESSION_MOVE` allows in orchestrator-core. Each one must reach the journal with
+    // its target state, so a clean exit and an aborted process stay distinct in the record.
+    for (from, to) in [
+        (SessionState::Spawning, SessionState::Running),
+        (SessionState::Spawning, SessionState::Exited),
+        (SessionState::Spawning, SessionState::Aborted),
+        (SessionState::Running, SessionState::Exited),
+        (SessionState::Running, SessionState::Aborted),
+    ] {
+        let (_directory, store) = new_store();
+        drive_lifecycle(
+            &store,
+            TASK,
+            &[TaskEvent::Admit, TaskEvent::ExecutionStarted],
+        );
+        store
+            .add_session(
+                TASK,
+                &Session {
+                    id: SESSION.into(),
+                    attempt_id: format!("{TASK}-attempt-1"),
+                    adapter: "codex".into(),
+                    state: SessionState::Spawning,
+                },
+            )
+            .expect("add session");
+        if from == SessionState::Running {
+            store
+                .update_session_state(TASK, SESSION, SessionState::Running)
+                .expect("start session");
+        }
+        store
+            .update_session_state(TASK, SESSION, to)
+            .expect("move session");
+        let journaled = store
+            .task_events_after(TASK, 0, 100)
+            .expect("query task journal")
+            .into_iter()
+            .rfind(|row| row.kind == "session.state_changed")
+            .expect("session move row");
+        assert_eq!(journaled.payload["state"], json!(to), "{from:?} -> {to:?}");
+    }
+}
+
+#[test]
 fn policy_change_is_journaled_on_the_replaced_task_and_projects_task_scoped() {
     let (_directory, store) = new_store();
     record_task_stream(&store);
@@ -710,6 +810,10 @@ const REVIEWED_KINDS: &[(&str, Reviewed)] = &[
     ("session.state_changed", Reviewed::Session("lifecycle")),
     ("task.created", Reviewed::Unprojected),
     (
+        "task.relaunch_requested",
+        Reviewed::Task("supervision", "not_applicable"),
+    ),
+    (
         "task.stalled",
         Reviewed::Task("supervision", "not_applicable"),
     ),
@@ -734,6 +838,7 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
     let (_retried_directory, retried) = new_store();
     let (_cancelled_directory, cancelled) = new_store();
     let (_stalled_directory, stalled) = new_store();
+    let (_unstarted_directory, unstarted) = new_store();
     record_task_stream(&recorded);
     supersede_and_reject_approvals(&recorded);
     replace_task_by_policy(&recorded, TASK, "task-3");
@@ -755,6 +860,21 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
         stalled
             .task_events_after(TASK, 0, 100)
             .expect("query stalled journal"),
+    );
+    drive_lifecycle(
+        &unstarted,
+        TASK,
+        &[
+            TaskEvent::Admit,
+            TaskEvent::ExecutionStarted,
+            TaskEvent::ExecutionFailed,
+            TaskEvent::RetryRequested,
+        ],
+    );
+    rows.extend(
+        unstarted
+            .task_events_after(TASK, 0, 100)
+            .expect("query unstarted journal"),
     );
     let mut kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
     kinds.sort_unstable();

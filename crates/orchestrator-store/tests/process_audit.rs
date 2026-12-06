@@ -86,3 +86,27 @@ fn a_credential_in_a_tool_name_is_masked_before_it_is_journaled() {
         .expect("the tool name is kept as text");
     assert!(!name.contains("ghp_0123456789"), "{name}");
 }
+
+#[test]
+fn a_clean_watcher_stop_journals_a_stopped_row_after_the_polling_rows() {
+    let (_directory, store) = open_store();
+    store
+        .record_watcher_health(WatcherHealth::Polling, HealthCause::Changed)
+        .expect("record watcher health");
+    store
+        .record_watcher_health(WatcherHealth::Stopped, HealthCause::Changed)
+        .expect("record watcher stop");
+    let payloads: Vec<Value> = store
+        .process_audit_rows()
+        .expect("process rows")
+        .iter()
+        .map(|row| serde_json::from_str::<Value>(&row.payload).expect("JSON payload"))
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            json!({"state": "polling", "reason": "changed"}),
+            json!({"state": "stopped", "reason": "changed"}),
+        ]
+    );
+}

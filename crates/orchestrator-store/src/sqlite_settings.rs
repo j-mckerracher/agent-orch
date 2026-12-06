@@ -28,9 +28,11 @@ use orchestrator_core::retention::RetentionSettings;
 use orchestrator_core::rules::{validate_rules, RulesError};
 use orchestrator_core::scheduler::SchedulerLimits;
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
+use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_process_audit::{append_process_audit_in, user_row, SETTINGS_CHANGED};
 use crate::{SqliteStore, StoreError};
 
 /// The settings row. Later phases add fields at the end; none are removed.
@@ -717,6 +719,7 @@ impl SqliteStore {
             }
             update.execute(&mut *transaction).await?;
             let saved = read_settings(&mut transaction).await?;
+            journal_posture_changes(&mut transaction, &current, &saved).await?;
             transaction.commit().await?;
             Ok(saved)
         })
@@ -776,6 +779,15 @@ impl SqliteStore {
             .bind(brief_to)
             .execute(&mut *transaction)
             .await?;
+            if before != mode {
+                let fields = json!({
+                    "setting": "monitoring_mode",
+                    "previous_value": before.as_str(),
+                    "new_value": mode.as_str(),
+                });
+                append_process_audit_in(&mut transaction, SETTINGS_CHANGED, &user_row(fields))
+                    .await?;
+            }
             transaction.commit().await?;
             Ok(before)
         })
@@ -917,6 +929,101 @@ pub(crate) async fn read_settings(
         pr_resume_max_per_pr: small("pr_resume_max_per_pr")?,
         low_battery_threshold: stored_threshold(row.try_get("low_battery_threshold_percent")?)?,
     })
+}
+
+/// One posture setting as the journal reads it. `value` decides whether a write changed it.
+/// `recorded` is false for content: the default checks are commands, so their row says that the
+/// setting changed and never what it is.
+struct Posture {
+    name: &'static str,
+    value: Value,
+    recorded: bool,
+}
+
+/// The posture settings: the bounds the person sets, and the authority that lets work run with no
+/// click. Scheduler load limits, supervision timing, the chat's read-only tools, dispatch defaults,
+/// the home directory, the rules text and retention are not posture, so they are not listed.
+fn postures(settings: &OrchestratorSettings) -> Vec<Posture> {
+    let kept = |name: &'static str, value: Value| Posture {
+        name,
+        value,
+        recorded: true,
+    };
+    vec![
+        kept("autonomous_actions", json!(settings.autonomous_actions)),
+        kept("unattended_pr_tasks", json!(settings.unattended_pr_tasks)),
+        kept(
+            "unattended_full_permission",
+            json!(settings.unattended_full_permission),
+        ),
+        kept(
+            "default_task_permission",
+            json!(settings.default_task_permission.as_str()),
+        ),
+        kept(
+            "auto_create_pull_requests",
+            json!(settings.auto_create_pull_requests),
+        ),
+        kept("chat_pr_delivery", json!(settings.chat_pr_delivery)),
+        kept("question_stance", json!(settings.question_stance.as_str())),
+        kept("work_paused", json!(settings.work_paused)),
+        kept("monitoring_mode", json!(settings.mode.as_str())),
+        kept(
+            "default_mode",
+            json!(settings.policy_defaults.mode.as_str()),
+        ),
+        Posture {
+            name: "default_checks_json",
+            value: json!(settings.policy_defaults.checks),
+            recorded: false,
+        },
+        kept(
+            "max_concurrent_workers",
+            json!(settings.worker_limits.max_concurrent_workers),
+        ),
+        kept(
+            "max_workers_per_project",
+            json!(settings.worker_limits.max_workers_per_project),
+        ),
+        kept(
+            "pr_resume_max_per_check",
+            json!(settings.pr_resume_max_per_check),
+        ),
+        kept("pr_resume_max_per_pr", json!(settings.pr_resume_max_per_pr)),
+        kept(
+            "low_battery_threshold_percent",
+            json!(settings
+                .low_battery_threshold
+                .map(LowBatteryThreshold::percent)),
+        ),
+        kept("wake_hourly_cap", json!(settings.wake_limits.hourly)),
+        kept("wake_daily_cap", json!(settings.wake_limits.daily)),
+        kept(
+            "wake_daily_token_budget",
+            json!(settings.wake_limits.daily_tokens),
+        ),
+    ]
+}
+
+/// Journals each posture setting whose value differs between `before` and `after`: one
+/// `settings.changed` row per setting, written in the transaction that changed it.
+async fn journal_posture_changes(
+    connection: &mut SqliteConnection,
+    before: &OrchestratorSettings,
+    after: &OrchestratorSettings,
+) -> Result<(), StoreError> {
+    for (old, new) in postures(before).into_iter().zip(postures(after)) {
+        if old.value == new.value {
+            continue;
+        }
+        let fields = if new.recorded {
+            json!({"setting": new.name, "previous_value": old.value, "new_value": new.value})
+        } else {
+            json!({"setting": new.name})
+        };
+        append_process_audit_in(&mut *connection, SETTINGS_CHANGED, &user_row(fields)).await?;
+    }
+    Ok(())
 }
 
 fn damaged() -> StoreError {
@@ -1365,5 +1472,109 @@ mod tests {
         );
         assert_eq!(normalized.scout, defaults.scout);
         assert_eq!(normalized.sub_orchestrator, defaults.sub_orchestrator);
+    }
+
+    /// One row per posture setting that changed, in the order the journal reads the settings, and
+    /// no row for a repeat write (DPES-739).
+    #[test]
+    fn a_posture_change_journals_one_row_per_changed_setting_and_a_repeat_write_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let before = store.orchestrator_settings().unwrap();
+        let patch = SettingsPatch {
+            unattended_pr_tasks: Some(true),
+            worker_limits: Some(WorkerLimits {
+                max_concurrent_workers: 4,
+                max_workers_per_project: 2,
+            }),
+            ..SettingsPatch::default()
+        };
+        store.update_orchestrator_settings(&patch).unwrap();
+        let rows = store.process_audit_rows().unwrap();
+        assert!(
+            rows.iter().all(|row| row.kind == "settings.changed"),
+            "{rows:?}"
+        );
+        let payloads: Vec<Value> = rows
+            .iter()
+            .map(|row| serde_json::from_str(&row.payload).unwrap())
+            .collect();
+        let by = crate::audit_identity::LOCAL_USER;
+        assert_eq!(
+            payloads,
+            [
+                json!({"setting": "unattended_pr_tasks", "previous_value": before.unattended_pr_tasks,
+                    "new_value": true, "by": by, "actor_kind": "user"}),
+                json!({"setting": "max_concurrent_workers",
+                    "previous_value": before.worker_limits.max_concurrent_workers,
+                    "new_value": 4, "by": by, "actor_kind": "user"}),
+                json!({"setting": "max_workers_per_project",
+                    "previous_value": before.worker_limits.max_workers_per_project,
+                    "new_value": 2, "by": by, "actor_kind": "user"}),
+            ]
+        );
+        store.update_orchestrator_settings(&patch).unwrap();
+        assert_eq!(
+            store.process_audit_rows().unwrap().len(),
+            3,
+            "a repeat write journals nothing"
+        );
+    }
+
+    /// A setting and its journal row commit together: a refused row takes the setting with it,
+    /// and a refused setting write leaves no row (DPES-739).
+    #[test]
+    fn a_setting_and_its_journal_row_commit_or_roll_back_together() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let direct_write = |sql: &'static str| {
+            store
+                .call(move |pool| async move {
+                    Ok(sqlx::query(sql).execute(&pool).await.map(|_| ()))
+                })
+                .unwrap()
+        };
+        let patch = SettingsPatch {
+            unattended_pr_tasks: Some(true),
+            ..SettingsPatch::default()
+        };
+        direct_write(
+            "CREATE TRIGGER refuse_journal_row BEFORE INSERT ON process_audit \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+        assert!(store.update_orchestrator_settings(&patch).is_err());
+        assert!(!store.orchestrator_settings().unwrap().unattended_pr_tasks);
+        direct_write("DROP TRIGGER refuse_journal_row").unwrap();
+
+        direct_write(
+            "CREATE TRIGGER refuse_setting_write BEFORE UPDATE ON orchestrator_settings \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+        assert!(store.update_orchestrator_settings(&patch).is_err());
+        assert!(store.process_audit_rows().unwrap().is_empty());
+    }
+
+    /// A monitoring-mode change journals one row, and a repeat of the same mode journals none.
+    #[test]
+    fn a_monitoring_mode_change_journals_one_row_and_a_repeat_writes_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let before = store.orchestrator_settings().unwrap().mode;
+        let target = if before == MonitoringMode::Off {
+            MonitoringMode::On
+        } else {
+            MonitoringMode::Off
+        };
+        store.set_monitoring_mode(target, 1).unwrap();
+        store.set_monitoring_mode(target, 2).unwrap();
+        let rows = store.process_audit_rows().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, "settings.changed");
+        let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
+        assert_eq!(payload["setting"], "monitoring_mode");
+        assert_eq!(payload["previous_value"], before.as_str());
+        assert_eq!(payload["new_value"], target.as_str());
     }
 }

@@ -5,6 +5,68 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.111](https://github.com/mc-innersource/motif-mcao/compare/v0.1.110...v0.1.111) (2026-12-06)
+
+
+### Features
+
+* **audit-journal:** DPES-739 - Journal posture, hold and grant changes ([46221f0](https://github.com/mc-innersource/motif-mcao/commit/46221f071d5d01388845a61c0d5365a52d35481b))
+* **audit-journal:** DPES-739 - Journal posture, hold, grant and watcher stop changes ([8b9d8c0](https://github.com/mc-innersource/motif-mcao/commit/8b9d8c0895f2123a9f3faa262935535b1a80fd38))
+* **daemon:** DPES-739 - Journal a clean watcher stop ([67dc4f2](https://github.com/mc-innersource/motif-mcao/commit/67dc4f2d778a225f27bd61e8bc7046034a1fb406))
+
+
+### Bug Fixes
+
+* **audit-envelope:** DPES-739 - Include attempt_id in timeline details, add end-to-end relaunch export test, and qualify evidence ([4d43a90](https://github.com/mc-innersource/motif-mcao/commit/4d43a90d702b3aae71e01fcb179d7701cfb6712b))
+* **audit-envelope:** DPES-739 - Project relaunches that have no session ([709b922](https://github.com/mc-innersource/motif-mcao/commit/709b922d05834c62140fa21e5ba936d1feb219a5))
+* **audit-envelope:** DPES-739 - Project relaunches that have no session ([bcc7c33](https://github.com/mc-innersource/motif-mcao/commit/bcc7c33b9c95af315e6a9b4ac4dd5fb93a8e7c9e))
+* **daemon:** DPES-739 - Skip WatcherHealth::Stopped row if landing thread panicked on join ([0b45bd1](https://github.com/mc-innersource/motif-mcao/commit/0b45bd16f8aec8a50d53dad442d969e77dbc442b))
+* **orchestrator-daemon:** DPES-748 - Read reverts back to the last scan ([90ed766](https://github.com/mc-innersource/motif-mcao/commit/90ed76681055885a47b516aa92804f0de69db6dd))
+* **orchestrator-store:** DPES-748 - Ignore stale history for a live PR ([6ae4a54](https://github.com/mc-innersource/motif-mcao/commit/6ae4a549adc8570dc943765182d9ecba24b845e9))
+* **orchestrator-store:** DPES-748 - Keep archived projects in coverage ([816e878](https://github.com/mc-innersource/motif-mcao/commit/816e878b16f8c77d1e207aa9b20015fb6efe3b04))
+* **orchestrator-store:** DPES-748 - Keep history outcome while re-adopted pull request is still open ([8c4e8f3](https://github.com/mc-innersource/motif-mcao/commit/8c4e8f37f89bf67dfe23a665ef7b49de2e0ebeb3))
+* **orchestrator:** DPES-748 - Re-verify outcome acceptance and fix revert gaps ([f827de8](https://github.com/mc-innersource/motif-mcao/commit/f827de872dc2a6ce396720fbdf51bfb516c8ed3f))
+* **store:** DPES-739 - Attribute approval actors only as the journal shows ([8c65aff](https://github.com/mc-innersource/motif-mcao/commit/8c65aff6f3728f20427a940dde3d48f458727482))
+* **store:** DPES-739 - Attribute refusals only with a recorded kind ([3d00a64](https://github.com/mc-innersource/motif-mcao/commit/3d00a64d11e7c7f4c0ab61d26c3d4e3dbc08e992))
+* **store:** DPES-739 - Record local-policy requests as daemon actions ([eb59170](https://github.com/mc-innersource/motif-mcao/commit/eb59170bc6251caca5626bd5c75562569fd4a012))
+* **store:** DPES-739 - Scope attempt_id timeline detail to task.relaunch_requested ([c3a8a2a](https://github.com/mc-innersource/motif-mcao/commit/c3a8a2a84ddcf72b381f338eb1fadf97c01598a9))
+* **store:** DPES-745 - Exercise exact 2048-row page boundary and wrap bare URLs in evidence doc ([7306d3c](https://github.com/mc-innersource/motif-mcao/commit/7306d3c5944747139422794d14fa33c1c7abd8ee))
+* **store:** DPES-748 - Preserve prior scanned_at on incomplete revert scan and use p1 task in revert-of-revert test ([fcf291a](https://github.com/mc-innersource/motif-mcao/commit/fcf291a4a8a309e38701f1c56821483c2fb535c4))
+
+
+### Documentation
+
+* **audit-envelope:** Update kind mapping for session-less relaunches ([dfd70b9](https://github.com/mc-innersource/motif-mcao/commit/dfd70b988452add162a392e4ccad4513ea83227e))
+* **cli:** DPES-748 - Correct the replaced pull request known limit ([368a267](https://github.com/mc-innersource/motif-mcao/commit/368a267ea8a636df61d31d39ec1834d2358404c6))
+* **cli:** DPES-748 - Record acceptance verdicts and definitions ([e9f7f6c](https://github.com/mc-innersource/motif-mcao/commit/e9f7f6c0836aef4017d5a361c2eb0dfb0895d01f))
+* **evidence:** DPES-739 - Link PR references in the verdict doc ([41bb43d](https://github.com/mc-innersource/motif-mcao/commit/41bb43db8d8a79e2123f94fa88c9fbf818b992eb))
+* **evidence:** DPES-739 - Record acceptance re-verification verdicts ([b91c721](https://github.com/mc-innersource/motif-mcao/commit/b91c721ac728c75530b3538959688f4bda23f7a0))
+* **evidence:** DPES-739 - Wrap bare URLs in markdown links for markdownlint ([a7e3d67](https://github.com/mc-innersource/motif-mcao/commit/a7e3d67c2c361d03b8d35a07ce22c86391e5bc1e))
+* **evidence:** DPES-745 - Record daily rollup acceptance verdicts ([581425c](https://github.com/mc-innersource/motif-mcao/commit/581425cefeba658cab82e428762180e42cb03b2f))
+* **siem-export:** DPES-740 - Correct the latency attribution ([a3501f5](https://github.com/mc-innersource/motif-mcao/commit/a3501f551e497b425ac99a90766d05de25c99a40))
+* **siem-export:** DPES-740 - Correct the latency attribution ([8a521ea](https://github.com/mc-innersource/motif-mcao/commit/8a521ead6398b5db3d0c2edb79461770b341c41d))
+* Sync audit-envelope kind mapping with DPES-739 journal rows ([5481c8c](https://github.com/mc-innersource/motif-mcao/commit/5481c8c5adc0ab6339e1574383ba4f10846fef43))
+* Sync audit-envelope kind mapping with DPES-739 journal rows ([2862cbb](https://github.com/mc-innersource/motif-mcao/commit/2862cbb72fa9b77da7ca6a52df9e0c7e2b6e953b))
+* Update audit-envelope kind mapping for session-less relaunches ([a802f78](https://github.com/mc-innersource/motif-mcao/commit/a802f78a56f3bafeaeb2839e7265db00d5949559))
+
+
+### Tests
+
+* **audit-envelope:** DPES-739 - Assert lineage.event_id and data.scope in session-less relaunch export test ([3bcc8bd](https://github.com/mc-innersource/motif-mcao/commit/3bcc8bd049154d01092359a0cee312a6d94330b1))
+* **audit-envelope:** DPES-739 - Assert system actor alongside requester user id in relaunch export test ([1a1e482](https://github.com/mc-innersource/motif-mcao/commit/1a1e482bb066613ba4f40c4c65675493aa3ad31e))
+* **audit-envelope:** DPES-739 - Journal every allowed session move ([d31ee47](https://github.com/mc-innersource/motif-mcao/commit/d31ee47e65173e09176f74f475409ad5b2c5f9d3))
+* **audit-envelope:** DPES-739 - Match journal activity to the envelope ([944c5ff](https://github.com/mc-innersource/motif-mcao/commit/944c5ff020f9c7cfa0a4edd242e2241ab2fa694c))
+* **audit-journal:** DPES-739 - Seed open approval and pending proposal before inserting decision holds ([2f4624e](https://github.com/mc-innersource/motif-mcao/commit/2f4624ee4945cc8dc754c56ff69806a0b350aa6f))
+* **orchestrator-git:** DPES-748 - Pin a full pull list as incomplete ([ac32099](https://github.com/mc-innersource/motif-mcao/commit/ac3209986a45989ef5f1c9a169046e6b74438ebb))
+* **orchestrator-store:** DPES-748 - Count replaced pull requests once ([cf2a784](https://github.com/mc-innersource/motif-mcao/commit/cf2a78479062405d92302e2eefab3739c7f8ddfd))
+* **orchestrator-store:** DPES-748 - Pin replaced pull request counts ([8463a02](https://github.com/mc-innersource/motif-mcao/commit/8463a02d293376a9a4f562843d4886e955540e66))
+* **orchestrator-store:** DPES-748 - Pin revert and UTC count rules ([b110b8b](https://github.com/mc-innersource/motif-mcao/commit/b110b8b80b968149e40af69b1099ee5b7e44dfa8))
+* **store:** DPES-739 - Cover agent/local-user collision on request/supersede and local approval.rejected actor ([542161a](https://github.com/mc-innersource/motif-mcao/commit/542161a23e6a99fa0b9a34285796fca99571f3ba))
+* **store:** DPES-739 - Expect both supersession events in local-policy approval test ([023775f](https://github.com/mc-innersource/motif-mcao/commit/023775f1e078005a6f6bb492541640c3dab15ce1))
+* **store:** DPES-745 - Cover rollup pages, homes, and empty days ([9529a7b](https://github.com/mc-innersource/motif-mcao/commit/9529a7b209d0ac4dc62ebc85f6e521799d98b154))
+* **store:** DPES-745 - Verify daily rollup acceptance criteria ([26c2e24](https://github.com/mc-innersource/motif-mcao/commit/26c2e2459e1c1890d7e681157531128fc4dd0b2d))
+* **store:** DPES-748 - Expect prior scanned_at to be preserved on incomplete revert scan ([3ed6b90](https://github.com/mc-innersource/motif-mcao/commit/3ed6b90954ff961d39f8158719ac3bb50b5c0a5b))
+
 ## [0.1.110](https://github.com/mc-innersource/motif-mcao/compare/v0.1.109...v0.1.110) (2026-12-06)
 
 

@@ -741,9 +741,16 @@ enum JournaledActor {
     Agent(String),
 }
 
+/// Approval kinds a local-account actor decided. The daemon files requests and supersessions under the
+/// same local policy, and the journal does not record who initiated them, so they are not attributed to
+/// the local account.
+const LOCAL_DECISION_KINDS: [&str; 3] =
+    ["approval.approved", "approval.rejected", "approval.refused"];
+
 /// Reads the actor an approval row records. A decision or request carries `event.by` as `{kind, id}`.
 /// A refusal carries its raw actor id in `by` and that actor's kind in `actor_kind`. A refusal written
-/// before the kind was recorded has none, so only the local account is recognised there.
+/// before the kind was recorded names no actor. An agent whose id is the local account's name is not
+/// attributed either, so that name never reaches the envelope.
 fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     if !row.kind.starts_with("approval.") {
         return None;
@@ -751,23 +758,23 @@ fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     let (kind, id) = match row.payload.pointer("/event/by") {
         Some(by) => (by.get("kind")?.as_str()?, by.get("id")?.as_str()?),
         None => (
-            row.payload
-                .get("actor_kind")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(""),
+            row.payload.get("actor_kind")?.as_str()?,
             row.payload.get("by")?.as_str()?,
         ),
     };
     match kind {
-        "user" | "" if id == LOCAL_USER => Some(JournaledActor::LocalAccount),
-        "agent" if !id.is_empty() => Some(JournaledActor::Agent(id.to_owned())),
+        "user" if id == LOCAL_USER && LOCAL_DECISION_KINDS.contains(&row.kind.as_str()) => {
+            Some(JournaledActor::LocalAccount)
+        }
+        "agent" if !id.is_empty() && id != LOCAL_USER => Some(JournaledActor::Agent(id.to_owned())),
         _ => None,
     }
 }
 
 /// Who performed a journaled row. The daemon's local account decides approvals, so its decisions carry
-/// the home's trusted pseudonym, and an agent request names the agent. Every other row is recorded by
-/// the daemon. A raw approver name is never emitted.
+/// the home's trusted pseudonym. The requests and supersessions it files under the same policy are
+/// recorded by the daemon. An agent request names the agent. Every other row is recorded by the daemon,
+/// and no raw approver name is emitted.
 fn actor_for(row: &TaskDurableEvent, context: &TrustedContext) -> (ActorType, String) {
     match (
         row.kind.as_str(),
@@ -823,6 +830,7 @@ mod tests {
     use super::*;
     use crate::audit_canonical::{canonical_members, decode_object};
     use crate::audit_envelope::{AgentRole, IdentitySource, ResolvedIdentity};
+    use crate::sqlite_events::append_durable_event;
     use crate::sqlite_ops::CancellationOwner;
     use crate::Store;
 
@@ -983,6 +991,131 @@ mod tests {
                 "record {index} links to the stored bytes before it"
             );
         }
+    }
+
+    /// Journals `count` rows of a kind no projection maps, alternating between a task-only row and
+    /// a row that names `session`.
+    fn journal_unknown_kinds(store: &SqliteStore, task: &str, session: &str, count: usize) {
+        use crate::sqlite_events::append_durable_event;
+
+        let (task, session) = (task.to_owned(), session.to_owned());
+        store
+            .call(move |pool| async move {
+                let mut transaction = pool.begin().await?;
+                for index in 0..count {
+                    let named = (index % 2 == 1).then_some(session.as_str());
+                    let kind = if named.is_some() {
+                        "future.session_scoped"
+                    } else {
+                        "future.task_scoped"
+                    };
+                    append_durable_event(&mut transaction, &task, named, kind, &json!({})).await?;
+                }
+                transaction.commit().await?;
+                Ok(())
+            })
+            .expect("journal unknown kinds");
+    }
+
+    /// Journal kinds outside the released activity scope are walked past: never projected, never
+    /// quarantined, never a stall. A run of them longer than one projection page does not hold back
+    /// the activity after it (DPES-739).
+    #[test]
+    fn unknown_journal_kinds_are_walked_past_across_pages_without_stalling_the_spool() {
+        use crate::audit_envelope::is_activity_row;
+
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        journal_unknown_kinds(&store, "task-a", "session-a", PROJECT_PAGE as usize + 1);
+        store
+            .record_tool_call_started("task-a", "session-a", "tool-1", "shell", "ls")
+            .expect("start tool call");
+        let expected = store
+            .task_events_after("task-a", 0, 1000)
+            .expect("read the journal")
+            .iter()
+            .filter(|event| is_activity_row(event))
+            .count();
+
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project past the unknown kinds");
+
+        assert_eq!(
+            store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool")
+                .len(),
+            expected
+        );
+        assert!(store
+            .siem_quarantined()
+            .expect("read quarantine")
+            .is_empty());
+    }
+
+    /// A hold released on an approval journals a task row the spool walks past, and the activity
+    /// around it still projects. The release is a kind the export does not map (DPES-739).
+    #[test]
+    fn a_released_approval_hold_is_walked_past_and_the_activity_around_it_still_projects() {
+        use crate::audit_envelope::is_activity_row;
+
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .call(move |pool| async move {
+                sqlx::query(
+                    "INSERT INTO approvals (id, task_id, action, status, granted_by) \
+                     VALUES ('approval-hold-a', 'task-a', '{}', 'requested', NULL)",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO decision_holds \
+                     (id, subject_kind, subject_id, until_date, until_ms, set_by) \
+                     VALUES ('hold-a', 'approval', 'task-a', '1970-01-01', 86399999, 'user')",
+                )
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .expect("insert the hold");
+        store
+            .release_decision_hold("hold-a")
+            .expect("release the hold");
+        store
+            .record_tool_call_started("task-a", "session-a", "tool-1", "shell", "ls")
+            .expect("start tool call");
+        let journal = store
+            .task_events_after("task-a", 0, 1000)
+            .expect("read the journal");
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|event| event.kind == "decision_hold.released")
+                .count(),
+            1
+        );
+        let expected = journal
+            .iter()
+            .filter(|event| is_activity_row(event))
+            .count();
+
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project around the hold");
+
+        assert_eq!(
+            store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool")
+                .len(),
+            expected
+        );
     }
 
     #[test]
@@ -1531,5 +1664,214 @@ mod tests {
             actor_of("approval.approved"),
             json!({"type": "user", "id": USER_ID})
         );
+    }
+
+    fn delivery_approval(kind: ActionKind, digest: u8) -> ApprovalAction {
+        ApprovalAction::new(
+            ApprovalActionKind::Delivery(kind),
+            ParameterDigest::from_sha256([digest; 32]),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "task-a",
+        )
+        .expect("valid delivery action")
+    }
+
+    #[test]
+    fn a_refusal_journaled_without_an_actor_kind_is_recorded_by_the_daemon() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        // The shape a refusal had before its actor kind was journaled: the raw id and no kind.
+        store
+            .call(|pool| async move {
+                let mut transaction = pool.begin().await?;
+                append_durable_event(
+                    &mut transaction,
+                    "task-a",
+                    None,
+                    "approval.refused",
+                    &json!({
+                        "approval_id": "approval-1",
+                        "action_kind": "delivery",
+                        "by": LOCAL_USER,
+                        "reason": "agent_cannot_decide",
+                    }),
+                )
+                .await?;
+                transaction.commit().await?;
+                Ok::<(), StoreError>(())
+            })
+            .expect("journal the refusal");
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the refusal");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let refusal = records
+            .iter()
+            .map(stored_json)
+            .find(|event| event["data"]["event"] == "approval.refused")
+            .expect("refusal is spooled");
+        assert_eq!(
+            refusal["data"]["actor"],
+            json!({"type": "system", "id": DAEMON_ACTOR_ID})
+        );
+        assert!(
+            !refusal.to_string().contains(LOCAL_USER),
+            "the local account's raw name reached the envelope: {refusal}"
+        );
+    }
+
+    #[test]
+    fn a_refused_agent_named_like_the_local_account_is_not_exported_under_that_name() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let allowlist =
+            ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        let colliding_agent = Actor::Agent(LOCAL_USER.into());
+        store
+            .request_approval(
+                "approval-1",
+                &delivery_approval(ActionKind::LocalReviewMerge, 7),
+                &colliding_agent,
+                &allowlist,
+            )
+            .expect("agent named like local account requests approval");
+        store
+            .request_approval(
+                "approval-2",
+                &delivery_approval(ActionKind::LocalReviewMerge, 8),
+                &colliding_agent,
+                &allowlist,
+            )
+            .expect("agent named like local account supersedes approval");
+        assert!(store
+            .approve_approval("approval-2", &colliding_agent, &allowlist)
+            .is_err());
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the colliding-agent events");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let daemon = json!({"type": "system", "id": DAEMON_ACTOR_ID});
+        let approval_events: Vec<Value> = records
+            .iter()
+            .map(stored_json)
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        for kind in ["approval.requested", "approval.superseded", "approval.refused"] {
+            let matching: Vec<&Value> = approval_events
+                .iter()
+                .filter(|event| event["data"]["event"].as_str() == Some(kind))
+                .collect();
+            assert!(!matching.is_empty(), "expected at least one {kind} event");
+            for event in matching {
+                assert_eq!(event["data"]["actor"], daemon, "wrong actor for {kind}");
+                assert!(
+                    !event.to_string().contains(LOCAL_USER),
+                    "the local account's raw name reached the envelope: {event}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn requests_and_supersessions_under_the_local_policy_are_recorded_by_the_daemon() {
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        let allowlist =
+            ApproverAllowlist::new(LOCAL_USER, ["reviewer-1"]).expect("approver allowlist");
+        let local_user = Actor::User(LOCAL_USER.into());
+        // The daemon files these requests under the local policy in its background passes. The second
+        // request is for another action on the same task, so it supersedes the first.
+        store
+            .request_approval(
+                "approval-1",
+                &delivery_approval(ActionKind::LocalReviewMerge, 7),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request the first approval");
+        store
+            .request_approval(
+                "approval-2",
+                &delivery_approval(ActionKind::LocalReviewMerge, 9),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request the replacement approval");
+        store
+            .approve_approval("approval-2", &local_user, &allowlist)
+            .expect("local user approves the replacement");
+        assert!(store
+            .reject_approval("approval-1", &local_user, &allowlist)
+            .is_err());
+        store
+            .request_approval(
+                "approval-3",
+                &delivery_approval(ActionKind::LocalReviewMerge, 10),
+                &local_user,
+                &allowlist,
+            )
+            .expect("request a pending approval to reject");
+        store
+            .reject_approval("approval-3", &local_user, &allowlist)
+            .expect("local user rejects the pending approval");
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project the approval rows");
+        let records = store
+            .siem_unacked(1000, usize::MAX)
+            .expect("read the spool");
+        assert_chain(&records);
+        let decisions: Vec<Value> = records
+            .iter()
+            .map(stored_json)
+            .filter(|event| {
+                event["data"]["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("approval."))
+            })
+            .collect();
+        let actors_of = |kind: &str| -> Vec<Value> {
+            decisions
+                .iter()
+                .filter(|event| event["data"]["event"].as_str() == Some(kind))
+                .map(|event| event["data"]["actor"].clone())
+                .collect()
+        };
+        let daemon = json!({"type": "system", "id": DAEMON_ACTOR_ID});
+        let user = json!({"type": "user", "id": USER_ID});
+        assert_eq!(
+            actors_of("approval.requested"),
+            vec![daemon.clone(), daemon.clone(), daemon.clone()]
+        );
+        assert_eq!(
+            actors_of("approval.superseded"),
+            vec![daemon.clone(), daemon]
+        );
+        assert_eq!(actors_of("approval.approved"), vec![user.clone()]);
+        assert_eq!(actors_of("approval.rejected"), vec![user.clone()]);
+        assert_eq!(actors_of("approval.refused"), vec![user]);
+        for decision in &decisions {
+            assert_eq!(decision["data"]["user"]["id"], USER_ID);
+            assert!(
+                !decision.to_string().contains(LOCAL_USER),
+                "the local account's raw name reached the envelope: {decision}"
+            );
+        }
     }
 }

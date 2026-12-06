@@ -1552,7 +1552,7 @@ fn pr_outcomes_report_each_base_branch_as_not_scanned_then_complete_then_incompl
         coverage(&store),
         [main_coverage(
             RevertCoverageState::Incomplete,
-            Some("2026-12-01T12:00:00Z")
+            Some("2026-11-30T12:00:00Z")
         )]
     );
 }
@@ -1585,4 +1585,204 @@ fn a_revert_scan_that_finds_nothing_still_records_that_it_completed() {
             scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
         }]
     );
+}
+
+#[test]
+fn pr_outcomes_keep_the_mark_of_a_pull_request_whose_revert_was_itself_reverted() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    let extra = contract("t4", "p1");
+    store.create(&extra, &assignment_for(&extra)).unwrap();
+    for (task, number) in [("t1", 1), ("t2", 2), ("t4", 3)] {
+        settle(
+            &store,
+            task,
+            "p1",
+            number,
+            PrState::Merged,
+            Some("2026-11-28T10:00:00Z"),
+        );
+    }
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(2, 1), pull_request_revert(3, 2)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    // A revert of a revert is not followed (docs/cli.md): PR 1 keeps its mark, PR 2 carries one, PR 3
+    // carries none.
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 3, 0, 2)]);
+}
+
+#[test]
+fn pr_outcomes_do_not_change_when_the_same_revert_is_observed_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+    let first = store.pull_request_outcomes(None).unwrap();
+
+    // A delayed or repeated read of the same evidence adds nothing; the scan record moves to the newest read.
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-12-01T12:00:00Z",
+        )
+        .unwrap();
+    let again = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(again.days, first.days);
+    assert_eq!(again.days, [reverted_period("2026-11-28", 1, 0, 1)]);
+    assert_eq!(
+        again.revert_coverage[0].scanned_at.as_deref(),
+        Some("2026-12-01T12:00:00Z")
+    );
+}
+
+#[test]
+fn pr_outcomes_put_a_timestamp_with_an_offset_on_its_utc_day_and_week() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    // 2026-11-30T00:30 at +01:00 is 2026-11-29T23:30 UTC, a Sunday, so its week starts on 2026-11-23.
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-30T00:30:00+01:00"),
+    );
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-29", 1, 0)]);
+    assert_eq!(outcomes.weeks, [period("2026-11-23", 1, 0)]);
+}
+
+#[test]
+fn pr_outcomes_keep_an_archived_projects_last_scan_in_the_coverage() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts("p1", "main", &[], true, "2026-11-30T12:00:00Z")
+        .unwrap();
+    try_sql(
+        &path,
+        "UPDATE projects SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'p1'",
+    )
+    .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 1, 0, 0)]);
+    assert_eq!(
+        outcomes.revert_coverage,
+        [RevertCoverage {
+            project_id: "p1".to_owned(),
+            base_branch: "main".to_owned(),
+            state: RevertCoverageState::Complete,
+            scanned_at: Some("2026-11-30T12:00:00Z".to_owned()),
+        }]
+    );
+}
+
+#[test]
+fn pr_outcomes_keep_a_replaced_outcome_of_an_archived_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 7, 'merged', '2026-11-28T10:00:00Z', NULL, 'main')",
+    )
+    .unwrap();
+    try_sql(
+        &path,
+        "UPDATE projects SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'p1'",
+    )
+    .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-28", 1, 0)]);
+}
+
+#[test]
+fn pr_outcomes_count_a_live_pull_request_over_a_stale_history_row_for_its_number() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 7, 'closed', NULL, '2026-11-27T09:30:00Z', 'main')",
+    )
+    .unwrap();
+    // The history row is an older observation of pull request 7; the live row is the current one.
+    settle(
+        &store,
+        "t1",
+        "p1",
+        7,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-28", 1, 0)]);
+}
+
+#[test]
+fn pr_outcomes_keep_history_while_a_reopened_pull_request_is_open_in_live_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    try_sql(
+        &path,
+        "INSERT INTO pull_request_outcome_history \
+         (project_id, number, state, merged_at, closed_at, base_branch) \
+         VALUES ('p1', 7, 'closed', NULL, '2026-11-27T09:30:00Z', 'main')",
+    )
+    .unwrap();
+    // Re-adopted as an open PR: history stays visible until the live row settles.
+    store
+        .observe_pull_request(&seen("t1", "p1", 7), NOW)
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-27", 0, 1)]);
 }

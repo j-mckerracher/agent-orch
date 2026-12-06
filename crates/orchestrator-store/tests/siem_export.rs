@@ -57,6 +57,22 @@ const RETRY_AFTER: Step = Step::RetryAfter(Duration::from_secs(30));
 const POISON_TASK: &str = "task-poison";
 const KEY_ID: &str = "ed25519-test-1";
 const ROTATED_KEY_ID: &str = "ed25519-test-2";
+const ACTIVITY_KINDS: [&str; 14] = [
+    "session.created",
+    "session.state_changed",
+    "session.relaunch_requested",
+    "cancellation.owner_manually_released",
+    "tool.call_started",
+    "tool.call_finished",
+    "approval.requested",
+    "approval.approved",
+    "approval.rejected",
+    "approval.superseded",
+    "approval.refused",
+    "policy.changed",
+    "task.stalled",
+    "task.relaunch_requested",
+];
 
 const REPLACEMENT_TASK: &str = "task-2";
 const WORKSTREAM: &str = "w1";
@@ -468,6 +484,59 @@ fn synthetic_sensitive_content_never_reaches_the_receiver_on_any_attempt() {
         .expect("approval.approved");
     assert_eq!(approved["data"]["actor"]["type"], "user");
     assert_eq!(approved["data"]["actor"]["id"], USER_ID);
+
+    // Journal and envelope agree event for event: each activity row of these tasks reaches the
+    // receiver exactly once, and no other row does (DPES-739).
+    let database = site.dir.path().join("store.sqlite");
+    let journaled: BTreeSet<String> = journal_rows(&database, TASK, REPLACEMENT_TASK)
+        .into_iter()
+        .filter(|(kind, _)| ACTIVITY_KINDS.contains(&kind.as_str()))
+        .map(|(_, event_id)| event_id)
+        .collect();
+    let delivered = event_ids(&accepted[0]);
+    assert_eq!(
+        delivered.len(),
+        journaled.len(),
+        "an activity row was dropped or sent twice"
+    );
+    assert_eq!(
+        delivered.into_iter().collect::<BTreeSet<String>>(),
+        journaled
+    );
+}
+
+#[test]
+fn session_less_relaunch_exports_with_journal_event_id_task_scope_and_requester() {
+    let site = Site::new();
+    let store = site.open_store();
+    seed_project_and_task(&store);
+    store
+        .transition(TASK, TaskEvent::ExecutionFailed)
+        .expect("fail session-less attempt");
+    store
+        .transition(TASK, TaskEvent::RetryRequested)
+        .expect("retry session-less attempt");
+
+    let receiver = FakeReceiver::listen(site.port, vec![Reply::Accept]);
+    let exporter = site.exporter(store);
+    assert_eq!(exporter.run_once().expect("export relaunch"), Step::Acked(1));
+
+    let accepted = receiver.batches();
+    assert_eq!(accepted.len(), 1);
+    let exported = events(&accepted[0]);
+    assert_eq!(exported.len(), 1);
+    let relaunch = &exported[0];
+    let database = site.dir.path().join("store.sqlite");
+    let journal_id = journal_rows(&database, TASK, TASK)
+        .into_iter()
+        .find(|(kind, _)| kind == "task.relaunch_requested")
+        .map(|(_, id)| id)
+        .expect("task.relaunch_requested journal row");
+    assert_eq!(relaunch["lineage"]["event_id"], journal_id);
+    assert_eq!(relaunch["data"]["event"], "task.relaunch_requested");
+    assert_eq!(relaunch["data"]["scope"], "task");
+    assert_eq!(relaunch["data"]["user"]["id"], USER_ID);
+    assert_eq!(relaunch["data"]["actor"]["type"], "system");
 }
 
 #[test]
@@ -1806,6 +1875,29 @@ fn journal_event_ids(database: &Path, session_id: &str) -> Vec<String> {
         .fetch_all(&mut connection)
         .await
         .expect("read the journal event IDs")
+    })
+}
+
+/// Every journal row of the two tasks as `(kind, event_id)`, oldest first.
+fn journal_rows(database: &Path, first: &str, second: &str) -> Vec<(String, String)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("second connection");
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT kind, event_id FROM durable_events \
+             WHERE task_id = ? OR task_id = ? ORDER BY sequence",
+        )
+        .bind(first)
+        .bind(second)
+        .fetch_all(&mut connection)
+        .await
+        .expect("read the journal rows")
     })
 }
 

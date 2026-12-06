@@ -2511,7 +2511,8 @@ pub(crate) async fn apply_task_event_with_fields_in(
 
 /// Journals a relaunch against the newest session of the newest attempt, the one the retry ends.
 /// Only the newest attempt is considered: an older attempt's session must never stand in for a
-/// newer attempt that recorded none.
+/// newer attempt that recorded none. An attempt that never spawned has no session, so its relaunch
+/// is journaled task-scoped as `task.relaunch_requested`, which the envelope still projects.
 async fn journal_relaunch(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
@@ -2535,6 +2536,22 @@ async fn journal_relaunch(
             task_id,
             Some(session_id.as_str()),
             "session.relaunch_requested",
+            &payload,
+        )
+        .await?;
+    } else {
+        let attempt_id: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_number DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        let payload = serde_json::json!({"attempt_id": attempt_id});
+        append_durable_event(
+            transaction,
+            task_id,
+            None,
+            "task.relaunch_requested",
             &payload,
         )
         .await?;

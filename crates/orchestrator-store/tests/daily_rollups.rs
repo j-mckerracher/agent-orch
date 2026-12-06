@@ -15,6 +15,9 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
 
 const HOME_ID: &str = "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6";
+const SECOND_HOME_ID: &str = "0c8e3b5f-1a2d-4e6f-9b70-8192a3b4c5d6";
+const DAY_ONE: &str = "2026-01-05T12:00:00.000Z";
+const DAY_TWO: &str = "2026-01-06T12:00:00.000Z";
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -96,6 +99,62 @@ fn seeded(directory: &Path, tasks: &[&str]) -> (SqliteStore, PathBuf) {
 /// write far fewer.
 fn journal(store: &SqliteStore) -> Vec<StreamEvent> {
     store.stream_events_after(0, 1024).unwrap()
+}
+
+/// Stamps every journal row the store holds with one append instant and returns how many.
+fn stamp_all(path: &Path, store: &SqliteStore, observed_at: &str) -> u64 {
+    let events = journal(store);
+    for event in &events {
+        stamp(path, event.sequence, Some(observed_at), None);
+    }
+    events.len() as u64
+}
+
+/// Appends `(observed_at, kind, payload)` journal rows for `task_id` from a second connection, in
+/// one transaction, as another process would.
+fn append(path: &Path, task_id: &str, rows: &[(&str, &str, &str)]) {
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query("BEGIN").execute(&mut connection).await.unwrap();
+        for &(observed_at, kind, payload) in rows {
+            sqlx::query(
+                "INSERT INTO durable_events (task_id, kind, payload, observed_at) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(task_id)
+            .bind(kind)
+            .bind(payload)
+            .bind(observed_at)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+        sqlx::query("COMMIT")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    });
+}
+
+/// The number of journal rows in the store file, counted from a second connection.
+fn journal_len(path: &Path) -> i64 {
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT COUNT(*) FROM durable_events")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+    })
 }
 
 #[test]
@@ -222,4 +281,169 @@ fn a_malformed_login_is_refused_before_the_journal_is_read() {
             "{login:?}"
         );
     }
+}
+
+#[test]
+fn two_homes_for_one_human_keep_their_own_rows_and_their_totals_are_not_summed() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let (first, first_path) = seeded(first_dir.path(), &["t1"]);
+    let (second, second_path) = seeded(second_dir.path(), &["t2"]);
+    let first_seeded = stamp_all(&first_path, &first, DAY_ONE);
+    let second_seeded = stamp_all(&second_path, &second, DAY_ONE);
+    append(
+        &first_path,
+        "t1",
+        &[
+            (DAY_ONE, "pr.changed", "{}"),
+            (DAY_ONE, "tool.call_started", "{}"),
+        ],
+    );
+    append(
+        &second_path,
+        "t2",
+        &[
+            (DAY_ONE, "pr.changed", "{}"),
+            (DAY_ONE, "pr.changed", "{}"),
+            (DAY_ONE, "tool.call_started", "{}"),
+        ],
+    );
+
+    let first_rows = first.journal_daily_rollups(HOME_ID, "Octo-Cat").unwrap();
+    let second_rows = second
+        .journal_daily_rollups(SECOND_HOME_ID, "OCTO-CAT")
+        .unwrap();
+
+    assert_eq!(first_rows.len(), 1);
+    assert_eq!(second_rows.len(), 1);
+    let (a, b) = (&first_rows[0], &second_rows[0]);
+    assert_eq!(a.home_id, HOME_ID);
+    assert_eq!(b.home_id, SECOND_HOME_ID);
+    assert_eq!(a.rollup.event_count, first_seeded + 2);
+    assert_eq!(b.rollup.event_count, second_seeded + 3);
+    assert_eq!(a.rollup.pr_event_count, 1);
+    assert_eq!(b.rollup.pr_event_count, 2);
+    // Both homes carry one join key, so a join on (human, day) meets each home's row once.
+    assert_eq!(
+        (a.human.as_str(), a.rollup.day.as_str()),
+        ("octo-cat", "2026-01-05")
+    );
+    assert_eq!(
+        (b.human.as_str(), b.rollup.day.as_str()),
+        ("octo-cat", "2026-01-05")
+    );
+}
+
+#[test]
+fn a_history_longer_than_one_store_page_is_folded_in_full() {
+    // The store reads the journal 1024 rows a page. These totals run one row past a page, fill
+    // two pages exactly, and run one row past two pages; the day changes inside the second page.
+    const DAY_ONE_ROWS: usize = 1500;
+    for total_rows in [1025_usize, 2048, 2049] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = seeded(dir.path(), &["t1"]);
+        let seeded_rows = stamp_all(&path, &store, DAY_ONE);
+        let seeded_count = seeded_rows as usize;
+        let appended = total_rows - seeded_count;
+        let rows: Vec<(&str, &str, &str)> = (0..appended)
+            .map(|index| {
+                let observed_at = if seeded_count + index < DAY_ONE_ROWS {
+                    DAY_ONE
+                } else {
+                    DAY_TWO
+                };
+                (observed_at, "tool.call_started", "{}")
+            })
+            .collect();
+        append(&path, "t1", &rows);
+
+        let rollups = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+
+        let day_one = total_rows.min(DAY_ONE_ROWS) as u64;
+        let day_two = (total_rows - total_rows.min(DAY_ONE_ROWS)) as u64;
+        let mut expected = vec![("2026-01-05", day_one)];
+        if day_two > 0 {
+            expected.push(("2026-01-06", day_two));
+        }
+        let days: Vec<(&str, u64)> = rollups
+            .iter()
+            .map(|day| (day.rollup.day.as_str(), day.rollup.event_count))
+            .collect();
+        assert_eq!(days, expected, "{total_rows} total rows");
+    }
+}
+
+#[test]
+fn pull_request_changes_count_on_their_own_day_and_a_day_without_one_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(dir.path(), &["t1"]);
+    stamp_all(&path, &store, DAY_ONE);
+    // sqlite_pull_requests appends `pr.changed` each time a pull request's state changes.
+    append(
+        &path,
+        "t1",
+        &[
+            ("2026-01-05T09:00:00.000Z", "pr.changed", "{}"),
+            ("2026-01-05T17:00:00.000Z", "pr.changed", "{}"),
+            (DAY_TWO, "tool.call_started", "{}"),
+        ],
+    );
+
+    let rollups = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+
+    assert_eq!(rollups.len(), 2);
+    assert_eq!(rollups[0].rollup.day, "2026-01-05");
+    assert_eq!(rollups[0].rollup.pr_event_count, 2);
+    assert_eq!(rollups[1].rollup.day, "2026-01-06");
+    assert_eq!(rollups[1].rollup.event_count, 1);
+    assert_eq!(rollups[1].rollup.pr_event_count, 0);
+}
+
+#[test]
+fn a_day_without_events_has_no_row_and_reading_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(dir.path(), &["t1"]);
+    stamp_all(&path, &store, DAY_ONE);
+    append(
+        &path,
+        "t1",
+        &[("2026-01-07T12:00:00.000Z", "tool.call_started", "{}")],
+    );
+    let rows_before = journal_len(&path);
+
+    let first = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+    let second = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+
+    let days: Vec<&str> = first.iter().map(|row| row.rollup.day.as_str()).collect();
+    assert_eq!(days, ["2026-01-05", "2026-01-07"]);
+    assert_eq!(first, second);
+    assert_eq!(journal_len(&path), rows_before);
+}
+
+#[test]
+fn a_home_with_no_journal_rows_has_no_rollups() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = seeded(dir.path(), &[]);
+    assert!(journal(&store).is_empty());
+
+    let rollups = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+
+    assert!(rollups.is_empty());
+}
+
+#[test]
+fn a_rollup_carries_counts_and_kind_names_and_no_payload_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(dir.path(), &["t1"]);
+    stamp_all(&path, &store, DAY_ONE);
+    let payload = r#"{"prompt":"PROMPT-MARKER","path":"/Users/someone/PATH-MARKER.rs"}"#;
+    append(&path, "t1", &[(DAY_ONE, "tool.call_started", payload)]);
+
+    let rollups = store.journal_daily_rollups(HOME_ID, "octo-cat").unwrap();
+    let text = serde_json::to_string(&rollups).unwrap();
+
+    assert!(text.contains("tool.call_started"), "{text}");
+    assert!(!text.contains("PROMPT-MARKER"), "{text}");
+    assert!(!text.contains("PATH-MARKER"), "{text}");
+    assert!(!text.contains("/Users/"), "{text}");
 }

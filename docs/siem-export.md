@@ -178,7 +178,7 @@ Result: met. The second run (aq-dpes740-p95-202612051823) delivered all 600 synt
 
 ### Why the first run stopped
 
-The exporter sends whenever events are pending. Each POST took 0.77 to 1.18 s upstream, because the recording proxy opens a new TLS connection for every POST. With an event every 200 ms, the exporter sent back to back in batches of four to six. At that batch size, 600 events need 100 to 150 batches. The 40-batch bound was my own guardrail, set from a loopback round trip and the 5-second idle poll, and that estimate was wrong. The second run kept the same workload and raised the bound to 150, as approved after the first stop.
+The exporter sends whenever events are pending. Each POST took 0.77 to 1.18 s upstream. The recording proxy opens a new TLS connection for every POST. With an event every 200 ms, the exporter sent back to back in batches of four to six. At that batch size, 600 events need 100 to 150 batches. The 40-batch bound was my own guardrail, set from a loopback round trip and the 5-second idle poll, and that estimate was wrong. The second run kept the same workload and raised the bound to 150, as approved after the first stop.
 
 ### Setup
 
@@ -195,6 +195,8 @@ The exporter sends whenever events are pending. Each POST took 0.77 to 1.18 s up
 2. Ingest time: `receiveTimestamp` of the `mcao-audit` entry whose `insertId` is the event id. That is when Cloud Logging received the entry. It is not the occurred time. The measurement ends there.
 3. Clock offset between the sending host and Google: for each POST, `(sent + returned) / 2 - request_start - latency / 2`. `sent` and `returned` are the proxy's clock readings around the upstream call. `request_start` and `latency` come from the Cloud Run request log entry for that POST. The run offset is the median over POSTs. Leaving out `latency / 2` overstates the offset by half the server latency. Each POST's error is at most half its non-server round trip.
 4. Latency: `receiveTimestamp - (occurred_at_utc - offset)`. Percentiles are nearest rank. An event with no `mcao-audit` entry is a miss in the within-five-minutes share, which is taken over every appended event.
+
+The figures are end to end, from append to Cloud Logging receive. They do not split the latency into append-to-send and send-to-ingest, so they do not show how much of it is exporter queueing, the POST round trip, or Cloud Logging ingest lag.
 
 ### Commands (second run)
 
