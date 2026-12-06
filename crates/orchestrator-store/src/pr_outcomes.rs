@@ -23,10 +23,12 @@
 //!   last finished scan read every list to its end. `incomplete` means that a bound stopped it, so
 //!   a revert may be missing. `not_scanned` means that no scan has finished, so the `reverted`
 //!   count of that base is unknown, not zero. A project that is local-only, or whose stored pull
-//!   requests belong to another repository, is not scanned.
+//!   requests belong to another repository, is not scanned. An archived project is not scanned
+//!   either, but its last finished scan stays in the coverage, so the age of its counts shows.
 //! - **Cohort.** Every row of `pull_requests`, plus the settled outcomes kept in
 //!   `pull_request_outcome_history`. A retried task replaces its closed row, and the history keeps
-//!   that outcome by pull request, so the count does not drop. A row exists only for a task MCAO
+//!   that outcome by pull request, so the count does not drop. A pull request with a row of its own
+//!   counts from that row, and its history row is ignored. A row exists only for a task MCAO
 //!   recorded, either because MCAO opened the pull request for that task or because it adopted the
 //!   pull request a worker opened for it. Human-authored pull requests have no task and no row, so
 //!   they are excluded by construction.
@@ -202,12 +204,12 @@ impl SqliteStore {
                    SELECT p.project_id, p.number, p.state, p.merged_at, p.closed_at, p.base_branch \
                    FROM pull_requests p \
                    WHERE p.state != 'open' AND (?1 IS NULL OR p.project_id = ?1) \
-                     AND NOT EXISTS (SELECT 1 FROM pull_request_outcome_history h \
-                                     WHERE h.project_id = p.project_id AND h.number = p.number) \
                    UNION ALL \
-                   SELECT project_id, number, state, merged_at, closed_at, base_branch \
-                   FROM pull_request_outcome_history \
-                   WHERE ?1 IS NULL OR project_id = ?1) \
+                   SELECT h.project_id, h.number, h.state, h.merged_at, h.closed_at, h.base_branch \
+                   FROM pull_request_outcome_history h \
+                   WHERE (?1 IS NULL OR h.project_id = ?1) \
+                     AND NOT EXISTS (SELECT 1 FROM pull_requests p \
+                                     WHERE p.project_id = h.project_id AND p.number = h.number)) \
                  SELECT o.state, o.merged_at, o.closed_at, EXISTS ( \
                    SELECT 1 FROM pull_request_reverts r \
                    WHERE r.project_id = o.project_id AND r.base_branch = o.base_branch \
@@ -242,7 +244,8 @@ impl SqliteStore {
     }
 
     /// The revert scan coverage of every (project, base branch) pair that stored pull requests merge
-    /// into, or of one project. Writes nothing.
+    /// into, or of one project. An archived project keeps its last scan here, so its age shows.
+    /// Writes nothing.
     pub fn pull_request_revert_coverage(
         &self,
         project_id: Option<&str>,
@@ -252,8 +255,7 @@ impl SqliteStore {
             let rows = sqlx::query_as::<_, (String, String, Option<String>, Option<i64>)>(
                 "SELECT t.project_id, t.base_branch, s.scanned_at, s.complete \
                  FROM (SELECT DISTINCT project_id, base_branch FROM pull_requests \
-                       WHERE project_id NOT IN (SELECT id FROM projects WHERE archived_at IS NOT NULL) \
-                         AND (?1 IS NULL OR project_id = ?1)) t \
+                       WHERE (?1 IS NULL OR project_id = ?1)) t \
                  LEFT JOIN pull_request_revert_scans s \
                    ON s.project_id = t.project_id AND s.base_branch = t.base_branch \
                  ORDER BY t.project_id, t.base_branch",
@@ -263,16 +265,18 @@ impl SqliteStore {
             .await?;
             Ok(rows
                 .into_iter()
-                .map(|(project_id, base_branch, scanned_at, complete)| RevertCoverage {
-                    project_id,
-                    base_branch,
-                    state: match complete {
-                        None => RevertCoverageState::NotScanned,
-                        Some(0) => RevertCoverageState::Incomplete,
-                        Some(_) => RevertCoverageState::Complete,
+                .map(
+                    |(project_id, base_branch, scanned_at, complete)| RevertCoverage {
+                        project_id,
+                        base_branch,
+                        state: match complete {
+                            None => RevertCoverageState::NotScanned,
+                            Some(0) => RevertCoverageState::Incomplete,
+                            Some(_) => RevertCoverageState::Complete,
+                        },
+                        scanned_at,
                     },
-                    scanned_at,
-                })
+                )
                 .collect())
         })
     }
@@ -338,7 +342,8 @@ impl SqliteStore {
                 "INSERT INTO pull_request_revert_scans (project_id, base_branch, scanned_at, complete) \
                  VALUES (?1, ?2, ?3, ?4) \
                  ON CONFLICT (project_id, base_branch) DO UPDATE \
-                 SET scanned_at = excluded.scanned_at, complete = excluded.complete",
+                 SET scanned_at = CASE WHEN excluded.complete = 1 THEN excluded.scanned_at ELSE pull_request_revert_scans.scanned_at END, \
+                     complete = excluded.complete",
             )
             .bind(&project_id)
             .bind(&base)

@@ -276,3 +276,23 @@ fn a_scan_reads_the_base_branch_since_the_start_of_the_lookback() {
         })
     );
 }
+
+#[test]
+fn a_scan_after_an_outage_reads_back_to_the_last_finished_scan() {
+    let l = landing();
+    merge(&l);
+    l.api.revert_tick(AT);
+
+    // The daemon was off for 30 days. The next read starts where the last finished one did,
+    // less the lookback, so a revert that landed meanwhile is still listed.
+    l.api.revert_tick(AT + 30 * 24 * 60 * 60 * 1000);
+
+    assert_eq!(
+        l.calls().last(),
+        Some(&Call::RecentReverts {
+            repo: l.repo.clone(),
+            base: "main".to_owned(),
+            since: SINCE.to_owned(),
+        })
+    );
+}
