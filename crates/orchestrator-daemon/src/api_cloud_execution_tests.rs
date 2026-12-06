@@ -2650,10 +2650,6 @@ fn an_attributed_dispatch_whose_requester_the_trailers_cannot_name_refuses_befor
 }
 
 #[test]
-fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
-    let (_repository, _directory, mut api) = granted_repository();
-
-#[test]
 fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before_any_upload() {
     let (_repository, directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
@@ -2679,6 +2675,10 @@ fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before
     assert!(uploader.sent.borrow().is_empty());
     assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), None);
 }
+
+#[test]
+fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
+    let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
         toolchain_profile: "profile-one".to_owned(),
