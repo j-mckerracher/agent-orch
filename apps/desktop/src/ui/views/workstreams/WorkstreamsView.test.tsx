@@ -1001,7 +1001,7 @@ describe("live mutations", () => {
     const fake = daemon();
     const { user } = await mountOpen(fake);
     const reason =
-      "A workstream with open work cannot be archived. It has an unfinished task, an unanswered request or a sub-workstream that is not archived.";
+      "A workstream with open work cannot be archived. Open work is a request routed to it that its coordinator has not answered, an unfinished task started for a routed request, or a sub-workstream that is not archived. Have the coordinator answer the request and finish its tasks, or archive the sub-workstream, then archive again.";
     fake.failNext("workstreams.update", { code: -32602, message: reason });
     await chooseAction(user, "Workstream actions", "Archive workstream");
     await user.click(screen.getByRole("button", { name: /Confirm archive/ }));
