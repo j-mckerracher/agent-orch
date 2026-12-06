@@ -2650,6 +2650,33 @@ fn an_attributed_dispatch_whose_requester_the_trailers_cannot_name_refuses_befor
 }
 
 #[test]
+fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before_any_upload() {
+    let (_repository, directory, mut api) = granted_repository();
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: "profile-one".to_owned(),
+        attribution: true,
+    });
+    // No export id configured: `home_requester` falls back to the local account's pseudonym, which needs
+    // the home key file. A file that is not a key cannot be read as one, so the launch refuses before any
+    // upload instead of sending a requester that was never resolved.
+    std::fs::write(directory.path().join("local-identity.key"), b"not a key").unwrap();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = api.store.list().unwrap()[0].contract.id.clone();
+    let uuid = submit::new_request_id();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let err = submit_with(
+        &api,
+        json!({"task_id": id, "request_uuid": &uuid}),
+        &uploader,
+    )
+    .unwrap_err();
+    assert_eq!(err, RpcError::Internal);
+    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(api.store.task_for_correlation_id(&uuid).unwrap(), None);
+}
+
+#[test]
 fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
