@@ -1586,3 +1586,97 @@ fn a_revert_scan_that_finds_nothing_still_records_that_it_completed() {
         }]
     );
 }
+
+#[test]
+fn pr_outcomes_keep_the_mark_of_a_pull_request_whose_revert_was_itself_reverted() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    for (task, number) in [("t1", 1), ("t2", 2), ("t3", 3)] {
+        settle(
+            &store,
+            task,
+            "p1",
+            number,
+            PrState::Merged,
+            Some("2026-11-28T10:00:00Z"),
+        );
+    }
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(2, 1), pull_request_revert(3, 2)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    // A revert of a revert is not followed (docs/cli.md): PR 1 keeps its mark, PR 2 carries one, PR 3
+    // carries none.
+    assert_eq!(outcomes.days, [reverted_period("2026-11-28", 3, 0, 2)]);
+}
+
+#[test]
+fn pr_outcomes_do_not_change_when_the_same_revert_is_observed_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-28T10:00:00Z"),
+    );
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-11-30T12:00:00Z",
+        )
+        .unwrap();
+    let first = store.pull_request_outcomes(None).unwrap();
+
+    // A delayed or repeated read of the same evidence adds nothing; the scan record moves to the newest read.
+    store
+        .observe_pull_request_reverts(
+            "p1",
+            "main",
+            &[pull_request_revert(9, 1)],
+            true,
+            "2026-12-01T12:00:00Z",
+        )
+        .unwrap();
+    let again = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(again.days, first.days);
+    assert_eq!(again.days, [reverted_period("2026-11-28", 1, 0, 1)]);
+    assert_eq!(
+        again.revert_coverage[0].scanned_at.as_deref(),
+        Some("2026-12-01T12:00:00Z")
+    );
+}
+
+#[test]
+fn pr_outcomes_put_a_timestamp_with_an_offset_on_its_utc_day_and_week() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _path) = seeded(directory.path());
+    // 2026-11-30T00:30 at +01:00 is 2026-11-29T23:30 UTC, a Sunday, so its week starts on 2026-11-23.
+    settle(
+        &store,
+        "t1",
+        "p1",
+        1,
+        PrState::Merged,
+        Some("2026-11-30T00:30:00+01:00"),
+    );
+
+    let outcomes = store.pull_request_outcomes(None).unwrap();
+
+    assert_eq!(outcomes.days, [period("2026-11-29", 1, 0)]);
+    assert_eq!(outcomes.weeks, [period("2026-11-23", 1, 0)]);
+}
