@@ -993,6 +993,131 @@ mod tests {
         }
     }
 
+    /// Journals `count` rows of a kind no projection maps, alternating between a task-only row and
+    /// a row that names `session`.
+    fn journal_unknown_kinds(store: &SqliteStore, task: &str, session: &str, count: usize) {
+        use crate::sqlite_events::append_durable_event;
+
+        let (task, session) = (task.to_owned(), session.to_owned());
+        store
+            .call(move |pool| async move {
+                let mut transaction = pool.begin().await?;
+                for index in 0..count {
+                    let named = (index % 2 == 1).then_some(session.as_str());
+                    let kind = if named.is_some() {
+                        "future.session_scoped"
+                    } else {
+                        "future.task_scoped"
+                    };
+                    append_durable_event(&mut transaction, &task, named, kind, &json!({})).await?;
+                }
+                transaction.commit().await?;
+                Ok(())
+            })
+            .expect("journal unknown kinds");
+    }
+
+    /// Journal kinds outside the released activity scope are walked past: never projected, never
+    /// quarantined, never a stall. A run of them longer than one projection page does not hold back
+    /// the activity after it (DPES-739).
+    #[test]
+    fn unknown_journal_kinds_are_walked_past_across_pages_without_stalling_the_spool() {
+        use crate::audit_envelope::is_activity_row;
+
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        journal_unknown_kinds(&store, "task-a", "session-a", PROJECT_PAGE as usize + 1);
+        store
+            .record_tool_call_started("task-a", "session-a", "tool-1", "shell", "ls")
+            .expect("start tool call");
+        let expected = store
+            .task_events_after("task-a", 0, 1000)
+            .expect("read the journal")
+            .iter()
+            .filter(|event| is_activity_row(event))
+            .count();
+
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project past the unknown kinds");
+
+        assert_eq!(
+            store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool")
+                .len(),
+            expected
+        );
+        assert!(store
+            .siem_quarantined()
+            .expect("read quarantine")
+            .is_empty());
+    }
+
+    /// A hold released on an approval journals a task row the spool walks past, and the activity
+    /// around it still projects. The release is a kind the export does not map (DPES-739).
+    #[test]
+    fn a_released_approval_hold_is_walked_past_and_the_activity_around_it_still_projects() {
+        use crate::audit_envelope::is_activity_row;
+
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store
+            .call(move |pool| async move {
+                sqlx::query(
+                    "INSERT INTO approvals (id, task_id, action, status, granted_by) \
+                     VALUES ('approval-hold-a', 'task-a', '{}', 'requested', NULL)",
+                )
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO decision_holds \
+                     (id, subject_kind, subject_id, until_date, until_ms, set_by) \
+                     VALUES ('hold-a', 'approval', 'task-a', '1970-01-01', 86399999, 'user')",
+                )
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .expect("insert the hold");
+        store
+            .release_decision_hold("hold-a")
+            .expect("release the hold");
+        store
+            .record_tool_call_started("task-a", "session-a", "tool-1", "shell", "ls")
+            .expect("start tool call");
+        let journal = store
+            .task_events_after("task-a", 0, 1000)
+            .expect("read the journal");
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|event| event.kind == "decision_hold.released")
+                .count(),
+            1
+        );
+        let expected = journal
+            .iter()
+            .filter(|event| is_activity_row(event))
+            .count();
+
+        store
+            .siem_project_pending(&context(), KEY_ID)
+            .expect("project around the hold");
+
+        assert_eq!(
+            store
+                .siem_unacked(1000, usize::MAX)
+                .expect("read the spool")
+                .len(),
+            expected
+        );
+    }
+
     #[test]
     fn every_stored_kind_round_trips_through_the_canonical_form() {
         let dir = TempDir::new().expect("temporary data directory");

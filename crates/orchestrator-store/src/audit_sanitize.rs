@@ -33,22 +33,31 @@ const KEPT_KEYS: &[&str] = &[
     "guard",
     "id",
     "kind",
+    "kinds",
+    "new_value",
     "outcome",
     "policy_digest",
+    "previous_value",
     "process_exit_confirmed_by_operator",
     "reason",
     "replacement_task_id",
     "request_status",
     "request_uuid",
     "run_id",
+    "scope_id",
+    "scope_kind",
     "session_id",
     "session_process_classification",
+    "setting",
     "state",
     "step_id",
+    "subject_id",
+    "subject_kind",
     "success",
     "task_id",
     "tool_id",
     "tool_name",
+    "until_date",
     "workspace_id",
 ];
 
@@ -223,6 +232,36 @@ mod tests {
         assert!(
             !text.contains(TOOL_OUTPUT),
             "tool output survived the write: {text}"
+        );
+    }
+
+    #[test]
+    fn posture_and_hold_fields_keep_their_values_and_drop_what_they_do_not_name() {
+        let kept = durable_payload(&json!({
+            "setting": "unattended_pr_tasks",
+            "previous_value": true,
+            "new_value": false,
+            "until_date": "2026-12-10",
+            "scope_kind": "project",
+            "scope_id": "project-1",
+            "kinds": ["task.propose"],
+            "checks": [["cargo", "check"]],
+        }));
+        assert_eq!(kept["setting"], "unattended_pr_tasks");
+        assert_eq!(kept["previous_value"], true);
+        assert_eq!(kept["new_value"], false);
+        assert_eq!(kept["until_date"], "2026-12-10");
+        assert_eq!(kept["scope_kind"], "project");
+        assert_eq!(kept["scope_id"], "project-1");
+        assert_eq!(kept["kinds"], json!(["task.propose"]));
+        assert!(kept.get("checks").is_none(), "{kept}");
+
+        let cleared = durable_payload(&json!({"new_value": null}));
+        assert!(
+            cleared
+                .get("new_value")
+                .is_some_and(|value| value.is_null()),
+            "{cleared}"
         );
     }
 }
