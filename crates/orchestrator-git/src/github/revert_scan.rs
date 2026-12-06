@@ -46,6 +46,12 @@ pub struct RevertScan {
     pub complete: bool,
 }
 
+/// Whether a read ran every list to its end. A pull list that filled its limit may have stopped
+/// early, so the read is incomplete.
+fn complete_read(pulls_listed: usize, commits_complete: bool) -> bool {
+    pulls_listed < PULLS_LIMIT && commits_complete
+}
+
 /// The reverts of `base` merged or committed on or after `since` (RFC 3339 UTC, to the second).
 pub(super) fn read(
     gh: &GhCli,
@@ -62,7 +68,7 @@ pub(super) fn read(
     facts.extend(commit_facts);
     Ok(RevertScan {
         facts,
-        complete: pulls_listed < PULLS_LIMIT && commits_complete,
+        complete: complete_read(pulls_listed, commits_complete),
     })
 }
 
@@ -619,5 +625,12 @@ mod tests {
         let result = collect_commit_pages(|_| Err(GitHubError::RateLimited));
 
         assert_eq!(result, Err(GitHubError::RateLimited));
+    }
+
+    #[test]
+    fn a_pull_list_at_its_limit_or_an_unfinished_commit_read_is_incomplete() {
+        assert!(complete_read(PULLS_LIMIT - 1, true));
+        assert!(!complete_read(PULLS_LIMIT, true));
+        assert!(!complete_read(PULLS_LIMIT - 1, false));
     }
 }
