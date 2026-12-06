@@ -20,6 +20,7 @@ use std::io;
 
 use orchestrator_core::orchestrator_action::ActionKind;
 use orchestrator_core::standing_grant::{GrantRefusal, GrantScope, GrantTerms, StandingGrant};
+use serde_json::json;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
@@ -27,6 +28,10 @@ use crate::sqlite_actions::{
     approve_pending, fail_approved, load_proposal, ActionProposal, ProposalState, ResolveError,
 };
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_process_audit::{
+    append_process_audit_in, user_row, STANDING_GRANT_CREATED, STANDING_GRANT_DELETED,
+    STANDING_GRANT_REVOKED,
+};
 use crate::{SqliteStore, StoreError};
 
 const COLUMNS: &str = "id, scope_kind, scope_id, kinds, created_at_ms, expires_at_ms, max_uses, \
@@ -259,6 +264,17 @@ impl SqliteStore {
                 created,
             )
             .await?;
+            append_process_audit_in(
+                &mut transaction,
+                STANDING_GRANT_CREATED,
+                &user_row(json!({
+                    "id": id,
+                    "scope_kind": terms.scope.kind_str(),
+                    "scope_id": terms.scope.id(),
+                    "kinds": terms.kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>(),
+                })),
+            )
+            .await?;
             let saved = read_grant(&mut transaction, &id)
                 .await?
                 .ok_or_else(|| corrupt("the standing grant just written is missing".to_owned()))?;
@@ -383,6 +399,12 @@ impl SqliteStore {
             .bind(deleted_at)
             .bind(&id)
             .execute(&mut *transaction)
+            .await?;
+            append_process_audit_in(
+                &mut transaction,
+                STANDING_GRANT_DELETED,
+                &user_row(json!({"id": id})),
+            )
             .await?;
             transaction.commit().await?;
             Ok((true, stopped))
@@ -560,6 +582,12 @@ async fn revoke_in(
     .bind(revoked_at)
     .bind(id)
     .execute(&mut *connection)
+    .await?;
+    append_process_audit_in(
+        &mut *connection,
+        STANDING_GRANT_REVOKED,
+        &user_row(json!({"id": id})),
+    )
     .await?;
     insert_event(
         connection,
@@ -944,4 +972,66 @@ fn event_from_row(row: &SqliteRow) -> Result<GrantEvent, StoreError> {
         head_sha: row.try_get("head_sha")?,
         at_ms: to_u64(row, "at_ms")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use orchestrator_core::orchestrator_action::ActionKind;
+    use orchestrator_core::standing_grant::{GrantScope, GrantTerms};
+    use serde_json::{json, Value};
+
+    use crate::SqliteStore;
+
+    fn terms() -> GrantTerms {
+        GrantTerms {
+            scope: GrantScope::Project("project-1".into()),
+            kinds: vec![ActionKind::TaskPropose],
+            expires_in_secs: 3_600,
+            max_uses: 2,
+            token_budget: 1_000,
+            confirm_unattended_merge: false,
+            branch_prefix: None,
+        }
+    }
+
+    /// Each change to a grant journals one row: its creation, its revoke and its delete. A repeat
+    /// create with the same terms, or a repeat revoke or delete, journals nothing (DPES-739).
+    #[test]
+    fn a_grant_journals_its_create_revoke_and_delete_once_each() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let now = 1_000_000;
+        store
+            .create_standing_grant("grant-1", &terms(), now)
+            .unwrap();
+        store
+            .create_standing_grant("grant-1", &terms(), now)
+            .unwrap();
+        store.revoke_standing_grant("grant-1", now + 1).unwrap();
+        store.revoke_standing_grant("grant-1", now + 2).unwrap();
+        store.delete_standing_grant("grant-1", now + 3).unwrap();
+        store.delete_standing_grant("grant-1", now + 4).unwrap();
+        let rows = store.process_audit_rows().unwrap();
+        let kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "standing_grant.created",
+                "standing_grant.revoked",
+                "standing_grant.deleted",
+            ]
+        );
+        let created: Value = serde_json::from_str(&rows[0].payload).unwrap();
+        assert_eq!(
+            created,
+            json!({
+                "id": "grant-1",
+                "scope_kind": "project",
+                "scope_id": "project-1",
+                "kinds": [ActionKind::TaskPropose.as_str()],
+                "by": crate::audit_identity::LOCAL_USER,
+                "actor_kind": "user",
+            })
+        );
+    }
 }

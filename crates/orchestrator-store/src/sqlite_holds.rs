@@ -15,10 +15,15 @@
 use std::fmt;
 use std::io;
 
+use serde_json::json;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_events::append_durable_event;
+use crate::sqlite_process_audit::{
+    append_process_audit_in, user_row, DECISION_HOLD_RELEASED, DECISION_HOLD_SET,
+};
 use crate::{SqliteStore, StoreError};
 
 const MS_PER_DAY: i64 = 86_400_000;
@@ -176,11 +181,9 @@ impl SqliteStore {
         let until_date = until_date.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let same = active_for(&mut transaction, subject_kind, &subject_id)
-                .await?
-                .filter(|current| current.until_date == until_date);
-            if let Some(current) = same {
-                return Ok(current);
+            let current = active_for(&mut transaction, subject_kind, &subject_id).await?;
+            if let Some(same) = current.as_ref().filter(|hold| hold.until_date == until_date) {
+                return Ok(same.clone());
             }
             if read_hold(&mut transaction, &id).await?.is_some() {
                 return Err(StoreError::from(HoldError::IdInUse));
@@ -188,7 +191,10 @@ impl SqliteStore {
             if !subject_is_open(&mut transaction, subject_kind, &subject_id).await? {
                 return Err(StoreError::from(HoldError::NothingOpen));
             }
-            release_active(&mut transaction, subject_kind, &subject_id).await?;
+            if let Some(replaced) = &current {
+                release_active(&mut transaction, subject_kind, &subject_id).await?;
+                journal_hold(&mut transaction, replaced, DECISION_HOLD_RELEASED).await?;
+            }
             sqlx::query(
                 "INSERT INTO decision_holds (id, subject_kind, subject_id, until_date, until_ms, set_by) \
                  VALUES (?, ?, ?, ?, ?, 'user')",
@@ -203,6 +209,7 @@ impl SqliteStore {
             let saved = read_hold(&mut transaction, &id)
                 .await?
                 .ok_or_else(|| corrupt("the decision hold just written is missing".to_owned()))?;
+            journal_hold(&mut transaction, &saved, DECISION_HOLD_SET).await?;
             transaction.commit().await?;
             Ok(saved)
         })
@@ -227,6 +234,7 @@ impl SqliteStore {
             let saved = read_hold(&mut transaction, &hold_id)
                 .await?
                 .ok_or_else(|| corrupt("the decision hold just released is missing".to_owned()))?;
+            journal_hold(&mut transaction, &saved, DECISION_HOLD_RELEASED).await?;
             transaction.commit().await?;
             Ok(saved)
         })
@@ -247,6 +255,9 @@ impl SqliteStore {
             };
             release_active(&mut transaction, subject_kind, &subject_id).await?;
             let saved = read_hold(&mut transaction, &current.id).await?;
+            if let Some(hold) = &saved {
+                journal_hold(&mut transaction, hold, DECISION_HOLD_RELEASED).await?;
+            }
             transaction.commit().await?;
             Ok(saved)
         })
@@ -312,16 +323,43 @@ pub(crate) async fn release_proposal_holds_in(
 ) -> Result<usize, StoreError> {
     let mut released = 0;
     for proposal_id in proposal_ids {
-        let result = sqlx::query(
+        let hold_ids: Vec<String> = sqlx::query_scalar(
             "UPDATE decision_holds SET state = 'released', released_at = CURRENT_TIMESTAMP \
-             WHERE subject_kind = 'proposal' AND subject_id = ? AND state = 'active'",
+             WHERE subject_kind = 'proposal' AND subject_id = ? AND state = 'active' RETURNING id",
         )
         .bind(proposal_id)
-        .execute(&mut *connection)
+        .fetch_all(&mut *connection)
         .await?;
-        released += usize::try_from(result.rows_affected()).unwrap_or(0);
+        for hold_id in hold_ids {
+            let fields =
+                json!({"id": hold_id, "subject_kind": "proposal", "subject_id": proposal_id});
+            append_process_audit_in(&mut *connection, DECISION_HOLD_RELEASED, &user_row(fields))
+                .await?;
+            released += 1;
+        }
     }
     Ok(released)
+}
+
+/// Journals one change to a hold in the transaction that made it. An approval hold names a task,
+/// so its row joins that task's journal; a proposal hold has no task and goes to `process_audit`.
+async fn journal_hold(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    hold: &DecisionHold,
+    kind: &'static str,
+) -> Result<(), StoreError> {
+    let payload = user_row(json!({
+        "id": hold.id,
+        "subject_kind": hold.subject_kind.as_str(),
+        "subject_id": hold.subject_id,
+        "until_date": hold.until_date,
+    }));
+    match hold.subject_kind {
+        HoldSubject::Approval => {
+            append_durable_event(transaction, &hold.subject_id, None, kind, &payload).await
+        }
+        HoldSubject::Proposal => append_process_audit_in(&mut *transaction, kind, &payload).await,
+    }
 }
 
 async fn release_active(
@@ -443,4 +481,49 @@ pub(crate) fn end_of_day_ms(date: &str) -> Option<i64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
     Some(days * MS_PER_DAY + MS_PER_DAY - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use crate::SqliteStore;
+
+    /// A proposal hold has no task, so its release journals one `process_audit` row. A repeat
+    /// release of the released hold journals nothing (DPES-739).
+    #[test]
+    fn a_proposal_hold_release_journals_one_process_row_and_a_repeat_release_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .call(move |pool| async move {
+                Ok(sqlx::query(
+                    "INSERT INTO decision_holds \
+                     (id, subject_kind, subject_id, until_date, until_ms, set_by) \
+                     VALUES ('hold-p', 'proposal', 'proposal-p', '1970-01-01', 86399999, 'user')",
+                )
+                .execute(&pool)
+                .await
+                .map(|_| ()))
+            })
+            .unwrap()
+            .unwrap();
+        store.release_decision_hold("hold-p").unwrap();
+        store.release_decision_hold("hold-p").unwrap();
+        let rows = store.process_audit_rows().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, "decision_hold.released");
+        let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();
+        assert_eq!(
+            payload,
+            json!({
+                "id": "hold-p",
+                "subject_kind": "proposal",
+                "subject_id": "proposal-p",
+                "until_date": "1970-01-01",
+                "by": crate::audit_identity::LOCAL_USER,
+                "actor_kind": "user",
+            })
+        );
+    }
 }
