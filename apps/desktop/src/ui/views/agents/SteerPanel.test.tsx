@@ -27,7 +27,8 @@ const mount = (actions: SteerActions | null, target: SteerTarget = PI) =>
 
 async function attachAsWriter(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Attach to steer" }));
-  return screen.findByRole("textbox", { name: "Steer message" });
+  await screen.findByText("Attached. You can steer this session.");
+  return screen.getByRole("textbox", { name: "Steer message" });
 }
 
 describe("SteerPanel", () => {
