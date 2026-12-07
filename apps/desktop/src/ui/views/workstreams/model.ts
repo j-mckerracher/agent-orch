@@ -55,6 +55,8 @@ export interface WsTask {
   requiredEvidence: string;
   /** A pending approval waits on the operator for this task (live only). */
   pendingDecision: boolean;
+  /** The daemon reports this task's running attempt as stalled (live only; fixture tasks are never stalled). */
+  stalled: boolean;
   /** True only for a real daemon task: the one kind that has a detail route. */
   openable: boolean;
   /** The loaded task contract (kind and policy) that plan edits start from; null when no record is loaded. */
@@ -223,6 +225,7 @@ function wsTaskOf(
       ) ?? null,
     requiredEvidence: requiredEvidence({ id: base.id, state, dependencies }, states, approvals),
     pendingDecision: pendingApprovals(approvals ?? []).some((approval) => approval.action.task_id === base.id),
+    stalled: record?.stalled != null,
     openable: !isFixtureId(base.id),
     contract: record?.contract ?? null,
     permission: record ? taskPermissionLevel(record) : null,
@@ -311,6 +314,7 @@ export function groupsFromSource(workstreams: readonly Workstream[]): WsGroup[] 
       attempt: null,
       requiredEvidence: requiredEvidence(task, byId, []),
       pendingDecision: false,
+      stalled: false,
       openable: false,
       contract: null,
       permission: null,
