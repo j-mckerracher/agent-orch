@@ -4,7 +4,7 @@
 //! query (`tasks_by_effective_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
@@ -12,10 +12,10 @@ use serde_json::json;
 
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{
-    apply_task_event_with_fields_in, bump_task_version, decode, encode, update_attempt_state_in,
-    validate_task_id,
+    apply_task_event_with_fields_in, bump_task_version, decode, encode, load_record,
+    update_attempt_state_in, validate_task_id,
 };
-use crate::{SqliteStore, StoreError};
+use crate::{SqliteStore, StoreError, TaskRecord};
 
 /// Cloud-target tasks in one state, stopped at `cap + 1`: the `LIMIT` bounds the index visits.
 const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
@@ -51,6 +51,15 @@ pub struct CloudPlacement {
     pub base_commit: String,
     /// The reason as JSON text, the same text the task row keeps.
     pub reason_json: String,
+}
+
+/// A task placed on the cloud (DPES-1296) with the reason it was placed with, for the operator views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedTask {
+    /// The task record.
+    pub record: TaskRecord,
+    /// The stored placement reason as JSON text. `None` only when the row holds no reason.
+    pub reason_json: Option<String>,
 }
 
 /// Why a placement is taken back. Once a cloud request row exists the store refuses either, because a run may exist.
@@ -591,6 +600,57 @@ impl SqliteStore {
                 }
                 _ => Ok(None),
             }
+        })
+    }
+
+    /// Placed tasks in one of `states`, in task-id order (DPES-1296). The local scheduler reads only local-target
+    /// records, so the queue snapshot reads placed tasks here, bounded to the states it shows.
+    pub fn placed_tasks_in(&self, states: &[TaskState]) -> Result<Vec<PlacedTask>, StoreError> {
+        if states.is_empty() {
+            return Ok(Vec::new());
+        }
+        let states = states
+            .iter()
+            .map(encode)
+            .collect::<Result<Vec<String>, StoreError>>()?;
+        let placeholders = vec!["?"; states.len()].join(", ");
+        // Safe to assert: `placeholders` holds only `?` marks, and every state is bound.
+        let sql = sqlx::AssertSqlSafe(format!(
+            "SELECT id, placement_reason_json FROM tasks \
+             WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' \
+             AND placement IS NOT NULL AND state IN ({placeholders}) ORDER BY id"
+        ));
+        self.call(move |pool| async move {
+            let mut query = sqlx::query_as::<_, (String, Option<String>)>(sql);
+            for state in states {
+                query = query.bind(state);
+            }
+            let rows = query.fetch_all(&pool).await?;
+            let mut transaction = pool.begin().await?;
+            let mut placed = Vec::with_capacity(rows.len());
+            for (task_id, reason_json) in rows {
+                placed.push(PlacedTask {
+                    record: load_record(&mut transaction, &task_id).await?,
+                    reason_json,
+                });
+            }
+            transaction.commit().await?;
+            Ok(placed)
+        })
+    }
+
+    /// The stored placement reason of every task placed on the cloud, keyed by task id (DPES-1296). `tasks.list` and
+    /// the CLI show placement for every task, so this reads the two columns that carry it and no task record.
+    pub fn placement_reasons(&self) -> Result<BTreeMap<String, Option<String>>, StoreError> {
+        self.call(move |pool| async move {
+            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT id, placement_reason_json FROM tasks \
+                 WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' \
+                 AND placement IS NOT NULL ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows.into_iter().collect())
         })
     }
 
