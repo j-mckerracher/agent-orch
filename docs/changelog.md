@@ -5,6 +5,62 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.115](https://github.com/mc-innersource/motif-mcao/compare/v0.1.114...v0.1.115) (2026-12-07)
+
+
+### Features
+
+* **cloud:** DPES-1292 - Add the controller GitHub authorization client ([2fc621b](https://github.com/mc-innersource/motif-mcao/commit/2fc621b3fdedb8022704d1573d42b301e96b133b))
+* **cloud:** DPES-1292 - Check a GitHub run's pushed commit on origin ([f14f997](https://github.com/mc-innersource/motif-mcao/commit/f14f99769bf96a166e5bcac4394d7abfa4bf8a7c))
+* **cloud:** DPES-1292 - Choose GitHub source per run; overflow waits ([421f783](https://github.com/mc-innersource/motif-mcao/commit/421f7831f56da35e0a7a1d67b63fe9decc330423))
+* **cloud:** DPES-1292 - Connect a GitHub account for cloud agents from Settings ([c40cb85](https://github.com/mc-innersource/motif-mcao/commit/c40cb85e24c84672a3e5403b6f9f990c981ccec2))
+* **cloud:** DPES-1292 - Reference GitHub sources, check pushed commits ([28e740b](https://github.com/mc-innersource/motif-mcao/commit/28e740bb51036f32ae296cb5049cbd507ea1303d))
+* **cloud:** DPES-1292 - Submit GitHub-sourced runs by reference (S5) ([7153960](https://github.com/mc-innersource/motif-mcao/commit/715396031b57338c0f84791f7f6f56361827905e))
+* **daemon:** DPES-1292 - Expose GitHub sign-in as user-only cloud calls ([0777fac](https://github.com/mc-innersource/motif-mcao/commit/0777fac51ef35326c07b1051fa2f5cf8990775c4))
+* **desktop:** DPES-1292 - Add the GitHub account card to Settings &gt; Cloud ([ce4b3dc](https://github.com/mc-innersource/motif-mcao/commit/ce4b3dc2889ee3502806da93f57f433bd7ed1c96))
+* **desktop:** DPES-1292 - Prompt to connect GitHub for waiting tasks ([82e87b2](https://github.com/mc-innersource/motif-mcao/commit/82e87b27a2c0dab4268fc6143854f0594b5120f2))
+
+
+### Bug Fixes
+
+* **cloud:** DPES-1292 - Address Copilot review on N+1 waits, async source refresh, delivery worker, GitHub admission codes, and wait cleanup ([7fd3b57](https://github.com/mc-innersource/motif-mcao/commit/7fd3b5785dd3d5168fc1d66d0af712ebb4dbe3b6))
+* **cloud:** DPES-1292 - Address Copilot review on timeouts, stop-waiting, revocation, reconciliation, focus, and IAM 404 separation ([b8e389f](https://github.com/mc-innersource/motif-mcao/commit/b8e389f37db69ad8e7feb615c4e0da7a37b9cf40))
+* **desktop:** DPES-1170 - Await settled stop notice in test and keep regrouped row expanded while stop status is active ([ff985b1](https://github.com/mc-innersource/motif-mcao/commit/ff985b1ff7ddce243ad3b9324d07ecaa01e5cea9))
+* **desktop:** DPES-1170 - Hold feedback on composer, cards and workspace controls ([8449824](https://github.com/mc-innersource/motif-mcao/commit/84498249a0289e7e744251a120cc83e6cbaea2e4))
+* **desktop:** DPES-1170 - Hold feedback on composer, cards and workspace controls ([c3db27c](https://github.com/mc-innersource/motif-mcao/commit/c3db27cd62e243b83a11f63f44d7830c3b86b243))
+* **desktop:** DPES-1170 - Ignore method-unavailable on setComposer sync for older daemons ([d7c8dbe](https://github.com/mc-innersource/motif-mcao/commit/d7c8dbeaa9215fe91178ce81f82d4cf360c20912))
+* **desktop:** DPES-1170 - Restore headingId in CliPermissionCard ([ae467e8](https://github.com/mc-innersource/motif-mcao/commit/ae467e856e3c9e84c3d1d10d9efff0f943e2ceb2))
+* **desktop:** DPES-1170 - Restore onDismiss prop in TaskConversation CliPermissionCard ([9b89596](https://github.com/mc-innersource/motif-mcao/commit/9b895963bb22c5c5168ee4539455638cd5c75d63))
+* **desktop:** DPES-1170 - Scope conversation actions, hold CLI cards through retry, retain acted questions, and fix ActionCard test ([470f953](https://github.com/mc-innersource/motif-mcao/commit/470f9536ef98b6c368e6fc7d844e6d2e20c14b6c))
+* **desktop:** DPES-1170 - Show Confirm stop result beside its row ([11f4e54](https://github.com/mc-innersource/motif-mcao/commit/11f4e54d882f903bf02b83c84dee1a56f73f583b))
+* **desktop:** DPES-1170 - Show Confirm stop result beside its row ([35a7b1b](https://github.com/mc-innersource/motif-mcao/commit/35a7b1b87c2d11be1c9ca98faf807c2f0b379f7f))
+* **desktop:** DPES-1170 - Show pending and results on the task page ([16ecf1e](https://github.com/mc-innersource/motif-mcao/commit/16ecf1eb730ffc3f91a9d3f136d5fc8e9826d4c3))
+* **desktop:** DPES-1170 - Show pending and results on the task page ([094295c](https://github.com/mc-innersource/motif-mcao/commit/094295c3ff0fcb739c14c2e4b8c723766fb99850))
+
+
+### Documentation
+
+* **desktop:** DPES-1170 - Add Confirm stop before and after frames ([19d067f](https://github.com/mc-innersource/motif-mcao/commit/19d067f91ffe927202bff6205c791348a1f3346b))
+* **desktop:** DPES-1170 - Add S6b composer before and after captures ([0c450b3](https://github.com/mc-innersource/motif-mcao/commit/0c450b3552ba6ef6fed2444ef378bf029c0c016e))
+* **desktop:** DPES-1170 - Add task page before and after captures ([6baa491](https://github.com/mc-innersource/motif-mcao/commit/6baa4916fa471a7c8d0ac6c10a0898c98ae99fe8))
+* **desktop:** DPES-1292 - Document the GitHub account card with WebKit screenshots ([0960970](https://github.com/mc-innersource/motif-mcao/commit/0960970f5f6485e15b6c9acf39e60f2a2f4ad6f1))
+* Sync New task button label and submission help with DPES-1129 ([c79a2e4](https://github.com/mc-innersource/motif-mcao/commit/c79a2e49b823756faf982b242ae264d04aa3f8db))
+* Sync New task button label with Create task ([021c0b5](https://github.com/mc-innersource/motif-mcao/commit/021c0b574304f7989790aec8ad5b4d09e3c559c3))
+* Sync pull-request watch documentation with DPES-1294 ([a46b887](https://github.com/mc-innersource/motif-mcao/commit/a46b88704b47eaae4e9e65808988fe5584cbd9f7))
+* Update desktop-geometry test count for DPES-1125 ([eff043d](https://github.com/mc-innersource/motif-mcao/commit/eff043d35216d18195d6f398b44e77deb9f7481f))
+* Update desktop-geometry test count for DPES-1125 ([a5a3272](https://github.com/mc-innersource/motif-mcao/commit/a5a3272726662f5adcd7e0698276b86ecb293f67))
+
+
+### Tests
+
+* **cloud:** DPES-1292 - Match github_source_off code in api_cloud_source test ([30e9717](https://github.com/mc-innersource/motif-mcao/commit/30e97177511de2ceb6f65e07dcfe52c66d00214b))
+* **desktop:** DPES-1170 - Guard composer, card and clear feedback rows ([81cf0ae](https://github.com/mc-innersource/motif-mcao/commit/81cf0aecd40122840306b3b552957b126fc9ef72))
+* **desktop:** DPES-1170 - Raise RPC requestTimeoutMs above SLOW_REPLY_MS in TaskDetail feedback test ([a84bb5f](https://github.com/mc-innersource/motif-mcao/commit/a84bb5fec2eb28a8c73d253b998bce402bac5f9b))
+* **desktop:** DPES-1170 - Wait for minimum pending window before second send or receipt assertion in WorkspaceView tests ([a81651f](https://github.com/mc-innersource/motif-mcao/commit/a81651fa1da7f40e9739b71cdf5ad7fb330baa58))
+* **desktop:** DPES-1170 - Wait for Sending pending window before clicking Clear history in e2e test ([b7b5ba1](https://github.com/mc-innersource/motif-mcao/commit/b7b5ba1e376f1be6b389af1ec096f102b58cb045))
+* **desktop:** DPES-1292 - Register cloudGithub* methods in fixtureGuard and Cloud page in SettingsPages test ([d872786](https://github.com/mc-innersource/motif-mcao/commit/d872786bfeb7f6bf704d89e2305f2543d0f481f1))
+* **desktop:** DPES-1292 - Restore Notifications entry in SettingsPages test ([88f061b](https://github.com/mc-innersource/motif-mcao/commit/88f061bddc982f201c3b252fd5aac5134697e6a6))
+
 ## [0.1.114](https://github.com/mc-innersource/motif-mcao/compare/v0.1.113...v0.1.114) (2026-12-07)
 
 
