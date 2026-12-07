@@ -142,12 +142,33 @@ describe("workstream Repositories panel", () => {
     await waitFor(() => expect(within(declaredList("Alpha stream")).queryByText("alpha")).not.toBeInTheDocument());
   });
 
+  it("shows a removal's recorded result in the panel once its row has left the list", async () => {
+    const fake = daemon();
+    const user = await openStream(fake, "Alpha stream");
+    await user.click(within(panel()).getByRole("button", { name: "Remove alpha" }));
+    await waitFor(() => expect(within(declaredList("Alpha stream")).queryByText("alpha")).not.toBeInTheDocument());
+    expect(await within(panel()).findByText("Remove repository alpha: recorded by the daemon.")).toBeInTheDocument();
+  });
+
   it("keeps a repository the computer no longer registers removable", async () => {
     const fake = daemon();
     const user = await openStream(fake, "Alpha stream");
     await user.click(within(panel()).getByRole("button", { name: "Remove gone" }));
     await waitFor(() => expect(paramsOf(fake, "workstreams.remove_repository")).toHaveLength(1));
     expect(paramsOf(fake, "workstreams.remove_repository")[0]).toMatchObject({ project_id: GONE, expected_revision: 2 });
+  });
+
+  it("shows a running Remove as pending in its row, and holds the other repositories' Remove until it settles", async () => {
+    const fake = daemon();
+    const user = await openStream(fake, "Alpha stream");
+    const row = within(declaredList("Alpha stream")).getByText("alpha").closest("li")!;
+    fake.delayNext("workstreams.remove_repository", 200);
+    await user.click(within(row).getByRole("button", { name: "Remove alpha" }));
+    expect(within(row).getByRole("button", { name: "Remove alpha" })).toHaveAttribute("aria-busy", "true");
+    expect(within(row).getByText("Remove repository alpha…")).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Remove gone" })).toBeDisabled();
+    expect(await within(panel()).findByText("Remove repository alpha: recorded by the daemon.")).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Remove gone" })).toBeEnabled();
   });
 
   it("lists repositories its tasks touch but it does not declare apart, and declares one from there", async () => {
@@ -199,12 +220,36 @@ describe("workstream Repositories panel", () => {
     expect(within(declaredList("Alpha stream")).queryByText("beta")).not.toBeInTheDocument();
   });
 
+  it("keeps a refused declaration in the row of the touched repository, with the conflict text and Retry", async () => {
+    const fake = daemon();
+    const user = await openStream(fake, "Alpha stream");
+    fake.failNext("workstreams.add_repository", { code: -32011, message: "stale revision: record changed since it was read" });
+    const touched = within(panel()).getByRole("list", { name: "Repositories touched by tasks of Alpha stream" });
+    await user.click(within(touched).getByRole("button", { name: "Add to declared repositories" }));
+    const row = within(touched).getByText("beta").closest("li")!;
+    const alert = await within(row).findByRole("alert");
+    expect(within(alert).getByText(CHANGED)).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
   it("shows the plain not-registered text when a removal is refused because the repository is gone", async () => {
     const fake = daemon();
     const user = await openStream(fake, "Alpha stream");
     fake.failNext("workstreams.remove_repository", { code: -32010, message: "project not found" });
     await user.click(within(panel()).getByRole("button", { name: "Remove alpha" }));
     expect(await within(panel()).findByText(NOT_REGISTERED)).toBeInTheDocument();
+  });
+
+  it("keeps a refused removal in its own row with Retry, and drops the row when Retry succeeds", async () => {
+    const fake = daemon();
+    const user = await openStream(fake, "Alpha stream");
+    fake.failNext("workstreams.remove_repository", { code: -32010, message: "project not found" });
+    await user.click(within(panel()).getByRole("button", { name: "Remove alpha" }));
+    const row = within(declaredList("Alpha stream")).getByText("alpha").closest("li")!;
+    const alert = await within(row).findByRole("alert");
+    expect(within(alert).getByText(NOT_REGISTERED)).toBeInTheDocument();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(declaredList("Alpha stream")).queryByText("alpha")).not.toBeInTheDocument());
   });
 
   it("says the repository list could not be loaded, and Retry reads it again instead of saying it is loading", async () => {
@@ -217,6 +262,19 @@ describe("workstream Repositories panel", () => {
     await user.click(within(panel()).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(within(panel()).queryByRole("alert")).not.toBeInTheDocument());
     expect(within(picker()).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", B]);
+  });
+
+  it("holds the Retry of an unread repository list pending until the list is read again", async () => {
+    const fake = daemon();
+    fake.failNext("projects.list", { code: -32603, message: "boom" });
+    const user = await openStream(fake, "Alpha stream");
+    const alert = await within(panel()).findByRole("alert");
+    expect(within(alert).getByText(FAILED)).toBeInTheDocument();
+    fake.delayNext("projects.list", 200);
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    await user.click(retry);
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    await waitFor(() => expect(within(panel()).queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("says the repository list may be out of date when a refresh fails after a read, and keeps the rows it had", async () => {
