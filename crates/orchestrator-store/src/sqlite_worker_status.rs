@@ -859,6 +859,63 @@ impl SqliteStore {
         })
     }
 
+    /// The finished tasks whose pull request a babysit session keeps (DPES-1295): an open pull request,
+    /// a pull request message no session has taken, no open question, no capped watch, and no session
+    /// starting or running. Each one may start a babysit the scheduler admits.
+    pub fn tasks_ready_to_babysit(&self) -> Result<BTreeSet<String>, StoreError> {
+        let (succeeded, starting, running) = (
+            encode(&TaskState::Succeeded)?,
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT t.id FROM tasks t \
+                 WHERE t.state = ? AND t.archived_at IS NULL \
+                 AND t.id NOT IN (SELECT task_id FROM task_discards) \
+                 AND EXISTS (SELECT 1 FROM pull_requests p WHERE p.task_id = t.id AND p.state = 'open') \
+                 AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id \
+                     AND m.author = 'pull_request' AND m.delivered_session_id IS NULL \
+                     AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
+                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active')) \
+                 AND NOT EXISTS (SELECT 1 FROM decision_holds q \
+                     WHERE q.subject_kind = 'question' AND q.state = 'active' AND q.subject_id = t.id) \
+                 AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
+                     WHERE w.task_id = t.id AND w.watch_state = 'capped') \
+                 AND NOT EXISTS (SELECT 1 FROM sessions s \
+                     WHERE s.task_id = t.id AND s.state IN (?, ?))",
+            )
+            .bind(&succeeded)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
+        })
+    }
+
+    /// The finished tasks with an agent session that is starting or running: a babysit of their pull
+    /// request. The scheduler counts each one as running, so it holds a worker slot like any task.
+    pub fn finished_tasks_with_live_session(&self) -> Result<BTreeSet<String>, StoreError> {
+        let (succeeded, starting, running) = (
+            encode(&TaskState::Succeeded)?,
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT s.task_id FROM sessions s JOIN tasks t ON t.id = s.task_id \
+                 WHERE t.state = ? AND s.state IN (?, ?)",
+            )
+            .bind(&succeeded)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
+        })
+    }
+
     /// Whether a message was marked delivered to this session. A launch whose prompt the agent refused leaves its
     /// messages delivered and unread, so the failure must say they need sending again.
     pub fn messages_delivered_to_session(&self, session_id: &str) -> Result<bool, StoreError> {
@@ -1044,6 +1101,104 @@ impl SqliteStore {
                 }
             }
             apply_task_event_in(&mut transaction, &task_id, TaskEvent::ResumeStarted).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// Starts a babysit session of a finished task, in one transaction: a `Spawning` session of the task's
+    /// latest attempt, and the named pull request replies marked delivered by it. The task keeps its state
+    /// and no attempt changes. Refused unless the task is finished, its latest attempt is the session's,
+    /// no session of it runs, and the undelivered pull request replies are exactly `reply_ids`.
+    pub fn begin_babysit(
+        &self,
+        task_id: &str,
+        session: &Session,
+        reply_ids: &[i64],
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, session) = (task_id.to_owned(), session.clone());
+        let reply_ids = reply_ids.to_vec();
+        let (starting, running) = (
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if current_task_state(&mut transaction, &task_id).await? != TaskState::Succeeded {
+                return Err(WaitError::NotWaiting.into());
+            }
+            let latest: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_number DESC LIMIT 1",
+            )
+            .bind(&task_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if latest.as_deref() != Some(session.attempt_id.as_str()) {
+                return Err(WaitError::NotWaiting.into());
+            }
+            let live: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE task_id = ? AND state IN (?, ?))",
+            )
+            .bind(&task_id)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if live {
+                return Err(WaitError::NotWaiting.into());
+            }
+            let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM task_messages WHERE task_id = ? AND author = 'pull_request' \
+                 AND delivered_session_id IS NULL",
+            )
+            .bind(&task_id)
+            .fetch_all(&mut *transaction)
+            .await?
+            .into_iter()
+            .collect();
+            if undelivered != reply_ids.iter().copied().collect::<BTreeSet<i64>>() {
+                return Err(WaitError::ReplyChanged.into());
+            }
+            sqlx::query(
+                "INSERT INTO sessions (id, task_id, attempt_id, adapter, state) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(&session.id)
+            .bind(&task_id)
+            .bind(&session.attempt_id)
+            .bind(&session.adapter)
+            .bind(encode(&session.state)?)
+            .execute(&mut *transaction)
+            .await?;
+            let payload = serde_json::json!({
+                "session_id": &session.id,
+                "attempt_id": &session.attempt_id,
+                "state": session.state,
+            });
+            append_durable_event(
+                &mut transaction,
+                &task_id,
+                Some(&session.id),
+                "session.created",
+                &payload,
+            )
+            .await?;
+            for id in &reply_ids {
+                let marked = sqlx::query(
+                    "UPDATE task_messages SET delivered_session_id = ? \
+                     WHERE id = ? AND task_id = ? AND delivered_session_id IS NULL",
+                )
+                .bind(&session.id)
+                .bind(id)
+                .bind(&task_id)
+                .execute(&mut *transaction)
+                .await?
+                .rows_affected();
+                if marked != 1 {
+                    return Err(WaitError::UnknownReply.into());
+                }
+            }
+            bump_task_version(&mut transaction, &task_id).await?;
             transaction.commit().await?;
             Ok(())
         })

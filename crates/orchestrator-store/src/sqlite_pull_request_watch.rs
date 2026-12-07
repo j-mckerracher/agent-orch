@@ -253,10 +253,10 @@ impl SqliteStore {
 
     /// Records one watch pass, in one transaction: the head it read, the items the worker wrote
     /// itself, the checks that passed on that head, and, when `message` is given, the message and the
-    /// items it reports. A message is queued only while the task waits for its pull request, with no
-    /// open question and no undelivered pull request message. Returns whether the message was queued;
-    /// the caller then wakes the scheduler. A pass for a task that is not waiting for its pull request
-    /// records nothing.
+    /// items it reports. A message is queued only while the task waits for its pull request, or has
+    /// finished with it (DPES-1295), with no open question and no undelivered pull request message.
+    /// Returns whether the message was queued; the caller then wakes the scheduler. A pass for any
+    /// other task records nothing.
     pub fn record_pull_request_pass(
         &self,
         task_id: &str,
@@ -528,18 +528,21 @@ impl SqliteStore {
         })
     }
 
-    /// The tasks that wait for their pull request now. The watch reads and resumes only these. The
-    /// other tasks of the watch set have a pull request that is tracked and not read.
+    /// The tasks whose pull request the watch reads: those that wait for it now, and those that
+    /// finished with it, whose babysit session it keeps (DPES-1295). The pull requests of other tasks
+    /// are tracked and not read.
     pub fn tasks_awaiting_pull_requests(&self) -> Result<BTreeSet<String>, StoreError> {
-        let waiting = encode(&TaskState::Waiting)?;
+        let (waiting, succeeded) = (encode(&TaskState::Waiting)?, encode(&TaskState::Succeeded)?);
         self.call(move |pool| async move {
             let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT t.id FROM tasks t WHERE t.state = ? \
+                "SELECT t.id FROM tasks t WHERE (t.state = ? \
                  AND (SELECT e.kind FROM events e WHERE e.task_id = t.id \
                       AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
-                      ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest'",
+                      ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest') \
+                 OR t.state = ?",
             )
             .bind(&waiting)
+            .bind(&succeeded)
             .fetch_all(&pool)
             .await?;
             Ok(ids.into_iter().collect())
@@ -585,15 +588,26 @@ fn parse_streaks(text: &str) -> Result<BTreeMap<String, u32>, StoreError> {
     serde_json::from_str(text).map_err(|_| corrupt("the check streaks are not valid".to_owned()))
 }
 
-/// The waiting attempt, when the task waits for the pull request its worker opened.
+/// The attempt a watch pass records against: the waiting attempt of a task that waits for the pull
+/// request its worker opened, or the latest attempt of a finished task, whose babysit session carries
+/// the pull request's events (DPES-1295).
 async fn awaiting_attempt(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
 ) -> Result<Option<String>, StoreError> {
-    if !waits_for_pull_request(transaction, task_id).await? {
-        return Ok(None);
+    if waits_for_pull_request(transaction, task_id).await? {
+        return waiting_attempt(transaction, task_id).await;
     }
-    waiting_attempt(transaction, task_id).await
+    let finished: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ? AND state = ?)")
+            .bind(task_id)
+            .bind(encode(&TaskState::Succeeded)?)
+            .fetch_one(&mut **transaction)
+            .await?;
+    if finished {
+        return latest_attempt_id(transaction, task_id).await;
+    }
+    Ok(None)
 }
 
 /// The task's latest attempt, whatever its state.
