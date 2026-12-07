@@ -802,7 +802,12 @@ impl DaemonApi {
         let caps = self.config.cloud_caps;
         let started = with_scratch(|scratch| {
             let exported = export_run(&derived, scratch, caps.source_max_bytes)?;
-            let dependencies = prepare_dependencies(&derived, scratch)?;
+            let tree = match derived.tree.as_deref() {
+                Some(tree) => tree.to_vec(),
+                None => source::commit_paths(&derived.repo, &derived.commit)
+                    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+            };
+            let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
             let uploader = connect()?;
             let mut upload = run_request(
                 derived,
@@ -1865,7 +1870,12 @@ fn launch<U: Uploader>(
         // A reference carries no dependency bundle, so a tree that needs one is warned about instead of sent.
         let (source, dependencies) = match placement {
             Some(_) => {
-                if needs_dependency_bundle(derived.tree.iter().map(String::as_str)) {
+                let tree = match derived.tree.as_deref() {
+                    Some(tree) => tree.to_vec(),
+                    None => source::commit_paths(&derived.repo, &derived.commit)
+                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+                };
+                if needs_dependency_bundle(tree.iter().map(String::as_str)) {
                     config.diagnostics.warn(
                         "cloud",
                         "cloud_bundle_not_sent",
@@ -1883,7 +1893,12 @@ fn launch<U: Uploader>(
             }
             None => {
                 let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
-                let dependencies = prepare_dependencies(&derived, scratch)?;
+                let tree = match derived.tree.as_deref() {
+                    Some(tree) => tree.to_vec(),
+                    None => source::commit_paths(&derived.repo, &derived.commit)
+                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+                };
+                let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
                 (submit::SubmitSource::Bundle(exported), dependencies)
             }
         };
@@ -1905,9 +1920,9 @@ struct Derived {
     repo: PathBuf,
     /// The task's pinned base commit.
     commit: String,
-    /// The files the commit holds. The toolchain profile and the dependency bundle are decided from them.
-    tree: Vec<String>,
-    /// The task file's content. The daemon writes it into its own scratch directory, so no caller names it.
+    /// The files the commit holds, populated during derive when the profile is derived from the tree
+    /// and lazily after claim when an explicit profile is configured.
+    tree: Option<Vec<String>>,
     objective: String,
     target: String,
     harness: String,
@@ -1991,9 +2006,15 @@ fn derive_submit(
     } else {
         None
     };
-    let tree = source::commit_paths(Path::new(&project.root_path), &commit)
-        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
-    let toolchain_profile = toolchain_profile_for(settings.toolchain_profile.as_deref(), &tree);
+    let (tree, toolchain_profile) = match settings.toolchain_profile.as_deref() {
+        Some(explicit) => (None, explicit.to_owned()),
+        None => {
+            let paths = source::commit_paths(Path::new(&project.root_path), &commit)
+                .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
+            let profile = toolchain_profile_for(None, &paths);
+            (Some(paths), profile)
+        }
+    };
     Ok(Derived {
         repo: PathBuf::from(&project.root_path),
         commit,
@@ -2129,13 +2150,14 @@ fn export_run(
 /// refusal, and a step that cannot run is a fault. A commit with no lockfile gets no bundle, and no prepare process runs.
 fn prepare_dependencies(
     derived: &Derived,
+    tree: &[String],
     scratch: &Path,
 ) -> Result<Option<DependencyBundle>, LaunchFailure> {
     prepare_for_commit(
         &SystemRunner,
         &derived.repo,
         &derived.commit,
-        &derived.tree,
+        tree,
         PrepareSettings::from_env,
         scratch,
     )
