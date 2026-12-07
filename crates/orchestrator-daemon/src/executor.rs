@@ -4014,7 +4014,7 @@ async fn spawn_omp(
 async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let store = &*inner.store;
     let Some(workflow) = launch_workflow_agent(job) else {
-        fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
+        fail_launch(inner, job, worker_environment::STAGED_PLUGIN_MISSING);
         return Ok(());
     };
     let cli_guard = cli_guard_for_task_launch(store, job);
@@ -4026,7 +4026,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                 "mcp_servers_unreadable",
                 &job.event_fields(&[("error", &error.to_string())]),
             );
-            fail_before_agent_exit(store, job, Some(MCP_SERVERS_UNREADABLE));
+            fail_launch(inner, job, MCP_SERVERS_UNREADABLE);
             return Ok(());
         }
     };
@@ -4084,7 +4084,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     (reason.to_owned(), detail)
                 }
             };
-            fail_before_agent_exit(store, job, Some(&reason));
+            fail_launch(inner, job, &reason);
             let (worktree, uncommitted) = preserved_work(job);
             job.diag.error(
                 LOG,
@@ -4148,12 +4148,10 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     };
     if let Err(message) = identity {
         reap(&mut *handle, job).await;
-        fail_before_agent_exit(
-            store,
+        fail_launch(
+            inner,
             job,
-            Some(
-                "The daemon could not verify the agent process and stopped the run. Check the daemon log for details.",
-            ),
+            "The daemon could not verify the agent process and stopped the run. Check the daemon log for details.",
         );
         return Err(message);
     }
@@ -5335,6 +5333,21 @@ pub(crate) fn record_report(
 
 fn fail_before_agent_exit(store: &SqliteStore, job: &Job, failure_reason: Option<&str>) {
     fail_records(store, job, SessionState::Aborted, failure_reason);
+}
+
+/// Records that a run never started. A babysit settles only its own session and lease, because its task is
+/// finished and keeps its state. Any other run fails its attempt.
+fn fail_launch(inner: &Inner, job: &Job, reason: &str) {
+    if job.babysit.is_some() {
+        job.diag.warn(
+            LOG,
+            "babysit_launch_refused",
+            &job.event_fields(&[("reason", reason)]),
+        );
+        abandon_babysit(inner, job);
+    } else {
+        fail_before_agent_exit(&inner.store, job, Some(reason));
+    }
 }
 
 /// Records a run that ended without a candidate: why its attempt failed, and the agent's last
