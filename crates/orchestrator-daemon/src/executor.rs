@@ -3085,8 +3085,12 @@ impl Inner {
             .treehouse
             .status(&root, repository.path())
             .map_err(|error| format!("the worktree slots cannot be read: {error}"))?;
+        let workspace_path = std::fs::canonicalize(&workspace.path)
+            .unwrap_or_else(|_| PathBuf::from(&workspace.path));
         Ok(slots.iter().any(|slot| {
-            slot.path == Path::new(&workspace.path)
+            let slot_path =
+                std::fs::canonicalize(&slot.path).unwrap_or_else(|_| slot.path.clone());
+            slot_path == workspace_path
                 && slot.lease_holder.as_deref() == Some(workspace.id.as_str())
         }))
     }
