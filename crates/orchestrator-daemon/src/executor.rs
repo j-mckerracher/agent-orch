@@ -4215,9 +4215,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         .last_status_line(&job.task_id, &job.attempt_id)
         .unwrap_or(0);
     // Claude and Copilot took the id the daemon chose, when the CLI offers the flag; Codex
-    // reports its own when it starts. A resume continues the id it named.
+    // reports its own when it starts. A resume continues the id it named. A babysit records none: its
+    // session is PR-only, so a user's follow-up must not continue it (DPES-1295).
     let known_session = match &job.session {
-        JobSession::New(_) if job.agent == CODEX_AGENT || !support.session => None,
+        JobSession::New(_)
+            if job.babysit.is_some() || job.agent == CODEX_AGENT || !support.session =>
+        {
+            None
+        }
         JobSession::New(id) => {
             match store.record_agent_session_id(&job.task_id, &job.session_id, id) {
                 Ok(()) => Some(id.clone()),
