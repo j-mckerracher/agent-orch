@@ -1160,6 +1160,26 @@ describe("100+ tasks", () => {
 });
 
 describe("dependency graph", () => {
+  /** Alpha stream gets two active sub-workstreams, each with one task, and one archived sub-workstream. */
+  function withChildLanes(fake: FakeDaemon, state: FakeWorkstreams) {
+    state.workstreams.push(
+      { id: "ws-c1", title: "Child one", summary: "", state: "active", revision: 1, repositories: [], parent_id: "ws-a" },
+      { id: "ws-c2", title: "Child two", summary: "", state: "active", revision: 1, repositories: [], parent_id: "ws-a" },
+      { id: "ws-c3", title: "Child archived", summary: "", state: "archived", revision: 1, repositories: [], parent_id: "ws-a" },
+    );
+    fake.tasks = [
+      ...fake.tasks,
+      mkTask("c1", A, { state: "Succeeded", contract: { objective: "Child task one" } }),
+      mkTask("c2", A, { contract: { objective: "Child task two" } }),
+      mkTask("c3", A, { contract: { objective: "Archived task" } }),
+    ];
+    state.links.push(
+      { task_id: "c1", workstream_id: "ws-c1", objective_id: null },
+      { task_id: "c2", workstream_id: "ws-c2", objective_id: null },
+      { task_id: "c3", workstream_id: "ws-c3", objective_id: null },
+    );
+  }
+
   it("draws every task of the workstream as a station on the Overview", async () => {
     await mountOpen(daemon());
     await screen.findAllByTestId("graph-node");
@@ -1213,9 +1233,13 @@ describe("dependency graph", () => {
     const graph = await screen.findByTestId("dependency-graph");
     const station = await within(graph).findByRole("button", { name: /Wire the CLI/ });
     await user.hover(station);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Waits on: Ship the parser");
-    await user.unhover(station);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Waits on: Ship the parser");
+    // Crossing the gap from station to tooltip keeps the tooltip open.
+    await user.hover(tooltip);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Waits on: Ship the parser");
+    await user.unhover(tooltip);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("a focused station shows its tooltip, and Enter opens its task", async () => {
@@ -1273,6 +1297,66 @@ describe("dependency graph", () => {
     await act(async () => station.focus());
     await user.keyboard("{Enter}");
     expect(services.router.getSnapshot()).toEqual(before);
+  });
+
+  it("AC1: a parent with two active children and one archived child draws a lane for each active child", async () => {
+    await mountOpen(daemon(withChildLanes));
+    const graph = await screen.findByTestId("dependency-graph");
+    expect(await within(graph).findByRole("button", { name: "Child one" })).toBeInTheDocument();
+    expect(within(graph).getByRole("button", { name: "Child two" })).toBeInTheDocument();
+    expect(within(graph).queryByRole("button", { name: /Child archived/ })).toBeNull();
+    expect(await within(graph).findByText("1/2 done (50%)")).toBeInTheDocument();
+    expect(await within(graph).findByText("1/1 done (100%)")).toBeInTheDocument();
+    expect(await within(graph).findByText("0/1 done (0%)")).toBeInTheDocument();
+  });
+
+  it("AC3: an unreadable child lane says Tasks unknown, never 0/0 done", async () => {
+    const fake = daemon((f, state) => {
+      const ghost = { id: "ws-ghost", title: "Ghost child", summary: "", state: "active" as const, revision: 1, repositories: [], parent_id: "ws-a" };
+      f.stub("workstreams.list", () => [...state.workstreams, ghost]);
+    });
+    await mountOpen(fake);
+    const graph = await screen.findByTestId("dependency-graph");
+    expect(await within(graph).findByText("Tasks unknown")).toBeInTheDocument();
+    expect(within(graph).getByRole("button", { name: /^Ghost child, tasks unknown: / })).toBeInTheDocument();
+    expect(within(graph).queryByText(/0\/0 done/)).toBeNull();
+  });
+
+  it("AC4: clicking a child lane title opens that sub-workstream", async () => {
+    const { services, user } = await mountOpen(daemon(withChildLanes));
+    const graph = await screen.findByTestId("dependency-graph");
+    await user.click(await within(graph).findByRole("button", { name: "Child one" }));
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams", workstreamId: "ws-c1" });
+  });
+
+  it("AC4: Enter on a focused child lane title opens that sub-workstream", async () => {
+    const { services, user } = await mountOpen(daemon(withChildLanes));
+    const graph = await screen.findByTestId("dependency-graph");
+    const title = await within(graph).findByRole("button", { name: "Child two" });
+    await act(async () => title.focus());
+    await user.keyboard("{Enter}");
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workstreams", workstreamId: "ws-c2" });
+  });
+
+  it("AC5: Completion Grid is pressed, draws one tile per task, and Color by Agent stays pressed", async () => {
+    const { user } = await mountOpen(daemon());
+    await screen.findAllByTestId("graph-node");
+    await user.click(screen.getByRole("button", { name: "Color by Agent" }));
+    await user.click(screen.getByRole("button", { name: "Completion Grid" }));
+    const graph = screen.getByTestId("dependency-graph");
+    expect(within(graph).getByRole("button", { name: "Completion Grid" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(graph).getByRole("button", { name: "Subway Map" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(graph).getByRole("button", { name: "Color by Agent" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(graph).getAllByTestId("grid-tile")).toHaveLength(2);
+    expect(within(graph).queryByTestId("graph-node")).toBeNull();
+  });
+
+  it("AC5: clicking an openable grid tile opens its task", async () => {
+    const { services, user } = await mountOpen(daemon());
+    await screen.findAllByTestId("graph-node");
+    await user.click(screen.getByRole("button", { name: "Completion Grid" }));
+    await user.click(await within(screen.getByTestId("dependency-graph")).findByRole("button", { name: /Wire the CLI/ }));
+    expect(services.router.getSnapshot()).toEqual({ name: "task", projectId: A, taskId: "a2" });
   });
 });
 
