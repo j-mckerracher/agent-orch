@@ -278,11 +278,12 @@ pub enum ActionKind {
     WorkstreamAddRepository,
     WorkstreamRemoveRepository,
     WorkstreamTransferWork,
+    PullRequestStopWatch,
 }
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -313,6 +314,7 @@ impl ActionKind {
         Self::WorkstreamAddRepository,
         Self::WorkstreamRemoveRepository,
         Self::WorkstreamTransferWork,
+        Self::PullRequestStopWatch,
     ];
 
     /// Wire name, such as `workstream.create`.
@@ -348,6 +350,7 @@ impl ActionKind {
             Self::WorkstreamAddRepository => "workstream.add_repository",
             Self::WorkstreamRemoveRepository => "workstream.remove_repository",
             Self::WorkstreamTransferWork => "workstream.transfer_work",
+            Self::PullRequestStopWatch => "pr.stop_watch",
         }
     }
 
@@ -409,6 +412,9 @@ impl ActionKind {
     /// bounds without approval. `workstream.remove_repository` narrows bounds and stays autonomous;
     /// `workstream.create` with initial `repositories` stays autonomous for Global's create-and-route
     /// flow.
+    ///
+    /// `pr.stop_watch` is autonomous: it stops only a watch the user asked to stop, and it never
+    /// writes to the forge.
     pub const fn authority(self) -> ActionAuthority {
         match self {
             Self::WorkstreamCreate
@@ -431,6 +437,7 @@ impl ActionKind {
             | Self::KnowledgeSet
             | Self::CoordinatorRoute
             | Self::CoordinatorReport
+            | Self::PullRequestStopWatch
             | Self::WorkstreamTransferWork => ActionAuthority::Autonomous,
             Self::TaskRevise
             | Self::DeliveryMerge
@@ -516,6 +523,8 @@ pub enum Action {
     WorkstreamRemoveRepository(RemoveWorkstreamRepository),
     #[serde(rename = "workstream.transfer_work")]
     WorkstreamTransferWork(TransferWork),
+    #[serde(rename = "pr.stop_watch")]
+    PullRequestStopWatch(StopPullRequestWatch),
 }
 
 /// `workstream.create`. `ref` names the workstream for later actions in the block.
@@ -807,6 +816,16 @@ pub struct MergePullRequest {
     /// project does not allow is refused when the merge runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+}
+
+/// `pr.stop_watch`. Stops babysitting the open pull request of a task at the user's request. The
+/// task keeps its state: nothing fails or cancels it. Never writes to the forge.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopPullRequestWatch {
+    pub task_id: String,
+    /// 1 to [`MAX_PULL_REQUEST_NUMBER`]. Must be the task's open pull request.
+    pub pr_number: u64,
 }
 
 /// `project.remove`. Stops using a project. Never grantable.
@@ -1608,6 +1627,13 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
         Action::TaskPropose(propose) => check_propose(propose),
         Action::TaskCancel(cancel) => check(validate_id("task_id", &cancel.task_id), "task_id"),
         Action::TaskRetry(retry) => check(validate_id("task_id", &retry.task_id), "task_id"),
+        Action::PullRequestStopWatch(stop) => {
+            check(validate_id("task_id", &stop.task_id), "task_id")?;
+            if !(1..=MAX_PULL_REQUEST_NUMBER).contains(&stop.pr_number) {
+                return Err(BlockError::InvalidField("pr_number"));
+            }
+            Ok(())
+        }
         Action::TaskRevise(revise) => {
             check(validate_id("task_id", &revise.task_id), "task_id")?;
             if revise.added_intent.trim().is_empty()
@@ -2114,8 +2140,8 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         Action::TaskPropose(propose) => {
             propose.workstream_ref.is_none() && propose.workstream_id.as_deref() == Some(workstream)
         }
-        // The workstream that owns a cancelled or retried task is checked against the store.
-        Action::TaskCancel(_) | Action::TaskRetry(_) => true,
+        // The workstream that owns a cancelled, retried or stopped task is checked against the store.
+        Action::TaskCancel(_) | Action::TaskRetry(_) | Action::PullRequestStopWatch(_) => true,
         Action::WorkstreamLinkTask(link) => link.workstream_id == workstream,
         // The owning workstream of a revised, held or merged task is checked against the store.
         Action::TaskRevise(_)
@@ -2194,6 +2220,7 @@ impl Action {
             Self::WorkstreamAddRepository(_) => ActionKind::WorkstreamAddRepository,
             Self::WorkstreamRemoveRepository(_) => ActionKind::WorkstreamRemoveRepository,
             Self::WorkstreamTransferWork(_) => ActionKind::WorkstreamTransferWork,
+            Self::PullRequestStopWatch(_) => ActionKind::PullRequestStopWatch,
         }
     }
 
@@ -2355,6 +2382,9 @@ impl Action {
             Self::TaskRevise(revise) => format!("task.revise:{}", revise.task_id),
             Self::DeliveryMerge(merge) => {
                 format!("delivery.merge:{}:{}", merge.task_id, merge.pr_number)
+            }
+            Self::PullRequestStopWatch(stop) => {
+                format!("pr.stop_watch:{}:{}", stop.task_id, stop.pr_number)
             }
             Self::ProjectRemove(remove) => format!("project.remove:{}", remove.project),
             Self::ProjectRegister(register) => format!("project.register:{}", register.path),
@@ -2759,6 +2789,8 @@ mod tests {
                 | "coordinator.report"
                 // Moves unstarted work to the workstream's own child; the daemon bounds it.
                 | "workstream.transfer_work"
+                // Stops a watch the user asked to stop; it writes nothing to the forge.
+                | "pr.stop_watch"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
                 | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
                 "task.revise" | "delivery.merge" | "project.remove"
@@ -3509,7 +3541,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_thirty_kinds() {
+    fn the_action_kind_list_names_all_thirty_one_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -3544,6 +3576,7 @@ mod tests {
                 "workstream.add_repository",
                 "workstream.remove_repository",
                 "workstream.transfer_work",
+                "pr.stop_watch",
             ]
         );
         assert_eq!(
@@ -4832,6 +4865,42 @@ mod tests {
         ] {
             assert_eq!(parse(&block(text)), Err(BlockError::Malformed), "{text}");
         }
+    }
+
+    #[test]
+    fn pr_stop_watch_parses_validates_the_pr_number_and_runs_on_its_own() {
+        let text = r#"{"kind":"pr.stop_watch","task_id":"task-1","pr_number":42}"#;
+        let parsed = parse(&block(text)).unwrap();
+        assert!(matches!(
+            parsed.actions(),
+            [Action::PullRequestStopWatch(stop)] if stop.task_id == "task-1" && stop.pr_number == 42
+        ));
+        assert_eq!(
+            ActionKind::parse("pr.stop_watch"),
+            Some(ActionKind::PullRequestStopWatch)
+        );
+        assert_eq!(ActionKind::PullRequestStopWatch.as_str(), "pr.stop_watch");
+        assert_eq!(
+            ActionKind::PullRequestStopWatch.authority(),
+            ActionAuthority::Autonomous
+        );
+        for number in [0_u64, 1_000_000, u64::MAX] {
+            let text =
+                format!(r#"{{"kind":"pr.stop_watch","task_id":"task-1","pr_number":{number}}}"#);
+            assert_eq!(
+                parse(&block(&text)),
+                Err(BlockError::InvalidField("pr_number")),
+                "{text}"
+            );
+        }
+        let no_task = r#"{"kind":"pr.stop_watch","task_id":"","pr_number":42}"#;
+        assert_eq!(
+            parse(&block(no_task)),
+            Err(BlockError::InvalidField("task_id"))
+        );
+        let missing = r#"{"kind":"pr.stop_watch","task_id":"task-1"}"#;
+        assert_eq!(parse(&block(missing)), Err(BlockError::Malformed));
+        assert!(parse_block(&block(text), BlockScope::Workstream("ws-1")).is_ok());
     }
 
     #[test]

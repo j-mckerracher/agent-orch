@@ -4168,7 +4168,7 @@ fn a_full_turn_can_propose_a_revise_hold_or_remove() {
 // argv (`FAKE_AGENT_LOG`), so each test reads the exact flags the daemon passed. No real CLI.
 
 const MCP_LINE: &str =
-    "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, conversation_messages, pending_attention, recent_proposals, knowledge_list, knowledge_get.";
+    "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, pulls_list, conversation_messages, pending_attention, recent_proposals, knowledge_list, knowledge_get.";
 
 /// A daemon whose Claude program is the fake, with `extra` environment on top.
 fn mcp_daemon(layout: &Layout, log: &Path, extra: &[(&str, &str)]) -> Daemon {
@@ -4304,7 +4304,7 @@ fn with_the_setting_on_a_restricted_claude_turn_gets_the_mcp_config_and_allow_li
     let line = &lines[0];
     for needle in [
         r#""--mcp-config""#,
-        r#""--allowedTools", "mcp__mcao__task_detail", "mcp__mcao__session_events", "mcp__mcao__task_report", "mcp__mcao__tasks_list", "mcp__mcao__projects_list", "mcp__mcao__workstreams_list", "mcp__mcao__reports_list", "mcp__mcao__conversation_messages", "mcp__mcao__pending_attention", "mcp__mcao__recent_proposals", "mcp__mcao__knowledge_list", "mcp__mcao__knowledge_get""#,
+        r#""--allowedTools", "mcp__mcao__task_detail", "mcp__mcao__session_events", "mcp__mcao__task_report", "mcp__mcao__tasks_list", "mcp__mcao__projects_list", "mcp__mcao__workstreams_list", "mcp__mcao__reports_list", "mcp__mcao__pulls_list", "mcp__mcao__conversation_messages", "mcp__mcao__pending_attention", "mcp__mcao__recent_proposals", "mcp__mcao__knowledge_list", "mcp__mcao__knowledge_get""#,
         r#""--strict-mcp-config""#,
         r#""--tools", """#,
         "mcpServers",

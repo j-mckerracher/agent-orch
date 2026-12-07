@@ -17,7 +17,7 @@ use crate::catalog::toml_basic_string;
 pub const MCP_SERVER_NAME: &str = "mcao";
 
 /// The read-only tools the server offers.
-pub const MCP_TOOLS: [&str; 12] = [
+pub const MCP_TOOLS: [&str; 13] = [
     "task_detail",
     "session_events",
     "task_report",
@@ -25,6 +25,7 @@ pub const MCP_TOOLS: [&str; 12] = [
     "projects_list",
     "workstreams_list",
     "reports_list",
+    "pulls_list",
     "conversation_messages",
     "pending_attention",
     "recent_proposals",
@@ -333,6 +334,7 @@ mod tests {
                 "mcp__mcao__projects_list",
                 "mcp__mcao__workstreams_list",
                 "mcp__mcao__reports_list",
+                "mcp__mcao__pulls_list",
                 "mcp__mcao__conversation_messages",
                 "mcp__mcao__pending_attention",
                 "mcp__mcao__recent_proposals",
@@ -354,6 +356,7 @@ mod tests {
                 "mcao(projects_list)",
                 "mcao(workstreams_list)",
                 "mcao(reports_list)",
+                "mcao(pulls_list)",
                 "mcao(conversation_messages)",
                 "mcao(pending_attention)",
                 "mcao(recent_proposals)",
