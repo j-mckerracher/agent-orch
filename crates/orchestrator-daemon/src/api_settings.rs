@@ -93,6 +93,12 @@ struct SetParams {
     /// default. A loosening, so only this user-only method sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_pr_delivery: Option<bool>,
+    /// DPES-1296: the daemon-wide cloud overflow switch. Set by the user only; off stops new placements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_overflow_enabled: Option<bool>,
+    /// DPES-1296: how long a machine hold lasts before a held task may overflow to the cloud. At least 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_overflow_after_seconds: Option<u32>,
     /// The read-only MCP tools for the orchestrator chat (phase 6b). On by default for every
     /// install (migration 0077); only the user-only method changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +455,8 @@ impl DaemonApi {
             && request.supervision.is_none()
             && request.wake_limits.is_none()
             && request.chat_pr_delivery.is_none()
+            && request.cloud_overflow_enabled.is_none()
+            && request.cloud_overflow_after_seconds.is_none()
             && request.mcp.is_none()
             && request.home_directory.is_none()
             && request.dispatch_defaults.is_none()
@@ -625,6 +633,8 @@ impl DaemonApi {
                     // `settings.set` never sets the mode.
                     mode: None,
                     chat_pr_delivery: request.chat_pr_delivery,
+                    cloud_overflow_enabled: request.cloud_overflow_enabled,
+                    cloud_overflow_after_seconds: request.cloud_overflow_after_seconds,
                     mcp: request
                         .mcp
                         .as_ref()
@@ -663,6 +673,12 @@ impl DaemonApi {
                 );
                 if let Some(value) = request.chat_pr_delivery {
                     fields.push(("chat_pr_delivery", value.to_string()));
+                }
+                if let Some(value) = request.cloud_overflow_enabled {
+                    fields.push(("cloud_overflow_enabled", value.to_string()));
+                }
+                if let Some(value) = request.cloud_overflow_after_seconds {
+                    fields.push(("cloud_overflow_after_seconds", value.to_string()));
                 }
                 if let Some(value) = request.autonomous_actions {
                     fields.push(("autonomous_actions", value.to_string()));
@@ -862,6 +878,10 @@ impl DaemonApi {
                 "daily_token_budget": settings.wake_limits.daily_tokens,
             },
             "chat_pr_delivery": settings.chat_pr_delivery,
+            "cloud_overflow": {
+                "enabled": settings.cloud_overflow_enabled,
+                "after_seconds": settings.cloud_overflow_after_seconds,
+            },
             "mcp": { "enabled": settings.mcp.enabled },
             "home_directory": settings.home_directory,
             "dispatch_defaults": settings.dispatch_defaults,

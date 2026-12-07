@@ -4,6 +4,7 @@
 //! query (`tasks_by_effective_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
@@ -220,13 +221,11 @@ impl SqliteStore {
             if collision.is_some() {
                 return Err(StoreError::AlreadyExists(candidate_uuid));
             }
-            sqlx::query(
-                "INSERT INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)",
-            )
-            .bind(task_id.clone())
-            .bind(candidate_uuid.clone())
-            .execute(&mut *transaction)
-            .await?;
+            sqlx::query("INSERT INTO cloud_requests (task_id, request_uuid) VALUES (?, ?)")
+                .bind(task_id.clone())
+                .bind(candidate_uuid.clone())
+                .execute(&mut *transaction)
+                .await?;
             transaction.commit().await?;
             Ok(candidate_uuid)
         })
@@ -666,6 +665,205 @@ impl SqliteStore {
     ) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
         let task_id = task_id.to_owned();
+        let revert = revert.clone();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let reverted = Self::unplace_in(&mut transaction, &task_id, &revert).await?;
+            if reverted {
+                transaction.commit().await?;
+            }
+            Ok(reverted)
+        })
+    }
+
+    /// Reverts a placement the cloud refused before any run existed (DPES-1296). The task stays queued and local and is
+    /// never offered overflow again. The request row goes in the same transaction, and only when it holds no run and no
+    /// unknown outcome, so a failed revert leaves the row in place.
+    pub fn revert_refused_placement(
+        &self,
+        task_id: &str,
+        refusal: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let revert = PlacementRevert::Refused {
+            refusal: refusal.to_owned(),
+        };
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query(
+                "DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NULL AND outcome_unknown = 0",
+            )
+            .bind(&task_id)
+            .execute(&mut *transaction)
+            .await?;
+            let reverted = Self::unplace_in(&mut transaction, &task_id, &revert).await?;
+            if reverted {
+                transaction.commit().await?;
+            }
+            Ok(reverted)
+        })
+    }
+
+    /// Keeps a queued local task from overflow for `refusal`, journaled as `placement.reverted` (DPES-1296). It
+    /// returns false for a placed task, a task already kept local, or a task that is not queued.
+    pub fn mark_overflow_ineligible(
+        &self,
+        task_id: &str,
+        refusal: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if !is_valid_refusal_code(refusal) {
+            return Err(StoreError::InvalidPlacement {
+                field: "refusal",
+                reason: "must be a bounded lowercase identifier (1..=64 of [a-z0-9_])",
+            });
+        }
+        let task_id = task_id.to_owned();
+        let refusal = refusal.to_owned();
+        let queued = encode(&TaskState::Queued)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let marked = sqlx::query(
+                "UPDATE tasks SET overflow_ineligible = 1 \
+                 WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0",
+            )
+            .bind(&task_id)
+            .bind(queued)
+            .execute(&mut *transaction)
+            .await?;
+            if marked.rows_affected() != 1 {
+                return Ok(false);
+            }
+            let payload =
+                json!({"execution_target": "local", "cause": "ineligible", "refusal": refusal});
+            append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "placement.reverted",
+                &payload,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+
+    /// The queued tasks a refusal or a pre-placement check keeps local (DPES-1296).
+    pub fn overflow_ineligible_tasks(&self) -> Result<BTreeSet<String>, StoreError> {
+        let queued = encode(&TaskState::Queued)?;
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM tasks WHERE overflow_ineligible = 1 AND state = ?",
+            )
+            .bind(queued)
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
+        })
+    }
+
+    /// One keyset page of queued placed tasks that have no cloud request row yet, oldest rowid first (DPES-1296).
+    /// A pass with no machine hold may take these back to the local queue.
+    pub fn unrequested_placed_page(
+        &self,
+        after_rowid: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
+        let queued = encode(&TaskState::Queued)?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            Ok(sqlx::query_as::<_, (i64, String)>(
+                "SELECT rowid, id FROM tasks \
+                 WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' \
+                 AND state = ? AND placement IS NOT NULL AND rowid > ? \
+                 AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id) \
+                 ORDER BY rowid LIMIT ?",
+            )
+            .bind(queued)
+            .bind(after_rowid)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?)
+        })
+    }
+
+    /// Records a user's cancel of a running placed task and returns the run to cancel in the cloud (DPES-1296). The
+    /// reconciler then settles that run's cancelled answer as `Cancelled`. `None` when the task has no placed run.
+    pub fn request_placed_run_cancel(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let running = encode(&TaskState::Running)?;
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, String>(
+                "UPDATE cloud_requests SET cancel_requested = 1 \
+                 WHERE task_id = ? AND run_id IS NOT NULL \
+                 AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = cloud_requests.task_id \
+                     AND tasks.state = ? AND tasks.placement IS NOT NULL) \
+                 RETURNING run_id",
+            )
+            .bind(task_id)
+            .bind(running)
+            .fetch_optional(&pool)
+            .await?)
+        })
+    }
+
+    /// Whether a user asked to cancel the task's run (DPES-1296). A task with no request row was never asked.
+    pub fn cloud_cancel_requested(&self, task_id: &str) -> Result<bool, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let flag = sqlx::query_scalar::<_, i64>(
+                "SELECT cancel_requested FROM cloud_requests WHERE task_id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?;
+            Ok(flag.is_some_and(|flag| flag != 0))
+        })
+    }
+
+    /// Settles a placed task's user-requested cancel: `Running -> Cancelled`, with its running attempt cancelled in the
+    /// same transaction (DPES-1296).
+    pub fn cancel_placed_run(&self, task_id: &str, reason: &str) -> Result<AuditEvent, StoreError> {
+        let task_id = task_id.to_owned();
+        let fields = [("reason", reason.to_owned())];
+        self.call(move |pool| async move {
+            let borrowed: Vec<(&str, &str)> = fields
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_cloud_task(&mut transaction, &task_id).await?;
+            if let Some(attempt_id) = running_attempt_id(&mut transaction, &task_id).await? {
+                update_attempt_state_in(
+                    &mut transaction,
+                    &task_id,
+                    &attempt_id,
+                    AttemptState::Cancelled,
+                )
+                .await?;
+            }
+            let audit = apply_task_event_with_fields_in(
+                &mut transaction,
+                &task_id,
+                TaskEvent::CancellationConfirmed,
+                &borrowed,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(audit)
+        })
+    }
+
+    /// The unplace transaction every revert shares (DPES-1296). It returns false and writes nothing when the task has a
+    /// cloud request row, is not placed, or is no longer queued.
+    async fn unplace_in(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        task_id: &str,
+        revert: &PlacementRevert,
+    ) -> Result<bool, StoreError> {
         let (cause, refusal, ineligible) = match revert {
             PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64),
             PlacementRevert::Refused { refusal } => {
@@ -679,37 +877,26 @@ impl SqliteStore {
             }
         };
         let queued = encode(&TaskState::Queued)?;
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let reverted = sqlx::query(
-                "UPDATE tasks SET placement = NULL, placement_base = NULL, placement_reason_json = NULL, \
-                 overflow_ineligible = MAX(overflow_ineligible, ?) \
-                 WHERE id = ? AND state = ? AND placement IS NOT NULL \
-                 AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id)",
-            )
-            .bind(ineligible)
-            .bind(&task_id)
-            .bind(queued)
-            .execute(&mut *transaction)
-            .await?;
-            if reverted.rows_affected() != 1 {
-                return Ok(false);
-            }
-            let mut payload = json!({"execution_target": "local", "cause": cause});
-            if let Some(refusal) = refusal {
-                payload["refusal"] = json!(refusal);
-            }
-            append_durable_event(
-                &mut transaction,
-                &task_id,
-                None,
-                "placement.reverted",
-                &payload,
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(true)
-        })
+        let reverted = sqlx::query(
+            "UPDATE tasks SET placement = NULL, placement_base = NULL, placement_reason_json = NULL, \
+             overflow_ineligible = MAX(overflow_ineligible, ?) \
+             WHERE id = ? AND state = ? AND placement IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id)",
+        )
+        .bind(ineligible)
+        .bind(task_id)
+        .bind(queued)
+        .execute(&mut **transaction)
+        .await?;
+        if reverted.rows_affected() != 1 {
+            return Ok(false);
+        }
+        let mut payload = json!({"execution_target": "local", "cause": cause});
+        if let Some(refusal) = refusal {
+            payload["refusal"] = json!(refusal);
+        }
+        append_durable_event(transaction, task_id, None, "placement.reverted", &payload).await?;
+        Ok(true)
     }
 
     /// One transition with its journal fields, in one transaction with the state change.

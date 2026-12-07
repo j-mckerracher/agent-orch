@@ -8,7 +8,7 @@ use crate::auth::{self, AuthorizedUser};
 use crate::error::Error;
 use crate::fake::{self, Recorded, Response};
 use crate::source::SourceExport;
-use crate::submit::{self, SubmitRequest};
+use crate::submit::{self, SubmitRequest, SubmitSource};
 use crate::transport;
 
 const INVOKER: &str = "svc-test@proj-test.iam.gserviceaccount.com";
@@ -160,7 +160,7 @@ fn export(dir: &tempfile::TempDir) -> SourceExport {
 
 fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitRequest {
     SubmitRequest {
-        source,
+        source: SubmitSource::Bundle(source),
         target: "target-one".to_owned(),
         harness: "pi".to_owned(),
         model: "gemini-3.8-flash".to_owned(),
