@@ -450,11 +450,12 @@ impl<'a> Scheduler<'a> {
         self
     }
 
-    /// Names the `Waiting` tasks that have a reply to deliver (DPES-1108 phase 4). Each one is
-    /// planned like a queued task whose dependencies succeeded, under the same capacity, load
-    /// gate, question and authorization checks, so a resume never runs past a cap. The caller
-    /// resumes a started `Waiting` task instead of launching it. [`Scheduler::new`] starts with
-    /// none; a waiting task not named here stays parked and counts toward no cap.
+    /// Names the tasks that continue: each `Waiting` task with a reply to deliver (DPES-1108 phase 4),
+    /// and each `Succeeded` task whose pull request a babysit session keeps (DPES-1295). Each one is
+    /// planned like a queued task whose dependencies succeeded, under the same capacity, load gate,
+    /// question and authorization checks, so a resume or a babysit never runs past a cap. The caller
+    /// resumes a started `Waiting` task and babysits a started `Succeeded` one. [`Scheduler::new`]
+    /// starts with none; a task not named here stays parked and counts toward no cap.
     pub fn with_resumable(mut self, task_ids: &'a BTreeSet<String>) -> Self {
         self.resumable = task_ids;
         self
@@ -479,8 +480,8 @@ impl<'a> Scheduler<'a> {
         let mut eligible = Vec::new();
         for &index in order {
             let task = &tasks[index];
-            let resumes =
-                task.state == TaskState::Waiting && self.resumable.contains(&task.contract.id);
+            let resumes = matches!(task.state, TaskState::Waiting | TaskState::Succeeded)
+                && self.resumable.contains(&task.contract.id);
             if task.state != TaskState::Queued && !resumes {
                 rejections[index] = Some(RejectionReason::TaskNotQueued { state: task.state });
                 continue;

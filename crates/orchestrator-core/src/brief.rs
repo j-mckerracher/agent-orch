@@ -960,6 +960,30 @@ pub fn render_follow_up_batch(
     )
 }
 
+/// The prompt of a fresh babysit session of a finished task (DPES-1295): the events of its pull
+/// request, with the request's number and branches. Returns `(prompt, count)` as
+/// [`render_resume_batch`] does.
+pub fn render_babysit_batch(
+    replies: &[Reply],
+    pull_request: u64,
+    head_branch: &str,
+    base_branch: &str,
+) -> Option<(String, usize)> {
+    let intro = format!(
+        "MCAO is babysitting pull request #{pull_request} for this finished task. Its branch is \
+         {} and it merges into {}. You start in a fresh working copy of that branch, so the \
+         events below are your whole brief. Push to the branch and end your turn. Do not write \
+         to the status file.",
+        data(head_branch, QUOTED_FIELD_BYTES),
+        data(base_branch, QUOTED_FIELD_BYTES),
+    );
+    render_replies_batch(
+        &intro,
+        &resume_delivery_rules(true, Some(base_branch)),
+        replies,
+    )
+}
+
 /// What the user wrote to a task before it started, for the end of its first brief. Empty when
 /// there is nothing. Their words go exactly as typed.
 pub fn render_launch_messages(replies: &[Reply]) -> String {
