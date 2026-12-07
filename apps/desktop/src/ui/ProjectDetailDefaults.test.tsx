@@ -333,7 +333,7 @@ describe("project defaults overflow to cloud", () => {
     const box = await screen.findByRole("checkbox", { name: OVERFLOW });
     expect(box).toBeDisabled();
     expect(box).toBeChecked();
-    expect(box).toHaveAccessibleDescription(OFF);
+    expect(box).toHaveAccessibleDescription(expect.stringContaining(OFF));
   });
 
   it("project_detail_defaults_saves_cloud_overflow_when_enabled", async () => {

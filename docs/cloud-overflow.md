@@ -75,9 +75,9 @@ The daemon opens a pull request for the result only after an approval for it is 
 
 The desktop and the CLI show a reason line for each placed task. Both build the same text from the reason the daemon stores. The line starts with a prefix that depends on the task's state:
 
-- Running: `Running in the cloud because `
-- Queued: `Queued for the cloud because `
-- Any other state: `Placed on the cloud because `
+- Running: `Running in the cloud because` (followed by a space and the body)
+- Queued: `Queued for the cloud because` (followed by a space and the body)
+- Any other state: `Placed on the cloud because` (followed by a space and the body)
 
 The body depends on the reason code:
 
