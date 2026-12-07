@@ -210,6 +210,10 @@ pub(crate) struct ExecutorConfig {
     pub(crate) load_feed: bool,
     /// Finds the bundled pstack workflow agent each attempt runs as. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
+    /// Fetches a pull request branch from its endpoint and returns the commit it resolves to. Tests inject a
+    /// fixture, since the real fetch needs the network (DPES-1295).
+    pub(crate) fetch_pull_request_branch:
+        fn(&orchestrator_git::Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
     /// Agents that reported a provider limit, so a role's backup takes over (DPES-1106).
     pub(crate) provider_limits: Arc<ProviderLimits>,
     /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
@@ -710,6 +714,7 @@ impl ExecutorConfig {
             load: Arc::default(),
             load_feed,
             locate_workflow_agent: workflow_agent::locate,
+            fetch_pull_request_branch: orchestrator_git::branch_push::fetch_branch,
             provider_limits: Arc::default(),
             steer: Arc::default(),
             cloud: CloudConfig::from_env(),
@@ -2833,7 +2838,12 @@ impl Inner {
             Some(self.reopen_workspace(&previous, &lease_id, contract)?)
         };
         let workspace = lease.clone().unwrap_or(previous);
-        if let Err(error) = sync_babysit_checkout(&workspace, &pull_request, &contract.project_id) {
+        if let Err(error) = sync_babysit_checkout(
+            &workspace,
+            &pull_request,
+            &contract.project_id,
+            self.config.fetch_pull_request_branch,
+        ) {
             if let Some(leased) = &lease {
                 self.release_workspaces(std::slice::from_ref(leased));
             }
@@ -5298,6 +5308,7 @@ fn sync_babysit_checkout(
     workspace: &Workspace,
     pull_request: &orchestrator_store::PullRequestRow,
     project_id: &str,
+    fetch: fn(&Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
 ) -> Result<(), CheckoutError> {
     if workspace.branch != pull_request.branch {
         return Err(CheckoutError::Refused(format!(
@@ -5313,8 +5324,7 @@ fn sync_babysit_checkout(
         .map_err(|error| unreadable(&error))?
         .ok_or_else(|| CheckoutError::Refused("the repository has no single origin".to_owned()))?;
     let head =
-        orchestrator_git::branch_push::fetch_branch(&repository, &endpoint, &pull_request.branch)
-            .map_err(|error| unreadable(&error))?;
+        fetch(&repository, &endpoint, &pull_request.branch).map_err(|error| unreadable(&error))?;
     let worktree = Path::new(&workspace.path);
     let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
         .map_err(|error| unreadable(&error))?;

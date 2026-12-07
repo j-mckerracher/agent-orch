@@ -154,6 +154,7 @@ impl Fixture {
             load: Default::default(),
             load_feed: false,
             locate_workflow_agent: fixture_workflow_agent,
+            fetch_pull_request_branch: fixture_fetch_branch,
             steer: Arc::default(),
             cloud: Default::default(),
         }
@@ -7426,6 +7427,31 @@ const SETTLED_AT: &str = "2026-12-07T10:00:00Z";
 /// An hour on: past every watch interval, so the next watch read is due.
 const LATER_MS: u64 = 3_600_000;
 
+/// The branch's local tip, standing in for the network fetch of a pull request branch. A babysit reads it as the
+/// remote head, and its worktree is already at that commit (DPES-1295).
+fn fixture_fetch_branch(
+    repository: &orchestrator_git::Repository,
+    _endpoint: &str,
+    branch: &str,
+) -> Result<String, orchestrator_git::Error> {
+    let output = std::process::Command::new("git")
+        .current_dir(repository.path())
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ])
+        .output()
+        .map_err(orchestrator_git::Error::Io)?;
+    if !output.status.success() {
+        return Err(orchestrator_git::Error::RemoteBranchMissing {
+            branch: branch.to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 /// A Claude Code stand-in for babysit sessions. Run `n`, counted from 1, exits at once while `n` is below
 /// `hold_from`; a later run touches `started` and holds until `release` exists.
 struct Babysitter {
@@ -7503,6 +7529,37 @@ impl Finished {
         // The stand-in agent left an untracked file, and a slot with changes is never released.
         run_git(Path::new(&slot), &["clean", "-fdq"]);
         let project = fixture.project_id();
+        // A babysit pushes to the pull request, so the project publishes to a permitted HTTPS origin with a base.
+        run_git(
+            Path::new(&project),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git",
+            ],
+        );
+        store
+            .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+                project_id: project.clone(),
+                mode: "direct-pr".to_owned(),
+                base_branch: Some("main".to_owned()),
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".to_owned(),
+                agent: None,
+                rules: None,
+                updated_at: String::new(),
+                cloud_execution: false,
+            })
+            .unwrap();
+        store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                auto_create_pull_requests: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
         let branch = store
             .workspaces_for_task(&task)
             .unwrap()
