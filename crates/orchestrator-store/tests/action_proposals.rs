@@ -1203,6 +1203,7 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         VALUES (?, 'conversation:global', ?, CAST(? AS INTEGER), ?, '{}', ?, 'x')";
     assert_eq!(ActionKind::ALL.len(), KINDS.len());
     let turns = ["t2", "t3", "t4", "t5"];
+    begin(&store, &ConversationTarget::Global, turns[0]);
     for (position, kind) in KINDS.into_iter().enumerate() {
         assert!(ActionKind::parse(kind).is_some(), "{kind}");
         // A turn holds at most ten actions (`idx BETWEEN 0 AND 9`), so each batch of ten
