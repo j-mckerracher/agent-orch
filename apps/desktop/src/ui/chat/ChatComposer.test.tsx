@@ -61,6 +61,23 @@ describe("ChatComposer", () => {
     expect(box.value).toBe("working draft");
   });
 
+  it("holds Send pending while a send is in flight, and keeps its glyph", () => {
+    render(<Harness initial="hello" canSend={false} busy attachments={[]} />);
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveAttribute("aria-busy", "true");
+    expect(send).toHaveTextContent("↑");
+  });
+
+  it("holds Steer pending while a steer is in flight", () => {
+    render(<Harness initial="hello" running onSteer={vi.fn()} steering attachments={[]} />);
+    expect(screen.getByRole("button", { name: "Steer" })).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("holds Attach pending while a picked file is read", () => {
+    render(<Harness onAddAttachments={vi.fn()} attaching attachments={[]} />);
+    expect(screen.getByRole("button", { name: "Attach files" })).toHaveAttribute("aria-busy", "true");
+  });
+
   it("supports 100-message history list cleanly", async () => {
     const history = Array.from({ length: 100 }, (_, i) => `item-${i + 1}`);
     const user = userEvent.setup();

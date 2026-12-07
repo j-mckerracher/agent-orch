@@ -1,10 +1,11 @@
 /** Inline fail-and-prompt card rendered when an agent tried to run an ungranted guarded CLI. */
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, presentError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
 import type { CliGrantInput } from "../../../sources/surfaces/types";
 import { Button, Pill } from "../../theme";
 import { Notice } from "../../widgets";
+import { CLEAR_MS } from "../../action";
 import {
   CLI_DURATION_OPTIONS,
   DEFAULT_CLI_DURATION,
@@ -23,6 +24,8 @@ export interface CliPermissionCardProps {
   onGrant: (input: CliGrantInput) => Promise<void>;
   /** Optional retry callback; when provided, "Allow & Retry" is rendered alongside "Allow". */
   onRetry?: () => void | Promise<void>;
+  /** Called when an Allow or Allow & Retry flow finishes cleanly, so the host can start its hold expiry timer. */
+  onDone?: () => void;
   onDismiss: () => void;
 }
 
@@ -35,6 +38,7 @@ export function CliPermissionCard({
   durations,
   onGrant,
   onRetry,
+  onDone,
   onDismiss,
 }: CliPermissionCardProps) {
   const headingId = useId();
@@ -77,16 +81,19 @@ export function CliPermissionCard({
     }
     const retry = andRetry ? onRetry : undefined;
     setAllowedText(retry ? `Allowed ${cli}. Retrying.` : `Allowed ${cli}.`);
+    let failed = false;
     if (retry) {
       try {
         await retry();
       } catch (error) {
+        failed = true;
         const { reason, nextStep } = presentError(asDaemonError(error));
         setAllowedText(`Allowed ${cli}.`);
         setErrorText(`Allowed ${cli}, but the retry failed. ${reason} ${nextStep}`);
       }
     }
     setPendingAction(null);
+    if (!failed) onDone?.();
   };
 
   return (
@@ -166,4 +173,43 @@ export function CliPermissionCard({
       </div>
     </article>
   );
+}
+
+/**
+ * A grant that just landed keeps its card for CLEAR_MS, so the success line can be read before the host stops listing
+ * the CLI as blocked. A held key is the card's key (the host's choice); the host renders every held card.
+ */
+export function useGrantHold(): { held: ReadonlySet<string>; hold: (key: string, autoRelease?: boolean) => void; releaseSoon: (key: string) => void } {
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+    };
+  }, []);
+  const releaseSoon = useCallback((key: string) => {
+    clearTimeout(timers.current.get(key));
+    timers.current.set(
+      key,
+      setTimeout(() => {
+        timers.current.delete(key);
+        setHeld((current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      }, CLEAR_MS),
+    );
+  }, []);
+  const hold = useCallback(
+    (key: string, autoRelease = true) => {
+      clearTimeout(timers.current.get(key));
+      timers.current.delete(key);
+      setHeld((current) => new Set(current).add(key));
+      if (autoRelease) releaseSoon(key);
+    },
+    [releaseSoon],
+  );
+  return { held, hold, releaseSoon };
 }

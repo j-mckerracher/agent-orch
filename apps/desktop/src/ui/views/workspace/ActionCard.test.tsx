@@ -74,7 +74,7 @@ describe("ActionCard for a repository its workstream does not declare", () => {
     const user = userEvent.setup();
     const { onDecide, onDeclareRepository } = renderCard();
     await user.click(screen.getByRole("button", { name: DECLARE }));
-    expect(onDeclareRepository).toHaveBeenCalledWith("ws-1", 2, "/work/alpha", "alpha");
+    expect(onDeclareRepository).toHaveBeenCalledWith("ws-1", 2, "/work/alpha");
     expect(onDecide).not.toHaveBeenCalled();
   });
 
@@ -95,6 +95,13 @@ describe("ActionCard for a repository its workstream does not declare", () => {
     });
     await user.click(screen.getByRole("button", { name: DECLARE }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The record is not in a state that allows this action.");
+  });
+
+  it("says the repository was declared, beside the card", async () => {
+    const user = userEvent.setup();
+    renderCard();
+    await user.click(screen.getByRole("button", { name: DECLARE }));
+    expect(await screen.findByText(/Declared repository/)).toBeInTheDocument();
   });
 
   it("offers no Declare repository button when the daemon sent no folder for the repository", () => {

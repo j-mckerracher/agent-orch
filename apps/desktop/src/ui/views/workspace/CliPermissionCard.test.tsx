@@ -1,8 +1,9 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
-import { CliPermissionCard } from "./CliPermissionCard";
+import { CLEAR_MS } from "../../action";
+import { CliPermissionCard, useGrantHold } from "./CliPermissionCard";
 
 afterEach(cleanup);
 
@@ -142,5 +143,22 @@ describe("CliPermissionCard", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("status").textContent).toBe("");
     expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
+  });
+});
+
+describe("useGrantHold", () => {
+  it("holds a granted card for CLEAR_MS, then lets it go", () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useGrantHold());
+      act(() => result.current.hold("gh"));
+      expect(result.current.held.has("gh")).toBe(true);
+      act(() => vi.advanceTimersByTime(CLEAR_MS - 1));
+      expect(result.current.held.has("gh")).toBe(true);
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current.held.has("gh")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

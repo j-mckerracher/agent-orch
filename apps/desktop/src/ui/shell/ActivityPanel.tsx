@@ -34,7 +34,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
 import { stallText } from "../format";
-import type { DaemonError } from "../../daemon/errors";
 import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
@@ -43,7 +42,6 @@ import type {
   Provenance,
   QueueEntry,
   SettingsSnapshot,
-  SurfaceReceipt,
   SurfaceResult,
   UsageSummary,
   WaitingReason,
@@ -52,7 +50,9 @@ import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, openQuestions, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
 import { useGate, useServices, useStore, useSurface } from "../services";
 import { Badge, Button, Disclosure, Pill, type Tone } from "../theme";
-import { ErrorNotice, SimulatedReceipts } from "../widgets";
+import { ActionStatus, type Action, type Outcome } from "../action";
+import { failureText } from "../widgets";
+import { useLastingAction } from "../lastingAction";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
@@ -142,8 +142,11 @@ interface StopControl {
   /** Null when stopping is allowed. */
   blockedReason: string | null;
   describedBy: string;
-  /** Resolves true when the outcome is announced in the panel notice, which then takes focus. */
-  onStop: (taskId: string) => Promise<boolean>;
+  /** The one stop in flight or last settled. It shows beside `target`'s row, or at the card top once that row has left. */
+  action: Action;
+  target: string | null;
+  /** Runs the stop for one task and resolves when its result is set. */
+  run: (taskId: string) => Promise<void>;
 }
 
 /**
@@ -152,7 +155,6 @@ interface StopControl {
  */
 function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopControl; isNext: boolean }) {
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
   const stopId = useId();
   const confirmId = useId();
   const reasonId = useId();
@@ -165,10 +167,11 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
 
   const waiting = entry.waiting && entry.placement?.kind !== "cloud" ? WAITING_LABEL[entry.waiting.reason] : null;
   const label = `${entry.objective} (${entry.taskId})`;
+  const mine = stop.target === entry.taskId;
   const cancelReason = canCancel(entry.state) ? null : `The task is ${stateLabel(entry.state)}; it can no longer be canceled.`;
   return (
     <li className="activity-row" data-testid={`activity-task-${entry.taskId}`}>
-      <details className="activity-item">
+      <details className="activity-item" open={mine && stop.action.state.phase !== "idle" ? true : undefined}>
         <summary>
           <Pill tone={entry.state === "Running" || entry.state === "Verifying" ? "info" : "neutral"}>{stateLabel(entry.state)}</Pill>
           <span className="activity-item-title">{entry.objective}</span>
@@ -196,13 +199,11 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
               <Button
                 id={confirmId}
                 variant="danger"
-                pending={busy}
+                pending={mine && stop.action.pending}
+                disabled={stop.action.pending && !mine}
                 onClick={async () => {
-                  setBusy(true);
-                  const noticeTookFocus = await stop.onStop(entry.taskId);
-                  setBusy(false);
-                  // A stopped row may unmount at the next refresh, so the notice owns focus then.
-                  settled.current = !noticeTookFocus;
+                  await stop.run(entry.taskId);
+                  settled.current = true;
                   setConfirming(false);
                 }}
               >
@@ -210,7 +211,7 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
               </Button>
               <Button
                 variant="quiet"
-                disabled={busy}
+                disabled={stop.action.pending}
                 onClick={() => {
                   settled.current = true;
                   setConfirming(false);
@@ -233,6 +234,7 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
               </Button>
             </div>
           )}
+          {mine && <ActionStatus action={stop.action} />}
         </div>
       </details>
     </li>
@@ -302,27 +304,16 @@ export function ActivityPanel() {
   const appData = useStore(data);
   const gate = useGate();
   const stopNoteId = useId();
-  const [receipts, setReceipts] = useState<SurfaceReceipt[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [noticeFailed, setNoticeFailed] = useState(false);
-  const [error, setError] = useState<DaemonError | null>(null);
-  const errorAction = "Stopping the task";
+  const [stopTarget, setStopTarget] = useState<string | null>(null);
+  const stopAction = useLastingAction();
+  const stopFallbackRef = useRef<HTMLDivElement>(null);
+  const focusFallbackOnSettle = useRef(false);
   const [pauseNonce, setPauseNonce] = useState(0);
   useEffect(() => {
     const onPauseChanged = () => setPauseNonce((n) => n + 1);
     window.addEventListener("mcao:work-pause-changed", onPauseChanged);
     return () => window.removeEventListener("mcao:work-pause-changed", onPauseChanged);
   }, []);
-  const noticeRef = useRef<HTMLParagraphElement>(null);
-  const [noticeFocus, setNoticeFocus] = useState(0);
-  const announce = (text: string, failed = false) => {
-    setNotice(text);
-    setNoticeFailed(failed);
-    setNoticeFocus((n) => n + 1);
-  };
-  useEffect(() => {
-    if (noticeFocus > 0) noticeRef.current?.focus();
-  }, [noticeFocus]);
   const source = surfaces.activity;
   const fixture = source.provenance.kind === "fixture";
   const connectionDeps = [connection.generation, connection.status, connection.history.reason] as const;
@@ -384,37 +375,43 @@ export function ActivityPanel() {
   // A cloud-placed task has no local start position, so it is listed in its own group, not Up next.
   const cloudEntries = queued.filter((e) => e.placement?.kind === "cloud");
   const unclassifiedEntries = queued.filter((e) => !waitingEntries.includes(e) && !upNextEntries.includes(e) && !cloudEntries.includes(e));
+  // A stop's result sits beside its row while the row is listed; the card top takes it once the row has left.
+  const stopRowListed = stopTarget !== null && [...runningAll, ...queued].some((entry) => entry.taskId === stopTarget);
+  useEffect(() => {
+    if (stopAction.state.phase !== "done" || !focusFallbackOnSettle.current || stopRowListed) return;
+    focusFallbackOnSettle.current = false;
+    // Focus stays where the person put it; only a focus the removed row dropped to the body moves to the result.
+    if (document.activeElement === document.body) stopFallbackRef.current?.focus();
+  }, [stopAction.state.phase, stopRowListed]);
 
   const stopBlockedReason = fixture
     ? null
     : !gate.can("tasks")
       ? "stopping a task needs a live daemon connection."
       : null;
+  const stopOutcome = async (taskId: string): Promise<Outcome> => {
+    if (fixture) return { kind: "fixture", text: (await source.simulateStop(taskId)).notice };
+    if (isFixtureId(taskId)) return { kind: "failed", text: "Sample tasks cannot be stopped." };
+    const result = await data.cancelTask(taskId);
+    if (!result.ok) {
+      return { kind: result.error.committed ? "committed" : "failed", text: failureText("Stopping the task", result.error) };
+    }
+    return {
+      kind: "saved",
+      text: `Stop request acknowledged; the daemon now records ${taskId} as ${stateLabel(result.value.state)}. This is not proof that any process has stopped.`,
+    };
+  };
+  const stopRun = (taskId: string) => {
+    setStopTarget(taskId);
+    focusFallbackOnSettle.current = true;
+    return stopAction.run("Stopping…", () => stopOutcome(taskId));
+  };
   const stop: StopControl = {
     blockedReason: stopBlockedReason,
     describedBy: stopNoteId,
-    onStop: async (taskId) => {
-      setError(null);
-      setNotice(null);
-      if (fixture) {
-        const receipt = await source.simulateStop(taskId);
-        setReceipts((all) => [...all, receipt]);
-        return false;
-      }
-      if (isFixtureId(taskId)) {
-        announce("Sample tasks cannot be stopped.", true);
-        return true;
-      }
-      const result = await data.cancelTask(taskId);
-      if (!result.ok) {
-        setError(result.error);
-        return false;
-      }
-      announce(
-        `Stop request acknowledged; the daemon now records ${taskId} as ${stateLabel(result.value.state)}. This is not proof that any process has stopped.`,
-      );
-      return true;
-    },
+    action: stopAction,
+    target: stopTarget,
+    run: stopRun,
   };
   // The badge uses the same pending-decision count (approvals plus proposed actions) as the Review nav and top
   // bar, so the three cannot disagree. Fixture mode has no AppData list, so it shows "—" rather than a sample number.
@@ -505,13 +502,11 @@ export function ActivityPanel() {
             Stop is disabled: {stopBlockedReason}
           </p>
         )}
-        {notice && (
-          <p key={noticeFailed ? "alert" : "status"} ref={noticeRef} tabIndex={-1} role={noticeFailed ? "alert" : "status"} className="activity-note" data-testid="activity-notice">
-            {notice}
-          </p>
+        {stopTarget !== null && !stopRowListed && stopAction.state.phase !== "idle" && (
+          <div ref={stopFallbackRef} tabIndex={-1} className="activity-note" data-testid="activity-notice">
+            <ActionStatus action={stopAction} />
+          </div>
         )}
-        {error && <ErrorNotice error={error} action={errorAction} />}
-        {receipts.length > 0 && <SimulatedReceipts label="Simulated activity actions" receipts={receipts} />}
 
         <div className="activity-sections">
           <Disclosure summary="Execution queue" count={snapshot ? runningAll.length + queued.length : "—"} className="activity-group" data-testid="activity-queue">

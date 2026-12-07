@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionItem } from "../../../sources/surfaces/types";
@@ -37,6 +37,7 @@ function makeModel(overrides: Partial<QuestionsModel> = {}): QuestionsModel {
     blocked: null,
     busy: null,
     action: { state: { phase: "idle" }, pending: false, run: vi.fn(), retry: vi.fn(), clear: vi.fn() },
+    actionId: null,
     announcement: "",
     answer: vi.fn(async () => true),
     defer: vi.fn(async () => true),
@@ -58,6 +59,23 @@ describe("QuestionCard", () => {
     await userEvent.click(screen.getByRole("button", { name: /Send follow-up/ }));
     await waitFor(() => expect(answer).toHaveBeenCalledWith(question, "Send follow-up"));
     expect(onAnswered).toHaveBeenCalledWith("q-1", "Send follow-up");
+  });
+
+  it("shows a failed answer inside the card it came from, with Retry", async () => {
+    const question = makeQuestion();
+    const retry = vi.fn();
+    const action = {
+      state: { phase: "done" as const, outcome: { kind: "failed" as const, text: "Could not send the answer." } },
+      pending: false,
+      run: vi.fn(),
+      retry,
+      clear: vi.fn(),
+    };
+    render(<QuestionCard question={question} questions={makeModel({ actionId: "q-1", action })} />);
+    const card = screen.getByTestId("question-card-q-1");
+    expect(within(card).getByRole("alert")).toHaveTextContent("Could not send the answer.");
+    await userEvent.click(within(card).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 
   it("carries_its_question_id_where_the_workspace_looks_for_the_card_ask_about_this_opened", () => {

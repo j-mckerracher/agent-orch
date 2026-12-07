@@ -194,11 +194,21 @@ describe("clear history confirmation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("keeps the clear result beside the menu after the dialog closes", async () => {
+    const u = user();
+    actions({ onClear: vi.fn(async () => "Cleared the history for Global orchestrator.") });
+    await openMenu(u);
+    await u.click(screen.getByRole("menuitem", { name: "Clear history…" }));
+    await u.click(screen.getByRole("button", { name: "Clear history permanently" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("status")).toHaveTextContent("Cleared the history for Global orchestrator.");
+  });
+
   it("holds the confirm button pending, and keeps the dialog open, until the clear ends", async () => {
     const u = user();
     let finish = (): void => {};
     const props = actions({
-      onClear: vi.fn(() => new Promise<void>((resolve) => (finish = () => resolve()))),
+      onClear: vi.fn(() => new Promise<string>((resolve) => (finish = () => resolve("Cleared.")))),
     });
     await openMenu(u);
     await u.click(screen.getByRole("menuitem", { name: "Clear history…" }));
