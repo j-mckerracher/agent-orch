@@ -1043,7 +1043,9 @@ impl SqliteStore {
             // The caller read the replies before this transaction. One queued since would be
             // left undelivered by this resume, so the resume is refused until it is planned again.
             let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM task_messages WHERE task_id = ? AND delivered_session_id IS NULL",
+                "SELECT m.id FROM task_messages m WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
+                 AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
+                     WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))",
             )
             .bind(&task_id)
             .fetch_all(&mut *transaction)

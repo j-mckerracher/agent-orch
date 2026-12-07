@@ -2555,9 +2555,17 @@ impl Inner {
         let Some(agent_session_id) = target.agent_session_id else {
             return fail("its CLI session id is not known");
         };
-        let replies = store
+        let mut replies = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
+        // A stopped watch holds its pull request events. Delivering them would reactivate the work it stopped.
+        let watch_active = store
+            .pull_request_watch(&task_id)
+            .map_err(|error| format!("cannot read the watch: {error}"))?
+            .is_none_or(|watch| watch.watch_state == orchestrator_store::WatchState::Active);
+        if !watch_active {
+            replies.retain(|reply| reply.kind != orchestrator_store::ReplyKind::PullRequestEvents);
+        }
         // A resume reports to the status folder its first launch made, so the copies go there.
         let status = worker_status::status_dir(
             &self.config.data_dir,
