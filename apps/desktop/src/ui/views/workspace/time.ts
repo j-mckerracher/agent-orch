@@ -1,13 +1,14 @@
 import { parseInstant } from "../../../sources/surfaces/instant";
 
-// One formatter per zone, built on first use: a transcript formats a timestamp for every turn.
-const clocks = new Map<string | undefined, Intl.DateTimeFormat>();
+// One formatter per resolved zone, built on first use: a transcript formats a timestamp for every turn.
+const clocks = new Map<string, Intl.DateTimeFormat>();
 
 function clockIn(timeZone: string | undefined): Intl.DateTimeFormat {
-  let clock = clocks.get(timeZone);
+  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let clock = clocks.get(zone);
   if (clock === undefined) {
-    clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone, timeZoneName: "short" });
-    clocks.set(timeZone, clock);
+    clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: zone, timeZoneName: "short" });
+    clocks.set(zone, clock);
   }
   return clock;
 }
