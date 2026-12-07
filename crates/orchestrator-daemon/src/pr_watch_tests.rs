@@ -935,3 +935,131 @@ fn a_long_piece_of_evidence_is_cut_so_the_question_keeps_its_answers() {
 fn remote_text_in_a_question_drops_the_characters_a_question_refuses() {
     assert_eq!(plain("ci\u{202E} / test\u{0007}"), "ci / test");
 }
+
+#[test]
+fn a_user_stop_ends_the_watch_and_leaves_the_task_as_it_was() {
+    let (l, head, task) = harness();
+    watched(&l, &head);
+    let state = l.api.store.get(&task).unwrap().state;
+
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+
+    let watch = l
+        .api
+        .store
+        .pull_request_watch(&task)
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(watch.watch_state, orchestrator_store::WatchState::Stopped);
+    assert_eq!(watch.stopped_reason.as_deref(), Some("user_stopped"));
+    assert_eq!(
+        l.api.store.get(&task).unwrap().state,
+        state,
+        "a stop fails and cancels nothing"
+    );
+    let events = l.api.store.task_events_after(&task, 0, 500).unwrap();
+    let stopped: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "pr.watch_stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1, "one journal row for the stop");
+    assert_eq!(stopped[0].payload["pr_number"], json!(NUMBER));
+    assert_eq!(stopped[0].payload["reason"], json!("user_stopped"));
+}
+
+#[test]
+fn a_user_stop_refuses_another_pull_request_and_is_idempotent() {
+    let (l, head, task) = harness();
+    watched(&l, &head);
+
+    let refused = l.api.stop_pr_watch_for_user(&task, NUMBER + 1, now());
+    assert!(
+        matches!(
+            refused,
+            Err(super::actions::ActionError::Refused(
+                "pull_request_number_mismatch",
+                _
+            ))
+        ),
+        "{refused:?}"
+    );
+    let watch = l.api.store.pull_request_watch(&task).unwrap();
+    assert!(
+        watch.is_none_or(|watch| watch.watch_state == orchestrator_store::WatchState::Active),
+        "a refused stop changes nothing"
+    );
+
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+    l.api
+        .stop_pr_watch_for_user(&task, NUMBER, now() + 1)
+        .expect("a second stop succeeds");
+    let events = l.api.store.task_events_after(&task, 0, 500).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "pr.watch_stopped")
+            .count(),
+        1,
+        "only the stop that changed the watch is journaled"
+    );
+}
+
+#[test]
+fn a_stopped_watch_reads_nothing_and_queues_nothing_afterwards() {
+    let (l, head, task) = harness();
+    watched(&l, &head);
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+    l.github.set_check_details(
+        &l.repo,
+        NUMBER,
+        vec![check("ci / test", CheckState::Failed)],
+    );
+    script(&l, feedback(vec![], vec![], vec![]));
+
+    assert_eq!(
+        pass(&l, now() + PR_WATCH_INTERVAL_MS),
+        0,
+        "the watch set leaves a stopped watch out"
+    );
+    assert!(pr_messages(&l, &task).is_empty());
+}
+
+#[test]
+fn a_message_queued_before_the_stop_does_not_resume_the_task() {
+    let (l, head, task) = harness();
+    watched(&l, &head);
+    l.github.set_check_details(
+        &l.repo,
+        NUMBER,
+        vec![check("ci / test", CheckState::Failed)],
+    );
+    script(&l, feedback(vec![], vec![], vec![]));
+    assert_eq!(pass(&l, now()), 1);
+    assert!(
+        l.api.store.tasks_ready_to_resume().unwrap().contains(&task),
+        "the queued message resumes the task"
+    );
+
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+
+    assert!(
+        !l.api.store.tasks_ready_to_resume().unwrap().contains(&task),
+        "a stopped watch resumes nothing"
+    );
+}
+
+#[test]
+fn pulls_list_reports_the_watch_state_and_its_resumes() {
+    let (l, head, task) = harness();
+    watched(&l, &head);
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+
+    let listed = l.api.pulls_list_at(json!({}), now()).unwrap();
+
+    let row = &listed["pulls"][0];
+    assert_eq!(row["task_id"], json!(task));
+    assert_eq!(row["branch"], json!(WORKER_BRANCH));
+    assert_eq!(row["watch_state"], json!("stopped"));
+    assert_eq!(row["stopped_reason"], json!("user_stopped"));
+    assert_eq!(row["resumes_total"], json!(0));
+}

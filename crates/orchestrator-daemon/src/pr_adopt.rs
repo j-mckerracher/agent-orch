@@ -240,7 +240,8 @@ impl DaemonApi {
 
     /// Acts on the outcome of an adopted pull request. A task that runs again is left to its park: a
     /// merge that lands while its worker runs is recorded as `pr_merged_by_worker`, and the wait ends
-    /// once the worker parks. A merge ends the wait in success; a close ends it in failure.
+    /// once the worker parks. A babysit session of the pull request stops at once. A merge ends the
+    /// wait in success; a close ends it in failure.
     pub(super) fn end_adopted_pull_request(&self, row: &PullRequestRow) {
         if row.state == PrState::Open {
             return;
@@ -257,6 +258,7 @@ impl DaemonApi {
                     &[("task", &row.task_id), ("number", &row.number.to_string())],
                 );
             }
+            self.stop_babysit_when_settled(&row.task_id);
             return;
         }
         match row.state {

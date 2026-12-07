@@ -12,6 +12,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Verification profiles](verification-profiles.md): what each profile runs, how escalation and evidence work, and how to read the regression matrix.
 - [Repository defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
 - [Settings](settings.md): worker and machine load limits, Agent Permissions and CLI permissions, standing approvals, orchestrator rules, preferences and learnings, and monitoring.
+- [Cloud overflow](cloud-overflow.md): when a queued task moves to the cloud, what is sent, and how its result comes back.
 - [SIEM export](siem-export.md): send audit events to a SIEM receiver with a durable spool and replay.
 
 ## Reference
@@ -54,5 +55,6 @@ These documents describe design and implementation. They are written for maintai
 - [Desktop wireframe](ui/wireframe.md): screens and data boundaries.
 - [Deferred features](future/mcao-next-version-features.md): planned work that is not started.
 - [Laptop verification plan](laptop-verification-plan.md): a recorded native macOS verification run.
+- [Button feedback plan (DPES-1170)](plans/DPES-1170-button-feedback.md): inventory, shared pattern and slices for pending, success and failure on every desktop button.
 
 Test evidence, runbooks, and screenshots are under [`evidence/`](evidence/) and [`ui/`](ui/). They are records, not guides, so they are not indexed here.

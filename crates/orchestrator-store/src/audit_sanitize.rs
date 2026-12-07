@@ -39,6 +39,7 @@ const KEPT_KEYS: &[&str] = &[
     "new_value",
     "outcome",
     "policy_digest",
+    "pr_number",
     "previous_value",
     "process_exit_confirmed_by_operator",
     "reason",
@@ -204,6 +205,7 @@ mod tests {
     fn ids_kinds_and_states_pass_through_unchanged() {
         let payload = json!({
             "task_id": "task-1",
+            "pr_number": 42,
             "attempt_id": "attempt-1",
             "attempt_number": 1,
             "session_id": "session-1",

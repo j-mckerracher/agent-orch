@@ -87,7 +87,7 @@ describe("daemon-backed D1-D6 screens", () => {
     expect(attempts.getAllByRole("listitem")).toHaveLength(2);
     expect(attempts.getAllByRole("listitem")[0]).toHaveTextContent("#1 attempt-1: Failed");
     expect(attempts.getAllByRole("listitem")[1]).toHaveTextContent("#2 attempt-2: Failed");
-    expect(screen.queryByText(/daemon now records the task as Queued with 1 attempt/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/daemon now records/)).not.toBeInTheDocument();
   });
 
   it("hides retry for a task the daemon would refuse", async () => {

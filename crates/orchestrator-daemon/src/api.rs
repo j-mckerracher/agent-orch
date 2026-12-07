@@ -35,7 +35,7 @@ use orchestrator_core::policy_layers::{resolve_agent, Layer, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState, WaitReason};
 use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
@@ -1183,9 +1183,7 @@ impl DaemonApi {
             .execution_target
             .ok_or_else(target_required)?;
         if !request.contract.agent.trim().is_empty() {
-            request.contract.agent = canonical_agent_id(&request.contract.agent)
-                .ok_or(RpcError::InvalidParams)?
-                .to_owned();
+            request.contract.agent = task_agent_id(&request.contract.agent)?.to_owned();
         }
         let key = request.idempotency_key.clone();
         if let Some(reply) = idempotency::replay(&self.store, "tasks.submit", &key, &request)? {
@@ -2302,6 +2300,23 @@ impl DaemonApi {
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
         value["waiting_on"] = self.waiting_on(record)?;
+        let placement = self
+            .store
+            .cloud_placement(&record.contract.id)
+            .map_err(map_store_error)?;
+        value["placement"] = json!(placement.as_ref().map(|_| "cloud"));
+        value["placement_reason"] = placement
+            .as_ref()
+            .and_then(|placed| serde_json::from_str::<Value>(&placed.reason_json).ok())
+            .unwrap_or(Value::Null);
+        value["placement_target"] = match (&placement, &record.contract.cloud_overflow) {
+            (Some(_), Some(consent)) => json!({
+                "agent": consent.agent,
+                "model": consent.model,
+                "thinking": consent.thinking,
+            }),
+            _ => Value::Null,
+        };
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)
@@ -2546,6 +2561,17 @@ fn canonical_agent_id(agent: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         _ => None,
     }
+}
+
+/// The launcher ID a task names. An unknown name is refused with the task agents, the choices a
+/// task can actually take (DPES-1128).
+fn task_agent_id(agent: &str) -> Result<&'static str, RpcError> {
+    canonical_agent_id(agent).ok_or_else(|| {
+        RpcError::InvalidParamsDetail(format!(
+            "the agent is not one this daemon runs for a task; choose one of {}",
+            orchestrator_agents::permission::TASK_AGENTS.join(", ")
+        ))
+    })
 }
 
 impl DaemonApi {
@@ -2847,7 +2873,12 @@ impl DaemonApi {
                         .map(|s| s.id.clone())
                         .ok_or(RpcError::Conflict)?;
                     self.store
-                        .interrupt_running_to_waiting(&request.task_id, &attempt_id, &session_id)
+                        .interrupt_running_to_waiting(
+                            &request.task_id,
+                            &attempt_id,
+                            &session_id,
+                            WaitReason::Blocker,
+                        )
                         .map_err(map_store_error)?;
                     parked = true;
                 }
@@ -3861,6 +3892,9 @@ mod cloud;
 #[cfg(test)]
 #[path = "api_cloud_execution_tests.rs"]
 mod cloud_execution_tests;
+#[cfg(test)]
+#[path = "api_cloud_profile_tests.rs"]
+mod cloud_profile_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "conversation_files.rs"]
@@ -3928,7 +3962,7 @@ mod pr_create;
 #[path = "api_pr_settle.rs"]
 mod pr_settle;
 #[path = "pr_watch.rs"]
-mod pr_watch;
+pub(crate) mod pr_watch;
 #[path = "api_projects_defaults.rs"]
 mod projects_defaults;
 #[path = "api_queue.rs"]

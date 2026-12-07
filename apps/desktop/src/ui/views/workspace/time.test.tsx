@@ -45,4 +45,24 @@ describe("Timestamp", () => {
     expect(legacy!.textContent).toBe(modern!.textContent);
     expect(legacy!.textContent).toBe(formatAt("2026-11-20T06:41:00Z"));
   });
+
+  it("names the UTC instant in its title and datetime, for the zone-less and RFC 3339 forms alike", () => {
+    const { container } = render(
+      <>
+        <Timestamp at="2026-11-20 19:04:00" />
+        <Timestamp at="2026-11-20T19:04:00Z" />
+      </>,
+    );
+    for (const time of Array.from(container.querySelectorAll("time"))) {
+      expect(time).toHaveAttribute("title", "2026-11-20T19:04:00.000Z");
+      expect(time).toHaveAttribute("datetime", "2026-11-20T19:04:00.000Z");
+    }
+  });
+
+  it("shows a zone-less ISO value as the explicit fallback, with no UTC title", () => {
+    const { container } = render(<Timestamp at="2026-11-20T19:04:00" />);
+    const time = container.querySelector("time")!;
+    expect(time).toHaveTextContent("Unrecognized time");
+    expect(time).not.toHaveAttribute("title");
+  });
 });

@@ -3747,6 +3747,22 @@ fn an_unresolvable_base_ref_reports_the_base_branch_missing_reason() {
 }
 
 #[test]
+fn a_repository_without_a_head_commit_reports_the_no_commit_reason() {
+    let error = GitError::InvalidBaseRef {
+        refspec: "HEAD".to_owned(),
+        detail: "ref did not resolve to a commit".to_owned(),
+    };
+    let no_commit = "The repository has no commit at HEAD. Create an initial commit in the registered repository, then retry.";
+    assert_eq!(worktree_failure_reason(&error), no_commit);
+    let wrapped = GitError::CreationFailed {
+        path: PathBuf::from("/tmp/worktrees/task-one"),
+        branch: "team/task-one".to_owned(),
+        source: Box::new(error),
+    };
+    assert_eq!(worktree_failure_reason(&wrapped), no_commit);
+}
+
+#[test]
 fn rpc_failures_are_reported_by_method_and_class_but_never_with_parameters() {
     let fixture = Fixture::new();
     let diag = Diagnostics::memory();
@@ -6201,7 +6217,7 @@ fn cloud_config(fixture: &Fixture, data: &Path, origin: String) -> ExecutorConfi
     };
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     config
@@ -7395,4 +7411,18 @@ fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
         - orchestrator_agents::omp::COMMAND_ID_OVERHEAD;
     assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
     assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
+}
+
+#[test]
+fn an_unknown_metric_is_no_machine_hold_so_its_task_never_overflows() {
+    let decision = |reason_code| orchestrator_host_metrics::Decision {
+        admitted: true,
+        reason_code,
+        breaches: Vec::new(),
+        unknown: Vec::new(),
+    };
+    let unknown = orchestrator_host_metrics::ReasonCode::AdmittedMetricUnknown;
+    assert!(admission_hold(&decision(unknown)).is_none());
+    let admitted = orchestrator_host_metrics::ReasonCode::Admitted;
+    assert!(admission_hold(&decision(admitted)).is_none());
 }

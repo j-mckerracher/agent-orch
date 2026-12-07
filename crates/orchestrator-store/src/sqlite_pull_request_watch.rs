@@ -10,10 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use orchestrator_core::question::check_pull_request_text;
-use orchestrator_core::task::TaskState;
+use orchestrator_core::task::{SessionState, TaskState};
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{bump_task_version, encode, validate_task_id};
 use crate::sqlite_pull_request_claims::waits_for_pull_request;
 use crate::sqlite_pull_requests::{PULL_REQUEST_COLUMNS, PullRequestRow, pull_request_from_row};
@@ -68,6 +69,16 @@ impl WatchState {
             "stopped" => Some(Self::Stopped),
             "ended" => Some(Self::Ended),
             _ => None,
+        }
+    }
+
+    /// The wire word the orchestrator and the app read.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Capped => "capped",
+            Self::Stopped => "stopped",
+            Self::Ended => "ended",
         }
     }
 }
@@ -388,18 +399,17 @@ impl SqliteStore {
         let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let open: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pull_requests WHERE task_id = ? AND state = 'open')",
+            let number: Option<i64> = sqlx::query_scalar(
+                "SELECT number FROM pull_requests WHERE task_id = ? AND state = 'open'",
             )
             .bind(&task_id)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await?;
-            let attempt_id = if open {
-                latest_attempt_id(&mut transaction, &task_id).await?
-            } else {
-                None
+            let attempt_id = match number {
+                Some(_) => latest_attempt_id(&mut transaction, &task_id).await?,
+                None => None,
             };
-            let Some(attempt_id) = attempt_id else {
+            let (Some(number), Some(attempt_id)) = (number, attempt_id) else {
                 transaction.commit().await?;
                 return Ok(false);
             };
@@ -418,6 +428,16 @@ impl SqliteStore {
             .execute(&mut *transaction)
             .await?
             .rows_affected();
+            if written > 0 {
+                append_durable_event(
+                    &mut transaction,
+                    &task_id,
+                    None,
+                    "pr.watch_stopped",
+                    &serde_json::json!({"task_id": task_id, "pr_number": number, "reason": reason}),
+                )
+                .await?;
+            }
             transaction.commit().await?;
             Ok(written > 0)
         })
@@ -457,6 +477,54 @@ impl SqliteStore {
             .rows_affected();
             transaction.commit().await?;
             Ok(written > 0)
+        })
+    }
+
+    /// Whether a running session of `task_id` babysits its pull request: a pull request message
+    /// was delivered to it. Its interrupt parks the task as awaiting that pull request.
+    pub fn pull_request_babysit_running(&self, task_id: &str) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, starting, running) = (
+            task_id.to_owned(),
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages m \
+                 JOIN sessions s ON s.task_id = m.task_id AND s.id = m.delivered_session_id \
+                 WHERE m.task_id = ? AND m.author = 'pull_request' AND s.state IN (?, ?))",
+            )
+            .bind(&task_id)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
+        })
+    }
+
+    /// Whether session `session_id` of `task_id` babysat a pull request whose watch has ended. Its
+    /// interrupt parks the task as awaiting that pull request, so the outcome pass ends the wait.
+    pub fn pull_request_babysit_ended(
+        &self,
+        task_id: &str,
+        session_id: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, session_id) = (task_id.to_owned(), session_id.to_owned());
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages m \
+                 JOIN pull_request_watch w ON w.task_id = m.task_id \
+                 WHERE m.task_id = ? AND m.author = 'pull_request' AND m.delivered_session_id = ? \
+                 AND w.watch_state = 'ended')",
+            )
+            .bind(&task_id)
+            .bind(&session_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
         })
     }
 

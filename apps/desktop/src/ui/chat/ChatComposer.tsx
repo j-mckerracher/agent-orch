@@ -272,6 +272,13 @@ export function ChatComposer({
     }
   };
 
+  // WebKit submits the composer form on Enter from a focused select, and that submit sends the draft. Cancelling the
+  // keydown keeps Enter with the control; buttons keep their own Enter, which is a click.
+  const onControlsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter") return;
+    if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement) event.preventDefault();
+  };
+
   // Files are staged here, of any type. Text on the same clipboard still pastes, so nothing copied is dropped.
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!onAddAttachments) return;
@@ -401,7 +408,7 @@ export function ChatComposer({
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
-      <div className="ws-composer-row">
+      <div className="ws-composer-row" onKeyDown={onControlsKeyDown}>
         {controls}
         <div className="ws-composer-actions">
           {onAddAttachments && (

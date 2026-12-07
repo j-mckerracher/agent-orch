@@ -1257,6 +1257,12 @@ fn run(inner: Arc<Inner>) {
                         {
                             continue;
                         }
+                        // Refresh the snapshot deadline on replay progress while awaiting
+                        // `approvals.list`, so a long journal replay does not time out while
+                        // events are still arriving; a stalled stream still hits the 10s limit.
+                        if let Some(pending) = outstanding.as_mut() {
+                            pending.refresh_deadline_for_replay(Instant::now());
+                        }
                         let event = &params["event"];
                         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
                         let Some(id) = event.get("payload").and_then(approval_id) else {
@@ -1277,7 +1283,9 @@ fn run(inner: Arc<Inner>) {
                             }
                         } else if is_acknowledgement_event(kind) {
                             requested_ts.remove(&id);
-                            if !insert_acknowledgement_id(&mut pending_ack, &id) {
+                            if answer_must_be_kept(outstanding.as_ref(), kind)
+                                && !insert_acknowledgement_id(&mut pending_ack, &id)
+                            {
                                 mark_unknown(
                                     &inner,
                                     "Acknowledgement backlog exceeded its safe limit.",
@@ -1364,6 +1372,20 @@ fn insert_acknowledgement_id(ids: &mut BTreeSet<String>, id: &str) -> bool {
     }
     ids.insert(id.to_owned())
 }
+
+/// Whether an acknowledgement event must be kept until the pending list in flight is reconciled.
+/// Terminal answers (`approval.approved`, `approval.rejected`, `approval.superseded`) received
+/// before the `approvals.list` reply were journaled before the list was read, so the list leaves
+/// them out; keeping them during a long journal replay would overflow the backlog cap.
+/// `review.changes_requested` leaves the approval `Requested`, so `approvals.list` still returns
+/// it and its acknowledgement must be kept even when replayed before the list reply.
+fn answer_must_be_kept(outstanding: Option<&Outstanding>, kind: &str) -> bool {
+    let Some(pending) = outstanding else {
+        return false;
+    };
+    pending.rows.is_some() || kind == "review.changes_requested"
+}
+
 fn apply_answered_event(inner: &Inner, id: &str) {
     let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
     let changed = durable.markers.get_mut(id).is_some_and(acknowledge_marker);
@@ -1461,6 +1483,8 @@ struct Outstanding {
 }
 
 impl Outstanding {
+    const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+
     fn owns(&self, id: Option<u64>) -> bool {
         id == Some(self.approvals_id) || (id.is_some() && id == self.queue_id)
     }
@@ -1471,6 +1495,14 @@ impl Outstanding {
 
     fn finish(self) -> Option<(Vec<PendingRow>, Option<BTreeSet<String>>)> {
         Some((self.rows?, self.waiting_tasks?))
+    }
+
+    /// Extends the snapshot deadline while journal replay events arrive before `approvals.list`
+    /// is answered, keeping the 10-second idle timeout for stalled connections.
+    fn refresh_deadline_for_replay(&mut self, now: Instant) {
+        if self.rows.is_none() {
+            self.deadline = now + Self::RESPONSE_TIMEOUT;
+        }
     }
 }
 
@@ -1505,7 +1537,7 @@ fn request_snapshot(
     Ok(Outstanding {
         approvals_id,
         queue_id,
-        deadline: Instant::now() + Duration::from_secs(10),
+        deadline: Instant::now() + Outstanding::RESPONSE_TIMEOUT,
         rows: None,
         waiting_tasks: if queue_available { None } else { Some(None) },
     })
@@ -3059,5 +3091,121 @@ mod tests {
         let (loaded, error) = load_state(&path);
         assert!(error.is_none());
         assert!(!loaded.enable_notice_owed);
+    }
+
+    #[test]
+    fn a_configured_interval_sets_each_reminder_and_a_change_applies_to_the_next_one() {
+        let requested: u64 = 10_000;
+        let mut durable = DurableState::default();
+        durable.settings.reminder_interval_minutes = Some(30);
+        durable.markers.insert(
+            "approval-1".to_owned(),
+            Marker {
+                requested_at: Some(requested),
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        let pending = BTreeSet::from(["approval-1".to_owned()]);
+        let none_held = BTreeSet::new();
+        let due = |durable: &DurableState, now: u64| {
+            due_reminders(durable, &pending, Some(&none_held), now)
+        };
+        // The first reminder comes one configured interval after the request, and not before.
+        assert!(due(&durable, requested + 30 * 60 - 1).is_empty());
+        assert_eq!(due(&durable, requested + 30 * 60), ["approval-1"]);
+        // Each later reminder comes one configured interval after the last.
+        let reminded_at = requested + 30 * 60;
+        let reminded = durable.markers.get_mut("approval-1").unwrap();
+        reminded.last_reminded_at = Some(reminded_at);
+        assert!(due(&durable, reminded_at + 30 * 60 - 1).is_empty());
+        assert_eq!(due(&durable, reminded_at + 30 * 60), ["approval-1"]);
+        // A changed interval applies from the next reminder. Reminders off means none at all.
+        durable.settings.reminder_interval_minutes = Some(60);
+        assert!(due(&durable, reminded_at + 30 * 60).is_empty());
+        assert_eq!(due(&durable, reminded_at + 60 * 60), ["approval-1"]);
+        durable.settings.reminder_interval_minutes = None;
+        assert!(due(&durable, reminded_at + 100 * 60 * 60).is_empty());
+    }
+
+    #[test]
+    fn a_decision_that_is_decided_leaves_the_pending_list_and_is_never_reminded() {
+        let requested = BTreeMap::from([
+            ("approval-1".to_owned(), 400),
+            ("approval-2".to_owned(), 400),
+        ]);
+        let both = BTreeSet::from(["approval-1".to_owned(), "approval-2".to_owned()]);
+        let mut markers = BTreeMap::new();
+        reconcile_markers(
+            &mut markers,
+            &both,
+            true,
+            &requested,
+            &BTreeSet::new(),
+            1_000,
+        );
+        // approval-1 is answered, so the next pending list no longer has it.
+        let still_pending = BTreeSet::from(["approval-2".to_owned()]);
+        reconcile_markers(
+            &mut markers,
+            &still_pending,
+            false,
+            &requested,
+            &BTreeSet::new(),
+            1_000,
+        );
+        let durable = DurableState {
+            markers,
+            ..DurableState::default()
+        };
+        assert_eq!(
+            due_reminders(
+                &durable,
+                &still_pending,
+                Some(&BTreeSet::new()),
+                400 + FOUR_HOURS
+            ),
+            ["approval-2"]
+        );
+    }
+
+    #[test]
+    fn only_an_answer_received_after_the_pending_list_reply_is_kept_for_reconciliation() {
+        let start = Instant::now();
+        let mut unread = Outstanding {
+            approvals_id: 2,
+            queue_id: Some(3),
+            deadline: start + Outstanding::RESPONSE_TIMEOUT,
+            rows: None,
+            waiting_tasks: None,
+        };
+        assert!(!answer_must_be_kept(None, "approval.approved"));
+        assert!(!answer_must_be_kept(None, "review.changes_requested"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.approved"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.rejected"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.superseded"));
+        // `review.changes_requested` leaves the approval `Requested` so `approvals.list` still
+        // includes it; keeping it before the list reply preserves suppression on reconciliation.
+        assert!(answer_must_be_kept(Some(&unread), "review.changes_requested"));
+
+        // A replay lasting longer than 10 seconds refreshes the deadline on each event before
+        // `approvals.list` arrives, while a stall past the refreshed deadline still times out.
+        let after_six = start + Duration::from_secs(6);
+        unread.refresh_deadline_for_replay(after_six);
+        let after_twelve = start + Duration::from_secs(12);
+        assert!(after_twelve < unread.deadline);
+        unread.refresh_deadline_for_replay(after_twelve);
+        assert!(start + Duration::from_secs(21) < unread.deadline);
+        assert!(start + Duration::from_secs(23) >= unread.deadline);
+
+        let mut read = Outstanding {
+            rows: Some(Vec::new()),
+            ..unread
+        };
+        let before_refresh = read.deadline;
+        read.refresh_deadline_for_replay(start + Duration::from_secs(30));
+        assert_eq!(read.deadline, before_refresh);
+        assert!(answer_must_be_kept(Some(&read), "approval.approved"));
+        assert!(answer_must_be_kept(Some(&read), "review.changes_requested"));
     }
 }
