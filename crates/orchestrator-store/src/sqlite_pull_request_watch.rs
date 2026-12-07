@@ -133,6 +133,7 @@ impl SqliteStore {
                 "SELECT {qualified_columns} FROM pull_requests p \
                  JOIN tasks t ON t.id = p.task_id \
                  LEFT JOIN pull_request_watch w ON w.task_id = p.task_id \
+                 WHERE p.state = 'open' \
                    AND t.archived_at IS NULL \
                    AND t.id NOT IN (SELECT task_id FROM task_discards) \
                    AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.id = p.project_id AND pr.archived_at IS NOT NULL) \
