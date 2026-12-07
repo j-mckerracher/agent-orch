@@ -39,6 +39,7 @@
  */
 import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, KnowledgeOwner, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
+import type { Placement } from "../../daemon/placement";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
 export type { KnowledgeOwner, Provenance, SimulatedReceipt, SourceId };
@@ -601,6 +602,8 @@ export interface QueueEntry {
   waiting: QueueWait | null;
   /** Absent or null when the task is not stalled. */
   stalled?: TaskStall | null;
+  /** Where the entry runs. Absent means local; a cloud entry holds no local worker slot. */
+  placement?: Placement;
 }
 export type AttentionPriority = "P1" | "P2" | "unknown";
 export interface AttentionItem {
@@ -981,6 +984,21 @@ export interface WorkerLimits {
   maxConcurrentWorkers: number;
   maxWorkersPerProject: number;
 }
+
+/** Overflow to cloud (DPES-1296): the daemon-wide switch, the wait before a task moves, and the standing names the consent holds (read-only). */
+export interface CloudOverflowSettings {
+  enabled: boolean;
+  afterSeconds: number;
+  /** `null` where the daemon sent no name. */
+  agent: string | null;
+  model: string | null;
+  thinking: string | null;
+}
+/** What `settings.set` sends for overflow. A key left out is unchanged. */
+export interface CloudOverflowPatch {
+  enabled?: boolean;
+  afterSeconds?: number;
+}
 /** What `settings.set` sends for the two Phase 3 groups. A key left out is unchanged; `null` clears a wake limit. */
 export interface GroupsPatch {
   supervision?: Partial<SupervisionSettings>;
@@ -1009,6 +1027,8 @@ export interface GroupsPatch {
   defaultTaskPermission?: DefaultTaskPermission;
   /** The most worker agents that run at once, sent whole. */
   workerLimits?: WorkerLimits;
+  /** Overflow to cloud. A key left out is unchanged. */
+  cloudOverflow?: CloudOverflowPatch;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. */
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. */
@@ -1073,6 +1093,8 @@ export interface SettingsSnapshot {
   defaultTaskPermission?: DefaultTaskPermission;
   /** The most worker agents that run at once. Absent from a daemon that cannot change it. */
   workerLimits?: WorkerLimits;
+  /** Overflow to cloud. Absent from a daemon that cannot change it. */
+  cloudOverflow?: CloudOverflowSettings;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from a daemon that cannot change it. */
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from a daemon that cannot change it. */
@@ -1462,6 +1484,10 @@ export interface ProjectDefaults {
   agent: string | null;
   /** Per-project standing rules injected into orchestrator turns; `null` when none are set. */
   rules: string | null;
+  /** Whether cloud execution is on for the project. Absent from a daemon that does not send it. */
+  cloudExecution?: boolean;
+  /** Whether the project's tasks may overflow to the cloud. Absent from a daemon that cannot change it. */
+  cloudOverflow?: boolean;
 }
 export interface ProjectDefaultsReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */

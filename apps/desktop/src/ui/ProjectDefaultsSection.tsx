@@ -23,6 +23,7 @@ import { NOT_CONNECTED_REASON } from "./views/settings/settingsModel";
 import { SaveButton, useSaveGuard } from "./views/settings/SaveBar";
 import { Notice } from "./widgets";
 import { Button } from "./theme";
+import { PROJECT_OVERFLOW_HINT, PROJECT_OVERFLOW_LABEL, PROJECT_OVERFLOW_OFF } from "./cloudOverflowCopy";
 
 const SAVED_TEXT = "Saved. These defaults apply to this repository from now on.";
 const INVALID_REASON = "Fix the fields marked as invalid before saving.";
@@ -46,7 +47,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   const [result, setResult] = useState<{ kind: "saved" | "fixture" } | { kind: "failed"; message: string } | null>(null);
   const section = useRef<HTMLElement>(null);
   const busy = useRef(false);
-  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), rules: useId(), reason: useId(), mode: useId() };
+  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), rules: useId(), reason: useId(), mode: useId(), cloud: useId(), cloudOff: useId() };
 
   const { tried, guard } = useSaveGuard();
   useEffect(() => setFresh(null), [loaded]);
@@ -68,6 +69,8 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   const errors = validateDraft(draft);
   const live = source.provenance.kind === "daemon";
   const locked = live && !(gate.connected && gate.connection.approver);
+  // Cloud execution is off unless the daemon says it is on; its tasks cannot overflow without it.
+  const cloudExecution = saved.cloudExecution === true;
   const reason = live && !gate.connected
     ? NOT_CONNECTED_REASON
     : locked
@@ -246,6 +249,28 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
             ))}
           </select>
         </label>
+        {saved.cloudOverflow !== undefined && (
+          <div className="ps-wide">
+            <label>
+              <input
+                type="checkbox"
+                checked={draft.cloudOverflow === true}
+                disabled={locked || !cloudExecution}
+                aria-describedby={describedBy(ids.cloud, !cloudExecution && ids.cloudOff, locked && ids.reason)}
+                onChange={(e) => update({ cloudOverflow: e.target.checked })}
+              />{" "}
+              {PROJECT_OVERFLOW_LABEL}
+            </label>
+            <p id={ids.cloud} className="muted">
+              {PROJECT_OVERFLOW_HINT}
+            </p>
+            {!cloudExecution && (
+              <p id={ids.cloudOff} className="muted">
+                {PROJECT_OVERFLOW_OFF}
+              </p>
+            )}
+          </div>
+        )}
 
         <label className="ps-wide">
           Repository rules

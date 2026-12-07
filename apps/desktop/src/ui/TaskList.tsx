@@ -2,13 +2,21 @@
 import { FILTER_LABELS, taskBucket } from "./format";
 import type { TaskFilter } from "./router";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
-import { QueueWaitNote, useQueueWaits } from "./QueueWaitNote";
+import { placementOfTask, type Placement } from "../daemon/placement";
+import type { TaskRecord } from "../daemon/types";
+import { PlacementNote } from "./PlacementNote";
+import { QueueWaitNote, useQueueRows } from "./QueueWaitNote";
 import { TaskPermissionBadge, ToolsNotice } from "./TaskPermission";
 import { useGate, useServices, useSource, useStore } from "./services";
 import { taskPermissionLevel } from "./views/workspace/permissionLevel";
 import { NavLink } from "./shell/NavLink";
 import { Button, Disclosure, Pill } from "./theme";
 import { LoadableRegion, SourceSection, StateText, TableWrap } from "./widgets";
+
+/** The queue's placement for a task when it has one (it carries the target); otherwise the task record's. */
+function placementFor(task: TaskRecord, queued: ReadonlyMap<string, Placement>): Placement {
+  return queued.get(task.contract.id) ?? placementOfTask(task);
+}
 
 export function TaskList({ projectId, filter }: { projectId: string; filter: TaskFilter }) {
   const { data, router, sources } = useServices();
@@ -25,7 +33,8 @@ export function TaskList({ projectId, filter }: { projectId: string; filter: Tas
   // Without approvals, review membership is unknown: no filter narrows the rows by it.
   const unfiltered = approvals.data === null && filter === "review";
   const rows = unfiltered ? own : own.filter((task) => taskBucket(task, approvalList) === filter);
-  const waits = useQueueWaits(rows.some((task) => task.state === "Queued"));
+  // The queue is read for a queued row and for a cloud-placed row, the one read that also gives the runner.
+  const queue = useQueueRows(rows.some((task) => task.state === "Queued" || placementOfTask(task).kind !== "local"));
 
   return (
     <div>
@@ -66,21 +75,28 @@ export function TaskList({ projectId, filter }: { projectId: string; filter: Tas
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((task) => (
-                    <tr key={task.contract.id}>
-                      <td>
-                        <NavLink to={{ name: "task", projectId, taskId: task.contract.id }}>{task.contract.objective}</NavLink>
-                      </td>
-                      <td>
-                        {taskBucket(task, approvalList) === "review" ? <Pill tone="warn">Awaiting review</Pill> : <StateText state={task.state} />}
-                        <QueueWaitNote state={task.state} wait={waits.get(task.contract.id)} />
-                        <ToolsNotice notice={task.tools_notice} />
-                      </td>
-                      <td>
-                        {agentDisplayName(task.contract.agent)} <TaskPermissionBadge level={taskPermissionLevel(task)} />
-                      </td>
-                    </tr>
-                  ))}
+                  {rows.map((task) => {
+                    const placement = placementFor(task, queue.placements);
+                    return (
+                      <tr key={task.contract.id}>
+                        <td>
+                          <NavLink to={{ name: "task", projectId, taskId: task.contract.id }}>{task.contract.objective}</NavLink>
+                        </td>
+                        <td>
+                          {taskBucket(task, approvalList) === "review" ? <Pill tone="warn">Awaiting review</Pill> : <StateText state={task.state} />}
+                          {placement.kind === "local" ? (
+                            <QueueWaitNote state={task.state} wait={queue.waits.get(task.contract.id)} />
+                          ) : (
+                            <PlacementNote placement={placement} state={task.state} />
+                          )}
+                          <ToolsNotice notice={task.tools_notice} />
+                        </td>
+                        <td>
+                          {agentDisplayName(task.contract.agent)} <TaskPermissionBadge level={taskPermissionLevel(task)} />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </TableWrap>
