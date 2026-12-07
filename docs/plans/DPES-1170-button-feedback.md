@@ -14,7 +14,7 @@ The plan keeps the existing mechanism. It adds one keyed variant for list rows, 
 - `apps/desktop/src/ui/action.tsx` exports `useAction`, `ActionStatus` and `Outcome`. `ui/lastingAction.ts` exports `useLastingAction`. `Button` takes a `pending` prop (`ui/theme/primitives.tsx`), and `primitives.css` draws the pending state.
 - `docs/contributing.md` has the section "Give every button feedback".
 - `ui/views/settings/SettingsPages.feedback.test.tsx` is the only table-driven guard. It has four rows, all on the Notifications page: Save reminder interval, Disable notifications, Acknowledge reminders, and Defer reminders 60 minutes. It does not cover Enable notifications or the Retry for a failed status load.
-- 46 commits on main carry DPES-1170. Pull request https://github.com/mc-innersource/motif-mcao/pull/287 merged on 2026-11-21 with the first pass. Jira still says To Do.
+- 46 commits on main carry DPES-1170. Pull request <https://github.com/mc-innersource/motif-mcao/pull/287> merged on 2026-11-21 with the first pass. Jira still says To Do.
 - The Notifications work in the Jira text is done in code. The Rust side returns specific messages (`apps/desktop/src-tauri/src/notifications.rs`: "Reminder interval must be 5-1440 minutes or off.", "Unable to save notification settings."). Save reminder interval shows pending, "Already set to ..." for an unchanged value, a saved message, and a failure with Retry.
 - The paths named in the Jira text exist: `apps/desktop/src/ui` and `apps/desktop/src/review`.
 - `apps/desktop` has no i18n layer. Strings are English and sit in the components. See question Q4.
@@ -113,20 +113,20 @@ KnowledgeSection renders its own status block and does not use `ActionStatus`.
 | `WorkspaceView.tsx:1096` | Retry (feedback line) | write | Retry has no pending of its own |
 | `WorkspaceView.tsx:1159` | Retry (conversation unavailable) | read | Pending is the whole body swapping to "Loading conversation…" |
 | `ActionCard.tsx:211` | Declare repository | write | Success goes to the status line at `WorkspaceView.tsx:425` |
-| `CliPermissionCard.tsx` (Allow & Retry) | write | No success text; the card vanishes; a continuation failure lands in the far status line |
-| `CliPermissionCard.tsx` (Allow) | write | No success text; the card vanishes |
+| `CliPermissionCard.tsx` | Allow & Retry | write | No success text; the card vanishes; a continuation failure lands in the far status line |
+| `CliPermissionCard.tsx` | Allow | write | No success text; the card vanishes |
 | `ConversationActions.tsx:165` | Clear history permanently | destructive | Result and Retry in the far status line |
 | `ProviderSignInCheck.tsx:72` | Refresh | read | No success message |
 | `QuestionCard.tsx:96` | Option buttons | write | Failure shows in the `ActionStatus` at `WorkspaceView.tsx:1089`, away from the card |
 | `QuestionCard.tsx:128` | Send (custom answer) | write | Same far status |
 | `QuestionCard.tsx:159` | Defer | write | Same far status |
 | `ReturnBrief.tsx:109` | Retry (acknowledge failed) | write | Retry has no pending |
-| `chat/ChatComposer.tsx` (Enter in message box) | write | Same result as Send |
+| `chat/ChatComposer.tsx` | Enter in message box | write | Same result as Send |
 | `chat/ChatComposer.tsx:468` | File input | read | No pending beside the control; success is a chip |
 | `chat/ChatComposer.tsx:428` | Stop | destructive | Pending on the button; result and Retry in the far status line |
 | `chat/ChatComposer.tsx:440` | Steer | write | Disabled only, no pending; result far away |
-| `chat/ChatComposer.tsx` (Send) | write | Pending is a "…" glyph; success is a generic notice; failure has no Retry, though the draft is kept |
-| `views/workspace/ModeDropdown.tsx:77` (mode radios) | write | None. The composer sync that carries the change is at `WorkspaceView.tsx:587` and uses `.catch(() => undefined)`, so a failed change is invisible |
+| `chat/ChatComposer.tsx` | Send | write | Pending is a "…" glyph; success is a generic notice; failure has no Retry, though the draft is kept |
+| `views/workspace/ModeDropdown.tsx:77` | Mode radios | write | None. The composer sync that carries the change is at `WorkspaceView.tsx:587` and uses `.catch(() => undefined)`, so a failed change is invisible |
 | `views/workspace/ModelPicker.tsx:559, 586, 641, 677` (flagged) | Harness, provider, model and effort selects | write | Each also runs the validate call, whose verdict shows. The same composer sync swallows errors |
 
 **Tasks, agents and cloud** (16 partial)
@@ -141,7 +141,7 @@ KnowledgeSection renders its own status block and does not use `ActionStatus`.
 | `TaskReply.tsx:303` (composer) | Steer | write | No pending on the button; a failure has no Retry |
 | `TaskReply.tsx:344` | Retry previous message | write | Disabled during send; no spinner |
 | `TaskReply.tsx:353` | Retry (refused answer) | write | No pending and no disabled state |
-| `CliPermissionCard.tsx` (Allow & Retry, Allow; hosted by `TaskConversation.tsx:173`) | write | No success text; the card vanishes |
+| `CliPermissionCard.tsx` (hosted by `TaskConversation.tsx:173`) | Allow & Retry, Allow | write | No success text; the card vanishes |
 | `views/agents/common.tsx:92` | Retry (tasks load) | read | UNVERIFIED: pending only if `refreshAll` resets the status |
 | `views/agents/SteerPanel.tsx:156` | Send steer | write | No spinner; no Retry, "by design" (see D7) |
 | `views/agents/SteerPanel.tsx:158` | Detach | write | No spinner; success is only a UI change |
@@ -170,6 +170,7 @@ KnowledgeSection renders its own status block and does not use `ActionStatus`.
 Each control below already shows pending, success and failure beside it. Slices S2 through S7 give each one a regression row in its view's feedback test (section 6); slice S8 covers layout stability with the Playwright bounding-box spec.
 
 **Settings** (33)
+
 - `pageSave.tsx:118` Save changes; `pageSave.tsx:102` Enter in a field saves the page
 - `DispatchDefaultsSection.tsx:433` Refresh models; `:437` Clear defaults
 - `WorkClassesSection.tsx:163` Save work classes
@@ -183,11 +184,13 @@ Each control below already shows pending, success and failure beside it. Slices 
 - `StorageSection.tsx:184` Save storage settings; `:198` Confirm and save; `:298` Clean up now
 
 **Workstreams** (18)
+
 - `Manage.tsx:148` Apply to gate; `:190` Revise objective; `:277` Add objective; `:323` Resume workstream; `:328` Suspend workstream; `:333` Prioritize; `:356` Confirm archive; `:436` Link task (line approximate); `:531` Refresh; `:543` Confirm archive of finished tasks; `:625` Create workstream
 - `PlanEditing.tsx:283` Queue task; `:345` Split into N tasks; `:399` Combine into one task; `:419` Confirm remove; `:450` Reassign task; `:565` Apply policy
 - `Repositories.tsx:145` Add repository
 
 **Review** (10)
+
 - `PullRequestCreateCard.tsx:381` Approve pull request; `:390` Deny
 - `QueueRows.tsx:198` Approve; `:211` Reject
 - `ReviewQueue.tsx:248` Refresh
@@ -195,6 +198,7 @@ Each control below already shows pending, success and failure beside it. Slices 
 - `review/ChangeRequestPanel.tsx:88` Submit
 
 **Workspace, chat and activity** (17)
+
 - `CopyButton` uses: `WorkspaceView.tsx:1146`, `:1266`, `:1293`; `WakeNotice.tsx:37`, `:73`; `ThinkingBlock.tsx:36`; `PullRequestLinks.tsx:20`
 - `ActionCard.tsx:190` Approve; `:200` Reject
 - `CopilotSignInCheck.tsx:108` Check Copilot sign-in
@@ -205,6 +209,7 @@ Each control below already shows pending, success and failure beside it. Slices 
 - `chat/ChatImages.tsx:218` Retry image
 
 **Tasks, agents and cloud** (20)
+
 - `TaskDetail.tsx:150` Retry (task load); `:270` Retry; `:274` Cancel; `:280` Actions menu: Retry; `:282` Actions menu: Archive; `:329` Confirm discard
 - `TaskReply.tsx:303` Send or queue message; Stop or interrupt turn
 - `TaskQueueStatus.tsx:54` Refresh queue status
@@ -215,6 +220,7 @@ Each control below already shows pending, success and failure beside it. Slices 
 - `views/cloud/CloudRunDetail.tsx:71` Refresh status; `:74` Read log, load more log, check for new lines
 
 **Shell, projects, MCP, skills and global** (15)
+
 - `ui/shell/DispatchControls.tsx:414` Confirm stop
 - `ui/shell/LocalToolsUsage.tsx:127` Opt-in checkbox; `:145` Refresh now
 - `ui/views/skills/AddSkill.tsx:226` Review; `:318` Install
@@ -259,7 +265,7 @@ Also, Retry buttons that re-run a read should use `pending` (7 controls, listed 
 
 ### 4.5 Proof, pseudo-code only
 
-```
+```text
 // ui/action.tsx (S1): same rules as useAction, one state per key
 function useKeyedActions<K>():
   state: Map<K, ActionState>          // pending | done(outcome) per key
