@@ -214,22 +214,22 @@ describe("standing approvals section", () => {
     expect(within(list).getAllByRole("button", { name: /Revoke standing approval/ })).toHaveLength(1);
   });
 
-  it("grants_section_revoke_announces_in_a_polite_region_and_sends_the_id", async () => {
+  it("grants_section_revoke_announces_in_its_row_and_sends_the_id", async () => {
     const { fake, user } = await section();
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ }));
+    const revoke = await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ });
+    await user.click(revoke);
     await waitFor(() => expect(fake.callsTo("grants.revoke")).toHaveLength(1));
     expect(fake.callsTo("grants.revoke")[0]!.params).toMatchObject({ grant_id: "grant-9f2c1d7e3a" });
-    const region = screen.getByRole("status", { name: "Standing approvals result" });
-    await waitFor(() => expect(region).toHaveTextContent("Standing approval revoked. 2 pending actions stopped."));
-    expect(region).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(within(revoke.closest("li")!).getByRole("status")).toHaveTextContent("Standing approval revoked. 2 pending actions stopped."));
   });
 
   it("grants_section_revoke_shows_pending_on_its_button_and_keeps_the_result", async () => {
     const { fake, user } = await section({ configure: (daemon) => daemon.delayNext("grants.revoke", 200) });
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ }));
-    expect(screen.getByRole("button", { name: /Revoke standing approval: Repository repo/ })).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByText("Revoking…")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("status", { name: "Standing approvals result" })).toHaveTextContent("Standing approval revoked. 2 pending actions stopped."));
+    const revoke = await screen.findByRole("button", { name: /Revoke standing approval: Repository repo/ });
+    await user.click(revoke);
+    expect(revoke).toHaveAttribute("aria-busy", "true");
+    expect(within(revoke.closest("li")!).getByText("Revoking…")).toBeInTheDocument();
+    await waitFor(() => expect(within(revoke.closest("li")!).getByRole("status")).toHaveTextContent("Standing approval revoked. 2 pending actions stopped."));
     expect(fake.callsTo("grants.revoke")).toHaveLength(1);
   });
 
@@ -241,9 +241,9 @@ describe("standing approvals section", () => {
 
   it("grants_section_in_fixture_mode_says_nothing_was_saved", async () => {
     const { fake, user } = await section({ surfaces: createFixtureSurfaces() });
-    await user.click(await screen.findByRole("button", { name: /Revoke standing approval/ }));
-    const region = screen.getByRole("status", { name: "Standing approvals result" });
-    await waitFor(() => expect(region).toHaveTextContent("Fixture data: nothing was saved."));
+    const revoke = await screen.findByRole("button", { name: /Revoke standing approval/ });
+    await user.click(revoke);
+    await waitFor(() => expect(within(revoke.closest("li")!).getByRole("status")).toHaveTextContent("Fixture data: nothing was saved."));
     expect(fake.callsTo("grants.revoke")).toEqual([]);
     expect(fake.callsTo("grants.create")).toEqual([]);
   });
@@ -264,8 +264,8 @@ describe("standing approvals section", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await waitFor(() => expect(fake.callsTo("grants.delete")).toHaveLength(1));
     expect(fake.callsTo("grants.delete")[0]!.params).toMatchObject({ grant_id: "grant-ended0001" });
-    expect(await screen.findByRole("status", { name: "Standing approvals result" })).toHaveTextContent("Standing approval deleted.");
-    expect(await screen.findByText("None yet. Nothing runs without your approval.")).toBeInTheDocument();
+    expect(await screen.findByText(/Standing approval deleted\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete standing approval/ })).not.toBeInTheDocument();
   });
 
   it("grants_section_deletes_an_active_grant_after_confirmation_and_reports_stopped_actions", async () => {
@@ -288,9 +288,7 @@ describe("standing approvals section", () => {
     await waitFor(() => expect(fake.callsTo("grants.delete")).toHaveLength(1));
     expect(fake.callsTo("grants.delete")[0]!.params).toMatchObject({ grant_id: GRANT.id });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByRole("status", { name: "Standing approvals result" })).toHaveTextContent(
-      "Standing approval deleted. 2 pending actions stopped.",
-    );
+    expect(await screen.findByText(/Standing approval deleted\. 2 pending actions stopped\./)).toBeInTheDocument();
   });
 
   it("grants_section_delete_failure_shows_an_alert", async () => {

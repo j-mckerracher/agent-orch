@@ -328,11 +328,12 @@ describe("Agent dispatch defaults", () => {
     const user = userEvent.setup();
     page(services, "agents");
     await user.click(await screen.findByRole("button", { name: "Clear retired choice" }));
-    expect(await screen.findByText("Cleared. Save changes to apply.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Clear retired choice" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Clear defaults" }));
     expect(screen.getByText("Clearing…")).toBeInTheDocument();
     expect(await screen.findByText("Cleared. Save changes to apply.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear retired choice" })).not.toBeInTheDocument();
+    const clearDefaults = screen.getByRole("button", { name: "Clear defaults" });
+    await user.click(clearDefaults);
+    expect(await within(clearDefaults.parentElement!).findByText("Cleared. Save changes to apply.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")).toHaveLength(0);
   });
 

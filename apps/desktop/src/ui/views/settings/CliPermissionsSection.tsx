@@ -1,10 +1,10 @@
 /** Settings > Agent Permissions: time-bound CLI permissions section. Hidden quietly when the daemon lacks `cli_permissions`. */
-import { useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { CliGrant, CliGrantPolicy, CliGrantsSnapshot } from "../../../sources/surfaces/types";
-import { CLEAR_MS } from "../../action";
+import { ActionStatus, CLEAR_MS, useKeyedActions } from "../../action";
 import { Dialog } from "../../Dialog";
 import { basename } from "../../format";
 import { useGate, useServices, useStore, useSurface } from "../../services";
@@ -64,6 +64,8 @@ function CliPermissionsBody({
   const [projectId, setProjectId] = useState<string>("");
   const [busy, setBusy] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const revokes = useKeyedActions<string>();
+  const [departed, setDeparted] = useState<ReadonlyMap<string, number>>(() => new Map());
 
   const working = useRef(false);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,6 +102,10 @@ function CliPermissionsBody({
   const activeGrants = grants.filter((grant) => isCliGrantActive(grant, nowMs));
   const endedGrants = grants.filter((grant) => !isCliGrantActive(grant, nowMs));
   const visibleGrants = showEnded ? grants : activeGrants;
+  // Revoked grants that leave the list keep their results where their rows were until each keyed action clears.
+  const goneEntries = Array.from(departed.entries()).filter(
+    ([id]) => !visibleGrants.some((grant) => grant.id === id) && revokes.actionFor(id).state.phase !== "idle",
+  );
 
   const finish = (kind: "ok" | "bad", text: string, minor = false) => {
     clearTimeout(clearTimer.current);
@@ -134,28 +140,27 @@ function CliPermissionsBody({
     }
   };
 
-  const revoke = async (grant: CliGrant) => {
-    if (locked || working.current) return;
-    working.current = true;
-    setBusy(`revoke:${grant.id}`);
-    setAnnouncement(null);
-    try {
-      const receipt = await source.revoke(grant.id);
-      finish(
-        "ok",
-        receipt.simulated ? `Revoked ${grant.cli}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Revoked ${grant.cli}.`,
-      );
-      reload();
-    } catch (error) {
-      finish("bad", cliRevokeFailureText(asDaemonError(error)));
-    } finally {
-      working.current = false;
-      setBusy(null);
-      rows.current.get(grant.id)?.focus();
-    }
+  const revoke = (grant: CliGrant) => {
+    if (locked) return;
+    const index = visibleGrants.indexOf(grant);
+    void revokes
+      .run(grant.id, "Revoking…", async () => {
+        try {
+          const receipt = await source.revoke(grant.id);
+          setDeparted((prev) => new Map(prev).set(grant.id, index));
+          reload();
+          return {
+            kind: receipt.simulated ? "fixture" : "saved",
+            text: receipt.simulated ? `Revoked ${grant.cli}. ${receipt.notice ?? CLI_FIXTURE_TEXT}` : `Revoked ${grant.cli}.`,
+          };
+        } catch (error) {
+          throw new Error(cliRevokeFailureText(asDaemonError(error)));
+        }
+      })
+      .then(() => rows.current.get(grant.id)?.focus());
   };
 
-  const busyLabel = busy === null ? null : busy === "grant" ? "Allowing…" : "Revoking…";
+  const busyLabel = busy === null ? null : "Allowing…";
   const announced = (
     <div className="settings-result">
       <div role="status" aria-live="polite" aria-label="CLI permissions result">
@@ -308,44 +313,60 @@ function CliPermissionsBody({
         </label>
       )}
 
-      {visibleGrants.length === 0 ? (
+      {visibleGrants.length === 0 && goneEntries.length === 0 ? (
         <p className="settings-hint">No active CLI permissions. Guarded CLIs will prompt before running.</p>
       ) : (
         <ul className="settings-grants" aria-label="CLI permissions">
-          {visibleGrants.map((grant) => {
+          {visibleGrants.map((grant, index) => {
             const chip = cliStatusChip(grant, nowMs);
             const active = isCliGrantActive(grant, nowMs);
             const scope = cliScopeText(grant);
             return (
-              <li
-                key={grant.id}
-                ref={(node) => {
-                  if (node) rows.current.set(grant.id, node);
-                  else rows.current.delete(grant.id);
-                }}
-                tabIndex={-1}
-                className="settings-grant"
-              >
-                <div className="settings-grant-title">
-                  <code>{grant.cli}</code>
-                  <span>{scope}</span>
-                  <Pill tone={chip.tone}>{chip.text}</Pill>
-                </div>
-                <span className="settings-hint">{cliExpiryText(grant, nowMs)}</span>
-                {active && (
-                  <Button
-                    aria-label={`Revoke CLI permission: ${grant.cli} (${scope})`}
-                    aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
-                    disabled={locked || (busy !== null && busy !== `revoke:${grant.id}`)}
-                    pending={busy === `revoke:${grant.id}`}
-                    onClick={() => void revoke(grant)}
-                  >
-                    Revoke
-                  </Button>
-                )}
-              </li>
+              <Fragment key={grant.id}>
+                {goneEntries
+                  .filter(([, at]) => at === index)
+                  .map(([id]) => (
+                    <li key={`gone:${id}`} className="settings-grant">
+                      <ActionStatus action={revokes.actionFor(id)} />
+                    </li>
+                  ))}
+                <li
+                  ref={(node) => {
+                    if (node) rows.current.set(grant.id, node);
+                    else rows.current.delete(grant.id);
+                  }}
+                  tabIndex={-1}
+                  className="settings-grant"
+                >
+                  <div className="settings-grant-title">
+                    <code>{grant.cli}</code>
+                    <span>{scope}</span>
+                    <Pill tone={chip.tone}>{chip.text}</Pill>
+                  </div>
+                  <span className="settings-hint">{cliExpiryText(grant, nowMs)}</span>
+                  {active && (
+                    <Button
+                      aria-label={`Revoke CLI permission: ${grant.cli} (${scope})`}
+                      aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
+                      disabled={locked || busy !== null}
+                      pending={revokes.actionFor(grant.id).pending}
+                      onClick={() => revoke(grant)}
+                    >
+                      Revoke
+                    </Button>
+                  )}
+                  <ActionStatus action={revokes.actionFor(grant.id)} />
+                </li>
+              </Fragment>
             );
           })}
+          {goneEntries
+            .filter(([, at]) => at >= visibleGrants.length)
+            .map(([id]) => (
+              <li key={`gone:${id}`} className="settings-grant">
+                <ActionStatus action={revokes.actionFor(id)} />
+              </li>
+            ))}
         </ul>
       )}
       {locked && (

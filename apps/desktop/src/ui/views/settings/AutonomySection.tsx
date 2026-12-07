@@ -17,6 +17,8 @@ import type { SettingsModel } from "./useSettings";
 export const AUTONOMOUS_LABEL = "Let the orchestrator act on its own";
 export const AUTONOMOUS_CONSEQUENCE =
   "When this is on, the orchestrator starts tasks, retries and cancels them, sends messages to waiting tasks, organizes workstreams, records learnings and routes work to workstreams by itself after your messages, and a workstream's coordinator starts the tasks for work routed to it. Revising a task, merging, removing a repository, holding a decision and saving a preference are never done on its own. When this is off, every action waits for your approval, unless a standing approval covers it.";
+export const AUTONOMOUS_ON_SAVED_TEXT = "Saved. The orchestrator now starts, retries and cancels tasks without asking.";
+export const AUTONOMOUS_OFF_SAVED_TEXT = "Saved. The orchestrator now waits for your approval before it starts, retries or cancels a task.";
 export const CHAT_PR_LABEL = "Propose tasks that end in a pull request";
 export const CHAT_PR_CONSEQUENCE =
   "When this is off, chat can only propose a report or a review on this machine. When it is on, a task you approve from chat can end in a pull request, in a repository set to a pull request mode.";
@@ -88,7 +90,7 @@ interface SwitchSpec {
 }
 
 const SWITCHES: readonly SwitchSpec[] = [
-  { key: "autonomousActions", label: AUTONOMOUS_LABEL, hint: "Starts, retries and cancels tasks without asking.", detail: AUTONOMOUS_CONSEQUENCE, savedText: "Saved." },
+  { key: "autonomousActions", label: AUTONOMOUS_LABEL, hint: "Starts, retries and cancels tasks without asking.", detail: AUTONOMOUS_CONSEQUENCE, savedText: (on) => (on ? AUTONOMOUS_ON_SAVED_TEXT : AUTONOMOUS_OFF_SAVED_TEXT) },
   { key: "chatPrDelivery", label: CHAT_PR_LABEL, hint: "You still approve each one.", detail: CHAT_PR_CONSEQUENCE, savedText: CHAT_PR_SAVED_TEXT },
   { key: "mcpEnabled", label: MCP_LABEL, hint: "Lets chat look up a task's state and report. Read only.", detail: MCP_CONSEQUENCE, savedText: MCP_SAVED_TEXT },
   { key: "unattendedPrTasks", label: UNATTENDED_PR_LABEL, hint: "Starts pull-request tasks without a card.", detail: UNATTENDED_PR_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
