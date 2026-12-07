@@ -2,10 +2,11 @@
 // thing to do next: a proposed action or a question is decided in the row; a candidate opens its own page.
 import { useId, useMemo, useState, type ReactNode } from "react";
 import type { ActionProposal, ConversationTarget, UndeclaredRepository } from "../../../sources/surfaces/types";
-import { asDaemonError, type DaemonError } from "../../../daemon/errors";
+import { asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
 import { Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
+import { ActionStatus, useAction, type Outcome } from "../../action";
 import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
 import {
@@ -157,19 +158,15 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const brief = briefOf(proposal);
   const undeclared = proposal.undeclaredRepository ?? null;
   const repoFolder = undeclared === null ? undefined : env.projectFolders.get(undeclared.projectCode);
-  // Declaring is its own write, never decisions.decide, so it keeps its own pending state and failure.
-  const [declaring, setDeclaring] = useState(false);
-  const [declareError, setDeclareError] = useState<DaemonError | null>(null);
-  const declareRepository = async (target: UndeclaredRepository, folder: string) => {
-    setDeclaring(true);
-    setDeclareError(null);
+  // Declaring is its own write, never decisions.decide, so it keeps its own pending state, result and Retry.
+  const declare = useAction();
+  const declareRepository = async (target: UndeclaredRepository, folder: string): Promise<Outcome> => {
     try {
       await env.declareRepository?.(target.workstreamId, target.workstreamRevision, folder, undeclaredRepositoryName(target));
     } catch (thrown) {
-      setDeclareError(asDaemonError(thrown));
-    } finally {
-      setDeclaring(false);
+      throw new Error(requestErrorText(asDaemonError(thrown), null));
     }
+    return { kind: "saved", text: `Repository ${undeclaredRepositoryName(target)} is declared on ${target.workstreamTitle}.` };
   };
   // Also on a decided row: the card is settled, but the conversation about it does not end. A removed repository
   // coordinator's proposal has no chat to open.
@@ -225,9 +222,9 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
               <Button
                 variant="quiet"
                 aria-label={`Declare repository ${undeclaredRepositoryName(undeclared)} on ${undeclared.workstreamTitle}`}
-                pending={declaring}
+                pending={declare.pending}
                 disabled={deciding || !env.canDecide || !env.connected}
-                onClick={() => void declareRepository(undeclared, repoFolder)}
+                onClick={() => void declare.run("Declaring…", () => declareRepository(undeclared, repoFolder))}
               >
                 Declare repository
               </Button>
@@ -273,11 +270,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
           {requestErrorText(error, null)}
         </Notice>
       )}
-      {declareError !== null && (
-        <Notice tone="bad" role="alert">
-          {requestErrorText(declareError, null)}
-        </Notice>
-      )}
+      {undeclared !== null && <ActionStatus action={declare} />}
       <Disclosure summary="Details">
         <FieldList proposal={proposal} parent={env.parentOf(proposal)} names={env.names} folders={env.projectFolders} />
       </Disclosure>

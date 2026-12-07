@@ -11,6 +11,7 @@ import { WsTabs } from "../ui/views/workstreams/WsTabs";
 import { Button, Disclosure } from "../ui/theme";
 import { Notice, failureText } from "../ui/widgets";
 import { digestHex, deliveryKindOf } from "./binding";
+import { isSafeRelativePath } from "./diff";
 import { ChangeRequestHistoryList, RequestChangesForm, useChangeRequests } from "./ChangeRequestPanel";
 import { EvidencePanel } from "./EvidencePanel";
 import type { ReviewClient } from "./client";
@@ -92,6 +93,8 @@ export function ReviewScreen({
   const { approval, task } = r;
   const requests = useChangeRequests(changeRequestSource, approval);
   const refreshing = useAction();
+  const fileLoading = r.scoped?.state === "loading" ? r.scoped.path : null;
+  const failedFile = r.scoped?.state === "error" ? r.scoped : null;
   // Which decision button was pressed: the session keeps one decision per approval, not per button.
   const [chosen, setChosen] = useState<"approve" | "reject" | null>(null);
   const deciding = (kind: "approve" | "reject") => r.mutation.decision?.phase === "pending" && chosen === kind;
@@ -117,15 +120,22 @@ export function ReviewScreen({
           <ul>
             {r.files.map((f) => (
               <li key={f.path}>
-                <button type="button" aria-pressed={r.selectedPath === f.path} onClick={() => void r.loadPath(f.path)}>
+                <Button
+                  className="rv-file"
+                  aria-pressed={r.selectedPath === f.path}
+                  pending={fileLoading === f.path}
+                  onClick={() => void r.loadPath(f.path)}
+                >
                   {f.path}
-                </button>{" "}
+                </Button>{" "}
                 {f.status} +{f.additions} −{f.deletions}
               </li>
             ))}
           </ul>
         )}
-        {r.diff.status === "too_large" && <PathRequest onRequest={(p) => void r.loadPath(p)} />}
+        {r.diff.status === "too_large" && (
+          <PathRequest pending={fileLoading !== null} onRequest={(p) => void r.loadPath(p)} />
+        )}
         {(r.diff.status === "loading" || r.diff.status === "empty" || r.diff.status === "unavailable") && <p>No file list.</p>}
       </aside>
       <div className="diff-view">
@@ -140,7 +150,19 @@ export function ReviewScreen({
           </p>
         )}
         {r.scoped?.state === "loading" && <p role="status">Loading file diff…</p>}
-        {r.scoped?.state === "error" && <p role="alert">File diff unavailable: {r.scoped.error}</p>}
+        {failedFile !== null && (
+          <p role="alert">
+            File diff unavailable: {failedFile.error}
+            {isSafeRelativePath(failedFile.path) && (
+              <>
+                {" "}
+                <Button variant="quiet" onClick={() => void r.loadPath(failedFile.path)}>
+                  Retry
+                </Button>
+              </>
+            )}
+          </p>
+        )}
         {r.scoped?.note && <p>{r.scoped.note}</p>}
         {(r.scoped?.state === "ok" || (!r.scoped && r.diff.status === "ok")) && (
           <DiffText text={r.scoped?.state === "ok" ? (r.scoped.text ?? "") : r.diff.status === "ok" ? r.diff.text : ""} />
@@ -339,7 +361,7 @@ function DiffText({ text }: { text: string }) {
   );
 }
 
-function PathRequest({ onRequest }: { onRequest: (path: string) => void }) {
+function PathRequest({ pending, onRequest }: { pending: boolean; onRequest: (path: string) => void }) {
   return (
     <form
       className="rv-path"
@@ -352,7 +374,9 @@ function PathRequest({ onRequest }: { onRequest: (path: string) => void }) {
       <label>
         Relative path <input name="path" />
       </label>
-      <button type="submit">Show file diff</button>
+      <Button type="submit" pending={pending}>
+        Show file diff
+      </Button>
     </form>
   );
 }

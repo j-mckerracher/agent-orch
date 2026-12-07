@@ -2,7 +2,7 @@
 // checks and evidence from `review.evidence`, and approves or denies through `approvals.resolve`. The approval record
 // binds the commit. A decision reads the evidence first and goes to that approval id only. A decision whose outcome is
 // unknown keeps its idempotency key, and the card stays unknown until the daemon settles that key.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { DaemonApi } from "../../../daemon/api";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { Approval, ReviewEvidenceWire } from "../../../daemon/types";
@@ -190,6 +190,16 @@ export function PullRequestCreateCard({
   // Each evidence read bumps this: a retry, a check again and an unknown outcome read the approval again.
   const [reads, setReads] = useState(0);
   const again = () => setReads((n) => n + 1);
+  // True while an evidence read and its replays run: Try again, Check again and Settle show it as pending.
+  const [reading, setReading] = useState(false);
+  // The confirmation that a person's Check again or Settle asked for, shown once its read is applied.
+  const wanted = useRef<string | null>(null);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const checkAgain = (text: string) => {
+    wanted.current = text;
+    setConfirmed(null);
+    again();
+  };
 
   // Takes the evidence the daemon reports now, and settles the keys it rules out.
   function apply(wire: ReviewEvidenceWire): LiveApproval {
@@ -222,9 +232,10 @@ export function PullRequestCreateCard({
   }
 
   // Replays the saved keys of a decided approval, so their receipts are kept. Only the approver's session replays: the
-  // daemon refuses any other session before it reads a key, so those keys stay.
-  async function settleDecided(now: LiveApproval): Promise<void> {
-    if (!approver) return;
+  // daemon refuses any other session before it reads a key, so those keys stay. Resolves false if a replay is unconfirmed.
+  async function settleDecided(now: LiveApproval): Promise<boolean> {
+    if (!approver) return true;
+    let settled = true;
     for (const decision of REPLAYS[now.state] ?? []) {
       const fingerprint = decisionKey(approval.id, decision);
       const key = session.keys.get(fingerprint);
@@ -234,15 +245,17 @@ export function PullRequestCreateCard({
       // A key settled or replaced while the replay ran has nothing left to report.
       else if (session.keys.get(fingerprint) === key) {
         setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
+        settled = false;
       }
     }
+    return settled;
   }
 
   useEffect(() => {
     let current = true;
     // A receipt stored while this read is in flight means the reply describes a state that has since changed.
     const receiptAtStart = session.state().resolved[approval.id];
-    setLoadFailure(null);
+    setReading(true);
     api
       .reviewEvidence(task, approval.id)
       .then((wire) => {
@@ -252,7 +265,14 @@ export function PullRequestCreateCard({
           again();
           return;
         }
-        void settleDecided(apply(wire));
+        const asked = wanted.current;
+        wanted.current = null;
+        setLoadFailure(null);
+        void settleDecided(apply(wire)).then((settled) => {
+          if (!current) return;
+          setReading(false);
+          if (settled && asked !== null) setConfirmed(asked);
+        });
       })
       .catch((error: unknown) => {
         if (!current) return;
@@ -260,6 +280,8 @@ export function PullRequestCreateCard({
           again();
           return;
         }
+        wanted.current = null;
+        setReading(false);
         const reason = asDaemonError(error);
         if (reason.kind === "not-found") {
           forget(session, approval.id);
@@ -282,6 +304,7 @@ export function PullRequestCreateCard({
     session.update((state) => ({ ...state }));
     setSending(decision);
     setActionFailure(null);
+    setConfirmed(null);
     let sent = false;
     let reused = false;
     try {
@@ -366,13 +389,14 @@ export function PullRequestCreateCard({
       </p>
       <p>Candidate {FULL_SHA.test(bound) ? <code>{bound}</code> : "Not shown: not a full commit id."}</p>
       {facts !== null && <Evidence facts={facts} />}
-      {facts === null && loadFailure === null && <p>Loading the evidence.</p>}
+      {facts === null && (loadFailure === null || reading) && <p>Loading the evidence.</p>}
       {loadFailure !== null && (
         <p role="alert">
-          {loadFailure} <Button onClick={again}>Try again</Button>
+          {loadFailure} <Button pending={reading} onClick={again}>Try again</Button>
         </p>
       )}
       {facts !== null && <p role="status">{busy ? SENDING : PHASE_TEXT[phase]}</p>}
+      {confirmed !== null && <p role="status">{confirmed}</p>}
       {actionFailure !== null && <p role="alert">{actionFailure}</p>}
       {open && (
         <>
@@ -396,7 +420,11 @@ export function PullRequestCreateCard({
             >
               Deny
             </Button>
-            {phase === "unknown" && !busy && <Button onClick={again}>Check again</Button>}
+            {phase === "unknown" && !busy && (
+              <Button pending={reading} onClick={() => checkAgain("Checked the approval with the daemon.")}>
+                Check again
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -404,7 +432,9 @@ export function PullRequestCreateCard({
         !busy &&
         (approver ? (
           <p>
-            <Button onClick={again}>Settle the earlier decision</Button>
+            <Button pending={reading} onClick={() => checkAgain("The earlier decision is confirmed.")}>
+              Settle the earlier decision
+            </Button>
           </p>
         ) : (
           <p>{APPROVER_REQUIRED_NOTICE}</p>
