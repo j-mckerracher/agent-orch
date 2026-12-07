@@ -1223,7 +1223,7 @@ impl Inner {
     /// The run room a placement may use: the same arithmetic the cloud dispatch uses for its claims (DPES-1296).
     fn overflow_room(&self) -> usize {
         let caps = self.config.cloud_caps;
-        match self
+        let run_room = match self
             .store
             .count_cloud_tasks(TaskState::Running, caps.max_concurrent)
         {
@@ -1238,9 +1238,24 @@ impl Inner {
                     "cloud_dispatch_unreadable",
                     &[("error", error.to_string().as_str())],
                 );
-                0
+                return 0;
             }
-        }
+        };
+        let queue_room = match self
+            .store
+            .count_cloud_tasks(TaskState::Queued, caps.max_queued)
+        {
+            Ok(queued) => caps.max_queued.saturating_sub(queued),
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_dispatch_unreadable",
+                    &[("error", error.to_string().as_str())],
+                );
+                return 0;
+            }
+        };
+        run_room.min(queue_room)
     }
 
     /// The facts that keep a held task local whatever its hold (DPES-1296). Project consent and the cloud grant are read

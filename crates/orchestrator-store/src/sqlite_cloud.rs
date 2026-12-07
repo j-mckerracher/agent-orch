@@ -623,6 +623,7 @@ impl SqliteStore {
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND json_type(contract_json, '$.cloud_overflow') = 'object' \
                  AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state IN (?, ?)) \
+                 AND EXISTS (SELECT 1 FROM orchestrator_settings WHERE id = 1 AND cloud_overflow_enabled = 1) \
                  AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
                      AND project_defaults.cloud_execution = 1 AND project_defaults.cloud_overflow = 1)",
             )
