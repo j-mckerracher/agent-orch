@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useServices } from "../../services";
 import { useShellTier } from "../../shell/useShellTier";
@@ -129,13 +129,55 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
   const { router } = useServices();
   const titleId = useId();
   const descId = useId();
+  const tooltipId = useId();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const [colorMode, setColorMode] = useState<ColorMode>("status");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [scroll, setScroll] = useState({ left: 0, top: 0 });
+  const [scroll, setScroll] = useState({ left: 0, top: 0, width: 0 });
   const layout = useMemo(() => layoutGraph(tasks), [tasks]);
   const rows = useMemo(() => textDependencies(tasks), [tasks]);
   const narrow = tier === "narrow";
   const withEdges = rows.filter((row) => row.predecessors.length > 0 || row.external.length > 0);
+  const visualById = useMemo(
+    () => new Map(layout.nodes.map((node) => [node.task.id, node.visualState])),
+    [layout.nodes],
+  );
+
+  useEffect(() => {
+    if (activeId === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActiveId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeId]);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
+  const cancelClose = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+  const showStation = (id: string) => {
+    cancelClose();
+    const viewportWidth = scrollRef.current?.clientWidth ?? 0;
+    if (viewportWidth > 0 && viewportWidth !== scroll.width) {
+      setScroll((prev) => ({ ...prev, width: viewportWidth }));
+    }
+    setActiveId(id);
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimerRef.current = window.setTimeout(() => setActiveId(null), 150);
+  };
 
   if (tasks.length === 0) {
     return (
@@ -152,9 +194,13 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
   const pct = Math.round((layout.done * 100) / layout.total);
   const activeNode = layout.nodes.find((node) => node.task.id === activeId);
   const activeDeps = rows.find((row) => row.task.id === activeId);
-  // A station in the right half opens its tooltip leftwards, so the tooltip stays inside the drawing.
-  const anchorRight = activeNode !== undefined && activeNode.x < layout.width / 2;
-
+  const viewportW = scroll.width > 0 ? scroll.width : layout.width;
+  const visibleX = activeNode !== undefined ? activeNode.x - scroll.left : 0;
+  const anchorRight = activeNode !== undefined && visibleX < viewportW / 2;
+  const rawTooltipLeft = visibleX + (anchorRight ? TOOLTIP_GAP : -TOOLTIP_GAP);
+  const tooltipLeft = anchorRight
+    ? Math.max(8, Math.min(rawTooltipLeft, Math.max(8, viewportW - 268)))
+    : Math.max(268, Math.min(rawTooltipLeft, Math.max(268, viewportW - 8)));
   const openTask = (task: WsTask) => {
     if (!task.openable) return;
     router.navigate({ name: "task", projectId: task.projectId, taskId: task.id });
@@ -185,12 +231,17 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
           </div>
           <div className="ws-subway-frame">
             <div
+              ref={scrollRef}
               className="ws-graph-scroll"
               role="region"
               aria-label="Progress map drawing"
               tabIndex={0}
               onScroll={(event) =>
-                setScroll({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })
+                setScroll({
+                  left: event.currentTarget.scrollLeft,
+                  top: event.currentTarget.scrollTop,
+                  width: event.currentTarget.clientWidth,
+                })
               }
             >
               <svg
@@ -235,6 +286,7 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
                       role={task.openable ? "button" : "img"}
                       tabIndex={0}
                       aria-label={node.criticalPath ? `${label}, on the critical path` : label}
+                      aria-describedby={activeId === task.id ? tooltipId : undefined}
                       data-testid="graph-node"
                       data-state={task.state}
                       data-visual-state={visualState}
@@ -252,9 +304,9 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
                           openTask(task);
                         }
                       }}
-                      onMouseEnter={() => setActiveId(task.id)}
-                      onMouseLeave={() => setActiveId(null)}
-                      onFocus={() => setActiveId(task.id)}
+                      onMouseEnter={() => showStation(task.id)}
+                      onMouseLeave={scheduleClose}
+                      onFocus={() => showStation(task.id)}
                       onBlur={() => setActiveId(null)}
                     >
                       {live && <circle className="ws-live-halo" r={STATION_R + 5} />}
@@ -275,12 +327,15 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
             </div>
             {activeNode && activeDeps && (
               <div
+                id={tooltipId}
                 role="tooltip"
                 className={anchorRight ? "ws-subway-tooltip" : "ws-subway-tooltip ws-subway-tooltip-left"}
                 style={{
-                  left: activeNode.x - scroll.left + (anchorRight ? TOOLTIP_GAP : -TOOLTIP_GAP),
+                  left: tooltipLeft,
                   top: activeNode.y - scroll.top - 10,
                 }}
+                onMouseEnter={cancelClose}
+                onMouseLeave={scheduleClose}
               >
                 <span>{taskLabelOf(activeNode.task)}</span>
                 <span>{activeNode.task.state}</span>
@@ -346,24 +401,34 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
       )}
       <Disclosure
         key={narrow ? "narrow" : "wide"}
-        summary="Dependencies as text"
-        count={withEdges.length}
+        summary={narrow ? "Tasks and dependencies as text" : "Dependencies as text"}
+        count={narrow ? rows.length : withEdges.length}
         defaultOpen={narrow}
         className="ws-graph-text"
       >
-        {withEdges.length === 0 ? (
+        {(narrow ? rows : withEdges).length === 0 ? (
           <p>No dependencies recorded.</p>
         ) : (
           <ul className="ws-deps">
-            {withEdges.map(({ task, predecessors, external }) => (
-              <li key={task.id}>
-                <b>{taskLabelOf(task)}</b> ({statusWords(task)}) waits on:{" "}
-                {[
-                  ...predecessors.map((predecessor) => `${taskLabelOf(predecessor)} (${statusWords(predecessor)})`),
-                  ...external.map((id) => `${id} (not in this workstream, state unknown)`),
-                ].join("; ")}
-              </li>
-            ))}
+            {(narrow ? rows : withEdges).map(({ task, predecessors, external }) => {
+              const visual = visualById.get(task.id);
+              const stateText = visual ? STATE_NAME[visual] : statusWords(task);
+              const hasDeps = predecessors.length > 0 || external.length > 0;
+              return (
+                <li key={task.id}>
+                  <b>{taskLabelOf(task)}</b> ({stateText})
+                  {hasDeps
+                    ? ` waits on: ${[
+                        ...predecessors.map((predecessor) => {
+                          const pv = visualById.get(predecessor.id);
+                          return `${taskLabelOf(predecessor)} (${pv ? STATE_NAME[pv] : statusWords(predecessor)})`;
+                        }),
+                        ...external.map((id) => `${id} (not in this workstream, state unknown)`),
+                      ].join("; ")}`
+                    : ""}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Disclosure>

@@ -205,12 +205,14 @@ export function layoutGraph(tasks: readonly WsTask[]): GraphLayout {
     if (end === undefined || (longest.get(id) ?? 0) > (longest.get(end) ?? 0)) end = id;
   }
   const criticalIds = new Set<string>();
+  const criticalEdges = new Set<string>();
   if (end !== undefined && ((longest.get(end) ?? 0) >= 2 || openIds.size === 1)) {
     for (let cur: string | undefined = end; cur !== undefined && !criticalIds.has(cur); cur = previous.get(cur)) {
       criticalIds.add(cur);
+      const prev = previous.get(cur);
+      if (prev !== undefined) criticalEdges.add(`${prev}>${cur}`);
     }
   }
-
   // One column per depth; a column wraps into sub-columns of MAX_STACK_ROWS stations.
   const columns = new Map<number, WsTask[]>();
   for (const task of drawn) {
@@ -257,7 +259,12 @@ export function layoutGraph(tasks: readonly WsTask[]): GraphLayout {
     for (const id of knownDeps(node.task)) {
       const from = position.get(id);
       if (from) {
-        edges.push({ from: id, to: node.task.id, path: curve(from, node), criticalPath: from.criticalPath && node.criticalPath });
+        edges.push({
+          from: id,
+          to: node.task.id,
+          path: curve(from, node),
+          criticalPath: criticalEdges.has(`${id}>${node.task.id}`),
+        });
       }
     }
   }

@@ -136,3 +136,16 @@ describe("agentKeyOf", () => {
     expect(agentKeyOf(task("t", [], { agent: "  " }))).toBe("unassigned");
   });
 });
+
+describe("criticalPath edges", () => {
+  it("marks only edges on the selected longest open chain, not shortcut edges between critical endpoints", () => {
+    const a = task("a", [], { state: "Running" });
+    const b = task("b", ["a"], { state: "Queued" });
+    const c = task("c", ["a", "b"], { state: "Queued" });
+    const layout = layoutGraph([a, b, c]);
+    const edgeByKey = new Map(layout.edges.map((e) => [`${e.from}>${e.to}`, e.criticalPath]));
+    expect(edgeByKey.get("a>b")).toBe(true);
+    expect(edgeByKey.get("b>c")).toBe(true);
+    expect(edgeByKey.get("a>c")).toBe(false);
+  });
+});

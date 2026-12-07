@@ -642,7 +642,7 @@
   color: var(--ink);
   box-shadow: var(--shadow-popover);
   font-size: 12px;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .ws-subway-tooltip-left {
