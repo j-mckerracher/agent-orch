@@ -174,9 +174,14 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
     }
     setActiveId(id);
   };
+  const handleStationLeave = (related: EventTarget | null) => {
+    if (related instanceof Element && related.closest(".ws-subway-tooltip")) return;
+    cancelClose();
+    setActiveId(null);
+  };
   const scheduleClose = () => {
     cancelClose();
-    closeTimerRef.current = window.setTimeout(() => setActiveId(null), 150);
+    setActiveId(null);
   };
 
   if (tasks.length === 0) {
@@ -305,7 +310,7 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
                         }
                       }}
                       onMouseEnter={() => showStation(task.id)}
-                      onMouseLeave={scheduleClose}
+                      onMouseLeave={(event) => handleStationLeave(event.relatedTarget)}
                       onFocus={() => showStation(task.id)}
                       onBlur={() => setActiveId(null)}
                     >
@@ -401,7 +406,7 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
       )}
       <Disclosure
         key={narrow ? "narrow" : "wide"}
-        summary={narrow ? "Tasks and dependencies as text" : "Dependencies as text"}
+        summary="Dependencies as text"
         count={narrow ? rows.length : withEdges.length}
         defaultOpen={narrow}
         className="ws-graph-text"
@@ -412,7 +417,7 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
           <ul className="ws-deps">
             {(narrow ? rows : withEdges).map(({ task, predecessors, external }) => {
               const visual = visualById.get(task.id);
-              const stateText = visual ? STATE_NAME[visual] : statusWords(task);
+              const stateText = visual === "stalled" || visual === "ready" ? STATE_NAME[visual] : statusWords(task);
               const hasDeps = predecessors.length > 0 || external.length > 0;
               return (
                 <li key={task.id}>
@@ -421,7 +426,9 @@ export function DependencyGraph({ title = "Workstream", tasks }: { title?: strin
                     ? ` waits on: ${[
                         ...predecessors.map((predecessor) => {
                           const pv = visualById.get(predecessor.id);
-                          return `${taskLabelOf(predecessor)} (${pv ? STATE_NAME[pv] : statusWords(predecessor)})`;
+                          return `${taskLabelOf(predecessor)} (${
+                            pv === "stalled" || pv === "ready" ? STATE_NAME[pv] : statusWords(predecessor)
+                          })`;
                         }),
                         ...external.map((id) => `${id} (not in this workstream, state unknown)`),
                       ].join("; ")}`
