@@ -78,6 +78,103 @@ export function useAction() {
 
 export type Action = ReturnType<typeof useAction>;
 
+/** What `useKeyedActions` returns: one run per key, and a per-key Action for `ActionStatus`. */
+export interface KeyedActions<K> {
+  run: (key: K, text: string, fn: () => Promise<Outcome>) => Promise<void>;
+  retry: (key: K) => void;
+  clear: (key: K) => void;
+  actionFor: (key: K) => Action;
+}
+
+/**
+ * useAction for a list: each key (a row id) has its own pending and result, and rows run in parallel. The rules are
+ * useAction's, applied per key. `actionFor(key)` gives the Action that `ActionStatus` takes, so the status sits in
+ * the row:
+ *
+ *   const rows = useKeyedActions<string>();
+ *   <Button pending={rows.actionFor(id).pending} onClick={() => void rows.run(id, "Unlinking…", () => unlink(id))}>
+ *   <ActionStatus action={rows.actionFor(id)} />
+ */
+export function useKeyedActions<K>(): KeyedActions<K> {
+  const [states, setStates] = useState<ReadonlyMap<K, ActionState>>(() => new Map());
+  const running = useRef(new Set<K>());
+  const last = useRef(new Map<K, { text: string; fn: () => Promise<Outcome> }>());
+  const timers = useRef(new Map<K, ReturnType<typeof setTimeout>>());
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    const pendingTimers = timers.current;
+    return () => {
+      mounted.current = false;
+      for (const timer of pendingTimers.values()) clearTimeout(timer);
+      pendingTimers.clear();
+    };
+  }, []);
+
+  const setRow = useCallback((key: K, next: ActionState) => {
+    setStates((prev) => new Map(prev).set(key, next));
+  }, []);
+
+  const forget = useCallback((key: K) => {
+    clearTimeout(timers.current.get(key));
+    timers.current.delete(key);
+    setStates((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
+  const clear = useCallback((key: K) => {
+    if (!running.current.has(key)) forget(key);
+  }, [forget]);
+
+  const run = useCallback(async (key: K, text: string, fn: () => Promise<Outcome>) => {
+    if (running.current.has(key)) return;
+    running.current.add(key);
+    last.current.set(key, { text, fn });
+    clearTimeout(timers.current.get(key));
+    setRow(key, { phase: "pending", text });
+    const started = Date.now();
+    let outcome: Outcome;
+    try {
+      outcome = await fn();
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "That did not work. Try again.";
+      outcome = { kind: "failed", text: message };
+    }
+    const wait = MIN_PENDING_MS - (Date.now() - started);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    running.current.delete(key);
+    if (!mounted.current) return;
+    setRow(key, { phase: "done", outcome });
+    if (outcome.kind !== "failed" && outcome.kind !== "committed") {
+      timers.current.set(key, setTimeout(() => forget(key), CLEAR_MS));
+    }
+  }, [setRow, forget]);
+
+  /** Runs the key's last action again with the values it had. */
+  const retry = useCallback((key: K) => {
+    const previous = last.current.get(key);
+    if (previous) void run(key, previous.text, previous.fn);
+  }, [run]);
+
+  const actionFor = useCallback((key: K): Action => {
+    const state = states.get(key) ?? IDLE;
+    return {
+      state,
+      pending: state.phase === "pending",
+      run: (text, fn) => run(key, text, fn),
+      retry: () => retry(key),
+      clear: () => clear(key),
+    };
+  }, [states, run, retry, clear]);
+
+  return { run, retry, clear, actionFor };
+}
+
 /**
  * The result of an action, right beside its control. The polite status region is always mounted, so a result that
  * appears is announced; a failure is an alert with Retry. The glyph and the words carry the meaning, not the color.
