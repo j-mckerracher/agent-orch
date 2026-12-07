@@ -857,6 +857,7 @@ pub(crate) struct Executor {
 #[derive(Default)]
 pub(crate) struct CloudReconcile {
     pub(crate) polling: AtomicBool,
+    pub(crate) delivery_checking: AtomicBool,
     pub(crate) last_started: Mutex<Option<Instant>>,
     pub(crate) cursor: Mutex<i64>,
     /// The `Verifying` cloud candidate the next pass reads after (DPES-882 approval gate).

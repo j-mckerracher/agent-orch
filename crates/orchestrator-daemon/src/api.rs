@@ -2284,10 +2284,11 @@ impl DaemonApi {
             .store
             .correlation_ids_by_attempt(&task_ids)
             .map_err(map_store_error)?;
+        let placement_waits = self.store.placement_waits().map_err(map_store_error)?;
         let rows = tasks
             .iter()
             .map(|task| {
-                let mut row = self.task_json_with(task, &correlation_ids)?;
+                let mut row = self.task_json_with(task, &correlation_ids, &placement_waits)?;
                 if let Some(stall) = self.stalls.get(&task.contract.id) {
                     row["stalled"] = serde_json::to_value(stall).map_err(|_| RpcError::Internal)?;
                 }
@@ -2304,14 +2305,16 @@ impl DaemonApi {
             .store
             .correlation_ids_by_attempt(std::slice::from_ref(&record.contract.id))
             .map_err(map_store_error)?;
-        self.task_json_with(record, &correlation_ids)
+        let placement_waits = self.store.placement_waits().map_err(map_store_error)?;
+        self.task_json_with(record, &correlation_ids, &placement_waits)
     }
 
-    /// As [`Self::task_json`], with the correlation ids of the task's attempts already read, so a list reads them once.
+    /// As [`Self::task_json`], with the correlation ids and placement waits already read, so a list reads them once.
     fn task_json_with(
         &self,
         record: &orchestrator_store::TaskRecord,
         correlation_ids: &HashMap<String, HashMap<String, String>>,
+        placement_waits: &std::collections::BTreeMap<String, String>,
     ) -> Result<Value, RpcError> {
         let mut value = crate::task_view::task_view(record).map_err(|_| RpcError::Internal)?;
         let request = self
@@ -2350,8 +2353,7 @@ impl DaemonApi {
             }),
             None => Value::Null,
         };
-        let mut waits = self.store.placement_waits().map_err(map_store_error)?;
-        value["placement_wait"] = json!(waits.remove(&record.contract.id));
+        value["placement_wait"] = json!(placement_waits.get(&record.contract.id));
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)

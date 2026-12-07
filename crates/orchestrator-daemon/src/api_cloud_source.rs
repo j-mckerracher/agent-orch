@@ -66,26 +66,57 @@ pub(crate) fn choose_source(
 /// The owner's GitHub source, read at most once per `GITHUB_SOURCE_TTL` by the overflow pass (DPES-1292). A submit reads
 /// it fresh, so a run is never submitted on a stale answer.
 #[derive(Default)]
-pub(crate) struct GithubSourceCache(Mutex<Option<(Instant, GithubSource)>>);
+pub(crate) struct GithubSourceCache(Mutex<GithubSourceCacheState>);
+
+#[derive(Default)]
+struct GithubSourceCacheState {
+    entry: Option<(Instant, GithubSource)>,
+    refreshing: bool,
+}
 
 impl GithubSourceCache {
     /// The cached source while it is fresh. Otherwise `read` answers, and its answer is cached.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn current(
         &self,
         read: impl FnOnce() -> Result<GithubSource, CloudRefusal>,
     ) -> Result<GithubSource, CloudRefusal> {
-        let mut cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, source)) = *cached {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, source)) = state.entry {
             if at.elapsed() < GITHUB_SOURCE_TTL {
                 return Ok(source);
             }
         }
         let source = read()?;
-        *cached = Some((Instant::now(), source));
+        state.entry = Some((Instant::now(), source));
         Ok(source)
     }
-}
 
+    /// Non-blocking read for the scheduler: returns the cached fresh value (if any) and whether the caller
+    /// should spawn a background refresh (at most one refresh runs at a time).
+    pub(crate) fn read_cached(&self) -> (Option<GithubSource>, bool) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, source)) = state.entry {
+            if at.elapsed() < GITHUB_SOURCE_TTL {
+                return (Some(source), false);
+            }
+        }
+        let start = !state.refreshing;
+        if start {
+            state.refreshing = true;
+        }
+        (None, start)
+    }
+
+    /// Records the result of a background refresh and releases the in-flight flag.
+    pub(crate) fn finish_refresh(&self, result: Result<GithubSource, CloudRefusal>) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(source) = result {
+            state.entry = Some((Instant::now(), source));
+        }
+        state.refreshing = false;
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

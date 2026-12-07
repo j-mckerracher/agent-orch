@@ -854,7 +854,9 @@ impl DaemonApi {
             ))
         });
         started.map_err(|failure| {
-            record_run_failure(&self.store, &self.config.diagnostics, task_id, &failure);
+            if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
+                record_run_failure(&self.store, &self.config.diagnostics, task_id, &failure);
+            }
             failure.into_rpc()
         })
     }
@@ -1086,6 +1088,9 @@ impl Inner {
                 },
             )
         };
+        if !settings.cloud_overflow_enabled {
+            self.clear_all_placement_waits();
+        }
         for candidate in &candidates {
             let Some(task) = by_id.get(candidate.task_id) else {
                 continue;
@@ -1099,7 +1104,6 @@ impl Inner {
             self.take_back_placed();
         }
     }
-
     /// Places one held task on the cloud after its checks pass. A check that fails for good keeps the task local.
     fn place_overflowed(
         &self,
@@ -1114,7 +1118,9 @@ impl Inner {
         match self.overflow_check(&task.contract.project_id, github) {
             OverflowCheck::Refused(code) => self.refuse_overflow(task_id, code),
             OverflowCheck::Waiting(reason) => self.wait_for_github(task_id, reason),
-            OverflowCheck::GithubOff => {}
+            OverflowCheck::GithubOff => {
+                let _ = self.store.set_placement_wait(task_id, None);
+            }
             OverflowCheck::Unreadable(error) => diag.error(
                 "cloud",
                 "cloud_overflow_unreadable",
@@ -1186,6 +1192,10 @@ impl Inner {
         }
     }
 
+    /// Clears every queued placement wait when overflow is disabled.
+    fn clear_all_placement_waits(&self) {
+        let _ = self.store.clear_placement_waits();
+    }
     /// Whether the project's repository can take a placement: origin is a GitHub repository, and the base branch names a
     /// commit that origin holds (DPES-1296). A read that fails is retried on a later pass.
     fn overflow_check(
@@ -1230,15 +1240,30 @@ impl Inner {
         }
     }
 
-    /// The owner's GitHub source, read at most once per TTL (DPES-1292). The controller is asked only when stale.
-    pub(crate) fn github_source(&self) -> Result<GithubSource, CloudRefusal> {
-        self.cloud_reconcile.github_source.current(|| {
-            let client =
-                connect(&self.config.cloud).map_err(|_| CloudRefusal::GithubUnreachable)?;
-            github_source_of(client.github_status())
-        })
+    /// The owner's GitHub source, read from the non-blocking cache (DPES-1292). When the cache is stale or cold,
+    /// triggers an async background refresh so `schedule_pass` never blocks on credential/HTTP timeouts.
+    pub(crate) fn github_source(self: &Arc<Self>) -> Result<GithubSource, CloudRefusal> {
+        let (cached, needs_refresh) = self.cloud_reconcile.github_source.read_cached();
+        if needs_refresh {
+            let inner = Arc::clone(self);
+            if std::thread::Builder::new()
+                .name("cloud-github-source".to_owned())
+                .spawn(move || {
+                    let result = connect(&inner.config.cloud)
+                        .map_err(|_| CloudRefusal::GithubUnreachable)
+                        .and_then(|client| github_source_of(client.github_status()));
+                    inner.cloud_reconcile.github_source.finish_refresh(result);
+                    inner.request_pass();
+                })
+                .is_err()
+            {
+                self.cloud_reconcile
+                    .github_source
+                    .finish_refresh(Err(CloudRefusal::GithubUnreachable));
+            }
+        }
+        cached.ok_or(CloudRefusal::GithubUnreachable)
     }
-
     /// Returns every placed queued task with no cloud request row to the local queue, a bounded page at a time. A task
     /// a worker holds a claim on is in flight, so its submit owns it (DPES-1296).
     fn take_back_placed(&self) {
@@ -2038,7 +2063,17 @@ fn run_source<U: Uploader>(
     diag: &orchestrator_diagnostics::Diagnostics,
 ) -> Result<(submit::SubmitSource, Option<DependencyBundle>), LaunchFailure> {
     let github = github_source_of(uploader.github_status()).map_err(LaunchFailure::Refused)?;
-    match choose_source(placed, github).map_err(LaunchFailure::Refused)? {
+    let choice = match choose_source(placed, github).map_err(LaunchFailure::Refused)? {
+        SourceChoice::Reference if !placed => {
+            match commit_on_origin(&derived.repo, &derived.commit) {
+                Ok(true) => SourceChoice::Reference,
+                Ok(false) => SourceChoice::Upload,
+                Err(_) => SourceChoice::Upload,
+            }
+        }
+        choice => choice,
+    };
+    match choice {
         SourceChoice::Reference => {
             let tree = match derived.tree.as_deref() {
                 Some(tree) => tree.to_vec(),
@@ -2390,7 +2425,11 @@ fn submit_with_retries<U: Uploader>(
     if matches!(
         &answer,
         Err(LaunchFailure::Refused(
-            CloudRefusal::SubmitAttemptsExhausted { .. } | CloudRefusal::SubmitRejected { .. }
+            CloudRefusal::SubmitAttemptsExhausted { .. }
+                | CloudRefusal::SubmitRejected { .. }
+                | CloudRefusal::GithubNotConnected
+                | CloudRefusal::GithubAuthorizationExpired
+                | CloudRefusal::GithubSourceOff
         ))
     ) && store
         .cloud_outcome_unknown(task_id)
@@ -2562,6 +2601,17 @@ pub(super) fn submit_attempts(
             }
             Err(error) if awaits_settlement(&error) => {
                 return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
+            }
+            Err(CloudError::Http { ref code, .. }) if code == "github_not_connected" => {
+                return Err(LaunchFailure::Refused(CloudRefusal::GithubNotConnected))
+            }
+            Err(CloudError::Http { ref code, .. }) if code == "github_authorization_expired" => {
+                return Err(LaunchFailure::Refused(
+                    CloudRefusal::GithubAuthorizationExpired,
+                ))
+            }
+            Err(CloudError::Http { ref code, .. }) if code == "github_source_off" => {
+                return Err(LaunchFailure::Refused(CloudRefusal::GithubSourceOff))
             }
             Err(error) => {
                 return Err(LaunchFailure::Refused(CloudRefusal::SubmitRejected {

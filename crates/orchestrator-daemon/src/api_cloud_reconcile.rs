@@ -64,7 +64,7 @@ impl RunPort for Client {
     ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
-            let delivery = delivery_claim(&fetched.result);
+            let delivery = delivery_claim(run_id, &fetched.result);
             // Verifying and stamping write objects and records, never a ref, so they run outside the review checkout lock.
             let prepared = import::prepare_review_ref(repo, &fetched, stamp)?;
             // Only the ref writes run under the review checkout lock: their revalidation and rollback go with them.
@@ -769,27 +769,28 @@ pub(super) fn settle_import(
 }
 
 /// The commit a finished run's result says it pushed to its branch, or `None` when the result names no push
-/// (DPES-1292). Only the return step's branch and a full commit id are taken. Anything else is left unchecked.
-fn delivery_claim(result: &Value) -> Option<orchestrator_store::DeliveryClaim> {
+/// (DPES-1292). Only the exact `chore/mcao-{run_id}` branch (within the store's 200-char bound) and a full
+/// commit id are taken. Anything else is left unchecked.
+fn delivery_claim(run_id: &str, result: &Value) -> Option<orchestrator_store::DeliveryClaim> {
     let delivery = result.get("delivery")?;
     let pushed = matches!(
         delivery.get("outcome")?.as_str()?,
         "pr_opened" | "pushed_pr_failed"
     );
     let branch = delivery.get("branch")?.as_str()?;
+    let expected = format!("chore/mcao-{run_id}");
     let sha = delivery.get("pushed_sha")?.as_str()?;
     let full_sha = sha.len() == 40
         && sha
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    (pushed && branch.starts_with("chore/mcao-") && full_sha).then(|| {
+    (pushed && branch == expected && branch.len() <= 200 && full_sha).then(|| {
         orchestrator_store::DeliveryClaim {
             branch: branch.to_owned(),
             pushed_sha: sha.to_owned(),
         }
     })
 }
-
 /// Reads the head of a branch on origin for the delivery check (DPES-1292). Production reads the remote with the owner's
 /// own git sign-in. Tests answer from a fake.
 pub(crate) trait DeliveryRemote {
@@ -913,7 +914,7 @@ impl Inner {
     /// polls the running cloud tasks and starts an import for each succeeded run a free import slot allows. Local
     /// decisions go first, so a slow poll cannot delay them (DPES-882).
     fn run_cloud_pass(self: &Arc<Self>) {
-        check_pending_deliveries(&self.store, &OriginRemote, &self.config.diagnostics);
+        self.start_delivery_checks();
         let mut verifying = self
             .cloud_reconcile
             .verifying
@@ -955,7 +956,39 @@ impl Inner {
         drop(imports);
     }
 
-    /// Starts the worker that imports `run_id` into `task_id`, if an import slot is free and no worker holds
+    /// Runs pending delivery checks on a dedicated single-flight background thread so slow/unreachable
+    /// origins never stall candidate approvals or cloud-run reconciliation.
+    fn start_delivery_checks(self: &Arc<Self>) {
+        if self
+            .cloud_reconcile
+            .delivery_checking
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let inner = Arc::clone(self);
+        if thread::Builder::new()
+            .name("cloud-delivery-check".to_owned())
+            .spawn(move || {
+                struct Reset(Arc<Inner>);
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        self.0
+                            .cloud_reconcile
+                            .delivery_checking
+                            .store(false, Ordering::Release);
+                    }
+                }
+                let _reset = Reset(Arc::clone(&inner));
+                check_pending_deliveries(&inner.store, &OriginRemote, &inner.config.diagnostics);
+            })
+            .is_err()
+        {
+            self.cloud_reconcile
+                .delivery_checking
+                .store(false, Ordering::Release);
+        }
+    }
     /// the task. Returns whether it started: a run not started stays queued (DPES-882).
     fn start_cloud_import(self: &Arc<Self>, task_id: String, run_id: String) -> bool {
         let imports = &self.cloud_reconcile.imports;

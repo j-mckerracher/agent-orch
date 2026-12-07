@@ -690,6 +690,17 @@ impl SqliteStore {
             Ok(changed.rows_affected() == 1)
         })
     }
+    /// Clears every queued placement wait (for example when cloud overflow is disabled).
+    pub fn clear_placement_waits(&self) -> Result<u64, StoreError> {
+        self.call(move |pool| async move {
+            let cleared = sqlx::query(
+                "UPDATE tasks SET placement_wait = NULL WHERE placement_wait IS NOT NULL",
+            )
+            .execute(&pool)
+            .await?;
+            Ok(cleared.rows_affected())
+        })
+    }
 
     /// The GitHub connection each queued local task waits for, keyed by task id (DPES-1292). One query reads them all.
     pub fn placement_waits(&self) -> Result<BTreeMap<String, String>, StoreError> {
@@ -864,7 +875,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let marked = sqlx::query(
-                "UPDATE tasks SET overflow_ineligible = 1 \
+                "UPDATE tasks SET overflow_ineligible = 1, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0",
             )
             .bind(&task_id)
@@ -1112,7 +1123,7 @@ impl SqliteStore {
             let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
                 "SELECT tasks.id, projects.root_path, tasks.delivery_branch, tasks.delivery_pushed_sha, \
                  tasks.delivery_check_attempts FROM tasks JOIN projects ON projects.id = tasks.project_id \
-                 WHERE tasks.delivery_check = 'pending' ORDER BY tasks.id LIMIT ?",
+                 WHERE tasks.delivery_check = 'pending' ORDER BY tasks.delivery_check_attempts ASC, tasks.id LIMIT ?",
             )
             .bind(limit)
             .fetch_all(&pool)
