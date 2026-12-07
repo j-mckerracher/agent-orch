@@ -28,6 +28,14 @@ function writeFailureText(action: string, failure: DaemonError, reloaded: boolea
 }
 
 /**
+ * An archive carries no typed input, so an invalid-params reply is the daemon's own stated refusal (open work) and its
+ * words are shown as they are. A stale or vanished record keeps the shared wording.
+ */
+function archiveRefusal(failure: DaemonError): string | null {
+  return failure.kind === "invalid-params" && failure.message !== "" ? failure.message : null;
+}
+
+/**
  * One control group's daemon writes, shown by the group's own Action. A success re-reads the workstream data; a stale
  * or vanished record is re-read too, and the failure says so. Resolves to the write's value, or null when it failed.
  * `plainFailure` returns the wording for a failure it names, or null to keep the shared wording.
@@ -304,7 +312,7 @@ export function WorkstreamActions({
   const minor = useAction();
   const archive = useLastingAction();
   const runMinor = useGroupRunner(minor);
-  const runArchive = useGroupRunner(archive);
+  const runArchive = useGroupRunner(archive, archiveRefusal);
   const busy = minor.pending || archive.pending;
   const reason = fixtureReason ?? locked ?? (busy ? "Another change is still being recorded." : null);
   const target = { id: group.id, revision: group.revision };
