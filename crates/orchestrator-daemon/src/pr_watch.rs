@@ -628,11 +628,20 @@ pub(crate) fn watch_view(store: &SqliteStore, task_id: &str) -> Result<WatchView
             stopped_reason: watch.stopped_reason,
             resumes_total: watch.resumes_total,
         },
-        None => WatchView {
-            state: WatchState::Active,
-            stopped_reason: None,
-            resumes_total: 0,
-        },
+        None => {
+            let settled = store
+                .pull_request(task_id)?
+                .is_some_and(|pr| pr.state != orchestrator_core::landing::PrState::Open);
+            WatchView {
+                state: if settled {
+                    WatchState::Ended
+                } else {
+                    WatchState::Active
+                },
+                stopped_reason: None,
+                resumes_total: 0,
+            }
+        }
     })
 }
 

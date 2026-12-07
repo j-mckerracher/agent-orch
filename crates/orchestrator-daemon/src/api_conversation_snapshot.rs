@@ -1872,7 +1872,7 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
                 },
                 watch,
                 resumes,
-                field(&row.branch, TEXT_BYTES),
+                redacted_field(&row.branch, TEXT_BYTES),
             )
         })
         .collect();

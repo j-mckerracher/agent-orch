@@ -24,7 +24,7 @@ orchestrator-fake-agent = { path = "../orchestrator-fake-agent" }
 orchestrator-ipc = { path = "../orchestrator-ipc" }
 orchestrator-store = { path = "../orchestrator-store" }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 thiserror = "=2.0.21"
