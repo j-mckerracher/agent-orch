@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ProviderSignInCheck } from "./ProviderSignInCheck";
 
 afterEach(cleanup);
@@ -122,5 +122,35 @@ describe("ProviderSignInCheck (DPES-1234)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Device code expired.");
     expect(screen.queryByText("WXYZ-5678")).toBeNull();
+  });
+
+  it("holds Refresh pending while the check runs, then reports the status is refreshed", async () => {
+    let finish = (): void => {};
+    const onRefresh = vi
+      .fn()
+      .mockImplementation(() => new Promise((resolve) => (finish = () => resolve({ providers: [] }))));
+    render(<ProviderSignInCheck providers={[]} onRefresh={onRefresh} onLogin={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-busy", "true");
+    finish();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Sign-in status refreshed."));
+  });
+
+  it("shows a failed refresh with Retry, and Retry checks again", async () => {
+    const onRefresh = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("the daemon did not answer"))
+      .mockResolvedValueOnce({ providers: [] });
+    render(<ProviderSignInCheck providers={[]} onRefresh={onRefresh} onLogin={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Sign-in status could not be refreshed.");
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Sign-in status refreshed."));
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

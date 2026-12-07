@@ -6,8 +6,9 @@
  * `agent.db`; MCAO stores no credentials.
  */
 import { useEffect, useState } from "react";
-import { asDaemonError, type DaemonError } from "../../../daemon/errors";
+import { asDaemonError, presentError, type DaemonError } from "../../../daemon/errors";
 import type { CheckSignInResponse, LoginProviderStatus, LoginResponse } from "../../../daemon/types";
+import { ActionStatus, type Outcome, useAction } from "../../action";
 import { Button } from "../../theme";
 import { ErrorNotice } from "../../widgets";
 
@@ -19,7 +20,7 @@ export interface ProviderSignInCheckProps {
 
 export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderSignInCheckProps) {
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useAction();
   const [loginFlow, setLoginFlow] = useState<LoginResponse | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
 
@@ -31,9 +32,7 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
     }
   }, [loginFlow, providers]);
 
-  async function handleRefresh() {
-    setRefreshing(true);
-    setError(null);
+  async function checkSignIn(): Promise<Outcome> {
     try {
       const response = await onRefresh();
       if (loginFlow && response.providers.some((p) => p.id === loginFlow.provider && p.authenticated)) {
@@ -42,10 +41,10 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
         const failed = response.logins?.find((item) => item.provider === loginFlow.provider && item.state === "failed");
         if (failed) setLoginFlow(failed);
       }
+      return { kind: "saved", text: "Sign-in status refreshed." };
     } catch (err) {
-      setError(asDaemonError(err));
-    } finally {
-      setRefreshing(false);
+      const { reason, nextStep } = presentError(asDaemonError(err));
+      return { kind: "failed", text: `Sign-in status could not be refreshed. ${reason} ${nextStep}` };
     }
   }
 
@@ -69,10 +68,11 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
     <div className="provider-sign-in">
       <div className="provider-sign-in-header">
         <span>Provider sign-in (stored by OMP)</span>
-        <Button variant="quiet" disabled={refreshing} onClick={() => void handleRefresh()}>
-          {refreshing ? "Checking..." : "Refresh"}
+        <Button variant="quiet" pending={refresh.pending} onClick={() => void refresh.run("Checking…", checkSignIn)}>
+          Refresh
         </Button>
       </div>
+      <ActionStatus action={refresh} />
       {error && <ErrorNotice action="sign in" error={error} />}
       <ul className="ps-steps">
         {providers.map((provider) => (

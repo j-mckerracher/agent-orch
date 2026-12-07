@@ -1,6 +1,6 @@
 /** Inline fail-and-prompt card rendered when an agent tried to run an ungranted guarded CLI. */
 import { useId, useState } from "react";
-import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
+import { APPROVER_REQUIRED_NOTICE, asDaemonError, presentError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
 import type { CliGrantInput } from "../../../sources/surfaces/types";
 import { Button, Pill } from "../../theme";
@@ -50,9 +50,10 @@ export function CliPermissionCard({
   const [scopeChoice, setScopeChoice] = useState<"machine" | "project">("machine");
   const [pendingAction, setPendingAction] = useState<"allow" | "retry" | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [allowedText, setAllowedText] = useState<string | null>(null);
 
   const hasProject = projectId != null && projectId !== "";
-  const disabled = !connected || !approver || pendingAction !== null;
+  const disabled = !connected || !approver || pendingAction !== null || allowedText !== null;
   const disabledNotice = !connected
     ? "Reconnect to the daemon to allow this CLI."
     : !approver
@@ -69,14 +70,23 @@ export function CliPermissionCard({
           ? ({ kind: "project", id: projectId } as const)
           : ({ kind: "machine" } as const);
       await onGrant({ cli, scope, duration });
-      if (andRetry && onRetry) {
-        await onRetry();
-      }
     } catch (error) {
       setErrorText(cliGrantFailureText(asDaemonError(error)));
-    } finally {
       setPendingAction(null);
+      return;
     }
+    const retry = andRetry ? onRetry : undefined;
+    setAllowedText(retry ? `Allowed ${cli}. Retrying.` : `Allowed ${cli}.`);
+    if (retry) {
+      try {
+        await retry();
+      } catch (error) {
+        const { reason, nextStep } = presentError(asDaemonError(error));
+        setAllowedText(`Allowed ${cli}.`);
+        setErrorText(`Allowed ${cli}, but the retry failed. ${reason} ${nextStep}`);
+      }
+    }
+    setPendingAction(null);
   };
 
   return (
@@ -122,6 +132,9 @@ export function CliPermissionCard({
       </div>
 
       {disabledNotice && <p className="ws-action-approver">{disabledNotice}</p>}
+      <p role="status" className="ws-action-approver">
+        {allowedText}
+      </p>
       {errorText && (
         <Notice tone="bad" role="alert">
           {errorText}
