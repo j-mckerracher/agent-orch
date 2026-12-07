@@ -100,11 +100,14 @@ body:has(.shell) {
 @media (min-width: 761px) {
   .shell-body[data-sidebar-collapsed] {
     --shell-sidebar-col: 0px;
+    /* The expand button (SidebarSplitter.css) sits over the content column's top-left corner. */
+    --shell-expand-gutter: 36px;
   }
 
-  /* Keep the connection disclosure clear of the expand button at the collapsed sidebar edge. */
-  .shell-body[data-sidebar-collapsed] > .shell-strip .strip.conn-strip {
-    padding-left: 36px;
+  /* Keep the strip and the top-bar search clear of the expand button, even when the strip is not rendered. */
+  .shell-body[data-sidebar-collapsed] > .shell-strip .strip,
+  .shell-body[data-sidebar-collapsed] .shell-topbar {
+    padding-left: var(--shell-expand-gutter);
   }
 
   .shell-body[data-sidebar-collapsed] .shell-sidebar {
