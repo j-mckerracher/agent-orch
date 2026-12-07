@@ -66,6 +66,12 @@ Squash, Merge commit, or Rebase. This is the method used when a pull request is 
 
 The agent that runs a task that names none. Choose Codex, Claude Code, or GitHub Copilot, or leave it on Machine default to use the default provider under [Agent dispatch defaults](settings.md#agent-dispatch-defaults). Other agents cannot run tasks, and the daemon refuses to save them.
 
+## Cloud overflow
+
+**Allow overflow to cloud** lets this repository's queued tasks run in the cloud when this machine is over its limits. The switch is on by default. It does not grant cloud execution. The repository also needs cloud execution (`cloud_execution`) on, and a pull request delivery mode (`direct-pr` or `no-mistakes`). A review-only repository (`local-only`) never overflows.
+
+The daemon setting **Overflow to cloud** must be on as well. See [Cloud overflow](cloud-overflow.md) for the rules and for where the operator sees overflow.
+
 ## Which default a task gets
 
 A task's own choice comes first. A field the task leaves on Inherit takes the first layer that sets it:

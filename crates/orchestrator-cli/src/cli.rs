@@ -338,4 +338,28 @@ mod tests {
         ])
         .is_err());
     }
+
+    #[test]
+    fn tasks_placement_filter_accepts_local_and_cloud_only() {
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "cloud"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "local"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "remote"]).is_err());
+    }
+
+    #[test]
+    fn settings_get_and_set_parse_a_key_and_value() {
+        assert!(Cli::try_parse_from(["agent-orch", "settings", "get"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "agent-orch",
+            "settings",
+            "set",
+            "cloud_overflow.enabled",
+            "false",
+        ])
+        .is_ok());
+        assert!(
+            Cli::try_parse_from(["agent-orch", "settings", "set", "cloud_overflow.enabled",])
+                .is_err()
+        );
+    }
 }

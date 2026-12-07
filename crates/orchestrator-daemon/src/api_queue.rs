@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::executor::{local_scheduler_records, local_scheduler_state, DispatchHold};
+use orchestrator_core::contract::CloudOverflowConsent;
 use orchestrator_core::load_gate::LoadHold;
 use orchestrator_core::scheduler::{
     RejectionReason, SchedulerLimits, SchedulerSnapshot, StartGate, WaitingReason,
@@ -536,5 +537,58 @@ fn explain(reason: &RejectionReason) -> Explained {
             (category, None, None, None)
         }
         RejectionReason::LoadGateClosed(hold) => (category, None, None, Some((*hold).into())),
+    }
+}
+
+#[cfg(test)]
+mod placement_view_tests {
+    use super::*;
+    use serde_json::json;
+
+    const REASON: &str = r#"{"source":"load","reason_code":"cpu_over_threshold","observed":96.4,"limit":90.0,"held_ms":130000}"#;
+
+    #[test]
+    fn a_local_entry_serializes_every_placement_field_as_null() {
+        let value = serde_json::to_value(PlacementView::default()).unwrap();
+        assert_eq!(
+            value,
+            json!({"placement": null, "placement_reason": null, "placement_target": null})
+        );
+    }
+
+    #[test]
+    fn a_placed_task_names_its_reason_and_the_cloud_agent_that_runs_it() {
+        let standing = CloudOverflowConsent::standing();
+        let value =
+            serde_json::to_value(PlacementView::cloud(Some(&standing), Some(REASON))).unwrap();
+        assert_eq!(value["placement"], json!("cloud"));
+        assert_eq!(
+            value["placement_reason"]["reason_code"],
+            json!("cpu_over_threshold")
+        );
+        assert_eq!(value["placement_reason"]["observed"], json!(96.4));
+        assert_eq!(value["placement_reason"]["held_ms"], json!(130000));
+        assert_eq!(value["placement_target"]["agent"], json!(standing.agent));
+        assert_eq!(value["placement_target"]["model"], json!(standing.model));
+        assert_eq!(
+            value["placement_target"]["thinking"],
+            json!(standing.thinking)
+        );
+    }
+
+    #[test]
+    fn a_reason_that_does_not_parse_is_null_not_an_invented_reason() {
+        let standing = CloudOverflowConsent::standing();
+        let value =
+            serde_json::to_value(PlacementView::cloud(Some(&standing), Some("{not json"))).unwrap();
+        assert_eq!(value["placement"], json!("cloud"));
+        assert_eq!(value["placement_reason"], json!(null));
+    }
+
+    #[test]
+    fn a_placed_task_without_consent_names_no_agent() {
+        let value = serde_json::to_value(PlacementView::cloud(None, Some(REASON))).unwrap();
+        assert_eq!(value["placement_target"], json!(null));
+        assert_eq!(value["placement_reason"]["source"], json!("load"));
     }
 }

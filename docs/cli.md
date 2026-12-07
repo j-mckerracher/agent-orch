@@ -52,6 +52,26 @@ agent-orch diff <task-id>        # changes since the base commit
 
 A candidate MCAO makes gets three trailers on each commit it adds, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). The daemon and `agent-orch run` stamp the same way. A cloud candidate is stamped when it is imported, before its approval is requested, so the approved commit is the stamped one. A cloud result built on another base than the task's pinned base is refused before anything is written. A commit the cloud returns with no trailers of its own is stamped like any other. With `AGENT_ORCH_CLOUD_ATTRIBUTION` on (see [configuration](configuration.md)), the cloud worker writes this candidate's exact `Task`, `Requester` and `Correlation-Id` trailers on the commit it returns, and that commit is kept as written, with its id unchanged, rather than rewritten; a commit naming any other task, requester or audit id, or only some of the three, is refused. MCAO records each commit it writes or keeps with its requester and audit ID, and publication accepts only recorded commits, so trailers an agent writes on its own never name a requester. MCAO never rewrites a commit that a local ref holds (a branch, a tag or a remote-tracking ref) or that the base holds. A candidate is refused when a commit carries one of these trailer keys without MCAO's record and was not written by the cloud worker for this candidate, when its worktree has another branch checked out, when the repository is shallow or grafted, when a merge embeds a signed tag over a commit MCAO would rewrite, when another ref already holds the commits of a cloud candidate, or when a stamp would write more than 10,000 commits at once. Publication detects what is published only from the local repository's refs, so a commit a push made under a URL with no local remote-tracking ref is not seen. A candidate made before this change has no trailers and no record, so publication refuses it as unstamped: run its task again. `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task, or names two different tasks, exits nonzero.
 
+## Cloud overflow
+
+```sh
+agent-orch settings get                                   # cloud overflow values and the standing agent
+agent-orch settings set cloud_overflow.enabled false      # true or false
+agent-orch settings set cloud_overflow.after_seconds 120  # whole seconds, 30 or more
+agent-orch tasks --placement cloud                        # filter by local or cloud
+agent-orch inspect <task-id>                              # placement line, then the reason line when placed
+```
+
+`settings get` prints `cloud_overflow.enabled`, `cloud_overflow.after_seconds`, `cloud_overflow.agent`, `cloud_overflow.model` and `cloud_overflow.thinking`. The agent, model and thinking level are read-only.
+
+`settings set` writes the settings row directly, and the daemon reads that row on each scheduling pass. `enabled` takes `true` or `false`. `after_seconds` takes whole seconds, 30 or more. Any other value is refused.
+
+`tasks --placement` lists only the tasks with the named placement. Each row prints the task ID, the state and the placement, separated by tabs.
+
+`inspect` prints `placement: cloud` or `placement: local`. For a placed task, the next line is its reason, for example `Running in the cloud because CPU 97% is over the 90% limit. Held 2m 10s.`
+
+See [Cloud overflow](cloud-overflow.md) for the rules.
+
 ## Count pull request outcomes
 
 ```sh

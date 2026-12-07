@@ -1125,8 +1125,13 @@ pub fn list_tasks(data_dir: &Path, placement: Option<Placement>) -> Result<(), S
         println!("no tasks");
         return Ok(());
     }
-    for task in tasks {
-        println!("{}\t{:?}", task.contract.id, task.state);
+    for (task, where_it_runs) in rows {
+        println!(
+            "{}\t{:?}\t{}",
+            task.contract.id,
+            task.state,
+            where_it_runs.as_str()
+        );
     }
     Ok(())
 }
@@ -1346,6 +1351,22 @@ pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot inspect task {task_id}: {error}"))?;
     println!("task: {}", task.contract.id);
     println!("status: {:?}", task.state);
+    let placed = store
+        .placement_reasons()
+        .map_err(|error| format!("cannot read placement for {task_id}: {error}"))?;
+    if placed.contains_key(task_id) {
+        let reason_json = store
+            .cloud_placement(task_id)
+            .map_err(|error| format!("cannot read placement reason for {task_id}: {error}"))?
+            .map(|placement| placement.reason_json);
+        println!("placement: cloud");
+        println!(
+            "{}",
+            placement_view::reason_line(task.state, reason_json.as_deref())
+        );
+    } else {
+        println!("placement: local");
+    }
     for owner in store
         .open_cancellation_owners()
         .map_err(|error| format!("cannot inspect cancellation owners for {task_id}: {error}"))?
