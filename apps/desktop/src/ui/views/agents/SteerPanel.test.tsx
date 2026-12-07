@@ -214,7 +214,7 @@ describe("SteerPanel", () => {
     await user.type(box, "stop");
     await user.click(screen.getByRole("button", { name: "Send steer" }));
     expect(await screen.findByText("Delivery is unknown. Send again only if a duplicate is acceptable.")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("the agent did not confirm the steer; delivery is unknown");
+    expect(await screen.findByRole("alert")).toHaveTextContent("the agent did not confirm the steer; delivery is unknown");
     expect(box).toHaveValue("stop");
     await act(() => new Promise((done) => setTimeout(done, 50)));
     expect(actions.steer).toHaveBeenCalledTimes(1);
