@@ -620,6 +620,49 @@ impl SqliteStore {
         self.queue_message_with_images(task_id, key, text, author, slot_returned, Vec::new(), 0)
     }
 
+    /// Reopens a finished task whose user messages were queued behind its babysit (DPES-1295), once no session of it
+    /// runs. `slot_returned` says whether its slot went back to the pool, as the daemon reads it. Returns whether the
+    /// task reopened.
+    pub fn reopen_for_queued_messages(
+        &self,
+        task_id: &str,
+        slot_returned: bool,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let (starting, running) = (
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let queued: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages WHERE task_id = ? AND kind = 'message' \
+                 AND author = 'user' AND delivered_session_id IS NULL)",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let live: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE task_id = ? AND state IN (?, ?))",
+            )
+            .bind(&task_id)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let finished =
+                current_task_state(&mut transaction, &task_id).await? == TaskState::Succeeded;
+            if !finished || !queued || live {
+                transaction.commit().await?;
+                return Ok(false);
+            }
+            reopen_finished(&mut transaction, &task_id, slot_returned).await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+
     /// [`Self::queue_message`] for a message that carries pictures. They are written with the message, in its
     /// transaction. A message with pictures may have no text. The task's state and the pictures waiting for it
     /// plus these are checked in the same transaction, so a concurrent resume cannot slip past either check.
@@ -659,6 +702,15 @@ impl SqliteStore {
             if !images.is_empty() && !takes_pictures(&state) {
                 return Err(WaitError::PicturesNotQueueable.into());
             }
+            // A session of the finished task still runs, such as its babysit: a message queued now waits behind it.
+            let live_session: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE task_id = ? AND state IN (?, ?))",
+            )
+            .bind(&task_id)
+            .bind(encode(&SessionState::Spawning)?)
+            .bind(encode(&SessionState::Running)?)
+            .fetch_one(&mut *transaction)
+            .await?;
             let attempt_id = match state {
                 TaskState::Waiting => waiting_attempt(&mut transaction, &task_id).await?,
                 // Both user and coordinator/global orchestrator messages can target a running
@@ -696,7 +748,17 @@ impl SqliteStore {
                 | TaskState::Cancelled
                     if author == MessageAuthor::User =>
                 {
-                    Some(reopen_finished(&mut transaction, &task_id, slot_returned).await?)
+                    if live_session {
+                        // The message queues behind the running session and reopens the task once that ends.
+                        sqlx::query_scalar::<_, String>(
+                            "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_number DESC LIMIT 1",
+                        )
+                        .bind(&task_id)
+                        .fetch_optional(&mut *transaction)
+                        .await?
+                    } else {
+                        Some(reopen_finished(&mut transaction, &task_id, slot_returned).await?)
+                    }
                 }
                 _ => return Err(WaitError::NotWaiting.into()),
             };

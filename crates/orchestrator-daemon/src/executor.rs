@@ -5144,6 +5144,27 @@ fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &Mon
     {
         inner.release_workspaces(std::slice::from_ref(workspace));
     }
+    reopen_after_babysit(inner, store, job);
+}
+
+/// Reopens a finished task whose user messages queued behind this babysit (DPES-1295). It runs once the session has
+/// settled and its slot is back, so the resumed run never shares a worktree with the babysit.
+fn reopen_after_babysit(inner: &Inner, store: &SqliteStore, job: &Job) {
+    let merged = store
+        .latest_pull_request_merge(&job.task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|merge| merge.state == orchestrator_store::MergeState::Merged);
+    let archived = store.task_archived(&job.task_id).unwrap_or(false);
+    match store.reopen_for_queued_messages(&job.task_id, merged || archived) {
+        Ok(true) => inner.request_pass(),
+        Ok(false) => {}
+        Err(error) => job.diag.error(
+            LOG,
+            "queued_messages_not_resumed",
+            &job.event_fields(&[("error", &error.to_string())]),
+        ),
+    }
 }
 
 /// Settles a babysit session that never reached its finish, so it stops counting as running (DPES-1295). Its
