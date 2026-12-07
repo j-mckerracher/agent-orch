@@ -94,7 +94,9 @@ describe("New task submission over the real daemon", () => {
       const { task, queued } = await observe();
       expect(task).toBeDefined();
       expect(queued?.waiting_reason).not.toBe("approval");
-      expect(task?.sessions.length).toBeGreaterThan(0);
+      expect(
+        task?.sessions.some((session) => session.state === "Running" || session.state === "Exited"),
+      ).toBe(true);
     }, { timeout: 20_000, interval: 250 });
 
     const { task } = await observe();
