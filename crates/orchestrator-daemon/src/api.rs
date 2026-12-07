@@ -621,15 +621,31 @@ impl DaemonApi {
         Ok(api)
     }
 
+    /// The executor the daemon started, for a test that acts on its worktree slots.
+    #[cfg(test)]
+    pub(crate) fn executor(&self) -> Option<&Executor> {
+        self.executor.as_ref()
+    }
+
     /// Opens the store and starts the executor, which reconciles the store
     /// with the OS before it launches anything.
     pub(crate) fn with_executor(data_dir: &Path, config: ExecutorConfig) -> Result<Self, String> {
+        let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
+        Self::with_executor_using(data_dir, config, github)
+    }
+
+    /// [`Self::with_executor`] with the GitHub client the caller supplies, so a test can script the
+    /// pull requests the watch reads while a real executor runs.
+    pub(crate) fn with_executor_using(
+        data_dir: &Path,
+        config: ExecutorConfig,
+        github: Arc<dyn GitHub>,
+    ) -> Result<Self, String> {
         // Only the daemon that holds the data-directory lock may do this, and
         // only before it starts any turn of its own.
         conversation_orphans::reap(
             &conversation_agent::ConversationConfig::for_data_dir(data_dir).agents,
         );
-        let github: Arc<dyn GitHub> = Arc::new(orchestrator_git::github::GhCli::from_env());
         let mut api = Self::with_config(
             data_dir,
             config.clone(),
