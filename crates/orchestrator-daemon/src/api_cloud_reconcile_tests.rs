@@ -1193,3 +1193,82 @@ fn a_result_built_on_another_base_is_refused_before_any_record_ref_or_approval()
     assert!(c.check_approvals().is_empty());
     assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Running);
 }
+
+/// A user's cancel of a placed run settles the task as Cancelled, and a run the cloud cancelled unasked still fails
+/// the task (DPES-1296).
+mod placed_cancel {
+    use super::*;
+    use orchestrator_core::contract::CloudOverflowConsent;
+    use orchestrator_store::{CloudPlacement, ProjectDefaultsRow};
+
+    /// Creates a local task of `PROJECT` that consents to overflow, places it on the cloud at `BASE`, and starts its run
+    /// `run_id`.
+    fn placed_run(store: &SqliteStore, id: &str, run_id: &str) {
+        store
+            .set_project_defaults(&ProjectDefaultsRow {
+                project_id: PROJECT.to_owned(),
+                mode: "direct-pr".to_owned(),
+                base_branch: None,
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".to_owned(),
+                agent: None,
+                rules: None,
+                updated_at: String::new(),
+                cloud_execution: true,
+            })
+            .unwrap();
+        store.set_cloud_overflow(PROJECT, true).unwrap();
+        let contract = TaskContract {
+            cloud_overflow: Some(CloudOverflowConsent {
+                agent: "pi".to_owned(),
+                model: "gemini-3.8-flash".to_owned(),
+                thinking: "low".to_owned(),
+            }),
+            execution_target: Some(ExecutionTarget::Local),
+            ..cloud_contract(id)
+        };
+        let assignment = TaskAssignment::provisional(AssignmentProfile::Standard, &contract, BASE)
+            .expect("a provisional assignment");
+        store.create(&contract, &assignment).unwrap();
+        store.transition(id, TaskEvent::Admit).unwrap();
+        let placement = CloudPlacement {
+            base_commit: BASE.to_owned(),
+            reason_json: "{}".to_owned(),
+        };
+        assert!(store.place_on_cloud(id, &placement).unwrap());
+        store
+            .ensure_cloud_request(id, &format!("request-{id}"))
+            .unwrap();
+        store.start_cloud_run(id, run_id).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_the_user_asked_for_settles_the_placed_run_as_cancelled() {
+        let temp = TempDir::new().unwrap();
+        let store = store_for(&temp, temp.path());
+        placed_run(&store, "cancelled", RUN_ID);
+        store
+            .request_placed_run_cancel("cancelled")
+            .unwrap()
+            .expect("the placed run has a cancel to request");
+        let fake = FakeRuns::default();
+        fake.reply(RUN_ID, Reply::State("cancelled"));
+        let mut cursor = 0;
+        pass(&store, &fake, &mut cursor);
+        assert_eq!(store.get("cancelled").unwrap().state, TaskState::Cancelled);
+    }
+
+    #[test]
+    fn a_placed_run_the_cloud_cancelled_unasked_fails_the_task() {
+        let temp = TempDir::new().unwrap();
+        let store = store_for(&temp, temp.path());
+        placed_run(&store, "unasked", RUN_ID);
+        let fake = FakeRuns::default();
+        fake.reply(RUN_ID, Reply::Ended("cancelled"));
+        let mut cursor = 0;
+        pass(&store, &fake, &mut cursor);
+        assert_eq!(store.get("unasked").unwrap().state, TaskState::Failed);
+    }
+}

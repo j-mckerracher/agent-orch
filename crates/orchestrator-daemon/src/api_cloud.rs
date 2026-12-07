@@ -640,6 +640,16 @@ impl DaemonApi {
     /// A user's cancel of a running placed task (DPES-1296). Its run is cancelled in the cloud, and the reconciler settles
     /// the task as Cancelled. Returns false when the task is not a placed running task with a run.
     pub(super) fn cancel_placed_task(&self, task_id: &str) -> Result<bool, RpcError> {
+        self.cancel_placed_task_with(task_id, || connect(&self.config.cloud))
+    }
+
+    /// [`Self::cancel_placed_task`] over any canceller. `connect` runs only once the task has a run to cancel
+    /// (DPES-1296).
+    pub(super) fn cancel_placed_task_with<C: RunCancel>(
+        &self,
+        task_id: &str,
+        connect: impl FnOnce() -> Result<C, RpcError>,
+    ) -> Result<bool, RpcError> {
         let Some(run_id) = self
             .store
             .request_placed_run_cancel(task_id)
@@ -647,8 +657,8 @@ impl DaemonApi {
         else {
             return Ok(false);
         };
-        let client = connect(&self.config.cloud)?;
-        cancel_run_with(&client, &run_id)?;
+        let canceller = connect()?;
+        cancel_run_with(&canceller, &run_id)?;
         Ok(true)
     }
 
@@ -928,6 +938,9 @@ impl Inner {
             return true;
         };
         held.extend(suspended);
+        let Ok(settings) = self.store.orchestrator_settings() else {
+            return true;
+        };
         let mut after = 0;
         loop {
             let Ok(page) =
@@ -940,7 +953,10 @@ impl Inner {
                 return false;
             };
             for (_, task_id) in &page {
-                if !matches!(held_back(&self.store, task_id, &held), Ok(true)) {
+                if !matches!(
+                    held_back(&self.store, task_id, &held, settings.cloud_overflow_enabled),
+                    Ok(true)
+                ) {
                     return true;
                 }
             }
@@ -1348,6 +1364,17 @@ pub(super) fn dispatch_cloud_queue(
             return;
         }
     };
+    let overflow_enabled = match store.orchestrator_settings() {
+        Ok(settings) => settings.cloud_overflow_enabled,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_dispatch_unreadable",
+                &[("error", &error.to_string())],
+            );
+            return;
+        }
+    };
     let mut started = 0;
     let mut after = 0;
     loop {
@@ -1371,7 +1398,7 @@ pub(super) fn dispatch_cloud_queue(
             }
             // A task the scheduler holds back (a dependency not succeeded, an open question or a
             // suspended workstream) stays queued, and the pass goes on past it.
-            let outcome = match held_back(store, &task_id, &held) {
+            let outcome = match held_back(store, &task_id, &held, overflow_enabled) {
                 Ok(true) => continue,
                 Ok(false) => start_cloud_upload(store, config, &task_id, spawn, dispatch_held),
                 Err(error) => Err(LaunchFailure::from(error)),
@@ -1410,14 +1437,16 @@ pub(super) fn dispatch_cloud_queue(
 
 /// Whether the scheduler would hold the queued cloud task `task_id` back (DPES-882): a dependency has not succeeded,
 /// or the task is in `held` (an open question or a suspended workstream). A dependency the store does not hold
-/// counts as not succeeded.
+/// counts as not succeeded. While the overflow switch is off, a placed task with no cloud request waits too, so a
+/// placement made before the switch went off starts no run after it (DPES-1296).
 fn held_back(
     store: &SqliteStore,
     task_id: &str,
     held: &BTreeSet<String>,
+    overflow_enabled: bool,
 ) -> Result<bool, RpcError> {
     let task = store.get(task_id).map_err(map_store_error)?;
-    if held.contains(task_id) {
+    if held.contains(task_id) || (!overflow_enabled && unrequested_placement(store, task_id)?) {
         return Ok(true);
     }
     for dependency in &task.contract.dependencies {
@@ -1430,6 +1459,21 @@ fn held_back(
         }
     }
     Ok(false)
+}
+
+/// Whether `task_id` is placed on the cloud with no cloud request row, so no run exists for it (DPES-1296).
+fn unrequested_placement(store: &SqliteStore, task_id: &str) -> Result<bool, RpcError> {
+    if store
+        .cloud_placement(task_id)
+        .map_err(map_store_error)?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    Ok(store
+        .cloud_request_uuid(task_id)
+        .map_err(map_store_error)?
+        .is_none())
 }
 
 /// Starts the worker that submits `task_id`, unless the run room or a claim refuses it (DPES-882). The worker's

@@ -150,6 +150,12 @@ impl PassClock {
         Self(Arc::new(Instant::now))
     }
 
+    /// A clock that reads `now`. Tests move the dwell by hand (DPES-1296).
+    #[cfg(test)]
+    pub(crate) fn from_fn(now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
     pub(crate) fn now(&self) -> Instant {
         (self.0)()
     }
@@ -902,6 +908,12 @@ impl Drop for WorkerSlot {
 }
 
 impl Executor {
+    /// The scheduler's shared state, for a test that drives a pass itself (DPES-1296).
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+
     /// [`Self::start_gated`] with a gate nothing closes.
     #[cfg(test)]
     pub(crate) fn start(store: Arc<SqliteStore>, config: ExecutorConfig) -> Result<Self, String> {
