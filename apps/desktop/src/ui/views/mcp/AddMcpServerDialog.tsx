@@ -95,6 +95,7 @@ export function AddMcpServerDialog({
   const saveServer = (focusSource?: HTMLElement | null) => {
     if (formBlocked !== null) return;
     focusSource?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    const entries = pairs
       .filter((pair) => pair.name.trim() !== "")
       .map((pair) => ({ name: pair.name.trim(), value: pair.value }));
     const transportInput: McpServerTransportInput =
