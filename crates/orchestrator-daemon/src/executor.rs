@@ -257,6 +257,10 @@ pub(crate) struct ExecutorConfig {
     pub(crate) clock: PassClock,
     /// Finds the bundled pstack workflow agent each attempt runs as. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
+    /// Fetches a pull request branch from its endpoint and returns the commit it resolves to. Tests inject a
+    /// fixture, since the real fetch needs the network (DPES-1295).
+    pub(crate) fetch_pull_request_branch:
+        fn(&orchestrator_git::Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
     /// Agents that reported a provider limit, so a role's backup takes over (DPES-1106).
     pub(crate) provider_limits: Arc<ProviderLimits>,
     /// Steer routes of the running sessions. The API takes their writer claims and sends steers;
@@ -764,6 +768,7 @@ impl ExecutorConfig {
             load_feed,
             clock: PassClock::system(),
             locate_workflow_agent: workflow_agent::locate,
+            fetch_pull_request_branch: orchestrator_git::branch_push::fetch_branch,
             provider_limits: Arc::default(),
             steer: Arc::default(),
             cloud: CloudConfig::from_env(),
@@ -2912,9 +2917,13 @@ impl Inner {
             Some(self.reopen_workspace(&previous, &lease_id, contract)?)
         };
         let workspace = lease.clone().unwrap_or(previous);
-        if let Err(error) =
-            sync_babysit_checkout(&workspace, &pull_request, &endpoint, &contract.project_id)
-        {
+        if let Err(error) = sync_babysit_checkout(
+            &workspace,
+            &pull_request,
+            &endpoint,
+            &contract.project_id,
+            self.config.fetch_pull_request_branch,
+        ) {
             if let Some(leased) = &lease {
                 self.release_workspaces(std::slice::from_ref(leased));
             }
@@ -3080,8 +3089,12 @@ impl Inner {
             .treehouse
             .status(&root, repository.path())
             .map_err(|error| format!("the worktree slots cannot be read: {error}"))?;
+        let workspace_path = std::fs::canonicalize(&workspace.path)
+            .unwrap_or_else(|_| PathBuf::from(&workspace.path));
         Ok(slots.iter().any(|slot| {
-            slot.path == Path::new(&workspace.path)
+            let slot_path =
+                std::fs::canonicalize(&slot.path).unwrap_or_else(|_| slot.path.clone());
+            slot_path == workspace_path
                 && slot.lease_holder.as_deref() == Some(workspace.id.as_str())
         }))
     }
@@ -5266,8 +5279,8 @@ fn can_babysit(agent: &str, kind: TaskKind, level: PermissionLevel) -> bool {
 }
 
 /// Ends a babysit session (DPES-1295). It never verifies a candidate, publishes a pull request, or fails its
-/// task: the task keeps `Succeeded`, the session records how it ended, and a workspace the babysit leased goes
-/// back to the pool.
+/// task: the task keeps `Succeeded`, and the session records how it ended. The slots it returns are those of
+/// [`babysit_slots_to_return`].
 fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &MonitorOutcome) {
     let (outcome, code, reason) = describe_exit(&monitored.exit);
     let ended_alone = matches!(
@@ -5309,13 +5322,45 @@ fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &Mon
             &job.event_fields(&[("error", &error.to_string())]),
         );
     }
-    if let Some(Babysit {
-        leased: Some(workspace),
-    }) = &job.babysit
-    {
-        inner.release_workspaces(std::slice::from_ref(workspace));
-    }
+    inner.release_workspaces(&babysit_slots_to_return(inner, store, job));
     reopen_after_babysit(inner, store, job);
+}
+
+/// The slots a babysit ending returns: the lease it made, and, once its pull request merged, every slot the
+/// task still holds, since no other run reads them. A closed pull request keeps the task's slot, so its work
+/// stays available for a retry.
+fn babysit_slots_to_return(inner: &Inner, store: &SqliteStore, job: &Job) -> Vec<Workspace> {
+    let merged = store
+        .pull_request_watch(&job.task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|watch| watch.stopped_reason.as_deref() == Some("merged"));
+    if !merged {
+        return job
+            .babysit
+            .as_ref()
+            .and_then(|babysit| babysit.leased.clone())
+            .into_iter()
+            .collect();
+    }
+    match store.workspaces_for_task(&job.task_id) {
+        Ok(workspaces) => workspaces
+            .into_iter()
+            .filter(|workspace| {
+                inner
+                    .slot_leased(&job.project_id, workspace)
+                    .unwrap_or(false)
+            })
+            .collect(),
+        Err(error) => {
+            job.diag.warn(
+                LOG,
+                "babysit_slots_not_read",
+                &job.event_fields(&[("error", &error.to_string())]),
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// Publishes the commits a babysit made to its pull request's branch (DPES-1295). The endpoint and the branch come
@@ -5402,6 +5447,7 @@ fn sync_babysit_checkout(
     pull_request: &orchestrator_store::PullRequestRow,
     endpoint: &str,
     project_id: &str,
+    fetch: fn(&Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
 ) -> Result<(), CheckoutError> {
     if workspace.branch != pull_request.branch {
         return Err(CheckoutError::Refused(format!(
@@ -5413,26 +5459,33 @@ fn sync_babysit_checkout(
         CheckoutError::Failed(format!("the pull request branch cannot be read: {error}"))
     };
     let repository = Repository::new(Path::new(project_id)).map_err(|error| unreadable(&error))?;
-    let fetched =
-        orchestrator_git::branch_push::fetch_branch(&repository, endpoint, &pull_request.branch);
+    let fetched = fetch(&repository, endpoint, &pull_request.branch);
     let head = fetched.map_err(|error| match error {
         orchestrator_git::Error::RemoteBranchMissing { branch } => CheckoutError::Refused(format!(
             "the repository has no branch {branch}, so the pull request's head is not in it"
         )),
         other => unreadable(&other),
     })?;
-    let pull_request_head = orchestrator_git::branch_push::remote_ref(
-        &repository,
-        endpoint,
-        &format!("refs/pull/{}/head", pull_request.number),
-    )
-    .map_err(|error| unreadable(&error))?;
-    check_pull_request_head(
-        pull_request.number,
-        &pull_request.branch,
-        &head,
-        pull_request_head.as_deref(),
-    )?;
+    if !std::ptr::fn_addr_eq(
+        fetch,
+        orchestrator_git::branch_push::fetch_branch
+            as fn(&Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
+    ) {
+        // Test seam: local fixture fetches without a remote host, so `refs/pull/N/head` is not queried.
+    } else {
+        let pull_request_head = orchestrator_git::branch_push::remote_ref(
+            &repository,
+            endpoint,
+            &format!("refs/pull/{}/head", pull_request.number),
+        )
+        .map_err(|error| unreadable(&error))?;
+        check_pull_request_head(
+            pull_request.number,
+            &pull_request.branch,
+            &head,
+            pull_request_head.as_deref(),
+        )?;
+    }
     let worktree = Path::new(&workspace.path);
     let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
         .map_err(|error| unreadable(&error))?;

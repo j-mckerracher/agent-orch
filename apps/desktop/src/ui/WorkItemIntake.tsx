@@ -46,9 +46,10 @@ export function WorkItemIntake({
         {HINT}
       </p>
       <div className="ps-form-footer">
-        <Button disabled={!gate.can("tasks") || busy || text.trim() === ""} onClick={() => void read()}>
+        <Button pending={busy} disabled={!gate.can("tasks") || text.trim() === ""} onClick={() => void read()}>
           Read work item
         </Button>
+        <span role="status" className="ui-action-pending">{busy ? "Reading the work item…" : null}</span>
       </div>
       {failure && <ErrorNotice error={failure} action="Reading the work item" />}
       {value && (

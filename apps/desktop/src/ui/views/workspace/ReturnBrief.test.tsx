@@ -161,4 +161,20 @@ describe("return brief panel", () => {
     expect(text).not.toMatch(/[\\/]Users[\\/]|[A-Za-z]:\\|\/work\//);
     expect(text).not.toContain("proposal_waiting");
   });
+
+  it("brief_panel_retry_holds_its_own_pending_until_the_acknowledge_ends", async () => {
+    const { user } = await mount({
+      configure: (daemon) => {
+        daemon.failNext("monitoring.brief_ack", { code: -32000, message: "boom" });
+        daemon.delayNext("monitoring.brief_ack", 150, 2);
+      },
+    });
+    await panel();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    const alert = await screen.findByRole("alert");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(within(alert).getByRole("button", { name: "Retry" })).toHaveAttribute("aria-busy", "true");
+    await waitFor(() => expect(screen.queryByRole("region", { name: /While you were away/ })).not.toBeInTheDocument());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

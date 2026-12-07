@@ -82,10 +82,10 @@ export function ReturnBrief() {
     if (working.current || key === null) return;
     working.current = true;
     setBusy(true);
-    setFailure(null);
     try {
       const receipt = await source.briefAck();
       setDismissed(key);
+      setFailure(null);
       setMessage({ text: ackedText(receipt.simulated), quiet: !receipt.simulated });
       setNonce((value) => value + 1);
       // The panel is gone, so focus moves to the region that says what happened.
@@ -106,7 +106,7 @@ export function ReturnBrief() {
       {failure !== null && (
         <Notice tone="bad" role="alert">
           {BRIEF_ACK_FAILED_TEXT} {presentError(failure).reason}{" "}
-          <Button variant="quiet" onClick={() => void dismiss()}>
+          <Button variant="quiet" pending={busy} onClick={() => void dismiss()}>
             Retry
           </Button>
         </Notice>

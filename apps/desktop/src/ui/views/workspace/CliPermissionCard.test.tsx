@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
@@ -96,5 +96,51 @@ describe("CliPermissionCard", () => {
     expect(screen.getByLabelText("Duration")).toBeDisabled();
     expect(screen.getByLabelText("Scope")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  });
+
+  it("holds Allow pending while the grant is in flight, then reports what was allowed", async () => {
+    let finish = (): void => {};
+    const onGrant = vi.fn(() => new Promise<void>((resolve) => (finish = () => resolve())));
+    const user = userEvent.setup();
+
+    render(<CliPermissionCard cli="aws" connected={true} approver={true} onGrant={onGrant} onDismiss={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-busy", "true");
+    finish();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Allowed aws."));
+    expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
+  });
+
+  it("reports a failed retry in the card after the grant succeeds, and does not grant twice", async () => {
+    const onGrant = vi.fn(async () => undefined);
+    const onRetry = vi.fn(async () => {
+      throw new Error("the agent did not restart");
+    });
+    const user = userEvent.setup();
+
+    render(
+      <CliPermissionCard cli="gh" connected={true} approver={true} onGrant={onGrant} onRetry={onRetry} onDismiss={vi.fn()} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Allow & Retry" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Allowed gh, but the retry failed."));
+    expect(screen.getByRole("status")).toHaveTextContent(/^Allowed gh\.$/);
+    expect(onGrant).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Allow & Retry" })).toBeDisabled();
+  });
+
+  it("shows a failed grant as an alert and leaves Allow available", async () => {
+    const onGrant = vi.fn(async () => {
+      throw new Error("the daemon refused the grant");
+    });
+    const user = userEvent.setup();
+
+    render(<CliPermissionCard cli="kubectl" connected={true} approver={true} onGrant={onGrant} onDismiss={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
   });
 });

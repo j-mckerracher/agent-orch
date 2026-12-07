@@ -49,7 +49,7 @@ If the cloud refuses a placed task before any run starts, the task returns to th
 
 ## What is sent
 
-An overflow sends the origin repository reference, the pushed base commit, and the task's objective. It sends no acceptance text, no working-tree or untracked files, no uncommitted changes, no commits that exist only on this machine, and no secrets or environment variables. Each run also sends the task's ID, the cloud agent, model and thinking level, the cloud target and toolchain profile the daemon is set to, and the runtime limit. With `AGENT_ORCH_CLOUD_ATTRIBUTION=1` it also names the home requester, the identity the imported commits are stamped with. Attribution is off by default. Placement needs a GitHub origin and a base commit that the origin contains, as far as this checkout last fetched; otherwise the task stays local. Before it sends the task text, the submit refuses text that matches a known secret pattern.
+An overflow sends the origin repository reference, the pushed base commit, and the task's objective. It sends no acceptance text, no working-tree or untracked files, no uncommitted changes, no commits that exist only on this machine, and no secrets or environment variables. Each run also sends the task's ID, the cloud agent, model and thinking level, the cloud target and toolchain profile, and the runtime limit. The toolchain profile is `AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE` when the daemon sets it, otherwise it is derived from the pinned commit's tree; see [Configuration](configuration.md#cloud-runs). A placed task names its source by commit reference, which carries no dependency bundle, so a tree with a dependency lockfile starts its run without one; the daemon logs `cloud_bundle_not_sent` when that happens. With `AGENT_ORCH_CLOUD_ATTRIBUTION=1` it also names the home requester, the identity the imported commits are stamped with. Attribution is off by default. Placement needs a GitHub origin and a base commit that the origin contains, as far as this checkout last fetched; otherwise the task stays local. Before it sends the task text, the submit refuses text that matches a known secret pattern.
 
 ## Which agent runs a moved task
 
@@ -119,7 +119,7 @@ The queue fields are described in [Queue snapshot](queue-snapshot.md#cloud-place
 
 ## Kill switch
 
-Turn **Overflow to cloud** off, or run `orchestrator-cli settings set cloud_overflow.enabled false`. The daemon reads the switch on each scheduling pass. From the next pass on, no new placement is made. Tasks already placed on the cloud still run, because dispatch does not read the switch yet. See [Known gaps](#known-gaps) for placed tasks that have no cloud request yet.
+Turn **Overflow to cloud** off, or run `orchestrator-cli settings set cloud_overflow.enabled false`. The daemon reads the switch on each scheduling pass. From the next pass on, no new placement is made, and a placed task with no cloud request row yet waits too, so a placement made before the switch went off starts no run after it. A placed task that already has a cloud request row keeps running, because a run may already exist for it.
 
 ## Known gaps
 
@@ -127,5 +127,4 @@ Turn **Overflow to cloud** off, or run `orchestrator-cli settings set cloud_over
 - The SIEM export does not map the placement records, `placement.overflowed` and `placement.reverted`, yet. The mapping waits on S8 and on the contract owner.
 - The clone path depends on the GitHub user-token work.
 - A placed run needs the cloud to clone the pushed commit from GitHub; that path is not yet proven end to end.
-- Turning a switch off does not return a task that is placed but has no cloud request yet. The daemon still sends such a task when the cloud has room, unless the machine clears its limits first.
 - The daemon does not yet record consent when a task is proposed, so no task moves yet.

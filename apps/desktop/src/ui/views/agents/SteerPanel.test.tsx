@@ -27,7 +27,8 @@ const mount = (actions: SteerActions | null, target: SteerTarget = PI) =>
 
 async function attachAsWriter(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Attach to steer" }));
-  return screen.findByRole("textbox", { name: "Steer message" });
+  await screen.findByText("Attached. You can steer this session.");
+  return screen.getByRole("textbox", { name: "Steer message" });
 }
 
 describe("SteerPanel", () => {
@@ -213,7 +214,7 @@ describe("SteerPanel", () => {
     await user.type(box, "stop");
     await user.click(screen.getByRole("button", { name: "Send steer" }));
     expect(await screen.findByText("Delivery is unknown. Send again only if a duplicate is acceptable.")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("the agent did not confirm the steer; delivery is unknown");
+    expect(await screen.findByRole("alert")).toHaveTextContent("the agent did not confirm the steer; delivery is unknown");
     expect(box).toHaveValue("stop");
     await act(() => new Promise((done) => setTimeout(done, 50)));
     expect(actions.steer).toHaveBeenCalledTimes(1);
@@ -247,5 +248,102 @@ describe("SteerPanel", () => {
     expect(actions.steer).toHaveBeenCalledTimes(1);
     expect(await screen.findByText("Pi handled the steer.")).toBeInTheDocument();
     expect(box).toHaveValue("");
+  });
+
+  it("holds a steer: Send is busy and the status says it is sending, until the call settles", async () => {
+    const user = userEvent.setup();
+    let finish: (result: SteerResult<SessionSteer>) => void = () => {};
+    const actions = fakeActions({
+      steer: vi.fn(() => new Promise<SteerResult<SessionSteer>>((done) => (finish = done))),
+    });
+    mount(actions);
+    const box = await attachAsWriter(user);
+    await user.type(box, "stop");
+    await user.click(screen.getByRole("button", { name: "Send steer" }));
+    expect(screen.getByRole("button", { name: "Send steer" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Sending the steer…");
+    await act(async () => finish(steered("handled")));
+    expect(await screen.findByText("Pi handled the steer.")).toBeInTheDocument();
+  });
+
+  it("a refused steer offers Retry, and Retry sends the same text again", async () => {
+    const user = userEvent.setup();
+    const actions = fakeActions({
+      steer: vi
+        .fn<(message: string) => Promise<SteerResult<SessionSteer>>>()
+        .mockResolvedValueOnce(refused(new DaemonError("steer-refused", "Pi refused the steer: no open turn", -32026)))
+        .mockResolvedValueOnce(steered("handled")),
+    });
+    mount(actions);
+    const box = await attachAsWriter(user);
+    await user.type(box, "stop");
+    await user.click(screen.getByRole("button", { name: "Send steer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sending the steer failed.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Pi handled the steer.")).toBeInTheDocument();
+    expect(actions.steer).toHaveBeenCalledTimes(2);
+    expect(actions.steer).toHaveBeenNthCalledWith(1, "stop");
+    expect(actions.steer).toHaveBeenNthCalledWith(2, "stop");
+  });
+
+  it("editing the draft after a refused steer removes its Retry", async () => {
+    const user = userEvent.setup();
+    const actions = fakeActions({
+      steer: vi.fn(async () => refused(new DaemonError("steer-refused", "Pi refused the steer: no open turn", -32026))),
+    });
+    mount(actions);
+    const box = await attachAsWriter(user);
+    await user.type(box, "stop");
+    await user.click(screen.getByRole("button", { name: "Send steer" }));
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await user.type(box, "!");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("holds a detach: Detach is busy and the status says it is detaching, until the call settles", async () => {
+    const user = userEvent.setup();
+    let finish: (result: SteerResult<SessionClaim>) => void = () => {};
+    const actions = fakeActions({
+      detach: vi.fn(() => new Promise<SteerResult<SessionClaim>>((done) => (finish = done))),
+    });
+    mount(actions);
+    await attachAsWriter(user);
+    await user.click(screen.getByRole("button", { name: "Detach" }));
+    expect(screen.getByRole("button", { name: "Detach" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Detaching from the session…");
+    await act(async () => finish(ok(claim(false))));
+    expect(await screen.findByText("Detached. Viewing is read-only.")).toBeInTheDocument();
+  });
+
+  it("holds an attach: Attach is busy and the status says it is attaching, until the call settles", async () => {
+    const user = userEvent.setup();
+    let finish: (result: SteerResult<SessionClaim>) => void = () => {};
+    const actions = fakeActions({
+      attach: vi.fn(() => new Promise<SteerResult<SessionClaim>>((done) => (finish = done))),
+    });
+    mount(actions);
+    await user.click(screen.getByRole("button", { name: "Attach to steer" }));
+    expect(screen.getByRole("button", { name: "Attach to steer" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Attaching to the session…");
+    await act(async () => finish(ok(claim(true))));
+    expect(await screen.findByText("Attached. You can steer this session.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Steer message" })).toBeInTheDocument();
+  });
+
+  it("a refused attach offers Retry, and Retry attaches again", async () => {
+    const user = userEvent.setup();
+    const actions = fakeActions({
+      attach: vi
+        .fn<() => Promise<SteerResult<SessionClaim>>>()
+        .mockResolvedValueOnce(refused(new DaemonError("steer-refused", "the session is not running", -32026)))
+        .mockResolvedValueOnce(ok(claim(true))),
+    });
+    mount(actions);
+    await user.click(screen.getByRole("button", { name: "Attach to steer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Attaching to the session failed.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Attached. You can steer this session.")).toBeInTheDocument();
+    expect(actions.attach).toHaveBeenCalledTimes(2);
   });
 });

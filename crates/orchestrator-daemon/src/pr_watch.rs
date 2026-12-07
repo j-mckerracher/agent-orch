@@ -761,7 +761,7 @@ impl DaemonApi {
     /// One pass of the pull request watch at `now_ms`: reads the due pull requests of the tasks
     /// that wait for theirs, and queues a message for each that has new events. Returns the number
     /// of pull requests read.
-    pub(super) fn pr_watch_tick(&self, now_ms: u64) -> usize {
+    pub(crate) fn pr_watch_tick(&self, now_ms: u64) -> usize {
         if now_ms < lock(&self.landing.schedule).paused_until_ms {
             return 0;
         }

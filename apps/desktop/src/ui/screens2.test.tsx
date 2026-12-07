@@ -858,7 +858,7 @@ describe("S4 task and session detail", () => {
     expect(fake.callsTo("decisions.answer")).toHaveLength(0);
     expect(fake.callsTo("tasks.message")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Send answer" }));
-    expect(await thread.findByText("Answered: Fix the login bug.")).toBeInTheDocument();
+    expect(await within(screen.getByRole("region", { name: "Agent conversation" })).findByText("Answered: Fix the login bug.")).toBeInTheDocument();
     // The answered question stays in the thread once, with the answer under it as the person's own bubble.
     expect(thread.getAllByText("Migrate sessions now?")).toHaveLength(1);
     expect(thread.getByText("Migrate sessions now?").closest("article")!.querySelector("time")).toHaveAttribute("datetime", "2026-11-18T09:00:00.000Z");
