@@ -5210,6 +5210,7 @@ fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &Mon
         );
     }
     inner.release_workspaces(&babysit_slots_to_return(inner, store, job));
+    reopen_after_babysit(inner, store, job);
 }
 
 /// The slots a babysit ending returns: the lease it made, and, once its pull request merged, every slot the
@@ -5247,7 +5248,6 @@ fn babysit_slots_to_return(inner: &Inner, store: &SqliteStore, job: &Job) -> Vec
             Vec::new()
         }
     }
-    reopen_after_babysit(inner, store, job);
 }
 
 /// Reopens a finished task whose user messages queued behind this babysit (DPES-1295). It runs once the session has
