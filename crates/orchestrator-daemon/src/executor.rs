@@ -150,6 +150,12 @@ impl PassClock {
         Self(Arc::new(Instant::now))
     }
 
+    /// A clock that reads `now`. Tests move the dwell by hand (DPES-1296).
+    #[cfg(test)]
+    pub(crate) fn from_fn(now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
     pub(crate) fn now(&self) -> Instant {
         (self.0)()
     }

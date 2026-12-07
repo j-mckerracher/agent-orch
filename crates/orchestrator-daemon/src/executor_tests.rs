@@ -7396,3 +7396,17 @@ fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
     assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
     assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
 }
+
+#[test]
+fn an_unknown_metric_is_no_machine_hold_so_its_task_never_overflows() {
+    let decision = |reason_code| orchestrator_host_metrics::Decision {
+        admitted: true,
+        reason_code,
+        breaches: Vec::new(),
+        unknown: Vec::new(),
+    };
+    let unknown = orchestrator_host_metrics::ReasonCode::AdmittedMetricUnknown;
+    assert!(admission_hold(&decision(unknown)).is_none());
+    let admitted = orchestrator_host_metrics::ReasonCode::Admitted;
+    assert!(admission_hold(&decision(admitted)).is_none());
+}
