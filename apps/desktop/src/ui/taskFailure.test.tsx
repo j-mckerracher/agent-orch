@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FakeDaemon, mkTask } from "../test/fakeDaemon";
 import { REPO, mount } from "../test/render";
@@ -59,5 +59,27 @@ describe("task failure details", () => {
     await waitFor(() => expect(fake.callsTo("tasks.submit")).toHaveLength(1));
     expect((fake.callsTo("tasks.submit")[0]!.params as { contract: { agent: string; parent_id: string } }).contract)
       .toMatchObject({ agent: "codex", parent_id: "not-a-task" });
+  });
+
+  it("shows no failure reason for an attempt that launched", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [
+      mkTask("t-launched", REPO, {
+        state: "Succeeded",
+        attempts: [{ id: "attempt-1", task_id: "t-launched", attempt_number: 1, state: "Succeeded" }],
+      }),
+    ];
+
+    const { user } = await mount(fake, {
+      route: { name: "task", projectId: REPO, taskId: "t-launched" },
+      daemonSources: true,
+    });
+    await user.click(await screen.findByRole("tab", { name: /Attempts/ }));
+    const attempts = within(screen.getByRole("region", { name: "Attempts" }));
+
+    expect(attempts.getAllByRole("listitem")[0]).toHaveTextContent("#1 attempt-1");
+    expect(screen.queryByTestId("failure-reason-attempt-1")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Failure reason/)).not.toBeInTheDocument();
   });
 });

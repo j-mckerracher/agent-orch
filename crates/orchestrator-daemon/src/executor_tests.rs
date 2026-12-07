@@ -3747,6 +3747,22 @@ fn an_unresolvable_base_ref_reports_the_base_branch_missing_reason() {
 }
 
 #[test]
+fn a_repository_without_a_head_commit_reports_the_no_commit_reason() {
+    let error = GitError::InvalidBaseRef {
+        refspec: "HEAD".to_owned(),
+        detail: "ref did not resolve to a commit".to_owned(),
+    };
+    let no_commit = "The repository has no commit at HEAD. Create an initial commit in the registered repository, then retry.";
+    assert_eq!(worktree_failure_reason(&error), no_commit);
+    let wrapped = GitError::CreationFailed {
+        path: PathBuf::from("/tmp/worktrees/task-one"),
+        branch: "team/task-one".to_owned(),
+        source: Box::new(error),
+    };
+    assert_eq!(worktree_failure_reason(&wrapped), no_commit);
+}
+
+#[test]
 fn rpc_failures_are_reported_by_method_and_class_but_never_with_parameters() {
     let fixture = Fixture::new();
     let diag = Diagnostics::memory();
