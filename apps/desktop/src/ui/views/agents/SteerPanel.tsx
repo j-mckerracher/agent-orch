@@ -91,8 +91,10 @@ function SteerControls({ target, actions }: { target: SteerTarget; actions: Stee
 
   const start = (which: SteerControl, label: string, call: () => Promise<Outcome>) => {
     setControl(which);
-    setRefusal(null);
-    void action.run(label, call);
+    void action.run(label, async () => {
+      setRefusal(null);
+      return call();
+    });
   };
   // Keeps a refusal for the notes below and returns it as the status line's Outcome.
   const refuse = (label: string, error: DaemonError): Outcome => {

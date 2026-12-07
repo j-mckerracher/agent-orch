@@ -178,7 +178,8 @@ export function TaskReply({
   useEffect(() => {
     setSent(null);
     setError((current) => (current?.indeterminate === true ? current : null));
-  }, [questionId]);
+    questions.action.clear();
+  }, [questionId, questions.action.clear]);
   useEffect(() => {
     if (!slashDraft || !connected) return;
     let current = true;
@@ -311,7 +312,10 @@ export function TaskReply({
               : "Reply to the agent…"
         }
         value={text}
-        onChange={setText}
+        onChange={(value) => {
+          setText(value);
+          if (question) questions.action.clear();
+        }}
         onSend={() => void send()}
         canSend={canSend}
         busy={busy}
@@ -354,7 +358,13 @@ export function TaskReply({
           </p>
         )}
       </div>
-      <ActionStatus action={questions.action} />
+      <ActionStatus
+        action={
+          question
+            ? { ...questions.action, retry: () => void send() }
+            : questions.action
+        }
+      />
     </>
   );
 }
