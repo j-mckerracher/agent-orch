@@ -20,7 +20,7 @@ In the Orchestrator Workspace, pick a target (Global, or a repository). Open the
 
 Every task attempt runs as the pstack workflow agent, which MCAO bundles, so there is nothing to install.
 
-Open the repository, scroll to New task, write an objective, pick an Agent (`codex`, `claude-code`, or `github-copilot`, or leave the Settings default), and click Submit. You can also ask the orchestrator for the work in chat. The task is queued and starts when the scheduler has capacity. See [Tasks](tasks.md).
+Open the repository, scroll to New task, write an objective, pick an Agent (`codex`, `claude-code`, or `github-copilot`, or leave the Settings default), and click Create task. You can also ask the orchestrator for the work in chat. The task is queued and starts when the scheduler has capacity. See [Tasks](tasks.md).
 
 ## 5. Review the result
 

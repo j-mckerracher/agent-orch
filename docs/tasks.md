@@ -4,7 +4,7 @@ A task is one unit of agent work that runs in its own Git worktree and branch. Y
 
 ## Submit a task
 
-Open a repository and use the New task form. Fill in Objective, pick the Agent (`codex`, `claude-code`, or `github-copilot`, or leave it on the Settings default), and click Submit. The task is queued and starts when the scheduler has capacity.
+Open a repository and use the New task form. Fill in Objective, pick the Agent (`codex`, `claude-code`, or `github-copilot`, or leave it on the Settings default), and click Create task. The form notes that submitting queues the task and that an eligible task may start an agent automatically when the scheduler can run it.
 
 ## Form fields
 
@@ -33,7 +33,7 @@ The classification rules are in the [assignment profile policy](assignment-profi
 
 The New task form can start from a work item. Paste the work item text, a Jira key such as `DPES-673`, or a GitHub issue reference such as `owner/repo#12`, and click Read work item. MCAO shows the source, title, ask, and numbered acceptance criteria. A bare key or reference is recorded as the source and title only; MCAO does not fetch it from Jira or GitHub.
 
-Submit stays disabled until you confirm every acceptance criterion. A criterion marked drafted was drafted by MCAO rather than taken from the work item; confirm it too. Nothing is confirmed for you. Click Discard work item to submit the task without one.
+Create task stays disabled until you confirm every acceptance criterion. A criterion marked drafted was drafted by MCAO rather than taken from the work item; confirm it too. Nothing is confirmed for you. Click Discard work item to submit the task without one.
 
 ## Tasks from the global orchestrator
 
