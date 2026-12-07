@@ -14,3 +14,11 @@ WHEN NEW.state = 'archived' AND OLD.state <> 'archived' AND (
 BEGIN
     SELECT RAISE(ABORT, 'a workstream with open work cannot be archived');
 END;
+
+CREATE TRIGGER coordinator_reports_need_unarchived_workstream
+BEFORE INSERT ON coordinator_reports
+WHEN NEW.author = 'coordinator' AND NEW.target_kind = 'workstream' AND EXISTS (
+    SELECT 1 FROM workstreams WHERE id = NEW.target_id AND state = 'archived')
+BEGIN
+    SELECT RAISE(ABORT, 'a coordinator cannot report for an archived workstream');
+END;

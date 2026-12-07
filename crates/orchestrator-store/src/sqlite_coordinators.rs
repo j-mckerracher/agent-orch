@@ -602,14 +602,7 @@ impl SqliteStore {
             }
             let scope = target.scope_id();
             require_origin(&mut transaction, &origin, "coordinator.report", &scope).await?;
-            let CoordinatorTarget::Workstream(workstream_id) = &target;
-            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM workstreams WHERE id = ?")
-                .bind(workstream_id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(workstream_id.clone()));
-            }
+            require_active_target(&mut transaction, &target).await?;
             if let Some(request) = &request_id {
                 let found = load_request(&mut transaction, request).await?;
                 let usable = found.is_some_and(|found| {

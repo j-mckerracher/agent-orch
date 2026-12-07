@@ -27,6 +27,25 @@ use crate::sqlite_conversations::corrupt;
 use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, StoreError};
 
+pub(crate) async fn skip_archived_workstream_wakes(
+    connection: &mut SqliteConnection,
+    scope: &str,
+) -> Result<(), sqlx::Error> {
+    let Some(workstream) = scope.strip_prefix("conversation:workstream:") else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE wake_records SET state = 'skipped', skip_reason = 'mode_off', \
+         updated_at = CURRENT_TIMESTAMP WHERE scope = ? AND state = 'pending' \
+         AND EXISTS (SELECT 1 FROM workstreams WHERE id = ? AND state = 'archived')",
+    )
+    .bind(scope)
+    .bind(workstream)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Records of one scope that `wake_records_page` returns at most.
 pub const WAKE_PAGE_SIZE: usize = 50;
 /// Most stale proposals `stale_pending_proposals` returns.
@@ -602,6 +621,7 @@ impl SqliteStore {
                 transaction.commit().await?;
                 return Ok(existing);
             }
+            skip_archived_workstream_wakes(&mut transaction, &scope).await?;
             let busy: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM wake_records WHERE scope = ? AND state = 'running'",
             )
@@ -1545,6 +1565,50 @@ mod tests {
         let c = pending(&store, "failed:t1:3");
         assert!(claim(&store, &[c.id], "batch-2", 2_000).is_empty());
         assert_eq!(scalar(&store, "SELECT COUNT(*) FROM wake_turn_ledger"), 1);
+    }
+
+    #[test]
+    fn archive_skips_queued_request_wakes_and_refuses_late_claims() {
+        use orchestrator_core::workstream::{Workstream, WorkstreamState};
+
+        let (_directory, store) = open();
+        let scope = "conversation:workstream:ws-archive";
+        store
+            .create_workstream(
+                &Workstream::new("ws-archive", "Archive", "").unwrap(),
+                "user",
+            )
+            .unwrap();
+        let enqueue = |key| {
+            store
+                .record_wake_events(
+                    &[new_record(scope, WakeKind::RoutedRequest, key)],
+                    MonitoringMode::On,
+                    1,
+                )
+                .unwrap()
+                .remove(0)
+        };
+        let queued = enqueue("routed:queued");
+        assert_eq!(queued.state, WakeState::Pending);
+        store
+            .update_workstream(
+                "ws-archive",
+                1,
+                None,
+                None,
+                Some(WorkstreamState::Archived),
+                "user",
+            )
+            .unwrap();
+        assert!(store.pending_wake_records().unwrap().is_empty());
+        let late = enqueue("routed:late");
+        assert!(store
+            .claim_wake_batch(scope, &[queued.id, late.id], "batch", "turn", true, 2)
+            .unwrap()
+            .is_empty());
+        assert!(store.pending_wake_records().unwrap().is_empty());
+        assert_eq!(store.wake_usage(scope, 2).unwrap().day_count, 0);
     }
 
     #[test]

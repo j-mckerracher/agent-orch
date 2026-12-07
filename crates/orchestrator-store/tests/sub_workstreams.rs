@@ -1008,7 +1008,8 @@ fn transfer_names_only_what_the_source_holds() {
 
 #[test]
 fn the_database_refuses_archive_while_a_routed_task_is_unfinished() {
-    let f = transfer_fixture();
+    let f = fixture();
+    top(&f.store, "w1", &["p1"]);
     queued_task(&f.store, "t1", "p1");
     f.store.link_task("w1", "t1", None).unwrap();
     route_to_w1(&f, "r-1", "pr-1", 0);

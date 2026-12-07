@@ -103,6 +103,16 @@ fn archiving_an_idle_workstream_keeps_its_unanswered_request_as_history() {
         .unwrap()
         .iter()
         .any(|item| item.id == request.id));
+    let answer = propose(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        BlockScope::Workstream(&workstream),
+        "late-answer-turn",
+        &format!(
+            r#"{{"kind": "coordinator.report", "verb": "answer", "request": "{}", "note": "Late answer."}}"#,
+            request.id
+        ),
+    );
 
     let archived = call(
         &api,
@@ -124,6 +134,21 @@ fn archiving_an_idle_workstream_keeps_its_unanswered_request_as_history() {
         .unwrap()
         .iter()
         .any(|item| item.id == request.id));
+    assert_eq!(
+        approve(&api, &answer[0], "approve-late-answer").state,
+        ProposalState::Failed
+    );
+    let detail = call(
+        &api,
+        "workstreams.get",
+        json!({ "workstream_id": workstream }),
+    )
+    .unwrap();
+    assert_eq!(detail["coordinator"]["open_requests"], 0);
+    assert_eq!(
+        detail["coordinator"]["routed_requests"][0]["work"],
+        "Fix the nightly export."
+    );
     let historical = api.store.routed_request(&request.id).unwrap().unwrap();
     assert_eq!(historical.work, "Fix the nightly export.");
     assert!(!historical.answered);

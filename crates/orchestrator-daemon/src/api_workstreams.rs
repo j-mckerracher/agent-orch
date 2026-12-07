@@ -303,10 +303,8 @@ impl DaemonApi {
             "active_children": active_children,
             "cap_hits": to_json(&cap_hits)?,
         });
-        // A sub-workstream's open requests and newest reports are what its parent's view lists, in the
-        // shape `conversations.get` gives a workstream conversation. A top-level workstream has no
-        // parent to report to, so it carries none.
-        if workstream.parent_id.is_some() {
+        // An archived top-level workstream no longer has a conversation in the workspace picker.
+        if workstream.parent_id.is_some() || workstream.state == WorkstreamState::Archived {
             detail["coordinator"] = self.workstream_coordinator_wire(&request.workstream_id)?;
         }
         Ok(detail)

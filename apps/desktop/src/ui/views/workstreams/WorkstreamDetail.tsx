@@ -29,7 +29,7 @@ import { workstreamOwner } from "../../../sources/surfaces/knowledge";
 import { useServices } from "../../services";
 import { isWorkstreamTab, type WorkstreamTab } from "../../router";
 import { STATE_TONE } from "./tone";
-import { CapHitNote, CapHitsDetail, ParentLink, ParentReporting, SubWorkstreamsPanel } from "./SubWorkstreams";
+import { CapHitNote, CapHitsDetail, ParentLink, SubWorkstreamsPanel, WorkstreamReporting } from "./SubWorkstreams";
 import { WsTabs } from "./WsTabs";
 
 export const FIXTURE_REASON = "Disabled: this preview is not wired to anything. It would change nothing.";
@@ -545,7 +545,7 @@ export function WorkstreamDetail({
                 ) : (
                   <p role="status">Progress map unknown: {group.unreadReason}</p>
                 )}
-                <ParentReporting group={group} parent={parent} />
+                <WorkstreamReporting group={group} parent={parent} />
                 <SubWorkstreamsPanel group={group} subWorkstreams={subWorkstreams} onOpen={onOpenWorkstream} />
                 <CapHitNote group={group} />
                 <ObjectivesPanel group={group} locked={locked} fixture={fixture} detailed={false} marker={null} reasonId={`${reasonId}-add`} />

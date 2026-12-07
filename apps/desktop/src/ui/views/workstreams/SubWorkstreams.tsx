@@ -96,20 +96,25 @@ export function ParentLink({ group, parent, onOpen }: { group: WsGroup; parent: 
   );
 }
 
-/** The sub-workstream's Overview section: what its parent routed to it and what it reported back. */
-export function ParentReporting({ group, parent }: { group: WsGroup; parent: WsGroup | null }) {
-  if (group.parentId === null) return null;
+export function WorkstreamReporting({ group, parent }: { group: WsGroup; parent: WsGroup | null }) {
+  const child = group.parentId !== null;
+  if (!child && group.state !== "archived") return null;
   const parentName = parent?.title ?? "the parent workstream";
   const coordination = group.coordination;
   const state = valueOf(coordination);
   const unansweredStatus = group.state === "archived" ? "Archived unanswered" : "Open";
   return (
-    <Panel title="Parent reporting" headingLevel={2} className="ws-parent-reporting" data-testid="ws-parent-reporting">
+    <Panel
+      title={child ? "Parent reporting" : "Coordinator history"}
+      headingLevel={2}
+      className="ws-parent-reporting"
+      data-testid={child ? "ws-parent-reporting" : "ws-coordinator-history"}
+    >
       {state === null ? (
         <p role="status">Unknown: {coordination === null || coordination.status === "ok" ? "Not read." : coordination.reason}</p>
       ) : (
         <>
-          <h3 className="ws-subhead">Requests from {parentName}</h3>
+          <h3 className="ws-subhead">{child ? `Requests from ${parentName}` : "Routed requests"}</h3>
           {state.routedRequests.length === 0 ? (
             <p className="ws-subtle">No work has been routed here yet.</p>
           ) : (
@@ -121,7 +126,7 @@ export function ParentReporting({ group, parent }: { group: WsGroup; parent: WsG
               ))}
             </ul>
           )}
-          <h3 className="ws-subhead">Reports to {parentName}</h3>
+          <h3 className="ws-subhead">{child ? `Reports to ${parentName}` : "Coordinator reports"}</h3>
           {state.reports.length === 0 ? (
             <p className="ws-subtle">Nothing has been reported yet.</p>
           ) : (
