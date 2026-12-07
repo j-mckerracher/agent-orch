@@ -565,6 +565,19 @@ impl DaemonApi {
                     .to_owned()
             }
         };
+        let finished = self
+            .store
+            .get(task_id)
+            .is_ok_and(|task| task.state == orchestrator_core::task::TaskState::Succeeded);
+        if finished {
+            // A finished task keeps its state, so stopping its watch only ends the watch.
+            let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
+            return matches!(
+                self.store
+                    .stop_pull_request_watch_by_user(task_id, "user_stopped", now),
+                Ok(true)
+            );
+        }
         matches!(
             self.store.fail_pull_request_wait(task_id, &reason),
             Ok(true)
