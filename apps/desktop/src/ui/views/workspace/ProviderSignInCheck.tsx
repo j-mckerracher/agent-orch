@@ -33,14 +33,20 @@ export function ProviderSignInCheck({ providers, onRefresh, onLogin }: ProviderS
   }, [loginFlow, providers]);
 
   async function checkSignIn(): Promise<Outcome> {
+    setError(null);
     try {
       const response = await onRefresh();
-      if (loginFlow && response.providers.some((p) => p.id === loginFlow.provider && p.authenticated)) {
-        setLoginFlow(null);
-      } else if (loginFlow?.state === "pending") {
-        const failed = response.logins?.find((item) => item.provider === loginFlow.provider && item.state === "failed");
-        if (failed) setLoginFlow(failed);
-      }
+      setLoginFlow((current) => {
+        if (!current) return current;
+        if (response.providers.some((p) => p.id === current.provider && p.authenticated)) {
+          return null;
+        }
+        if (current.state === "pending") {
+          const failed = response.logins?.find((item) => item.provider === current.provider && item.state === "failed");
+          if (failed) return failed;
+        }
+        return current;
+      });
       return { kind: "saved", text: "Sign-in status refreshed." };
     } catch (err) {
       const { reason, nextStep } = presentError(asDaemonError(err));
