@@ -2787,7 +2787,7 @@ mod overflow_placement {
             let (directory, mut api) = daemon();
             api.config.cloud_run = Ok(CloudRunSettings {
                 target: "target-one".to_owned(),
-                toolchain_profile: "profile-one".to_owned(),
+                toolchain_profile: Some("profile-one".to_owned()),
                 attribution: false,
             });
             api.config.cloud = configured_cloud();
