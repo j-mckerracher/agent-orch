@@ -2747,16 +2747,19 @@ impl Inner {
         let Some(agent) = babysit_agent(contract) else {
             return self.raise_babysit_question(&task_id, pull_request.number);
         };
-        let previous = store
+        let Some(previous) = store
             .list_workspaces()
             .map_err(|error| format!("cannot read the worktree: {error}"))?
             .into_iter()
             .rev()
             .find(|workspace| workspace.task_id == task_id)
-            .ok_or("its worktree is no longer recorded")?;
+        else {
+            return self.refuse_babysit(&task_id, "its worktree is no longer recorded");
+        };
         if previous.is_in_place() {
-            return Err(
-                "the task ran in its project directory, which has no branch to babysit".into(),
+            return self.refuse_babysit(
+                &task_id,
+                "the task ran in its project directory, which has no branch to babysit",
             );
         }
         let lease = if self.slot_leased(&contract.project_id, &previous)?
@@ -2778,6 +2781,9 @@ impl Inner {
         ) {
             if let Some(leased) = &lease {
                 self.release_workspaces(std::slice::from_ref(leased));
+            }
+            if error.starts_with(BABYSIT_LAUNCH_REFUSED) {
+                return self.refuse_babysit(&task_id, &error);
             }
             return Err(error);
         }
@@ -2852,7 +2858,7 @@ impl Inner {
             (self.config.locate_workflow_agent)(),
             contract.work_item.as_ref(),
         )
-        .map_err(|reason| format!("the babysit launch was refused: {reason}"))?;
+        .map_err(|reason| format!("{BABYSIT_LAUNCH_REFUSED}: {reason}"))?;
         job.slot = launch.slot;
         store
             .begin_babysit(
@@ -2919,6 +2925,21 @@ impl Inner {
             slot.path == Path::new(&workspace.path)
                 && slot.lease_holder.as_deref() == Some(workspace.id.as_str())
         }))
+    }
+
+    /// Stops the watch of a finished task whose babysit cannot be prepared (DPES-1295). The scheduler plans no
+    /// babysit for it until the watch is restarted, and the stop records why. The refusal is not an error to retry.
+    fn refuse_babysit(&self, task_id: &str, detail: &str) -> Result<(), String> {
+        let now = unix_now_ms() as i64;
+        self.store
+            .stop_pull_request_watch_on_failure(task_id, BABYSIT_PREPARATION_FAILED, now)
+            .map_err(|error| format!("cannot stop the watch: {error}"))?;
+        self.config.diagnostics.warn(
+            LOG,
+            "babysit_refused",
+            &[("task_id", task_id), ("detail", detail)],
+        );
+        Ok(())
     }
 
     /// Raises the question that asks the user to sign in an agent able to babysit the pull request.
@@ -5058,6 +5079,10 @@ fn finish(
 /// The constants of a babysit session (DPES-1295): the agents it may run on, and the question it raises when
 /// none can.
 const BABYSIT_AGENTS: [&str; 2] = ["claude-code", COPILOT_AGENT];
+/// The stop reason a finished task's watch records when its babysit cannot be prepared (DPES-1295).
+const BABYSIT_PREPARATION_FAILED: &str = "preparation_failed";
+/// The start of the error for a babysit launch the agent refused. A refused launch is permanent, so the watch stops.
+const BABYSIT_LAUNCH_REFUSED: &str = "the babysit launch was refused";
 const BABYSIT_QUESTION_KEY: &str = "pr-babysit-agent";
 const BABYSIT_KEEP_GOING: &str = "Keep going";
 

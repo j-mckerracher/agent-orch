@@ -395,6 +395,26 @@ impl SqliteStore {
         reason: &str,
         now_ms: i64,
     ) -> Result<bool, StoreError> {
+        self.stop_open_pull_request_watch(task_id, reason, now_ms)
+    }
+
+    /// Stops the watch of the task's open pull request because the daemon cannot prepare its babysit (DPES-1295).
+    /// The task keeps its state, and the scheduler plans no babysit for the watch until it is restarted.
+    pub fn stop_pull_request_watch_on_failure(
+        &self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        self.stop_open_pull_request_watch(task_id, reason, now_ms)
+    }
+
+    fn stop_open_pull_request_watch(
+        &self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
         let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
