@@ -737,7 +737,7 @@ measured on the merged branch; Windows is derived from `cfg` gates, not measured
 | `workspace-tests` | 981 + 2 ignored | not a Windows gate |
 | `desktop-vitest` | every file and test passes, totals not pinned | same |
 | `desktop-e2e` | every file and test passes, totals not pinned | not a Windows gate |
-| `desktop-geometry` | 35 tests: 34 in `e2e/geometry.spec.ts`, 1 in `e2e/topbar-usage-viewport.spec.ts` (run as `playwright test`) | not a Windows gate |
+| `desktop-geometry` | 44 tests: 43 in `e2e/geometry.spec.ts`, 1 in `e2e/topbar-usage-viewport.spec.ts` (run as `playwright test`) | not a Windows gate |
 
 On Windows the daemon library excludes `executor::tests`, `conversation_orphans`, `conversation_agent::launch` and
 four other unix-only tests, and gains `windows_submit_refuses_an_objective_that_cannot_be_passed_to_the_agent`;
