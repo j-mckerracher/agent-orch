@@ -1277,7 +1277,9 @@ fn run(inner: Arc<Inner>) {
                             }
                         } else if is_acknowledgement_event(kind) {
                             requested_ts.remove(&id);
-                            if !insert_acknowledgement_id(&mut pending_ack, &id) {
+                            if answer_must_be_kept(outstanding.as_ref())
+                                && !insert_acknowledgement_id(&mut pending_ack, &id)
+                            {
                                 mark_unknown(
                                     &inner,
                                     "Acknowledgement backlog exceeded its safe limit.",
@@ -1364,6 +1366,16 @@ fn insert_acknowledgement_id(ids: &mut BTreeSet<String>, id: &str) -> bool {
     }
     ids.insert(id.to_owned())
 }
+
+/// Whether an answer must be kept until the pending list in flight is reconciled. The daemon sends an answer
+/// only after handling the requests before it, and it answers a request before it sends the events that follow.
+/// So an answer received before the list reply was journaled before the list was read, and the list leaves it out.
+/// A journal replay is all such answers. Keeping them would let a long history fail the connection, so only an
+/// answer received after the reply, which may postdate the read, is kept.
+fn answer_must_be_kept(outstanding: Option<&Outstanding>) -> bool {
+    outstanding.is_some_and(|pending| pending.rows.is_some())
+}
+
 fn apply_answered_event(inner: &Inner, id: &str) {
     let mut durable = inner.durable.lock().unwrap_or_else(|e| e.into_inner());
     let changed = durable.markers.get_mut(id).is_some_and(acknowledge_marker);
