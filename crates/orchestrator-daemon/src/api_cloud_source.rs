@@ -126,11 +126,21 @@ mod tests {
     fn the_switched_off_answer_is_off_and_any_other_failure_is_retried() {
         let off = CloudError::Http {
             status: 404,
-            code: "http_404".to_owned(),
+            code: "github_source_off".to_owned(),
             message: String::new(),
             retryable: false,
         };
         assert_eq!(github_source_of(Err(off)), Ok(GithubSource::Off));
+        let iam_404 = CloudError::Http {
+            status: 404,
+            code: "http_404".to_owned(),
+            message: String::new(),
+            retryable: false,
+        };
+        assert_eq!(
+            github_source_of(Err(iam_404)),
+            Err(CloudRefusal::GithubUnreachable)
+        );
         assert_eq!(
             github_source_of(Err(CloudError::NoAnswer)),
             Err(CloudRefusal::GithubUnreachable)
