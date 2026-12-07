@@ -63,7 +63,6 @@ export function AddMcpServerDialog({
   const [projectId, setProjectId] = useState("");
   const save = useAction();
   const { clear } = save;
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const pairSeq = useRef(draft.secretNames.length);
   const argSeq = useRef(draft.args.length);
   const ids = {
@@ -93,10 +92,9 @@ export function AddMcpServerDialog({
   ];
   const formBlocked = reasons.find((reason) => reason !== null) ?? null;
 
-  const saveServer = () => {
+  const saveServer = (focusSource?: HTMLElement | null) => {
     if (formBlocked !== null) return;
-    cancelRef.current?.focus();
-    const entries = pairs
+    focusSource?.closest<HTMLElement>('[role="dialog"]')?.focus();
       .filter((pair) => pair.name.trim() !== "")
       .map((pair) => ({ name: pair.name.trim(), value: pair.value }));
     const transportInput: McpServerTransportInput =
@@ -133,8 +131,8 @@ export function AddMcpServerDialog({
       footer={
         <>
           <ActionStatus action={save} />
-          <Button ref={cancelRef} onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={formBlocked !== null || save.pending} pending={save.pending} onClick={saveServer}>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={formBlocked !== null || save.pending} pending={save.pending} onClick={() => saveServer()}>
             Save server
           </Button>
         </>
@@ -146,7 +144,7 @@ export function AddMcpServerDialog({
           // Save sits in the footer, outside this form, so the browser has no submit button to send Enter to.
           if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
             event.preventDefault();
-            saveServer();
+            saveServer(event.target);
           }
         }}
       >
