@@ -11,6 +11,7 @@ import type { SurfaceSources } from "../sources/surfaces/types";
 import type { Sources } from "../sources/types";
 import { DraftsStore, type DraftStorage } from "./drafts";
 import { CloudRunsStore } from "./cloudRuns";
+import { createFixtureGithubAccount, createGithubAccountClient, type GithubAccountClient } from "./githubAccount";
 import { HistoryStore } from "./history";
 import { RouterStore, type Route } from "./router";
 import type { Services } from "./services";
@@ -29,6 +30,8 @@ export interface CreateServicesOptions {
   draftStorage?: DraftStorage;
   /** Overrides the desktop host's reminder settings client. */
   notifications?: DecisionNotificationsClient;
+  /** Overrides the GitHub account client. Without one: the daemon's client, or the demo fixture with no daemon. */
+  githubAccount?: GithubAccountClient;
 }
 
 const unboundConnector: DaemonConnector = {
@@ -46,6 +49,9 @@ export function createServices(options: CreateServicesOptions = {}): Services {
     drafts: new DraftsStore(options.draftStorage),
     history: new HistoryStore(options.draftStorage),
     cloudRuns: new CloudRunsStore(),
+    githubAccount:
+      options.githubAccount ??
+      (options.connector ? createGithubAccountClient(connection) : createFixtureGithubAccount()),
     bridgeBound: options.connector !== undefined,
     notifications: options.notifications ?? decisionNotificationsClient,
   };

@@ -70,4 +70,30 @@ describe("DaemonApi cloud client (DPES-881)", () => {
     await expect(api.cloudCancel(RUN)).rejects.toMatchObject({ kind: "disconnected" });
     expect(fake.callsTo("cloud.cancel")).toEqual([]);
   });
+
+  it("sends the GitHub authorization calls with their params and returns the daemon's answers", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.github.connect", {
+      flow_id: "flow_abc",
+      app_slug: "mcao-cloud-agent-dev",
+      user_code: "WDJB-MJHT",
+      verification_uri: "https://github.com/login/device",
+      expires_in: 900,
+      interval: 5,
+    });
+    fake.stub("cloud.github.poll", { status: "pending", interval: 10 });
+    fake.stub("cloud.github.status", { available: true, reason: null, connected: false, login: null, refresh_expires_at: null });
+    fake.stub("cloud.github.disconnect", { connected: false, revoked_at_github: true });
+    const api = await apiFor(fake);
+
+    await expect(api.cloudGithubConnect()).resolves.toMatchObject({ user_code: "WDJB-MJHT", interval: 5 });
+    await expect(api.cloudGithubPoll("flow_abc")).resolves.toEqual({ status: "pending", interval: 10 });
+    await expect(api.cloudGithubStatus()).resolves.toMatchObject({ available: true, connected: false });
+    await expect(api.cloudGithubDisconnect()).resolves.toEqual({ connected: false, revoked_at_github: true });
+
+    expect(fake.callsTo("cloud.github.connect")).toEqual([{ method: "cloud.github.connect", params: {} }]);
+    expect(fake.callsTo("cloud.github.poll")).toEqual([{ method: "cloud.github.poll", params: { flow_id: "flow_abc" } }]);
+    expect(fake.callsTo("cloud.github.status")).toEqual([{ method: "cloud.github.status", params: {} }]);
+    expect(fake.callsTo("cloud.github.disconnect")).toEqual([{ method: "cloud.github.disconnect", params: {} }]);
+  });
 });

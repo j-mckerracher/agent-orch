@@ -18,6 +18,7 @@ import { GrantsSection } from "./GrantsSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
 import { LimitsMachineLoadSection } from "./LimitsMachineLoadSection";
 import { CloudOverflowSection } from "./CloudOverflowSection";
+import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LowBatterySection } from "./LowBatterySection";
 import { MachineLoadSection } from "./MachineLoadSection";
 import { PreferencesSection } from "./PreferencesSection";
@@ -38,6 +39,7 @@ export interface SettingsPageDef {
 
 // Takes no settings model: its controls talk to the desktop host (`services.notifications`) and apply on click.
 const Notifications = () => <NotificationsSection client={useServices().notifications} />;
+const GitHubAccount = () => <GitHubAccountSection client={useServices().githubAccount} />;
 
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
@@ -45,6 +47,7 @@ export const PAGES: readonly SettingsPageDef[] = [
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, McpServersSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
+  { id: "cloud", label: "Cloud", intro: "Where cloud agents run, and the GitHub account they act as.", sections: [GitHubAccount] },
   { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
   { id: "appearance", label: "Appearance", intro: "Theme and background.", sections: [AppearanceSection] },
@@ -66,6 +69,7 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "agents", label: "Work classes" },
   { page: "limits", label: "Current machine load", keywords: "agent slots cpu memory gpu disk usage" },
   { page: "limits", label: "When this machine is over its limits", keywords: "cloud overflow wait seconds agent model thinking placement" },
+  { page: "cloud", label: "GitHub account", keywords: "github connect sign in device code cloud agents pull request" },
   { page: "limits", label: "Machine load limits", keywords: "cpu memory disk busy percent" },
   { page: "limits", label: "Checks on running work", keywords: "supervision interval wake stuck" },
   { page: "limits", label: "Automatic replies", keywords: "wake replies per hour per day token budget" },

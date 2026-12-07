@@ -106,6 +106,10 @@ import type {
   McpServersSetEnabledResultWire,
   CloudLogsWire,
   CloudResultImportWire,
+  CloudGithubAuthorizationWire,
+  CloudGithubPollWire,
+  CloudGithubRevocationWire,
+  CloudGithubStatusWire,
   CloudRunViewWire,
   CloudSourceExportParams,
   CloudSourceExportWire,
@@ -1158,6 +1162,26 @@ export class DaemonApi {
    */
   async cloudResultImport(runId: string, repo: string): Promise<CloudResultImportWire> {
     return this.session.request("cloud.result_import", { run_id: realId(runId), repo }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
+  }
+
+  /** `cloud.github.status`: whether GitHub sign-in is available here, and the connected login. A read; needs `cloud`. */
+  async cloudGithubStatus(): Promise<CloudGithubStatusWire> {
+    return this.session.request("cloud.github.status", {});
+  }
+
+  /** Starts GitHub sign-in for cloud agents. User-only; needs `cloud`. Send it on a connection of its own. */
+  async cloudGithubConnect(): Promise<CloudGithubAuthorizationWire> {
+    return this.session.request("cloud.github.connect", {});
+  }
+
+  /** One poll of a pending GitHub sign-in. User-only; needs `cloud`. Send it on a connection of its own. */
+  async cloudGithubPoll(flowId: string): Promise<CloudGithubPollWire> {
+    return this.session.request("cloud.github.poll", { flow_id: flowId });
+  }
+
+  /** Revokes the GitHub grant at GitHub and deletes it. User-only; needs `cloud`. Send it on a connection of its own. */
+  async cloudGithubDisconnect(): Promise<CloudGithubRevocationWire> {
+    return this.session.request("cloud.github.disconnect", {});
   }
 
   /** Skills on this machine: every skill root, the skills in each, and the install history. A read; needs `skills`. */

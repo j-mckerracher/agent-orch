@@ -24,7 +24,7 @@ describe("Settings pages", () => {
       "Notifications",
       "Appearance",
     ]);
-    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "permissions", "orchestrator", "repositories", "storage", "notifications", "appearance"]);
+    expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "permissions", "orchestrator", "repositories", "cloud", "storage", "notifications", "appearance"]);
   });
 
   it("settings_opens_the_first_page_for_a_bare_or_unknown_route", () => {
