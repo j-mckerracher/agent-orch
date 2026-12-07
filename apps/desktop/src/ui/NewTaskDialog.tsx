@@ -25,6 +25,8 @@ const LAYER_TEXT: Record<PolicyLayer, string> = {
 
 const PROFILE_LABEL: Record<AssignmentProfile, string> = { "docs-only": "Docs only", small: "Small", standard: "Standard", "high-risk": "High risk" };
 
+const SUBMISSION_HELP = "Submitting queues the task. An eligible task may start an agent automatically when the scheduler can run it.";
+
 /** What a task submitted with these picks gets. The daemon resolves it; this shows its answer and the layer that decides it. */
 function EffectivePolicyNotice({ projectId, choice, error }: { projectId: string; choice: EffectivePolicyChoice; error: string | null }) {
   const { surfaces } = useServices();
@@ -63,6 +65,7 @@ export function NewTaskDialog({
   const draft = useStore(drafts).submit[projectId] ?? drafts.submitDraft(projectId);
   const gate = useGate();
   const formId = useId();
+  const submitHelpId = useId();
   const [errors, setErrors] = useState<string[]>([]);
   const [failure, setFailure] = useState<DaemonError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,7 +115,7 @@ export function NewTaskDialog({
           <Button onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" form={formId} variant="primary" pending={busy} disabled={!gate.can("tasks") || block !== null}>
+          <Button type="submit" form={formId} variant="primary" pending={busy} disabled={!gate.can("tasks") || block !== null} aria-describedby={submitHelpId}>
             Create task
           </Button>
         </>
@@ -221,6 +224,7 @@ export function NewTaskDialog({
             </label>
           </div>
         </Disclosure>
+        <p id={submitHelpId} className="muted ps-wide">{SUBMISSION_HELP}</p>
         {!gate.connected && <p className="muted ps-wide">Offline: the draft is kept until you can create the task.</p>}
         {block !== null && <p className="muted ps-wide">{block}</p>}
         {errors.length > 0 && (
