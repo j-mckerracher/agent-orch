@@ -2744,6 +2744,9 @@ impl Inner {
         if replies.is_empty() {
             return Ok(());
         }
+        if !worker_environment::publication_allowed(store, &contract.project_id) {
+            return self.refuse_babysit(&task_id, "publication is not allowed for this project");
+        }
         let Some(agent) = babysit_agent(contract) else {
             return self.raise_babysit_question(&task_id, pull_request.number);
         };

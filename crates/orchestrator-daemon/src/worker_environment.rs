@@ -181,6 +181,22 @@ fn local_origin_default_branch(project_id: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_owned())
 }
 
+/// Whether MCAO may publish to `project_id` at all: the project is not local-only, publishing is switched on, its
+/// origin is a permitted HTTPS repository (never MCAO's own upstream), and its base branch is validated. A babysit
+/// pushes fixes to an existing pull request, so it needs these publication and destination checks, without the
+/// task's own kind and delivery (DPES-1295).
+pub(crate) fn publication_allowed(store: &SqliteStore, project_id: &str) -> bool {
+    let project_local_only =
+        landing_of(store, project_id).map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    let auto_create_pull_requests = store
+        .orchestrator_settings()
+        .is_ok_and(|settings| settings.auto_create_pull_requests);
+    !project_local_only
+        && auto_create_pull_requests
+        && project_has_permitted_https_origin(project_id)
+        && pull_request_base_for(store, project_id).is_some()
+}
+
 /// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
 /// permitted HTTPS origin, and validated base branch read now. Any unreadable setting,
 /// ambiguous/SSH/own-upstream origin, or unresolved base fails closed (no ownership). A failover
