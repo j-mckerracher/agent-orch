@@ -131,6 +131,8 @@ enum Verdict {
     Import(String),
     /// The run cannot yield a candidate: the task fails with this reason.
     Fail(String),
+    /// The user cancelled the run: the task settles as Cancelled, not Failed (DPES-1296).
+    Cancel,
 }
 
 fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id: &str) -> Verdict {
@@ -149,6 +151,9 @@ fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id:
     match port.status(&run_id) {
         Ok(status) => match status["state"].as_str() {
             Some("succeeded") => Verdict::Import(run_id),
+            Some("cancelled") if matches!(store.cloud_cancel_requested(task_id), Ok(true)) => {
+                Verdict::Cancel
+            }
             Some(state @ ("failed" | "timed_out" | "cancelled")) => {
                 Verdict::Fail(run_failure(&run_id, state, &status))
             }
@@ -262,11 +267,23 @@ pub(super) fn reconcile_cloud_runs<P: RunPort>(
             match judge(store, diag, &port, &task_id) {
                 Verdict::Keep => {}
                 Verdict::Import(run_id) => ready.push((task_id, run_id)),
+                Verdict::Cancel => cancel_task(store, diag, &task_id),
                 Verdict::Fail(reason) => fail_task(store, diag, &task_id, &reason),
             }
         }
     }
     ready
+}
+
+/// Settles a running cloud task whose user-requested cancel the cloud confirmed: `Running -> Cancelled` (DPES-1296).
+fn cancel_task(store: &SqliteStore, diag: &Diagnostics, task_id: &str) {
+    if let Err(error) = store.cancel_placed_run(task_id, "cancelled by the user") {
+        diag.error(
+            "cloud",
+            "cloud_cancel_unrecorded",
+            &[("task_id", task_id), ("error", &error.to_string())],
+        );
+    }
 }
 
 /// Fails a running cloud task with `reason`, which frees its run slot (DPES-882 D3). The request

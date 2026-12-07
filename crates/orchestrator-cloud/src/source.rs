@@ -131,12 +131,9 @@ const SECRET_PATTERNS: &[(&str, &str)] = &[
     ("atlassian-api-token", r"ATATT3[A-Za-z0-9_=-]{20,}"),
 ];
 
-/// The task text rules of `check_task`, in its order. A refusal names the rule, never the text.
-fn read_task(path: &Path) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(TASK_MAX_BYTES + 1).read_to_end(&mut data))
-        .map_err(|error| local(format!("cannot read the task file: {error}")))?;
+/// Validates task text bytes against size, NUL, UTF-8, non-empty, leading `-`/`@`, and secret patterns.
+/// Reused by both bundle export (`read_task`) and reference submission (`check_source`).
+pub(crate) fn validate_task_bytes(data: &[u8]) -> Result<()> {
     if data.len() as u64 > TASK_MAX_BYTES {
         return Err(refused("the task text exceeds 64 KiB"));
     }
@@ -144,7 +141,7 @@ fn read_task(path: &Path) -> Result<Vec<u8>> {
         return Err(refused("the task text contains a NUL byte"));
     }
     let text =
-        std::str::from_utf8(&data).map_err(|_| refused("the task text is not valid UTF-8"))?;
+        std::str::from_utf8(data).map_err(|_| refused("the task text is not valid UTF-8"))?;
     if text.trim().is_empty() {
         return Err(refused("the task text is empty"));
     }
@@ -160,6 +157,16 @@ fn read_task(path: &Path) -> Result<Vec<u8>> {
             )));
         }
     }
+    Ok(())
+}
+
+/// The task text rules of `check_task`, in its order. A refusal names the rule, never the text.
+fn read_task(path: &Path) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(TASK_MAX_BYTES + 1).read_to_end(&mut data))
+        .map_err(|error| local(format!("cannot read the task file: {error}")))?;
+    validate_task_bytes(&data)?;
     Ok(data)
 }
 

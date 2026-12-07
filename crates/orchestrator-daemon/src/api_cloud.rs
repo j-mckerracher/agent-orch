@@ -30,6 +30,20 @@ use orchestrator_cloud::limits::{
 };
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
+use std::collections::HashMap;
+use std::time::Instant;
+
+use orchestrator_core::contract::TaskKind;
+use orchestrator_core::load_gate::{LoadHold, LoadMeter};
+use orchestrator_core::overflow::{
+    overflow_candidates, Deferral, MachineHold, OverflowAfter, OverflowCause, OverflowPass,
+    OverflowSettings, TaskFacts,
+};
+use orchestrator_core::scheduler::{RejectionReason, TaskRejection};
+use orchestrator_git::Repository;
+use orchestrator_store::{CloudPlacement, PlacementRevert};
+
+use crate::base_resolver::base_refspec;
 
 #[path = "api_cloud_reconcile.rs"]
 mod reconcile;
@@ -623,6 +637,21 @@ impl DaemonApi {
         execution_guard::admission_capacity(queued, incoming, limit).map_err(cloud_refusal)
     }
 
+    /// A user's cancel of a running placed task (DPES-1296). Its run is cancelled in the cloud, and the reconciler settles
+    /// the task as Cancelled. Returns false when the task is not a placed running task with a run.
+    pub(super) fn cancel_placed_task(&self, task_id: &str) -> Result<bool, RpcError> {
+        let Some(run_id) = self
+            .store
+            .request_placed_run_cancel(task_id)
+            .map_err(map_store_error)?
+        else {
+            return Ok(false);
+        };
+        let client = connect(&self.config.cloud)?;
+        cancel_run_with(&client, &run_id)?;
+        Ok(true)
+    }
+
     /// Capacity for one more run: a run slot must be free, and uploads in flight count as taken, as the
     /// dispatcher counts them (DPES-882 dispatch step 2).
     fn cloud_run_room(&self) -> Result<(), RpcError> {
@@ -643,15 +672,12 @@ impl DaemonApi {
         &'a self,
         tasks: impl IntoIterator<Item = &'t TaskRecord>,
     ) -> Result<Option<MutexGuard<'a, BTreeSet<String>>>, RpcError> {
-        let cloud: Vec<&str> = tasks
+        let active: Vec<&str> = tasks
             .into_iter()
-            .filter(|task| {
-                matches!(task.state, TaskState::Created | TaskState::Queued)
-                    && task.contract.execution_target == Some(ExecutionTarget::Cloud)
-            })
+            .filter(|task| matches!(task.state, TaskState::Created | TaskState::Queued))
             .map(|task| task.contract.id.as_str())
             .collect();
-        if cloud.is_empty() {
+        if active.is_empty() {
             return Ok(None);
         }
         let uploads = self
@@ -659,7 +685,7 @@ impl DaemonApi {
             .cloud_uploads
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if cloud.iter().any(|id| uploads.contains(*id)) {
+        if active.iter().any(|id| uploads.contains(*id)) {
             return Err(cloud_refusal(CloudRefusal::UploadInFlight));
         }
         Ok(Some(uploads))
@@ -708,8 +734,12 @@ impl DaemonApi {
         self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
         // Derived and checked before the replay, so a replay that names a differing field is refused by name and
         // uploads nothing (DPES-882 decision 008).
-        let derived =
-            derive_submit(&self.store, &self.config, &task).map_err(LaunchFailure::into_rpc)?;
+        let placement = self
+            .store
+            .cloud_placement(task_id)
+            .map_err(map_store_error)?;
+        let derived = derive_submit(&self.store, &self.config, &task, placement.as_ref())
+            .map_err(LaunchFailure::into_rpc)?;
         check_supplied(request, &derived).map_err(cloud_refusal)?;
         if let Some(receipt) = self.replay_or_refuse(&task, supplied)? {
             return Ok(receipt);
@@ -768,7 +798,11 @@ impl DaemonApi {
         let started = with_scratch(|scratch| {
             let exported = export_run(&derived, scratch, caps.source_max_bytes)?;
             let uploader = connect()?;
-            let mut upload = run_request(derived, exported, request_uuid.clone());
+            let mut upload = run_request(
+                derived,
+                submit::SubmitSource::Bundle(exported),
+                request_uuid.clone(),
+            );
             submit_with_retries(&self.store, task_id, &mut upload, &uploader)
         })
         .and_then(|answer| {
@@ -908,6 +942,345 @@ impl Inner {
                 }
             }
             after = last;
+        }
+    }
+
+    /// One overflow pass (DPES-1296), run after the local launches and before cloud dispatch. It advances the dwell
+    /// clocks, places the held tasks the cloud can take, and takes back placed tasks once the machine is clear.
+    pub(crate) fn overflow_pass(
+        &self,
+        now: Instant,
+        tasks: &[TaskRecord],
+        admission: &[(String, MachineHold)],
+        rejections: &[TaskRejection],
+        forced: &BTreeSet<String>,
+        gate_open: bool,
+    ) {
+        let diag = &self.config.diagnostics;
+        let settings = match self.store.orchestrator_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                diag.error(
+                    "cloud",
+                    "cloud_overflow_unreadable",
+                    &[("error", error.to_string().as_str())],
+                );
+                return;
+            }
+        };
+        let load: Vec<(String, MachineHold)> = rejections
+            .iter()
+            .filter_map(|rejection| match rejection.reason {
+                RejectionReason::LoadGateClosed(hold) => {
+                    Some((rejection.task_id.clone(), load_hold(hold)))
+                }
+                _ => None,
+            })
+            .collect();
+        let others: Vec<TaskRejection> = rejections
+            .iter()
+            .filter(|rejection| !matches!(rejection.reason, RejectionReason::LoadGateClosed(_)))
+            .cloned()
+            .collect();
+        let ineligible = if admission.is_empty() && load.is_empty() {
+            BTreeSet::new()
+        } else {
+            match self.store.overflow_ineligible_tasks() {
+                Ok(ids) => ids,
+                Err(error) => {
+                    diag.error(
+                        "cloud",
+                        "cloud_overflow_unreadable",
+                        &[("error", error.to_string().as_str())],
+                    );
+                    return;
+                }
+            }
+        };
+        let by_id: HashMap<&str, &TaskRecord> = tasks
+            .iter()
+            .map(|task| (task.contract.id.as_str(), task))
+            .collect();
+        let mut consent = HashMap::new();
+        let mut sources: HashMap<&str, &'static str> = HashMap::new();
+        let mut deferred = Vec::with_capacity(admission.len() + load.len());
+        let holds = admission
+            .iter()
+            .map(|(id, hold)| (id.as_str(), *hold, "admission"))
+            .chain(load.iter().map(|(id, hold)| (id.as_str(), *hold, "load")));
+        for (task_id, hold, source) in holds {
+            let Some(task) = by_id.get(task_id) else {
+                continue;
+            };
+            let facts = self.overflow_facts(task, forced, &ineligible, &mut consent);
+            sources.insert(task_id, source);
+            deferred.push(Deferral {
+                task_id,
+                hold,
+                facts,
+            });
+        }
+        let room = if self.config.cloud_run.is_ok()
+            && ensure_transfer_configured(&self.config.cloud).is_ok()
+        {
+            self.overflow_room()
+        } else {
+            0
+        };
+        let overflow_after = OverflowAfter::new(Duration::from_secs(u64::from(
+            settings.cloud_overflow_after_seconds,
+        )))
+        .unwrap_or_default();
+        let candidates = {
+            let mut clocks = self.overflow.lock().unwrap_or_else(PoisonError::into_inner);
+            overflow_candidates(
+                &mut clocks,
+                OverflowPass {
+                    now,
+                    deferred: &deferred,
+                    rejections: &others,
+                    settings: OverflowSettings {
+                        daemon_enabled: settings.cloud_overflow_enabled,
+                        overflow_after,
+                    },
+                    room,
+                },
+            )
+        };
+        for candidate in &candidates {
+            let Some(task) = by_id.get(candidate.task_id) else {
+                continue;
+            };
+            let source = sources.get(candidate.task_id).copied().unwrap_or("unknown");
+            self.place_overflowed(task, candidate.hold, candidate.held_for, source);
+        }
+        // A pass with no machine hold means the machine would start the task now: a placed task that has no cloud request
+        // yet goes back to the local queue, so only a run that exists finishes in the cloud (DPES-1296, D7).
+        if gate_open && admission.is_empty() {
+            self.take_back_placed();
+        }
+    }
+
+    /// Places one held task on the cloud after its checks pass. A check that fails for good keeps the task local.
+    fn place_overflowed(
+        &self,
+        task: &TaskRecord,
+        hold: MachineHold,
+        held_for: Duration,
+        source: &str,
+    ) {
+        let diag = &self.config.diagnostics;
+        let task_id = task.contract.id.as_str();
+        match self.overflow_check(&task.contract.project_id) {
+            OverflowCheck::Refused(code) => self.refuse_overflow(task_id, code),
+            OverflowCheck::Unreadable(error) => diag.error(
+                "cloud",
+                "cloud_overflow_unreadable",
+                &[("task_id", task_id), ("error", error.as_str())],
+            ),
+            OverflowCheck::Eligible(base_commit) => {
+                let reason = json!({
+                    "source": source,
+                    "reason_code": hold.cause.as_str(),
+                    "observed": hold.observed,
+                    "limit": hold.limit,
+                    "held_ms": u64::try_from(held_for.as_millis()).unwrap_or(u64::MAX),
+                })
+                .to_string();
+                let placement = CloudPlacement {
+                    base_commit,
+                    reason_json: reason,
+                };
+                match self.store.place_on_cloud(task_id, &placement) {
+                    Ok(true) => diag.info(
+                        "cloud",
+                        "cloud_overflow_placed",
+                        &[("task_id", task_id), ("reason_code", hold.cause.as_str())],
+                    ),
+                    Ok(false) => {}
+                    Err(error) => diag.error(
+                        "cloud",
+                        "cloud_overflow_unreadable",
+                        &[("task_id", task_id), ("error", error.to_string().as_str())],
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Keeps a task local for good, journaled with the check that refused it (DPES-1296).
+    fn refuse_overflow(&self, task_id: &str, refusal: &'static str) {
+        let diag = &self.config.diagnostics;
+        match self.store.mark_overflow_ineligible(task_id, refusal) {
+            Ok(true) => diag.warn(
+                "cloud",
+                "cloud_overflow_refused",
+                &[("task_id", task_id), ("refusal", refusal)],
+            ),
+            Ok(false) => {}
+            Err(error) => diag.error(
+                "cloud",
+                "cloud_overflow_unreadable",
+                &[("task_id", task_id), ("error", error.to_string().as_str())],
+            ),
+        }
+    }
+
+    /// Whether the project's repository can take a placement: origin is a GitHub repository, and the base branch names a
+    /// commit that origin holds (DPES-1296). A read that fails is retried on a later pass.
+    fn overflow_check(&self, project_id: &str) -> OverflowCheck {
+        let project = match self.store.get_project(project_id) {
+            Ok(project) => project,
+            Err(error) => return OverflowCheck::Unreadable(error.to_string()),
+        };
+        let root = Path::new(&project.root_path);
+        if origin_repository_of(root).is_err() {
+            return OverflowCheck::Refused("origin_repository");
+        }
+        let base_branch = match self.store.project_defaults(project_id) {
+            Ok(defaults) => defaults.and_then(|row| row.base_branch),
+            Err(error) => return OverflowCheck::Unreadable(error.to_string()),
+        };
+        let Ok(refspec) = base_refspec(base_branch.as_deref()) else {
+            return OverflowCheck::Refused("base_unresolved");
+        };
+        let Ok(base_commit) =
+            Repository::new(root).and_then(|repository| repository.resolve_base_ref(&refspec))
+        else {
+            return OverflowCheck::Refused("base_unresolved");
+        };
+        match commit_on_origin(root, &base_commit) {
+            Ok(true) => OverflowCheck::Eligible(base_commit),
+            Ok(false) => OverflowCheck::Refused("base_not_pushed"),
+            Err(reason) => OverflowCheck::Unreadable(reason.to_owned()),
+        }
+    }
+
+    /// Returns every placed queued task with no cloud request row to the local queue, a bounded page at a time. A task
+    /// a worker holds a claim on is in flight, so its submit owns it (DPES-1296).
+    fn take_back_placed(&self) {
+        let diag = &self.config.diagnostics;
+        let mut after = 0;
+        loop {
+            let page = match self
+                .store
+                .unrequested_placed_page(after, CLOUD_DISPATCH_PAGE_SIZE)
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    diag.error(
+                        "cloud",
+                        "cloud_overflow_unreadable",
+                        &[("error", error.to_string().as_str())],
+                    );
+                    return;
+                }
+            };
+            let Some(&(last, _)) = page.last() else {
+                return;
+            };
+            for (_, task_id) in &page {
+                let claimed = self
+                    .config
+                    .cloud_uploads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(task_id);
+                if claimed {
+                    continue;
+                }
+                if let Err(error) = self
+                    .store
+                    .unplace_from_cloud(task_id, &PlacementRevert::PressureCleared)
+                {
+                    diag.error(
+                        "cloud",
+                        "cloud_overflow_unreadable",
+                        &[("task_id", task_id), ("error", error.to_string().as_str())],
+                    );
+                }
+            }
+            after = last;
+        }
+    }
+
+    /// The run room a placement may use: the same arithmetic the cloud dispatch uses for its claims (DPES-1296).
+    fn overflow_room(&self) -> usize {
+        let caps = self.config.cloud_caps;
+        match self
+            .store
+            .count_cloud_tasks(TaskState::Running, caps.max_concurrent)
+        {
+            Ok(running) => upload_budget(
+                caps.max_concurrent,
+                running,
+                uploads_in_flight(&self.config.cloud_uploads),
+            ),
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_dispatch_unreadable",
+                    &[("error", error.to_string().as_str())],
+                );
+                0
+            }
+        }
+    }
+
+    /// The facts that keep a held task local whatever its hold (DPES-1296). Project consent and the cloud grant are read
+    /// once per project per pass.
+    fn overflow_facts(
+        &self,
+        task: &TaskRecord,
+        forced: &BTreeSet<String>,
+        ineligible: &BTreeSet<String>,
+        consent: &mut HashMap<String, bool>,
+    ) -> TaskFacts {
+        let allowed = *consent
+            .entry(task.contract.project_id.clone())
+            .or_insert_with(|| self.project_allows_overflow(&task.contract.project_id));
+        let has_consent = task.contract.cloud_overflow.is_some();
+        TaskFacts {
+            forced_local: forced.contains(&task.contract.id),
+            overflow_ineligible: ineligible.contains(&task.contract.id),
+            waiting: task.state == TaskState::Waiting,
+            investigate: task.contract.kind == TaskKind::Investigate,
+            local_only: !allowed || !has_consent,
+        }
+    }
+
+    /// Whether the project consents to overflow and holds the cloud grant for the work overflow runs. An unreadable
+    /// setting keeps the project local.
+    fn project_allows_overflow(&self, project_id: &str) -> bool {
+        let diag = &self.config.diagnostics;
+        match self.store.cloud_overflow(project_id) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                diag.error(
+                    "cloud",
+                    "cloud_overflow_unreadable",
+                    &[
+                        ("project_id", project_id),
+                        ("error", error.to_string().as_str()),
+                    ],
+                );
+                return false;
+            }
+        }
+        match envelope_for(&self.store, Some(project_id), TaskKind::Implement) {
+            Ok(envelope) => envelope.execution_grants(ExecutionTarget::Cloud),
+            Err(error) => {
+                diag.error(
+                    "cloud",
+                    "cloud_overflow_unreadable",
+                    &[
+                        ("project_id", project_id),
+                        ("error", format!("{error:?}").as_str()),
+                    ],
+                );
+                false
+            }
         }
     }
 }
@@ -1127,6 +1500,127 @@ impl Uploader for Client {
     }
 }
 
+/// Cancels a run in the cloud. The production canceller is the cloud client; a test records the call (DPES-1296).
+pub(super) trait RunCancel {
+    fn cancel(&self, run_id: &str) -> Result<Value, CloudError>;
+}
+
+impl RunCancel for Client {
+    fn cancel(&self, run_id: &str) -> Result<Value, CloudError> {
+        submit::cancel(self, run_id)
+    }
+}
+
+/// Asks `canceller` to cancel `run_id`, mapping its refusal to the IPC answer.
+pub(super) fn cancel_run_with<C: RunCancel>(canceller: &C, run_id: &str) -> Result<(), RpcError> {
+    canceller.cancel(run_id).map(|_| ()).map_err(cloud_error)
+}
+
+/// The machine hold a closed load gate names: the meter that closed it, with its mean and limit (DPES-1296).
+fn load_hold(hold: LoadHold) -> MachineHold {
+    let cause = match hold.meter {
+        LoadMeter::Cpu => OverflowCause::CpuOverThreshold,
+        LoadMeter::Memory => OverflowCause::MemoryOverThreshold,
+        LoadMeter::Disk => OverflowCause::DiskOverThreshold,
+    };
+    MachineHold {
+        cause,
+        observed: f64::from(hold.mean_percent),
+        limit: f64::from(hold.limit_percent),
+    }
+}
+
+/// What a placement check found for a held task's project (DPES-1296).
+enum OverflowCheck {
+    /// The pushed base commit the cloud clones.
+    Eligible(String),
+    /// A fact about the repository that keeps the task local for good.
+    Refused(&'static str),
+    /// A read that failed: the task is checked again on a later pass.
+    Unreadable(String),
+}
+
+/// Whether `commit` is reachable from a remote-tracking ref of `origin`, so it is pushed as far as this checkout last
+/// fetched (DPES-1296). The cloud's own `commit_not_found` refusal stays the authority.
+fn commit_on_origin(root: &Path, commit: &str) -> Result<bool, &'static str> {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(root).args([
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        "--contains",
+        commit,
+        "refs/remotes/origin/",
+    ]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command
+        .output()
+        .map_err(|_| "the project repository could not be read")?;
+    if !output.status.success() {
+        return Err("the base commit could not be checked on origin");
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+/// The wire code of a refusal, as the store journals it when it reverts a placement (DPES-1296).
+fn refusal_code(refusal: &CloudRefusal) -> &'static str {
+    match refusal {
+        CloudRefusal::Unauthorized => "unauthorized",
+        CloudRefusal::QueueFull { .. } => "queue_full",
+        CloudRefusal::BatchTooLarge { .. } => "batch_too_large",
+        CloudRefusal::ConcurrencyFull { .. } => "concurrency_full",
+        CloudRefusal::UploadInFlight => "upload_in_flight",
+        CloudRefusal::SourceTooLarge { .. } => "source_too_large",
+        CloudRefusal::InvalidRequest { .. } => "invalid_request",
+        CloudRefusal::MissingSetting { .. } => "missing_setting",
+        CloudRefusal::InvalidSetting { .. } => "invalid_setting",
+        CloudRefusal::OriginRepository { .. } => "origin_repository",
+        CloudRefusal::SubmitAttemptsExhausted { .. } => "submit_attempts_exhausted",
+        CloudRefusal::SubmitRejected { .. } => "submit_rejected",
+        CloudRefusal::AwaitingSettlement => "awaiting_settlement",
+    }
+}
+
+/// Reverts a placed task that the cloud refused before any run existed, so it stays queued and local (DPES-1296).
+/// Returns false when nothing was reverted, and the caller then fails the task like any other launch failure.
+fn revert_refused_overflow(
+    store: &SqliteStore,
+    diag: &orchestrator_diagnostics::Diagnostics,
+    task_id: &str,
+    refusal: &CloudRefusal,
+) -> bool {
+    if matches!(refusal, CloudRefusal::AwaitingSettlement) {
+        return false;
+    }
+    let code = refusal_code(refusal);
+    match store.revert_refused_placement(task_id, code) {
+        Ok(true) => {
+            diag.warn(
+                "cloud",
+                "cloud_overflow_reverted",
+                &[("task_id", task_id), ("refusal", code)],
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_overflow_unreadable",
+                &[("task_id", task_id), ("error", error.to_string().as_str())],
+            );
+            false
+        }
+    }
+}
+
+/// Whether a task runs in the cloud: its contract targets cloud, or overflow placed it there (DPES-1296).
+fn targets_cloud(store: &SqliteStore, task: &TaskRecord) -> bool {
+    task.contract.execution_target == Some(ExecutionTarget::Cloud)
+        || matches!(store.cloud_placement(&task.contract.id), Ok(Some(_)))
+}
+
 /// A task's claim, held by its worker until the worker returns. Dropping it releases the claim, so a worker that
 /// never starts releases it too (DPES-882). An upload claim is taken through `take_upload`, which holds the run room
 /// and the bound.
@@ -1260,9 +1754,20 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     };
 
     // A task another path has started or cancelled since it was queued, or one not targeted at cloud, is not this
-    // worker's to submit. Nothing is exported or uploaded for it.
+    // worker's to submit. Nothing is exported or uploaded for it. A placed task is targeted at cloud by its placement.
+    let placement = match store.cloud_placement(task_id) {
+        Ok(placement) => placement,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_task_unreadable",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
+            return;
+        }
+    };
     if task.state != TaskState::Queued
-        || task.contract.execution_target != Some(ExecutionTarget::Cloud)
+        || (placement.is_none() && task.contract.execution_target != Some(ExecutionTarget::Cloud))
     {
         return;
     }
@@ -1295,8 +1800,16 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     };
     match execution_guard::dispatch_gate(granted, running, caps.max_concurrent) {
         DispatchGate::Revoked => {
-            let reason = format!("{:?}", CloudRefusal::Unauthorized);
-            if let Err(error) = store.cancel_cloud_task(task_id, &reason) {
+            // A placed task returns to the local queue: the cloud may no longer run it (DPES-1296).
+            let outcome = if placement.is_some() {
+                store
+                    .unplace_from_cloud(task_id, &PlacementRevert::PressureCleared)
+                    .map(|_| ())
+            } else {
+                let reason = format!("{:?}", CloudRefusal::Unauthorized);
+                store.cancel_cloud_task(task_id, &reason).map(|_| ())
+            };
+            if let Err(error) = outcome {
                 diag.error(
                     "cloud",
                     "cloud_cancel_failed",
@@ -1308,7 +1821,7 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Wait(_) => return,
         DispatchGate::Proceed => {}
     }
-    let failure = match launch(store, config, task_id, &task, connect) {
+    let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
         Ok(run_id) => match start_submitted_run(store, config, task_id, &run_id) {
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
@@ -1316,6 +1829,12 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         Err(LaunchFailure::Refused(refusal)) if refusal.retryable() => return,
         Err(failure) => failure,
     };
+    // A placed task the cloud refused before any run existed goes back to the local queue (DPES-1296).
+    if let LaunchFailure::Refused(refusal) = &failure {
+        if placement.is_some() && revert_refused_overflow(store, diag, task_id, refusal) {
+            return;
+        }
+    }
     record_run_failure(store, &config.diagnostics, task_id, &failure);
 }
 
@@ -1327,18 +1846,31 @@ fn launch<U: Uploader>(
     config: &ExecutorConfig,
     task_id: &str,
     task: &TaskRecord,
+    placement: Option<&CloudPlacement>,
     connect: impl FnOnce() -> Result<U, RpcError>,
 ) -> Result<String, LaunchFailure> {
     ensure_transfer_configured(&config.cloud)?;
-    let derived = derive_submit(store, config, task)?;
+    let derived = derive_submit(store, config, task, placement)?;
     with_scratch(|scratch| {
-        let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
+        // A placed task names its source by reference: the cloud clones the pushed commit, so nothing is exported.
+        let source = match placement {
+            Some(_) => submit::SubmitSource::Reference(submit::SourceReference {
+                repository: derived.origin_repository.clone(),
+                base_sha: derived.commit.clone(),
+                task: derived.objective.clone(),
+            }),
+            None => submit::SubmitSource::Bundle(export_run(
+                &derived,
+                scratch,
+                config.cloud_caps.source_max_bytes,
+            )?),
+        };
         let uploader = connect()?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = store
             .ensure_cloud_request(task_id, &submit::new_request_id())
             .map_err(map_store_error)?;
-        let mut request = run_request(derived, exported, request_uuid);
+        let mut request = run_request(derived, source, request_uuid);
         let receipt = submit_with_retries(store, task_id, &mut request, &uploader)?;
         Ok(run_id_of(&receipt)?.to_owned())
     })
@@ -1372,6 +1904,7 @@ fn derive_submit(
     store: &SqliteStore,
     config: &ExecutorConfig,
     task: &TaskRecord,
+    placement: Option<&CloudPlacement>,
 ) -> Result<Derived, LaunchFailure> {
     let settings = config.cloud_run.as_ref().map_err(|error| {
         LaunchFailure::Refused(match error {
@@ -1385,23 +1918,45 @@ fn derive_submit(
     let origin_repository = origin_repository_of(Path::new(&project.root_path))
         .map_err(|reason| LaunchFailure::Refused(CloudRefusal::OriginRepository { reason }))?;
     let contract = &task.contract;
-    let commit = task
-        .assignment
-        .as_ref()
-        .and_then(|assignment| assignment.base_commit.clone())
-        .ok_or_else(|| {
-            LaunchFailure::Fault(RpcError::InvalidParamsDetail(
-                "the task has no pinned base commit".to_owned(),
-            ))
-        })?;
-    let model = contract
-        .model_selection
-        .as_ref()
-        .and_then(|selection| selection.model.clone());
-    let thinking = contract
-        .model_selection
-        .as_ref()
-        .and_then(|selection| selection.effort.clone());
+    // A placed task runs from the base commit its placement pinned; any other task from its assignment (DPES-1296).
+    let commit = match placement {
+        Some(placement) => placement.base_commit.clone(),
+        None => task
+            .assignment
+            .as_ref()
+            .and_then(|assignment| assignment.base_commit.clone())
+            .ok_or_else(|| {
+                LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                    "the task has no pinned base commit".to_owned(),
+                ))
+            })?,
+    };
+    // A placed task runs the agent, model and thinking level its consent names (DPES-1296).
+    let (harness, model, thinking) = match placement {
+        Some(_) => match &contract.cloud_overflow {
+            Some(consent) => (
+                consent.agent.clone(),
+                Some(consent.model.clone()),
+                Some(consent.thinking.clone()),
+            ),
+            None => {
+                return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                    "the placed task has no cloud overflow consent".to_owned(),
+                )))
+            }
+        },
+        None => (
+            contract.agent.clone(),
+            contract
+                .model_selection
+                .as_ref()
+                .and_then(|selection| selection.model.clone()),
+            contract
+                .model_selection
+                .as_ref()
+                .and_then(|selection| selection.effort.clone()),
+        ),
+    };
     let (Some(model), Some(thinking)) = (model, thinking) else {
         return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
             "the cloud run needs a model and a thinking level".to_owned(),
@@ -1417,7 +1972,7 @@ fn derive_submit(
         commit,
         objective: contract.objective.clone(),
         target: settings.target.clone(),
-        harness: contract.agent.clone(),
+        harness,
         model,
         thinking,
         toolchain_profile: settings.toolchain_profile.clone(),
@@ -1536,11 +2091,11 @@ fn export_run(
 /// The request for an exported run: every submit value is the derived one, and the request id is the stored one.
 fn run_request(
     derived: Derived,
-    exported: source::SourceExport,
+    source: submit::SubmitSource,
     request_uuid: String,
 ) -> submit::SubmitRequest {
     submit::SubmitRequest {
-        source: exported,
+        source,
         target: derived.target,
         harness: derived.harness,
         model: derived.model,

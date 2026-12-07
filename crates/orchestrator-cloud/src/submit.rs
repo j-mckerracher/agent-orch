@@ -44,11 +44,30 @@ const START_ATTEMPTS: u32 = 3;
 /// The service's code for a request id past its seven-day window. A submit that gets it takes a new id.
 pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
 
+/// Where a run's source comes from (DPES-1296). An archive is exported and uploaded. A reference names a commit pushed to
+/// GitHub, which the cloud clones with its own GitHub access, so nothing is uploaded.
+#[derive(Debug, Clone)]
+pub enum SubmitSource {
+    Bundle(SourceExport),
+    Reference(SourceReference),
+}
+
+/// A pushed commit on GitHub and the task text its run starts with (DPES-1296).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceReference {
+    /// `owner/name` on GitHub, the repository that holds `base_sha`.
+    pub repository: String,
+    /// The full pushed commit the run starts from.
+    pub base_sha: String,
+    /// The task text the run starts with. A reference carries no archive, so the text travels in the start body.
+    pub task: String,
+}
+
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
 /// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
 #[derive(Debug, Clone)]
 pub struct SubmitRequest {
-    pub source: SourceExport,
+    pub source: SubmitSource,
     pub target: String,
     pub harness: String,
     pub model: String,
@@ -77,16 +96,24 @@ pub struct SubmitRequest {
 /// run awaiting upload until it expires; upgrade: persist the submit record across restarts.
 pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let plan = plan(request)?;
+    match &request.source {
+        SubmitSource::Bundle(export) => submit_bundle(client, &plan, export),
+        SubmitSource::Reference(reference) => submit_reference(client, &plan, reference),
+    }
+}
+
+/// Creates the run, uploads its archive, and starts it.
+fn submit_bundle(client: &Client, plan: &Plan, export: &SourceExport) -> Result<Value> {
     // Checked before any network call, so a changed archive never reaches the service.
-    let archive = load_archive(&request.source)?;
-    let mut run = create(client, &plan)?;
+    let archive = load_archive(export)?;
+    let mut run = create(client, plan)?;
     let Some(upload) = run.upload.take() else {
         return accepted(&plan.request_id, &run);
     };
     let mut reply = put_source(client, &upload, &archive)?;
     if matches!(reply.status, 401 | 403) {
         // An expired or refused signed URL: one create replay issues a fresh one, then one more PUT.
-        run = create(client, &plan)?;
+        run = create(client, plan)?;
         let Some(fresh) = run.upload.take() else {
             return accepted(&plan.request_id, &run);
         };
@@ -104,10 +131,34 @@ pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let object_generation = generation(&reply)?;
     let state = start(
         client,
-        &plan,
+        plan,
         &run.run_id,
-        object_generation,
-        &request.source,
+        "source_upload",
+        json!({
+            "object_generation": object_generation,
+            "sha256": export.archive_sha256,
+            "size_bytes": export.archive_size,
+        }),
+    )?;
+    Ok(receipt_json(&run.run_id, &plan.request_id, &state))
+}
+
+/// Creates the run and starts it from a pushed commit the cloud clones (DPES-1296). Nothing is uploaded.
+fn submit_reference(client: &Client, plan: &Plan, reference: &SourceReference) -> Result<Value> {
+    let run = create(client, plan)?;
+    if STARTED_STATES.contains(&run.state.as_str()) {
+        return Ok(receipt_json(&run.run_id, &plan.request_id, &run.state));
+    }
+    let state = start(
+        client,
+        plan,
+        &run.run_id,
+        "source_reference",
+        json!({
+            "repository": reference.repository,
+            "base_sha": reference.base_sha,
+            "task": reference.task,
+        }),
     )?;
     Ok(receipt_json(&run.run_id, &plan.request_id, &state))
 }
@@ -194,7 +245,6 @@ struct Plan {
 
 fn plan(request: &SubmitRequest) -> Result<Plan> {
     check(request)?;
-    let source = &request.source;
     let request_id = canonical_request_id(request.request_uuid.as_deref())?;
     let config = json!({
         "harness": request.harness,
@@ -212,17 +262,7 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
         "thinking": request.thinking,
         "toolchain_profile": request.toolchain_profile,
         "target": {"id": request.target},
-        "source": {
-            "base_sha": source.base_sha,
-            "source_digest": source.source_digest,
-            "task_digest": source.task_digest,
-            "config_digest": canonical_digest(&config),
-        },
-        "source_upload": {
-            "size_bytes": source.archive_size,
-            "sha256": source.archive_sha256,
-            "media_type": MEDIA_TYPE,
-        },
+        "source": source_create_json(&request.source, &canonical_digest(&config)),
         "budget": {"max_runtime_seconds": request.max_runtime_seconds},
         "capacity": CAPACITY,
         "assignment": {
@@ -230,6 +270,13 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
             "workflow_correlation": request.workflow_correlation,
         },
     });
+    if let SubmitSource::Bundle(export) = &request.source {
+        body["source_upload"] = json!({
+            "size_bytes": export.archive_size,
+            "sha256": export.archive_sha256,
+            "media_type": MEDIA_TYPE,
+        });
+    }
     if let Some(assignment_id) = &request.assignment_id {
         body["assignment_id"] = json!(assignment_id);
     }
@@ -248,7 +295,6 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
 
 /// Every field the protocol's models would reject, refused before any byte is sent.
 fn check(request: &SubmitRequest) -> Result<()> {
-    let source = &request.source;
     one_of("harness", &request.harness, &CLOUD_HARNESSES)?;
     one_of("model", &request.model, &CLOUD_MODELS)?;
     one_of("thinking", &request.thinking, &CLOUD_THINKING_LEVELS)?;
@@ -286,26 +332,63 @@ fn check(request: &SubmitRequest) -> Result<()> {
         (MIN_RUNTIME_SECONDS..=CLOUD_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
         "max_runtime_seconds must be 60 to 7200",
     )?;
-    rule(
-        is_hex(&source.base_sha, 40),
-        "base_sha must be a 40-character lower-case hex commit",
-    )?;
-    rule(
-        is_hex(&source.source_digest, 64),
-        "source_digest must be a 64-character lower-case hex SHA-256",
-    )?;
-    rule(
-        is_hex(&source.task_digest, 64),
-        "task_digest must be a 64-character lower-case hex SHA-256",
-    )?;
-    rule(
-        is_hex(&source.archive_sha256, 64),
-        "archive_sha256 must be a 64-character lower-case hex SHA-256",
-    )?;
-    rule(
-        (1..=CLOUD_SOURCE_MAX_BYTES).contains(&source.archive_size),
-        "the source archive must be 1 byte to 512 MiB",
-    )
+    check_source(&request.source)
+}
+
+/// The source checks: a bundle's archive and digests, or a reference's repository, commit and task.
+fn check_source(source: &SubmitSource) -> Result<()> {
+    match source {
+        SubmitSource::Bundle(export) => {
+            rule(
+                is_hex(&export.base_sha, 40),
+                "base_sha must be a 40-character lower-case hex commit",
+            )?;
+            rule(
+                is_hex(&export.source_digest, 64),
+                "source_digest must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                is_hex(&export.task_digest, 64),
+                "task_digest must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                is_hex(&export.archive_sha256, 64),
+                "archive_sha256 must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                (1..=CLOUD_SOURCE_MAX_BYTES).contains(&export.archive_size),
+                "the source archive must be 1 byte to 512 MiB",
+            )
+        }
+        SubmitSource::Reference(reference) => {
+            rule(
+                is_repository(&reference.repository),
+                "repository must be owner/name on GitHub",
+            )?;
+            rule(
+                is_hex(&reference.base_sha, 40),
+                "base_sha must be a 40-character lower-case hex commit",
+            )?;
+            crate::source::validate_task_bytes(reference.task.as_bytes())
+        }
+    }
+}
+
+/// The create body's `source` object. A reference has no archive, so it carries no source digest.
+fn source_create_json(source: &SubmitSource, config_digest: &str) -> Value {
+    match source {
+        SubmitSource::Bundle(export) => json!({
+            "base_sha": export.base_sha,
+            "source_digest": export.source_digest,
+            "task_digest": export.task_digest,
+            "config_digest": config_digest,
+        }),
+        SubmitSource::Reference(reference) => json!({
+            "base_sha": reference.base_sha,
+            "task_digest": sha256_hex(reference.task.as_bytes()),
+            "config_digest": config_digest,
+        }),
+    }
 }
 
 /// Reads the archive the export wrote and checks it against the digest and size it recorded. A
@@ -409,18 +492,14 @@ fn start(
     client: &Client,
     plan: &Plan,
     run_id: &str,
-    generation: u64,
-    source: &SourceExport,
+    source_key: &str,
+    source: Value,
 ) -> Result<String> {
-    let body = json!({
+    let mut body = json!({
         "protocol_version": "v1",
         "canonical_digest": plan.digest,
-        "source_upload": {
-            "object_generation": generation,
-            "sha256": source.archive_sha256,
-            "size_bytes": source.archive_size,
-        },
     });
+    body[source_key] = source;
     let mut answer = client.start_run(run_id, &body);
     // An earlier attempt whose answer was lost or transient may have started the run. A refusal from a later attempt
     // does not prove that it did not, so the outcome stays unknown.
@@ -716,7 +795,7 @@ mod tests {
 
     fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitRequest {
         SubmitRequest {
-            source,
+            source: SubmitSource::Bundle(source),
             target: "target-one".to_owned(),
             harness: "pi".to_owned(),
             model: "gemini-3.8-flash".to_owned(),
@@ -730,6 +809,27 @@ mod tests {
             request_uuid: request_uuid.map(str::to_owned),
             requester: None,
         }
+    }
+
+    #[test]
+    fn a_reference_run_names_its_pushed_commit_and_uploads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request =
+            submit_request(export(&dir), Some("0190c4f0-0000-7000-8000-000000000001"));
+        let base = "0123456789abcdef0123456789abcdef01234567";
+        request.source = SubmitSource::Reference(SourceReference {
+            repository: "mc-innersource/motif-mcao".to_owned(),
+            base_sha: base.to_owned(),
+            task: "Fix the parser.".to_owned(),
+        });
+        let planned = plan(&request).unwrap();
+        assert!(planned.body.get("source_upload").is_none());
+        assert_eq!(planned.body["source"]["base_sha"], base);
+        assert_eq!(
+            planned.body["source"]["task_digest"],
+            sha256_hex(b"Fix the parser.")
+        );
+        assert!(planned.body["source"].get("source_digest").is_none());
     }
 
     /// The token and ID-token exchanges every control call makes before its route.

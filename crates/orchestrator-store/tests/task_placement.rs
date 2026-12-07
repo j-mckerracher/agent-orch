@@ -473,3 +473,88 @@ fn a_store_upgraded_past_the_placement_migration_keeps_its_tasks_local() {
         1
     );
 }
+
+#[test]
+fn a_refused_placement_drops_its_request_row_and_stays_local() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("refused-1", ExecutionTarget::Local, true));
+    assert!(store.place_on_cloud("refused-1", &placement()).unwrap());
+    store
+        .ensure_cloud_request("refused-1", "0190c4f0-0000-7000-8000-000000000001")
+        .unwrap();
+
+    assert!(store
+        .revert_refused_placement("refused-1", "source_too_large")
+        .unwrap());
+    assert_eq!(local_queue(&store), ["refused-1"]);
+    assert_eq!(store.cloud_request_uuid("refused-1").unwrap(), None);
+    assert_eq!(
+        read_count(
+            &path,
+            "SELECT overflow_ineligible FROM tasks WHERE id = 'refused-1'"
+        ),
+        1
+    );
+    let reverted = journal(&path, "placement.reverted");
+    assert_eq!(reverted.last().unwrap()["refusal"], "source_too_large");
+    assert!(
+        !store.place_on_cloud("refused-1", &placement()).unwrap(),
+        "a task the cloud refused is never offered overflow again"
+    );
+}
+
+#[test]
+fn a_task_kept_local_is_listed_and_never_placed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("kept-1", ExecutionTarget::Local, true));
+
+    assert!(store
+        .mark_overflow_ineligible("kept-1", "base_not_pushed")
+        .unwrap());
+    assert!(store
+        .overflow_ineligible_tasks()
+        .unwrap()
+        .contains("kept-1"));
+    assert!(!store.place_on_cloud("kept-1", &placement()).unwrap());
+    assert!(!store
+        .mark_overflow_ineligible("kept-1", "base_not_pushed")
+        .unwrap());
+}
+
+#[test]
+fn the_pressure_page_lists_placed_tasks_without_a_request_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    for id in ["page-1", "page-2"] {
+        admit(&store, &contract(id, ExecutionTarget::Local, true));
+        assert!(store.place_on_cloud(id, &placement()).unwrap());
+    }
+    store
+        .ensure_cloud_request("page-2", "0190c4f0-0000-7000-8000-000000000002")
+        .unwrap();
+
+    let page = store.unrequested_placed_page(0, 10).unwrap();
+    let ids: Vec<&str> = page.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(ids, ["page-1"]);
+}
+
+#[test]
+fn a_placed_task_without_a_run_has_no_cloud_cancel_to_send() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("cancel-1", ExecutionTarget::Local, true));
+    assert!(store.place_on_cloud("cancel-1", &placement()).unwrap());
+
+    assert_eq!(store.request_placed_run_cancel("cancel-1").unwrap(), None);
+    assert!(!store.cloud_cancel_requested("cancel-1").unwrap());
+}

@@ -12,7 +12,7 @@ orchestrator-diagnostics = { path = "../orchestrator-diagnostics" }
 orchestrator-git = { path = "../orchestrator-git" }
 orchestrator-runtime = { path = "../orchestrator-runtime" }
 orchestrator-store = { path = "../orchestrator-store" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 
 [dev-dependencies]

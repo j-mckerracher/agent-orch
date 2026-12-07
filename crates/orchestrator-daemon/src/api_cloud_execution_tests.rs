@@ -680,14 +680,14 @@ impl Uploader for Recorder {
 
 fn submit_request() -> submit::SubmitRequest {
     submit::SubmitRequest {
-        source: SourceExport {
+        source: submit::SubmitSource::Bundle(SourceExport {
             base_sha: "a".repeat(40),
             source_digest: "b".repeat(64),
             task_digest: "c".repeat(64),
             archive_path: PathBuf::from("archive.tar"),
             archive_sha256: "d".repeat(64),
             archive_size: 9,
-        },
+        }),
         target: "target-one".to_owned(),
         harness: "pi".to_owned(),
         model: "model-one".to_owned(),
@@ -700,6 +700,14 @@ fn submit_request() -> submit::SubmitRequest {
         assignment_id: None,
         request_uuid: Some("uuid-1".to_owned()),
         requester: None,
+    }
+}
+
+/// The archive a bundled request uploads: the digests and base commit the tests check.
+fn bundle(request: &submit::SubmitRequest) -> &SourceExport {
+    match &request.source {
+        submit::SubmitSource::Bundle(export) => export,
+        submit::SubmitSource::Reference(_) => panic!("expected a bundled source"),
     }
 }
 
@@ -724,7 +732,7 @@ fn attempt_counter() -> impl FnMut() -> Result<u32, RpcError> {
 #[test]
 fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
     let mut request = submit_request();
-    let digest = request.source.archive_sha256.clone();
+    let digest = bundle(&request).archive_sha256.clone();
     let mut sent = Vec::new();
     let mut pauses = Vec::new();
     let receipt = submit_attempts(
@@ -734,7 +742,7 @@ fn a_lost_answer_is_retried_with_the_same_uuid_and_the_same_source() {
         |attempt| {
             sent.push((
                 attempt.request_uuid.clone(),
-                attempt.source.archive_sha256.clone(),
+                bundle(attempt).archive_sha256.clone(),
             ));
             if sent.len() == 1 {
                 Err(CloudError::NoAnswer)
@@ -1628,7 +1636,7 @@ fn an_omitted_field_takes_the_derived_value_and_a_matching_one_is_accepted() {
     let sent = uploader.sent.borrow();
     assert_eq!(sent.len(), 1);
     let request = &sent[0];
-    assert_eq!(request.source.base_sha, base);
+    assert_eq!(bundle(request).base_sha, base);
     assert_eq!(request.target, "target-one");
     assert_eq!(request.harness, "pi");
     assert_eq!(request.model, "gemini-3.8-flash");

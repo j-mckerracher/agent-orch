@@ -70,6 +70,7 @@ pub struct TaskFacts {
     pub overflow_ineligible: bool,
     pub waiting: bool,
     pub investigate: bool,
+    /// The project's overflow consent, or its cloud grant, is off.
     pub local_only: bool,
 }
 
@@ -136,19 +137,12 @@ impl std::fmt::Display for OverflowAfterTooShort {
 
 impl std::error::Error for OverflowAfterTooShort {}
 
-/// Overflow switches and the wait before a held task may overflow.
+/// Daemon-wide overflow switch and the wait before a held task may overflow. The project consent and
+/// the cloud grant are per-task facts ([`TaskFacts::local_only`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverflowSettings {
     pub daemon_enabled: bool,
-    /// The project's overflow setting and its cloud execution grant, both on.
-    pub project_enabled: bool,
     pub overflow_after: OverflowAfter,
-}
-
-impl OverflowSettings {
-    fn enabled(self) -> bool {
-        self.daemon_enabled && self.project_enabled
-    }
 }
 
 /// Dwell clocks for held tasks, owned by the daemon across passes. A new value
@@ -244,7 +238,7 @@ pub fn overflow_candidates<'a>(
         starts.push((entry, since));
     }
 
-    if !pass.settings.enabled() {
+    if !pass.settings.daemon_enabled {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(pass.room.min(starts.len()));
@@ -277,7 +271,6 @@ mod tests {
     fn settings() -> OverflowSettings {
         OverflowSettings {
             daemon_enabled: true,
-            project_enabled: true,
             overflow_after: OverflowAfter::default(),
         }
     }
@@ -407,33 +400,6 @@ mod tests {
         let t120 = t0 + Duration::from_secs(120);
         let off = OverflowSettings {
             daemon_enabled: false,
-            ..settings()
-        };
-        for cause in [
-            OverflowCause::CpuOverThreshold,
-            OverflowCause::MemoryOverThreshold,
-            OverflowCause::DiskOverThreshold,
-            OverflowCause::RunningAgentsAtLimit,
-        ] {
-            let deferred = [held("task-a", cause)];
-            let mut clocks = HeldClocks::default();
-            overflow_candidates(&mut clocks, pass(t0, &deferred, &[]));
-            let switched_off = OverflowPass {
-                settings: off,
-                ..pass(t120, &deferred, &[])
-            };
-            assert!(overflow_candidates(&mut clocks, switched_off).is_empty());
-            let out = overflow_candidates(&mut clocks, pass(t120, &deferred, &[]));
-            assert_eq!(ids(&out), ["task-a"]);
-        }
-    }
-
-    #[test]
-    fn project_switch_off_keeps_every_held_task_local() {
-        let t0 = Instant::now();
-        let t120 = t0 + Duration::from_secs(120);
-        let off = OverflowSettings {
-            project_enabled: false,
             ..settings()
         };
         for cause in [
@@ -748,7 +714,7 @@ mod tests {
         let t0 = Instant::now();
         let t120 = t0 + Duration::from_secs(120);
         let off = OverflowSettings {
-            project_enabled: false,
+            daemon_enabled: false,
             ..settings()
         };
         let deferred = [held("task-a", OverflowCause::CpuOverThreshold)];

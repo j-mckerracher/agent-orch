@@ -2955,7 +2955,8 @@ impl DaemonApi {
     /// A running task only has its cancellation requested; the owner confirms later. A
     /// verifying task is cancelled at once, and its verification run is interrupted. A waiting
     /// task is cancelled at once; its worktree stays as any cancelled task's does.
-    /// A running cloud task is refused: `cloud.cancel` cancels its run (DPES-882).
+    /// A running cloud task is refused unless overflow placed it: a placed run is cancelled here (DPES-1296), and any
+    /// other cloud run is cancelled with `cloud.cancel` (DPES-882).
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
         let record = self.store.get(task_id).map_err(map_store_error)?;
@@ -2974,6 +2975,11 @@ impl DaemonApi {
         };
         match task.state {
             TaskState::Running => {
+                // A placed task's run is cancelled in the cloud. Its cancelled answer settles the task as Cancelled
+                // (DPES-1296).
+                if self.cancel_placed_task(task_id)? {
+                    return Ok(());
+                }
                 // A cloud run has no local cancellation owner; its cancel is the remote one.
                 if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
                     return Err(RpcError::InvalidParamsDetail(
