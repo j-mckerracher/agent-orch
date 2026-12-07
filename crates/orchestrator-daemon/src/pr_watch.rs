@@ -681,7 +681,9 @@ impl DaemonApi {
         // The watch is stopped before its session is asked to stop, so the session's exit cannot queue
         // a resume. The session is asked even when the watch was stopped before, so a session that
         // outlived an earlier stop still ends.
-        if self.stop_active_babysit_session(task_id) {
+        if matches!(self.store.pull_request_babysit_running(task_id), Ok(true))
+            && self.stop_active_babysit_session(task_id)
+        {
             self.config
                 .diagnostics
                 .info(LOG, "pull_request_session_stopped", &[("task", task_id)]);
