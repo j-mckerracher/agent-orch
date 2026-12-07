@@ -45,23 +45,16 @@ const START_ATTEMPTS: u32 = 3;
 /// The service's code for a request id past its seven-day window. A submit that gets it takes a new id.
 pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
 
-/// Where a run's source comes from (DPES-1296). An archive is exported and uploaded. A reference names a commit pushed to
-/// GitHub, which the cloud clones with its own GitHub access, so nothing is uploaded.
+/// Where a run's source comes from. An archive exports the repository and the task text. A reference names a commit
+/// pushed to GitHub, which the cloud clones with the owner's GitHub grant, so only the task text is uploaded (DPES-1292).
 #[derive(Debug, Clone)]
 pub enum SubmitSource {
     Bundle(SourceExport),
-    Reference(SourceReference),
-}
-
-/// A pushed commit on GitHub and the task text its run starts with (DPES-1296).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceReference {
-    /// `owner/name` on GitHub, the repository that holds `base_sha`.
-    pub repository: String,
-    /// The full pushed commit the run starts from.
-    pub base_sha: String,
-    /// The task text the run starts with. A reference carries no archive, so the text travels in the start body.
-    pub task: String,
+    /// `export` is the task text alone. Its base commit and source digest name the commit on `repository`.
+    Reference {
+        repository: String,
+        export: SourceExport,
+    },
 }
 
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
@@ -102,14 +95,14 @@ pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let plan = plan(request)?;
     match &request.source {
         SubmitSource::Bundle(export) => {
-            submit_bundle(client, &plan, export, request.dependencies.as_ref())
+            submit_archive(client, &plan, export, request.dependencies.as_ref())
         }
-        SubmitSource::Reference(reference) => submit_reference(client, &plan, reference),
+        SubmitSource::Reference { export, .. } => submit_archive(client, &plan, export, None),
     }
 }
 
 /// Creates the run, uploads its archive and any dependency bundle, and starts it.
-fn submit_bundle(
+fn submit_archive(
     client: &Client,
     plan: &Plan,
     export: &SourceExport,
@@ -147,27 +140,6 @@ fn submit_bundle(
             "size_bytes": export.archive_size,
         }),
         dependency_upload,
-    )?;
-    Ok(receipt_json(&run.run_id, &plan.request_id, &state))
-}
-
-/// Creates the run and starts it from a pushed commit the cloud clones (DPES-1296). Nothing is uploaded.
-fn submit_reference(client: &Client, plan: &Plan, reference: &SourceReference) -> Result<Value> {
-    let run = create(client, plan)?;
-    if STARTED_STATES.contains(&run.state.as_str()) {
-        return Ok(receipt_json(&run.run_id, &plan.request_id, &run.state));
-    }
-    let state = start(
-        client,
-        plan,
-        &run.run_id,
-        "source_reference",
-        json!({
-            "repository": reference.repository,
-            "base_sha": reference.base_sha,
-            "task": reference.task,
-        }),
-        None,
     )?;
     Ok(receipt_json(&run.run_id, &plan.request_id, &state))
 }
@@ -279,13 +251,19 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
             "workflow_correlation": request.workflow_correlation,
         },
     });
-    if let SubmitSource::Bundle(export) = &request.source {
-        body["source_upload"] = json!({
-            "size_bytes": export.archive_size,
-            "sha256": export.archive_sha256,
-            "media_type": MEDIA_TYPE,
-        });
-    }
+    let archive = match &request.source {
+        SubmitSource::Bundle(export) => export,
+        SubmitSource::Reference { repository, export } => {
+            body["source_reference"] =
+                json!({"repository": repository, "base_sha": export.base_sha});
+            export
+        }
+    };
+    body["source_upload"] = json!({
+        "size_bytes": archive.archive_size,
+        "sha256": archive.archive_sha256,
+        "media_type": MEDIA_TYPE,
+    });
     if let Some(bundle) = &request.dependencies {
         body["dependencies"] = json!({
             "size_bytes": bundle.size_bytes,
@@ -355,43 +333,38 @@ fn check(request: &SubmitRequest) -> Result<()> {
     check_source(&request.source)
 }
 
-/// The source checks: a bundle's archive and digests, or a reference's repository, commit and task.
+/// The source checks: the archive and its digests, and for a reference the repository that holds its commit.
 fn check_source(source: &SubmitSource) -> Result<()> {
-    match source {
-        SubmitSource::Bundle(export) => {
+    let export = match source {
+        SubmitSource::Bundle(export) => export,
+        SubmitSource::Reference { repository, export } => {
             rule(
-                is_hex(&export.base_sha, 40),
-                "base_sha must be a 40-character lower-case hex commit",
-            )?;
-            rule(
-                is_hex(&export.source_digest, 64),
-                "source_digest must be a 64-character lower-case hex SHA-256",
-            )?;
-            rule(
-                is_hex(&export.task_digest, 64),
-                "task_digest must be a 64-character lower-case hex SHA-256",
-            )?;
-            rule(
-                is_hex(&export.archive_sha256, 64),
-                "archive_sha256 must be a 64-character lower-case hex SHA-256",
-            )?;
-            rule(
-                (1..=CLOUD_SOURCE_MAX_BYTES).contains(&export.archive_size),
-                "the source archive must be 1 byte to 512 MiB",
-            )
-        }
-        SubmitSource::Reference(reference) => {
-            rule(
-                is_repository(&reference.repository),
+                is_repository(repository),
                 "repository must be owner/name on GitHub",
             )?;
-            rule(
-                is_hex(&reference.base_sha, 40),
-                "base_sha must be a 40-character lower-case hex commit",
-            )?;
-            crate::source::validate_task_bytes(reference.task.as_bytes())
+            export
         }
-    }
+    };
+    rule(
+        is_hex(&export.base_sha, 40),
+        "base_sha must be a 40-character lower-case hex commit",
+    )?;
+    rule(
+        is_hex(&export.source_digest, 64),
+        "source_digest must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        is_hex(&export.task_digest, 64),
+        "task_digest must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        is_hex(&export.archive_sha256, 64),
+        "archive_sha256 must be a 64-character lower-case hex SHA-256",
+    )?;
+    rule(
+        (1..=CLOUD_SOURCE_MAX_BYTES).contains(&export.archive_size),
+        "the source archive must be 1 byte to 512 MiB",
+    )
 }
 
 /// The dependency bundle's checks: it rides only on an archive source, and its fields are the protocol's.
@@ -414,21 +387,18 @@ fn check_dependencies(source: &SubmitSource, bundle: &DependencyBundle) -> Resul
     )
 }
 
-/// The create body's `source` object. A reference has no archive, so it carries no source digest.
+/// The create body's `source` object: the base commit, the source digest, the task digest and the config digest. A
+/// reference's source digest names its commit (DPES-1292).
 fn source_create_json(source: &SubmitSource, config_digest: &str) -> Value {
-    match source {
-        SubmitSource::Bundle(export) => json!({
-            "base_sha": export.base_sha,
-            "source_digest": export.source_digest,
-            "task_digest": export.task_digest,
-            "config_digest": config_digest,
-        }),
-        SubmitSource::Reference(reference) => json!({
-            "base_sha": reference.base_sha,
-            "task_digest": sha256_hex(reference.task.as_bytes()),
-            "config_digest": config_digest,
-        }),
-    }
+    let export = match source {
+        SubmitSource::Bundle(export) | SubmitSource::Reference { export, .. } => export,
+    };
+    json!({
+        "base_sha": export.base_sha,
+        "source_digest": export.source_digest,
+        "task_digest": export.task_digest,
+        "config_digest": config_digest,
+    })
 }
 
 /// Reads the archive the export wrote and checks it against the digest and size it recorded. A
@@ -764,6 +734,12 @@ fn canonical_digest(value: &Value) -> String {
     sha256_hex(canonical_json(value).as_bytes())
 }
 
+/// The digest a GitHub-sourced run's source names: SHA-256 of the canonical JSON `{"base_sha", "repository"}`
+/// (protocol v1, DPES-1292).
+pub(crate) fn reference_digest(repository: &str, base_sha: &str) -> String {
+    canonical_digest(&json!({"base_sha": base_sha, "repository": repository}))
+}
+
 /// Canonical JSON. Keys are sorted here rather than trusting serde_json's map order, which changes
 /// when any crate in the build enables its order-preserving feature.
 fn canonical_json(value: &Value) -> String {
@@ -937,24 +913,34 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_run_names_its_pushed_commit_and_uploads_nothing() {
+    fn a_reference_run_names_its_commit_and_uploads_only_the_task_archive() {
         let dir = tempfile::tempdir().unwrap();
         let mut request =
             submit_request(export(&dir), Some("0190c4f0-0000-7000-8000-000000000001"));
+        let repository = "mc-innersource/motif-mcao";
         let base = "0123456789abcdef0123456789abcdef01234567";
-        request.source = SubmitSource::Reference(SourceReference {
-            repository: "mc-innersource/motif-mcao".to_owned(),
+        let source = SourceExport {
             base_sha: base.to_owned(),
-            task: "Fix the parser.".to_owned(),
-        });
+            source_digest: reference_digest(repository, base),
+            ..export(&dir)
+        };
+        request.source = SubmitSource::Reference {
+            repository: repository.to_owned(),
+            export: source.clone(),
+        };
         let planned = plan(&request).unwrap();
-        assert!(planned.body.get("source_upload").is_none());
+        assert_eq!(planned.body["source_reference"]["repository"], repository);
+        assert_eq!(planned.body["source_reference"]["base_sha"], base);
         assert_eq!(planned.body["source"]["base_sha"], base);
         assert_eq!(
-            planned.body["source"]["task_digest"],
-            sha256_hex(b"Fix the parser.")
+            planned.body["source"]["source_digest"],
+            reference_digest(repository, base)
         );
-        assert!(planned.body["source"].get("source_digest").is_none());
+        assert_eq!(planned.body["source"]["task_digest"], source.task_digest);
+        assert_eq!(
+            planned.body["source_upload"]["sha256"],
+            source.archive_sha256
+        );
     }
 
     /// The token and ID-token exchanges every control call makes before its route.
@@ -1741,11 +1727,13 @@ mod tests {
             "the bundle is part of the manifest"
         );
 
-        request.source = SubmitSource::Reference(SourceReference {
+        request.source = SubmitSource::Reference {
             repository: "mc-innersource/motif-mcao".to_owned(),
-            base_sha: BASE_SHA.to_owned(),
-            task: "Fix the parser.".to_owned(),
-        });
+            export: SourceExport {
+                base_sha: BASE_SHA.to_owned(),
+                ..export(&dir)
+            },
+        };
         assert!(
             matches!(plan(&request), Err(Error::Refused(_))),
             "a reference source carries no bundle"

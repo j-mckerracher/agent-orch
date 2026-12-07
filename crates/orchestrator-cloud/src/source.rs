@@ -21,7 +21,7 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceExport {
     pub base_sha: String,
-    /// Lowercase hex SHA-256 of the bundle bytes.
+    /// Lowercase hex SHA-256 of the bundle bytes, or for a GitHub reference the digest that names its commit.
     pub source_digest: String,
     /// Lowercase hex SHA-256 of the task file bytes.
     pub task_digest: String,
@@ -46,7 +46,10 @@ pub fn export(repo: &Path, commit: &str, task_file: &Path, out_dir: &Path) -> Re
     git.scan_tree(commit)?;
     git.check_unpacked(commit)?;
     let bundle = git.bundle(commit)?;
-    let archive = tar_archive(&bundle, &task);
+    let archive = tar_archive(&[
+        (SOURCE_MEMBER, bundle.as_slice()),
+        (TASK_MEMBER, task.as_slice()),
+    ]);
     if archive.len() as u64 > ARCHIVE_MAX_BYTES {
         return Err(refused(format!(
             "the source archive exceeds the source limit of {} bytes; this commit packs to {} bytes",
@@ -59,6 +62,29 @@ pub fn export(repo: &Path, commit: &str, task_file: &Path, out_dir: &Path) -> Re
     Ok(SourceExport {
         base_sha: commit.to_owned(),
         source_digest: sha256_hex(&bundle),
+        task_digest: sha256_hex(&task),
+        archive_path,
+        archive_sha256,
+        archive_size: archive.len() as u64,
+    })
+}
+
+/// Writes the task text in `task_file` as the archive of a GitHub-sourced run (DPES-1292). Nothing of the repository is
+/// exported: the cloud clones `base_sha` with the owner's GitHub grant, and the source digest names that commit.
+pub fn export_reference(
+    repository: &str,
+    base_sha: &str,
+    task_file: &Path,
+    out_dir: &Path,
+) -> Result<SourceExport> {
+    let task = read_task(task_file)?;
+    check_commit(base_sha)?;
+    let archive = tar_archive(&[(TASK_MEMBER, task.as_slice())]);
+    let archive_sha256 = sha256_hex(&archive);
+    let archive_path = write_archive(out_dir, &archive, &archive_sha256)?;
+    Ok(SourceExport {
+        base_sha: base_sha.to_owned(),
+        source_digest: crate::submit::reference_digest(repository, base_sha),
         task_digest: sha256_hex(&task),
         archive_path,
         archive_sha256,
@@ -574,11 +600,11 @@ fn parse_size(field: &[u8]) -> Result<u64> {
         .ok_or_else(|| local("git ls-tree printed an unexpected size"))
 }
 
-/// A plain USTAR archive with two root members, `source.bundle` then `task.txt`. Fixed metadata keeps
-/// equal inputs byte-identical, and the padding matches Python's `tarfile`.
-fn tar_archive(bundle: &[u8], task: &[u8]) -> Vec<u8> {
+/// A plain USTAR archive of the given root members, in order. Fixed metadata keeps equal inputs byte-identical, and the
+/// padding matches Python's `tarfile`.
+fn tar_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = Vec::new();
-    for (name, data) in [(SOURCE_MEMBER, bundle), (TASK_MEMBER, task)] {
+    for &(name, data) in members {
         archive.extend_from_slice(&tar_header(name, data.len()));
         archive.extend_from_slice(data);
         archive.resize(archive.len().next_multiple_of(TAR_BLOCK), 0);

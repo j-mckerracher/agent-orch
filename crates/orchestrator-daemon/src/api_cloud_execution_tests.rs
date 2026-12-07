@@ -708,7 +708,7 @@ fn submit_request() -> submit::SubmitRequest {
 fn bundle(request: &submit::SubmitRequest) -> &SourceExport {
     match &request.source {
         submit::SubmitSource::Bundle(export) => export,
-        submit::SubmitSource::Reference(_) => panic!("expected a bundled source"),
+        submit::SubmitSource::Reference { .. } => panic!("expected a bundled source"),
     }
 }
 

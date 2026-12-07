@@ -1941,12 +1941,19 @@ fn launch<U: Uploader>(
                         &[("reason", "reference_source")],
                     );
                 }
+                let task_file = write_task_file(&derived.objective, scratch)?;
+                let export = source::export_reference(
+                    &derived.origin_repository,
+                    &derived.commit,
+                    &task_file,
+                    scratch,
+                )
+                .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
                 (
-                    submit::SubmitSource::Reference(submit::SourceReference {
+                    submit::SubmitSource::Reference {
                         repository: derived.origin_repository.clone(),
-                        base_sha: derived.commit.clone(),
-                        task: derived.objective.clone(),
-                    }),
+                        export,
+                    },
                     None,
                 )
             }
@@ -2195,14 +2202,19 @@ fn export_run(
     scratch: &Path,
     source_max_bytes: u64,
 ) -> Result<source::SourceExport, LaunchFailure> {
-    let task_file = scratch.join("task.txt");
-    fs::write(&task_file, derived.objective.as_bytes())
-        .map_err(|error| internal("cloud", &error))?;
+    let task_file = write_task_file(&derived.objective, scratch)?;
     let exported = source::export(&derived.repo, &derived.commit, &task_file, scratch)
         .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
     execution_guard::source_size(exported.archive_size, source_max_bytes)
         .map_err(LaunchFailure::Refused)?;
     Ok(exported)
+}
+
+/// Writes the task text a run starts with into `scratch`, the file the archive export names.
+fn write_task_file(objective: &str, scratch: &Path) -> Result<PathBuf, LaunchFailure> {
+    let task_file = scratch.join("task.txt");
+    fs::write(&task_file, objective.as_bytes()).map_err(|error| internal("cloud", &error))?;
+    Ok(task_file)
 }
 
 /// Prepares the dependency bundle the commit's lockfiles need, in `scratch` (DPES-1032). A refusal is the launch's
