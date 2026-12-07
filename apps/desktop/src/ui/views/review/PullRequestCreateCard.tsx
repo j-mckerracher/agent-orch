@@ -124,11 +124,12 @@ function flightsOf(session: ReviewSession): Set<string> {
 }
 
 /** Replays in progress, by session: a saved key replays once, however many mounts of the card ask for it. */
-const replaysInFlight = new WeakMap<ReviewSession, Map<string, Promise<boolean>>>();
+type ReplayOutcome = { kind: "recorded" } | { kind: "refused"; message: string } | { kind: "unconfirmed" };
+const replaysInFlight = new WeakMap<ReviewSession, Map<string, Promise<ReplayOutcome>>>();
 
 /**
- * Replays a saved key once. The result is true when the daemon recorded the decision. A definitive refusal releases the
- * key here, since the daemon recorded nothing; any other failure keeps it.
+ * Replays a saved key once. Returns `recorded` when the daemon confirmed the decision, `refused` on a definitive
+ * refusal (releasing the key here, since the daemon recorded nothing), or `unconfirmed` on any other failure.
  */
 function replayOnce(
   session: ReviewSession,
@@ -136,19 +137,23 @@ function replayOnce(
   approval: Approval,
   decision: Decision,
   key: string,
-): Promise<boolean> {
-  const flights = replaysInFlight.get(session) ?? new Map<string, Promise<boolean>>();
+): Promise<ReplayOutcome> {
+  const flights = replaysInFlight.get(session) ?? new Map<string, Promise<ReplayOutcome>>();
   replaysInFlight.set(session, flights);
   const flight = `${approval.id}|${decision}|${key}`;
   const running = flights.get(flight);
   if (running !== undefined) return running;
-  const replay = (async (): Promise<boolean> => {
+  const replay = (async (): Promise<ReplayOutcome> => {
     try {
       record(session, await api.approvalsResolve(approval.id, decision, key));
-      return true;
+      return { kind: "recorded" };
     } catch (error) {
-      if (REFUSED[asDaemonError(error).kind] === true) release(session, approval.id, decision);
-      return false;
+      const reason = asDaemonError(error);
+      if (REFUSED[reason.kind] === true) {
+        release(session, approval.id, decision);
+        return { kind: "refused", message: reason.message };
+      }
+      return { kind: "unconfirmed" };
     } finally {
       flights.delete(flight);
     }
@@ -240,10 +245,14 @@ export function PullRequestCreateCard({
       const fingerprint = decisionKey(approval.id, decision);
       const key = session.keys.get(fingerprint);
       if (key === undefined) continue;
-      const recorded = await replayOnce(session, api, approval, decision, key);
-      if (recorded) setActionFailure(null);
-      // A key settled or replaced while the replay ran has nothing left to report.
-      else if (session.keys.get(fingerprint) === key) {
+      const outcome = await replayOnce(session, api, approval, decision, key);
+      if (outcome.kind === "recorded") {
+        setActionFailure(null);
+      } else if (outcome.kind === "refused") {
+        setActionFailure(`The earlier decision was not recorded: ${outcome.message}`);
+        settled = false;
+      } else if (session.keys.get(fingerprint) === key) {
+        // A key settled or replaced while the replay ran has nothing left to report.
         setActionFailure("The earlier decision is not confirmed yet. Settle it again to keep its receipt.");
         settled = false;
       }

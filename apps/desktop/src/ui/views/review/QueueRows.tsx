@@ -1,6 +1,6 @@
 // The rows of the Review queue. A row says what the item is (the type chip), what it is about, and offers the one
 // thing to do next: a proposed action or a question is decided in the row; a candidate opens its own page.
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ActionProposal, ConversationTarget, UndeclaredRepository } from "../../../sources/surfaces/types";
 import { asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
@@ -159,8 +159,15 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
   const undeclared = proposal.undeclaredRepository ?? null;
   const repoFolder = undeclared === null ? undefined : env.projectFolders.get(undeclared.projectCode);
   // Declaring is its own write, never decisions.decide, so it keeps its own pending state, result and Retry.
+  // Keep the latest undeclared target in a ref so Retry after a revision conflict uses the refreshed revision.
+  const declareTargetRef = useRef<{ target: UndeclaredRepository; folder: string } | null>(null);
+  declareTargetRef.current =
+    undeclared !== null && repoFolder !== undefined ? { target: undeclared, folder: repoFolder } : null;
   const declare = useAction();
-  const declareRepository = async (target: UndeclaredRepository, folder: string): Promise<Outcome> => {
+  const declareRepository = async (fallback: UndeclaredRepository, fallbackFolder: string): Promise<Outcome> => {
+    const current = declareTargetRef.current;
+    const target = current?.target ?? fallback;
+    const folder = current?.folder ?? fallbackFolder;
     try {
       await env.declareRepository?.(target.workstreamId, target.workstreamRevision, folder, undeclaredRepositoryName(target));
     } catch (thrown) {
@@ -270,7 +277,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
           {requestErrorText(error, null)}
         </Notice>
       )}
-      {undeclared !== null && <ActionStatus action={declare} />}
+      {(undeclared !== null || declare.state.phase !== "idle") && <ActionStatus action={declare} />}
       <Disclosure summary="Details">
         <FieldList proposal={proposal} parent={env.parentOf(proposal)} names={env.names} folders={env.projectFolders} />
       </Disclosure>

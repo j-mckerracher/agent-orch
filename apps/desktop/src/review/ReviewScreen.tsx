@@ -367,6 +367,7 @@ function PathRequest({ pending, onRequest }: { pending: boolean; onRequest: (pat
       className="rv-path"
       onSubmit={(e) => {
         e.preventDefault();
+        if (pending) return;
         const value = new FormData(e.currentTarget).get("path");
         if (typeof value === "string") onRequest(value);
       }}

@@ -415,7 +415,7 @@ describe("Review queue against a daemon", () => {
     });
     const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
     const declare = await within(row).findByRole("button", { name: /^Declare repository alpha/ });
-    fake.delayNext("workstreams.add_repository", 300);
+    fake.delayNext("workstreams.add_repository", 120);
     await userEvent.click(declare);
     expect(declare).toHaveAttribute("aria-busy", "true");
     expect(await within(row).findByText("Repository alpha is declared on Post-MVP work.")).toBeTruthy();
