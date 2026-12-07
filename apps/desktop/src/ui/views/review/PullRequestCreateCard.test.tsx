@@ -303,6 +303,52 @@ describe("pull request approval card (DPES-880 S6)", () => {
     expect(await screen.findByRole("button", { name: "Approve pull request" })).toBeTruthy();
   });
 
+  it("Try again is pending while the evidence is read again, and the failure stays until the read answers", async () => {
+    const fake = new FakeDaemon();
+    fake.failNext("review.evidence", { code: -32000, message: "evidence unavailable" });
+    fake.stub("review.evidence", evidence());
+    const { user } = await mount(fake);
+
+    await screen.findByText(/The evidence could not be read: evidence unavailable/);
+    fake.delayNext("review.evidence", 300);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    await user.click(retry);
+
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText(/The evidence could not be read: evidence unavailable/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Approve pull request" })).toBeTruthy();
+  });
+
+  it("Check again is pending while it reads the approval, then says it checked the approval", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence());
+    const { user } = await mount(fake, { session: unknownSession("approve", "saved-key") });
+
+    const check = await screen.findByRole("button", { name: "Check again" });
+    fake.delayNext("review.evidence", 300);
+    await user.click(check);
+
+    expect(check).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByText("Checked the approval with the daemon.")).toBeTruthy();
+    expect(check).not.toHaveAttribute("aria-busy");
+  });
+
+  it("Settle the earlier decision is pending while it replays the decision, then says it is confirmed", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { approval: approvalAs("approved") }));
+    fake.failNext("approvals.resolve", "hang");
+    fake.stub("approvals.resolve", decided({ state: "approved", by: { kind: "user", id: "u1" } }));
+    const { user } = await mount(fake, { session: unknownSession("approve", "saved-key") });
+
+    expect(await screen.findByText(/not confirmed yet/, undefined, { timeout: 3000 })).toBeTruthy();
+    const settle = screen.getByRole("button", { name: "Settle the earlier decision" });
+    fake.delayNext("approvals.resolve", 300);
+    await user.click(settle);
+
+    expect(settle).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByText("The earlier decision is confirmed.")).toBeTruthy();
+  });
+
   it("an unknown outcome keeps its key, reads the approval again, and retries with the same key", async () => {
     const fake = new FakeDaemon();
     fake.stub("review.evidence", evidence());

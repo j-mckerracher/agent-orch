@@ -21,7 +21,7 @@ import {
 } from "../../../review/sources";
 import type { ReviewState } from "../../../review/useReview";
 import { useWorkstreamOf } from "../../../review/workstreamOf";
-import { ActionStatus } from "../../action";
+import { ActionStatus, useAction, type Outcome } from "../../action";
 import { useServices, useStore } from "../../services";
 import { Button } from "../../theme/primitives";
 import type { AttemptsLoader } from "./Attempts";
@@ -227,14 +227,27 @@ function TaskDecision({
       setShown(undefined);
     }
   }, [displayed, trusted, shown]);
-  // A failed list read, while connected, is said here whether or not a card is shown, and offers a check again.
-  const notice =
-    queue.status === "error" && snapshot.status === "connected" ? (
-      <p aria-live="polite">
-        The pull request approvals for this task could not be checked: {queue.message}{" "}
-        <Button onClick={() => void refresh().catch(() => undefined)}>Check again</Button>
-      </p>
-    ) : null;
+  // A failed list read, while connected, is said here whether or not a card is shown, and offers a check again. Check
+  // again is pending while it reads; its result stays beside it, and a failure keeps its reason with Retry.
+  const listFailed = queue.status === "error" && snapshot.status === "connected";
+  const check = useAction();
+  const checkAgain = async (): Promise<Outcome> => {
+    await refresh();
+    return { kind: "saved", text: "Checked the pull request approvals for this task." };
+  };
+  const notice = (
+    <>
+      {listFailed && (
+        <p aria-live="polite">
+          The pull request approvals for this task could not be checked: {queue.message}{" "}
+          <Button pending={check.pending} onClick={() => void check.run("Checking…", checkAgain)}>
+            Check again
+          </Button>
+        </p>
+      )}
+      {(listFailed || check.state.phase !== "idle") && <ActionStatus action={check} />}
+    </>
+  );
   if (displayed === undefined) {
     return (
       <>
