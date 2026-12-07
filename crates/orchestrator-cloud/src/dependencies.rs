@@ -125,6 +125,12 @@ pub struct SystemRunner;
 impl ProcessRunner for SystemRunner {
     fn run(&self, invocation: &Invocation<'_>) -> io::Result<Outcome> {
         let mut command = Command::new(invocation.program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         command
             .args(invocation.args)
             .env_clear()
