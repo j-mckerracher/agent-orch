@@ -415,7 +415,8 @@ describe("workspace view, live (daemon-derived) mode", () => {
     fake.failNext("conversations.send", "hang");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/Sending the message failed/);
-    expect(screen.getByText(/The daemon may have recorded it/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/The outcome is unknown/);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(box).toHaveValue("retry me");
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
