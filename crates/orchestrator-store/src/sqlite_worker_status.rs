@@ -546,13 +546,14 @@ impl SqliteStore {
     }
 
     /// Parks a running task interrupted by the user: ends the active session `Aborted`,
-    /// moves the attempt and task to `Waiting` (`WaitReason::Blocker`), preserving
+    /// moves the attempt and task to `Waiting` for `reason`, preserving
     /// `agent_session_id` and worktree for the next user message or queued message.
     pub fn interrupt_running_to_waiting(
         &self,
         task_id: &str,
         attempt_id: &str,
         session_id: &str,
+        reason: WaitReason,
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
         let (task_id, attempt_id, session_id) = (
@@ -563,9 +564,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let state = current_task_state(&mut transaction, &task_id).await?;
-            let event = TaskEvent::WorkerWaiting {
-                reason: WaitReason::Blocker,
-            };
+            let event = TaskEvent::WorkerWaiting { reason };
             if state != TaskState::Running {
                 return Err(StoreError::IllegalTransition(TransitionError::Illegal {
                     from: state,

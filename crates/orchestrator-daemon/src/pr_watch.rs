@@ -681,7 +681,9 @@ impl DaemonApi {
         // The watch is stopped before its session is asked to stop, so the session's exit cannot queue
         // a resume. The session is asked even when the watch was stopped before, so a session that
         // outlived an earlier stop still ends.
-        if self.stop_active_babysit_session(task_id) {
+        if matches!(self.store.pull_request_babysit_running(task_id), Ok(true))
+            && self.stop_active_babysit_session(task_id)
+        {
             self.config
                 .diagnostics
                 .info(LOG, "pull_request_session_stopped", &[("task", task_id)]);
@@ -690,12 +692,58 @@ impl DaemonApi {
     }
 
     /// Asks the agent session that runs `task_id`, if one runs, to stop. It settles as a user
-    /// interrupt: the task waits for the user, and is neither failed nor cancelled. Returns whether a
-    /// live session was asked.
+    /// interrupt: the task waits for the user, and is neither failed nor cancelled. A babysit of
+    /// a settled pull request waits for that pull request instead. Returns whether a live session
+    /// was asked.
     pub(super) fn stop_active_babysit_session(&self, task_id: &str) -> bool {
         self.executor
             .as_ref()
             .is_some_and(|executor| executor.interrupt_task(task_id).is_ok())
+    }
+
+    /// Ends the watch of `task_id`'s pull request once it merged or closed, then stops its babysit
+    /// session at once. Any other state leaves the watch alone.
+    pub(super) fn end_watch_when_settled(&self, task_id: &str, state: PrState, now_ms: u64) {
+        let reason = match state {
+            PrState::Merged => "merged",
+            PrState::Closed => "closed",
+            PrState::Open => return,
+        };
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        if self
+            .store
+            .end_pull_request_watch(task_id, reason, now)
+            .is_err()
+        {
+            self.config
+                .diagnostics
+                .warn(LOG, "pull_request_not_ended", &[("task", task_id)]);
+            return;
+        }
+        self.stop_babysit_when_settled(task_id);
+    }
+
+    /// Stops the babysit session of `task_id`, if one runs, because its pull request settled. The
+    /// session parks as awaiting that pull request, so the outcome pass ends the wait. A task whose
+    /// worker is not babysitting a pull request keeps running.
+    pub(super) fn stop_babysit_when_settled(&self, task_id: &str) {
+        match self.store.pull_request_babysit_running(task_id) {
+            Ok(true) => {
+                if self.stop_active_babysit_session(task_id) {
+                    self.config.diagnostics.info(
+                        LOG,
+                        "pull_request_babysit_stopped",
+                        &[("task", task_id)],
+                    );
+                }
+            }
+            Ok(false) => {}
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "babysit_check_failed", &[("task", task_id)]);
+            }
+        }
     }
 }
 
@@ -805,6 +853,7 @@ impl DaemonApi {
         let viewer = self.viewer_login(now_ms)?;
         let view = self.github.view(&repo, row.number).map_err(Stop::Host)?;
         if view.state != PrState::Open {
+            self.end_watch_when_settled(task, view.state, now_ms);
             return Ok(());
         }
         // Validate head ancestry against the last known head before queuing any events so a

@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use orchestrator_core::question::check_pull_request_text;
-use orchestrator_core::task::TaskState;
+use orchestrator_core::task::{SessionState, TaskState};
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::sqlite_conversations::corrupt;
@@ -477,6 +477,54 @@ impl SqliteStore {
             .rows_affected();
             transaction.commit().await?;
             Ok(written > 0)
+        })
+    }
+
+    /// Whether a running session of `task_id` babysits its pull request: a pull request message
+    /// was delivered to it. Its interrupt parks the task as awaiting that pull request.
+    pub fn pull_request_babysit_running(&self, task_id: &str) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, starting, running) = (
+            task_id.to_owned(),
+            encode(&SessionState::Spawning)?,
+            encode(&SessionState::Running)?,
+        );
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages m \
+                 JOIN sessions s ON s.task_id = m.task_id AND s.id = m.delivered_session_id \
+                 WHERE m.task_id = ? AND m.author = 'pull_request' AND s.state IN (?, ?))",
+            )
+            .bind(&task_id)
+            .bind(&starting)
+            .bind(&running)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
+        })
+    }
+
+    /// Whether session `session_id` of `task_id` babysat a pull request whose watch has ended. Its
+    /// interrupt parks the task as awaiting that pull request, so the outcome pass ends the wait.
+    pub fn pull_request_babysit_ended(
+        &self,
+        task_id: &str,
+        session_id: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, session_id) = (task_id.to_owned(), session_id.to_owned());
+        self.call(move |pool| async move {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages m \
+                 JOIN pull_request_watch w ON w.task_id = m.task_id \
+                 WHERE m.task_id = ? AND m.author = 'pull_request' AND m.delivered_session_id = ? \
+                 AND w.watch_state = 'ended')",
+            )
+            .bind(&task_id)
+            .bind(&session_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(found)
         })
     }
 

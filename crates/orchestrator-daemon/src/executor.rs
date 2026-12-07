@@ -4622,8 +4622,17 @@ fn finish(
             .map_err(|error| format!("cannot close cancellation owner: {error}"))
     };
     if monitored.user_interrupted {
+        let awaits_pull_request = store
+            .pull_request_babysit_ended(&job.task_id, &job.session_id)
+            .unwrap_or(false);
+        // A settled pull request's babysit parks as awaiting it, so its wait ends.
+        let reason = if awaits_pull_request {
+            WaitReason::PullRequest
+        } else {
+            WaitReason::Blocker
+        };
         store
-            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id, reason)
             .map_err(|error| format!("cannot park interrupted task: {error}"))?;
         if store
             .has_undelivered_task_messages(&job.task_id)
@@ -4692,7 +4701,12 @@ fn finish(
                     .unwrap_or(false)
             {
                 store
-                    .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+                    .interrupt_running_to_waiting(
+                        &job.task_id,
+                        &job.attempt_id,
+                        &job.session_id,
+                        WaitReason::Blocker,
+                    )
                     .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
                 inner.request_pass();
                 return close(resolution);
