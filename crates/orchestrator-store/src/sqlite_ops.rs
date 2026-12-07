@@ -2002,6 +2002,7 @@ impl Store for SqliteStore {
         let attempt = attempt.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            refuse_placed_task(&mut transaction, &task_id).await?;
             let task_state = current_task_state(&mut transaction, &task_id).await?;
             let duplicate = sqlx::query_scalar::<_, i64>(
                 "SELECT EXISTS (SELECT 1 FROM attempts WHERE task_id = ? AND id = ?)",

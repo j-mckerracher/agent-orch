@@ -210,7 +210,8 @@ fn placement_needs_the_contract_consent_the_cloud_grant_and_the_project_consent(
 #[test]
 fn a_local_start_and_a_placement_of_one_task_cannot_both_win() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(store_with_project(&directory.path().join("store.sqlite")));
+    let path = directory.path().join("store.sqlite");
+    let store = Arc::new(store_with_project(&path));
     project_grant(&store, true, true);
 
     admit(
@@ -235,6 +236,7 @@ fn a_local_start_and_a_placement_of_one_task_cannot_both_win() {
         "{refused:?}"
     );
 
+    let other_store = Arc::new(SqliteStore::new(&path).unwrap());
     for round in 0..40 {
         let id = format!("race-{round:02}");
         admit(&store, &contract(&id, ExecutionTarget::Local, true));
@@ -247,10 +249,15 @@ fn a_local_start_and_a_placement_of_one_task_cannot_both_win() {
             })
         };
         let starter = {
-            let (store, barrier, id) = (Arc::clone(&store), Arc::clone(&barrier), id.clone());
+            let (other_store, barrier, id) =
+                (Arc::clone(&other_store), Arc::clone(&barrier), id.clone());
             thread::spawn(move || {
                 barrier.wait();
-                store.transition(&id, TaskEvent::ExecutionStarted).is_ok()
+                match other_store.transition(&id, TaskEvent::ExecutionStarted) {
+                    Ok(_) => true,
+                    Err(StoreError::PlacedOnCloud { task_id }) if task_id == id => false,
+                    Err(other) => panic!("{id}: unexpected start error: {other:?}"),
+                }
             })
         };
         let placed = placer.join().unwrap();

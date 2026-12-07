@@ -339,6 +339,12 @@ pub enum StoreError {
     /// A local start of a task that cloud overflow placed on the cloud (DPES-1296).
     #[error("task {task_id} is placed on the cloud and cannot start locally")]
     PlacedOnCloud { task_id: String },
+    /// A placement or revert argument failed validation (bad base commit or refusal code).
+    #[error("invalid cloud placement {field}: {reason}")]
+    InvalidPlacement {
+        field: &'static str,
+        reason: &'static str,
+    },
     /// A terminal attempt cannot be updated; the history is preserved.
     #[error("attempt {attempt_id} is terminal ({state:?}) and immutable")]
     TerminalAttempt {

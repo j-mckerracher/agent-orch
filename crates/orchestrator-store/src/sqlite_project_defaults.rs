@@ -421,6 +421,20 @@ impl SqliteStore {
             Ok(())
         })
     }
+
+    /// Reads whether a project consents to cloud overflow (DPES-1296). Defaults to `true` when the project has no row.
+    pub fn cloud_overflow(&self, project_id: &str) -> Result<bool, StoreError> {
+        let project_id = project_id.to_owned();
+        self.call(move |pool| async move {
+            let value: Option<i64> = sqlx::query_scalar(
+                "SELECT cloud_overflow FROM project_defaults WHERE project_id = ?",
+            )
+            .bind(&project_id)
+            .fetch_optional(&pool)
+            .await?;
+            Ok(value.map_or(true, |flag| flag != 0))
+        })
+    }
 }
 
 async fn require_project(

@@ -196,13 +196,7 @@ impl SqliteStore {
         let candidate_uuid = candidate_uuid.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id = ?")
-                .bind(task_id.clone())
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(task_id));
-            }
+            require_cloud_task(&mut transaction, &task_id).await?;
             if let Some(existing) = sqlx::query_scalar::<_, String>(
                 "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
             )
@@ -578,19 +572,49 @@ impl SqliteStore {
         })
     }
 
+    /// Reads the recorded cloud placement for `task_id`, or `None` when the task is not placed on the cloud.
+    pub fn cloud_placement(&self, task_id: &str) -> Result<Option<CloudPlacement>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT placement, placement_base, placement_reason_json FROM tasks WHERE id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?;
+            match row {
+                Some((Some(p), Some(base_commit), Some(reason_json))) if p == "cloud" => {
+                    Ok(Some(CloudPlacement {
+                        base_commit,
+                        reason_json,
+                    }))
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
     /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
     /// commit together. It returns `false` and writes nothing unless the task is still local, unplaced, queued with
-    /// no running attempt, and carries the overflow consent, and its project holds both the cloud grant and the
-    /// overflow consent.
+    /// no pending or running attempt, and carries the overflow consent, and its project holds both the cloud grant and
+    /// the overflow consent.
     pub fn place_on_cloud(
         &self,
         task_id: &str,
         placement: &CloudPlacement,
     ) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
+        if !is_valid_sha(&placement.base_commit) {
+            return Err(StoreError::InvalidPlacement {
+                field: "base_commit",
+                reason: "must be a 40-character lowercase hex commit id",
+            });
+        }
         let task_id = task_id.to_owned();
         let placement = placement.clone();
         let queued = encode(&TaskState::Queued)?;
+        let pending = encode(&AttemptState::Pending)?;
         let running = encode(&AttemptState::Running)?;
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -599,7 +623,7 @@ impl SqliteStore {
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND json_type(contract_json, '$.cloud_overflow') = 'object' \
-                 AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state = ?) \
+                 AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state IN (?, ?)) \
                  AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
                      AND project_defaults.cloud_execution = 1 AND project_defaults.cloud_overflow = 1)",
             )
@@ -607,6 +631,7 @@ impl SqliteStore {
             .bind(&placement.reason_json)
             .bind(&task_id)
             .bind(queued)
+            .bind(pending)
             .bind(running)
             .execute(&mut *transaction)
             .await?;
@@ -643,7 +668,15 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         let (cause, refusal, ineligible) = match revert {
             PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64),
-            PlacementRevert::Refused { refusal } => ("refused", Some(refusal.clone()), 1_i64),
+            PlacementRevert::Refused { refusal } => {
+                if !is_valid_refusal_code(refusal) {
+                    return Err(StoreError::InvalidPlacement {
+                        field: "refusal",
+                        reason: "must be a bounded lowercase identifier (1..=64 of [a-z0-9_])",
+                    });
+                }
+                ("refused", Some(refusal.clone()), 1_i64)
+            }
         };
         let queued = encode(&TaskState::Queued)?;
         self.call(move |pool| async move {
@@ -701,6 +734,17 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+}
+
+fn is_valid_sha(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_valid_refusal_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it
