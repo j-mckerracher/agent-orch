@@ -3263,7 +3263,7 @@ fn supervise(inner: &Inner, job: Job) {
                 ),
             ]),
         );
-        abandon_babysit(inner, &job);
+        // A panic may leave the agent running, so a babysit keeps its session and lease for reconciliation.
     }
 }
 
@@ -3306,7 +3306,7 @@ fn supervise_inner(inner: &Inner, job: &Job) {
                     ("uncommitted_paths", &uncommitted),
                 ]),
             );
-            abandon_babysit(inner, job);
+            // The agent may still run, so a babysit keeps its session and lease for reconciliation.
         }
     }
 }
