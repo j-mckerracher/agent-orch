@@ -414,7 +414,7 @@ describe("Review queue against a daemon", () => {
       f.stub("workstreams.add_repository", { id: "ws-1", revision: 2 });
     });
     const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
-    const declare = within(row).getByRole("button", { name: /^Declare repository alpha/ });
+    const declare = await within(row).findByRole("button", { name: /^Declare repository alpha/ });
     fake.delayNext("workstreams.add_repository", 300);
     await userEvent.click(declare);
     expect(declare).toHaveAttribute("aria-busy", "true");
@@ -430,7 +430,7 @@ describe("Review queue against a daemon", () => {
     });
     fake.failNext("workstreams.add_repository", { code: -32010, message: "revision conflict" });
     const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
-    await userEvent.click(within(row).getByRole("button", { name: /^Declare repository alpha/ }));
+    await userEvent.click(await within(row).findByRole("button", { name: /^Declare repository alpha/ }));
     const alert = await within(row).findByRole("alert");
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await within(row).findByText("Repository alpha is declared on Post-MVP work.")).toBeTruthy();

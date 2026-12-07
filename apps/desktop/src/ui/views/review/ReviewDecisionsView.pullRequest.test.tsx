@@ -155,10 +155,11 @@ describe("pull request approval on the review route (DPES-880 S6)", () => {
     expect(check).toHaveAttribute("aria-busy", "true");
     release();
 
-    const alert = await screen.findByRole("alert");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const alert = retry.closest('[role="alert"]')!;
     expect(alert.textContent).toContain("list unavailable");
     refusing = false;
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent.click(retry);
     expect(await screen.findByText("Checked the pull request approvals for this task.")).toBeTruthy();
   });
 });
