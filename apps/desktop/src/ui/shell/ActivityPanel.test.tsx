@@ -81,7 +81,7 @@ describe("fixture mode", () => {
     const before = fake.calls.length;
     await user.click(await within(panel).findByRole("button", { name: /Stop Add refresh-token expiry/ }));
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
-    await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(1));
+    await waitFor(() => expect(within(panel).getByTestId("activity-task-fixture:task-auth-2")).toHaveTextContent(/Simulated stop of fixture:task-auth-2/));
     await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
     await waitFor(() => expect(within(dispatch).getAllByTestId("simulated-receipt")).toHaveLength(1));
     expect(fake.calls.slice(before).filter((call) => /^(tasks\.(cancel|retry|submit)|approvals\.resolve|queue\.(pause|resume))$/.test(call.method))).toEqual([]);
@@ -107,7 +107,7 @@ describe("fixture mode", () => {
     await expandSection(user, panel, "Execution queue");
     await user.click(await within(panel).findByRole("button", { name: /Stop Add refresh-token expiry/ }));
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
-    await waitFor(() => expect(within(panel).getAllByTestId("simulated-receipt")).toHaveLength(1));
+    await waitFor(() => expect(within(panel).getByTestId("activity-task-fixture:task-auth-2")).toHaveTextContent(/Simulated stop of fixture:task-auth-2/));
     await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
     await waitFor(() => expect(within(dispatch).getAllByTestId("simulated-receipt")).toHaveLength(1));
   });
@@ -419,11 +419,28 @@ describe("live mode", () => {
     await user.click(within(panel).getByRole("button", { name: /Stop objective of t1/ }));
     fake.delayNext("tasks.cancel", 150);
     await user.click(within(panel).getByRole("button", { name: "Confirm stop" }));
-    expect(within(panel).getByRole("button", { name: "Confirm stop" })).toHaveAttribute("aria-busy", "true");
+    const row = within(panel).getByTestId("activity-task-t1");
+    expect(within(row).getByRole("button", { name: "Confirm stop" })).toHaveAttribute("aria-busy", "true");
+    expect(within(row).getByText("Stopping…")).toBeInTheDocument();
     await waitFor(() => expect(fake.callsTo("tasks.cancel")).toHaveLength(1));
+    await waitFor(() => expect(within(panel).queryByTestId("activity-task-t1")).not.toBeInTheDocument());
     expect(fake.callsTo("tasks.cancel")[0].params).toMatchObject({ task_id: "t1" });
     expect(await within(panel).findByTestId("activity-notice")).toHaveTextContent("not proof");
     await waitFor(() => expect(within(panel).getByTestId("activity-notice")).toHaveFocus());
+  });
+
+  it("keeps a failed stop beside its row, and Retry sends the stop again", async () => {
+    const fake = liveDaemon();
+    fake.failNext("tasks.cancel", { code: -32011, message: "task is Succeeded; it cannot be canceled" });
+    const { panel, user } = await mountPanel(fake);
+    const row = await within(panel).findByTestId("activity-task-t1");
+    await user.click(within(row).getByRole("button", { name: /Stop objective of t1/ }));
+    await user.click(within(row).getByRole("button", { name: "Confirm stop" }));
+    expect(await within(row).findByRole("alert")).toHaveTextContent("Stopping the task failed");
+    expect(within(panel).queryByTestId("activity-notice")).not.toBeInTheDocument();
+    await user.click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(fake.callsTo("tasks.cancel")).toHaveLength(2));
+    expect(fake.callsTo("tasks.cancel")[1].params).toMatchObject({ task_id: "t1" });
   });
 
   it("stops a Verifying task through tasks.cancel", async () => {
