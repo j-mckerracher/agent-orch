@@ -387,6 +387,23 @@ describe("composer selection sent to the daemon, live daemon", () => {
     expect(lastComposer(fake)).not.toHaveProperty("permission");
   });
 
+  it("shows an alert with Retry when the daemon refuses the composer selection, and Retry sends it again", async () => {
+    const fake = codexDaemon();
+    fake.stub("conversations.set_composer", { ok: true, scope: "conversation:global" });
+    restoreCodex();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickGlobal(user);
+    await waitFor(() => expect(lastComposer(fake)).toMatchObject({ selection: { agent: "codex" } }));
+    fake.failNext("conversations.set_composer", "hang");
+    await chooseMode(user, "Permission", "Read only");
+    expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/Saving the chat settings failed/);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(lastComposer(fake)).toMatchObject({ mode: { permission: "read-only" } });
+  });
+
   it("sends the model the user picks as the composer selection", async () => {
     const fake = codexDaemon();
     stubValidate(fake, [CODEX_CATALOG]);

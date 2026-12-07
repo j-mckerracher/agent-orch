@@ -59,6 +59,10 @@ export interface ChatComposerProps {
   /** Graceful mid-turn interrupt (Stop button or Esc). */
   onInterrupt?: () => void;
   interrupting?: boolean;
+  /** A steer is in flight: its button shows pending. */
+  steering?: boolean;
+  /** A picked file is still being read: the attach button shows pending. */
+  attaching?: boolean;
   /** Messages queued behind the active turn, oldest-to-newest. */
   queued?: ReadonlyArray<{ id: string; text: string }>;
   /** A new non-null value moves focus into the box with the caret at the end. Ordinary renders never move focus. */
@@ -94,6 +98,8 @@ export function ChatComposer({
   onSteer,
   onInterrupt,
   interrupting = false,
+  steering = false,
+  attaching = false,
   queued,
   focusToken,
   skills,
@@ -419,6 +425,7 @@ export function ChatComposer({
               aria-label="Attach files"
               title="Attach files or images"
               disabled={disabled}
+              pending={attaching}
               onClick={() => attachInput.current?.click()}
             >
               Attach
@@ -442,6 +449,7 @@ export function ChatComposer({
               type="button"
               variant="quiet"
               className="ws-steer"
+              pending={steering}
               disabled={!canSend}
               title="Steer active turn (Ctrl/Cmd+Shift+Enter)"
               onClick={() => {
@@ -456,12 +464,13 @@ export function ChatComposer({
             type="submit"
             variant="primary"
             className="ws-send"
+            pending={busy}
             disabled={!canSend}
             aria-label={sendLabel}
             title={running ? "Queue message (Enter)" : undefined}
             aria-describedby={describedBy}
           >
-            {busy ? "…" : "↑"}
+            ↑
           </Button>
         </div>
       </div>

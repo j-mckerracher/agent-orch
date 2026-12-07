@@ -2,6 +2,8 @@ import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "rea
 import { Button } from "../../theme";
 import { Dialog } from "../../Dialog";
 import { usePopover } from "../../usePopover";
+import { ActionStatus } from "../../action";
+import { useLastingAction } from "../../lastingAction";
 import type { TargetOption } from "./targets";
 import "./ConversationActions.css";
 
@@ -16,8 +18,8 @@ export interface ConversationActionsProps {
   running: boolean;
   /** Another action on this conversation is in flight. */
   busy: boolean;
-  /** Resolves when the clear ends; the dialog's confirm button shows pending until then. */
-  onClear: () => Promise<void>;
+  /** Resolves with the result's words once the clear ends; the dialog stays open until then. */
+  onClear: () => Promise<string>;
   /** Only Global has a history to clear; a workstream conversation has no history actions. */
   history?: boolean;
   /** Scope and monitoring controls, shown above the actions in the menu. */
@@ -63,17 +65,12 @@ export function ConversationActions({
     panelRef.current?.querySelector<HTMLElement>('[role="menuitem"], button, input, a[href]')?.focus(),
   );
   const [clearing, setClearing] = useState(false);
-  // The confirm button runs its action and keeps the dialog open, with its own spinner, until the action ends.
-  const [confirming, setConfirming] = useState(false);
+  // A clear is destructive, so its result stays beside the menu after the dialog closes (lasting, not timed).
+  const clearAction = useLastingAction();
   const reason = historyActionReason({ live, connected, supported, running, busy });
-  const confirm = async (action: () => Promise<void>) => {
-    setConfirming(true);
-    try {
-      await action();
-    } finally {
-      setConfirming(false);
-      setClearing(false);
-    }
+  const confirm = async () => {
+    await clearAction.run("Clearing…", async () => ({ kind: "saved", text: await onClear() }));
+    setClearing(false);
   };
 
   const chooseClear = () => {
@@ -149,20 +146,21 @@ export function ConversationActions({
             </div>
           )}
         </div>
+        {history && clearAction.state.phase !== "idle" && <ActionStatus action={clearAction} />}
       </div>
 
       {clearing && (
         <Dialog
           title={`Clear history for ${option.label}?`}
           onClose={() => {
-            if (!confirming) setClearing(false);
+            if (!clearAction.pending) setClearing(false);
           }}
           footer={
             <>
-              <Button variant="secondary" disabled={confirming} onClick={() => setClearing(false)}>
+              <Button variant="secondary" disabled={clearAction.pending} onClick={() => setClearing(false)}>
                 Cancel
               </Button>
-              <Button variant="danger" pending={confirming} onClick={() => void confirm(onClear)}>
+              <Button variant="danger" pending={clearAction.pending} onClick={() => void confirm()}>
                 Clear history permanently
               </Button>
             </>

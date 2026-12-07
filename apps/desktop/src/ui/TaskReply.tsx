@@ -327,6 +327,8 @@ export function TaskReply({
         onSteer={running && unsettled === null ? () => void steer() : undefined}
         onInterrupt={running && unsettled === null ? () => void interrupt() : undefined}
         interrupting={interrupting}
+        steering={steering}
+        attaching={pictures.reading}
         attachments={staged}
         onAddAttachments={
           offerPictures

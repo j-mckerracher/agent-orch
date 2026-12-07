@@ -127,6 +127,7 @@ describe("Workspace conversation and model selector over the real daemon", () =>
       await userEvent.click(sendButton());
       expect(await screen.findByText("to be cleared", undefined, { timeout: 15000 })).toBeTruthy();
       await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(""));
+      await waitFor(() => expect(screen.queryByText("Sending…")).toBeNull(), { timeout: 5000 });
 
       await userEvent.click(screen.getByRole("button", { name: "Conversation actions for Global orchestrator" }));
       await userEvent.click(screen.getByRole("menuitem", { name: "Clear history…" }));
