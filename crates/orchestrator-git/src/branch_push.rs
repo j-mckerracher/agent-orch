@@ -202,6 +202,26 @@ pub fn head_commit(worktree: &Path) -> Result<String, Error> {
     slot_git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
 }
 
+/// Whether the work tree at `worktree` has no uncommitted or untracked change.
+pub fn worktree_is_clean(worktree: &Path) -> Result<bool, Error> {
+    let status = slot_git(
+        "read_status",
+        worktree,
+        ["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    Ok(status.is_empty())
+}
+
+/// Moves the branch checked out at `worktree` forward to `commit`, by fast-forward only, so no local commit is lost.
+pub fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<(), Error> {
+    slot_git(
+        "fast_forward",
+        worktree,
+        ["merge", "--ff-only", "--quiet", commit],
+    )
+    .map(|_| ())
+}
+
 /// Whether `ancestor` is `descendant` itself or one of its ancestors, in the repository at
 /// `repository`. An unknown commit is an error: the caller cannot tell, and treats that as no
 /// descent.

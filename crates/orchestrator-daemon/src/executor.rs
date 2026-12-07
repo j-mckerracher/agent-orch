@@ -847,6 +847,9 @@ pub(crate) struct Inner {
     turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
+    /// Babysits whose preparation runs on a worker thread and has not ended (DPES-1295). The scheduler counts each
+    /// as holding a slot, and a babysit already here is not prepared again.
+    babysit_claims: Mutex<BTreeSet<String>>,
     stop_gate: StopGate,
     /// Held while a slot is leased, and while the retention pass removes one (see `SlotGate`).
     slot_gate: SlotGate,
@@ -923,6 +926,7 @@ impl Executor {
             verifying: Mutex::default(),
             turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
+            babysit_claims: Mutex::default(),
             stop_gate,
             slot_gate,
         });
@@ -1703,7 +1707,9 @@ impl Inner {
         let projects = self.store.list_projects()?;
         let open_questions = self.store.tasks_with_open_questions()?;
         let resumable = continuable_tasks(&self.store)?;
-        let babysitting = self.store.finished_tasks_with_live_session()?;
+        let mut babysitting = self.store.finished_tasks_with_live_session()?;
+        // A babysit being prepared holds its slot before its session exists (DPES-1295).
+        babysitting.extend(lock(&self.babysit_claims).iter().cloned());
         let suspended = self.store.tasks_in_suspended_workstreams()?;
         let registered: BTreeSet<&str> =
             projects.iter().map(|project| project.id.as_str()).collect();
@@ -1849,7 +1855,11 @@ impl Inner {
             }
         };
         let babysitting = match self.store.finished_tasks_with_live_session() {
-            Ok(ids) => ids,
+            Ok(mut ids) => {
+                // A babysit being prepared holds its slot before its session exists (DPES-1295).
+                ids.extend(lock(&self.babysit_claims).iter().cloned());
+                ids
+            }
             Err(error) => {
                 diag.error(
                     LOG,
@@ -2716,15 +2726,53 @@ impl Inner {
     }
 
     /// Starts a babysit session of a finished task whose pull request has events to act on (DPES-1295).
-    /// It runs in the task's worktree when the task still holds one, else in a slot leased for the
-    /// session. The task keeps its state: nothing here verifies, publishes, or fails it.
+    /// Prepares a babysit on its own worker thread, so its fetch never holds the scheduling pass (DPES-1295). A babysit
+    /// already being prepared is not prepared again. It runs in the task's worktree when the task still holds one, else
+    /// in a slot leased for the session. The task keeps its state: nothing here verifies, publishes, or fails it.
     fn babysit(self: &Arc<Self>, task: &TaskRecord) {
         let task_id = task.contract.id.clone();
-        if let Err(error) = self.prepare_babysit(task) {
+        if !lock(&self.babysit_claims).insert(task_id.clone()) {
+            return;
+        }
+        let slot = WorkerSlot::new(self);
+        let task = task.clone();
+        let claimed = task_id.clone();
+        let spawned = thread::Builder::new()
+            .name(format!("babysit-{task_id}"))
+            .spawn(move || {
+                let prepared = {
+                    let _claim = BabysitClaim {
+                        inner: slot.0.clone(),
+                        task_id: claimed.clone(),
+                    };
+                    match slot.0.prepare_babysit(&task) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            slot.0.config.diagnostics.error(
+                                LOG,
+                                "babysit_not_started",
+                                &[("task_id", &claimed), ("error", &error)],
+                            );
+                            false
+                        }
+                    }
+                };
+                if prepared {
+                    slot.0.request_pass();
+                }
+            });
+        if let Err(error) = spawned {
+            lock(&self.babysit_claims).remove(&task_id);
             self.config.diagnostics.error(
                 LOG,
                 "babysit_not_started",
-                &[("task_id", &task_id), ("error", &error)],
+                &[
+                    ("task_id", &task_id),
+                    (
+                        "error",
+                        &format!("cannot start the babysit thread: {error}"),
+                    ),
+                ],
             );
         }
     }
@@ -2785,6 +2833,21 @@ impl Inner {
             Some(self.reopen_workspace(&previous, &lease_id, contract)?)
         };
         let workspace = lease.clone().unwrap_or(previous);
+        if let Err(error) = sync_babysit_checkout(&workspace, &pull_request, &contract.project_id) {
+            if let Some(leased) = &lease {
+                self.release_workspaces(std::slice::from_ref(leased));
+            }
+            return match error {
+                CheckoutError::Refused(reason) => self.refuse_babysit(&task_id, &reason),
+                CheckoutError::Failed(error) => Err(error),
+            };
+        }
+        if self.stop.load(Ordering::SeqCst) {
+            if let Some(leased) = &lease {
+                self.release_workspaces(std::slice::from_ref(leased));
+            }
+            return Err("the daemon is stopping before the babysit starts".to_owned());
+        }
         if let Err(error) = self.start_babysit(
             task,
             &pull_request,
@@ -5173,6 +5236,66 @@ fn reopen_after_babysit(inner: &Inner, store: &SqliteStore, job: &Job) {
             &job.event_fields(&[("error", &error.to_string())]),
         ),
     }
+}
+
+/// Holds a babysit's claim until its preparation ends, including by panic (DPES-1295).
+struct BabysitClaim {
+    inner: Arc<Inner>,
+    task_id: String,
+}
+
+impl Drop for BabysitClaim {
+    fn drop(&mut self) {
+        lock(&self.inner.babysit_claims).remove(&self.task_id);
+    }
+}
+
+/// Why a babysit's worktree cannot be brought to its pull request head.
+enum CheckoutError {
+    /// Permanent: the worktree holds work the babysit must not overwrite, its branch cannot fast-forward to the
+    /// head, or the pull request branch was renamed.
+    Refused(String),
+    /// Possibly transient: the remote could not be read.
+    Failed(String),
+}
+
+/// Brings the babysit's worktree to the remote head of its pull request branch (DPES-1295). The head is fetched by
+/// id, so no shared ref moves. A clean worktree on that branch moves forward by fast-forward only, so no local commit
+/// or uncommitted change is lost.
+fn sync_babysit_checkout(
+    workspace: &Workspace,
+    pull_request: &orchestrator_store::PullRequestRow,
+    project_id: &str,
+) -> Result<(), CheckoutError> {
+    if workspace.branch != pull_request.branch {
+        return Err(CheckoutError::Refused(format!(
+            "the pull request branch is {} but the worktree is on {}; a babysit does not change branches",
+            pull_request.branch, workspace.branch
+        )));
+    }
+    let unreadable = |error: &dyn std::fmt::Display| {
+        CheckoutError::Failed(format!("the pull request branch cannot be read: {error}"))
+    };
+    let repository = Repository::new(Path::new(project_id)).map_err(|error| unreadable(&error))?;
+    let endpoint = orchestrator_git::branch_push::single_endpoint(&repository, "origin")
+        .map_err(|error| unreadable(&error))?
+        .ok_or_else(|| CheckoutError::Refused("the repository has no single origin".to_owned()))?;
+    let head =
+        orchestrator_git::branch_push::fetch_branch(&repository, &endpoint, &pull_request.branch)
+            .map_err(|error| unreadable(&error))?;
+    let worktree = Path::new(&workspace.path);
+    let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
+        .map_err(|error| unreadable(&error))?;
+    if !clean {
+        return Err(CheckoutError::Refused(
+            "the worktree has uncommitted changes, which the babysit does not overwrite".to_owned(),
+        ));
+    }
+    orchestrator_git::branch_push::fast_forward_worktree(worktree, &head).map_err(|error| {
+        CheckoutError::Refused(format!(
+            "the worktree cannot move to the pull request head: {error}"
+        ))
+    })
 }
 
 /// Settles a babysit session that never reached its finish, so it stops counting as running (DPES-1295). Its
