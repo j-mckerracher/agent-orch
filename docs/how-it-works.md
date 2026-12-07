@@ -41,7 +41,9 @@ A landing pass runs on a background thread every two seconds. Each pass does thr
 
 1. It checks the pull requests that agents report. A reported pull request is adopted only when it matches the task's branch, base, and commit (see [Tasks](tasks.md#task-states)). An adopted pull request is then watched like one you opened by hand.
 2. It ends the waits whose pull request merged or closed while the task waited for something else.
-3. It reads the watched pull requests: the ones you open by hand for finished tasks, and the ones an agent opened and that the task is still waiting for, or running again for. Reads run every two minutes while a pull request is open and every ten minutes when none is. A read pass makes at most twenty GitHub calls, and the adoption check at most five claims. A failing read backs off, up to fifteen minutes. A rate limit pauses every GitHub caller.
+3. It reads the watched pull requests: the ones you open by hand for finished tasks, the ones an agent opened that are still open, and the pushed branch of an implement task that has none of these yet. Reads run every two minutes while a pull request is open and every ten minutes when none is. A read pass makes at most twenty GitHub calls, and the adoption check at most five claims. A failing read backs off, up to fifteen minutes. A rate limit pauses every GitHub caller.
+
+A watched pull request's own lifecycle moves apart from its task's. It is `active` while MCAO reads it, `capped` once a resume cap stops it until you answer, `stopped` once you stop it by hand, and `ended` once the pull request merges or closes. Stopping a watch leaves the task's own state untouched.
 
 The watch never opens, closes, comments on, or merges a pull request. A merge ends the task's wait in success and returns its worktree to the pool. A close ends the wait in failure and asks you what to do with the work. The branch of a merged pull request is deleted only when it still points at the merged commit. Nothing else is deleted.
 
