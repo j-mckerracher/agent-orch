@@ -51,6 +51,9 @@ pub enum CloudRefusal {
     SubmitAttemptsExhausted { attempts: u32 },
     /// The service refused the submit with a code the protocol does not retry. Permanent.
     SubmitRejected { detail: String },
+    /// A dependency bundle the daemon could not build or upload. `detail` is the reason, and it names no secret.
+    /// Permanent.
+    BundleRefused { detail: String },
     /// The upload's outcome is unknown, or a create answered while its start did not: the run may exist under the
     /// stored request id, and only the cloud's settlement can say which. Permanent until then (DPES-881, DPES-882
     /// Part B). While the outcome is unknown an expired id is not rotated, so the task waits here too.
@@ -247,6 +250,10 @@ mod tests {
         .retryable());
         assert!(!CloudRefusal::SubmitAttemptsExhausted { attempts: 3 }.retryable());
         assert!(!CloudRefusal::SubmitRejected {
+            detail: String::new()
+        }
+        .retryable());
+        assert!(!CloudRefusal::BundleRefused {
             detail: String::new()
         }
         .retryable());
