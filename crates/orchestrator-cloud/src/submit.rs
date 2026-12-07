@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use orchestrator_core::contract::{CLOUD_HARNESSES, CLOUD_MODELS, CLOUD_THINKING_LEVELS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::api::Client;
+use crate::dependencies::{DependencyBundle, MAX_DEPENDENCY_BYTES};
 use crate::error::{Error, Result};
 use crate::limits::{CLOUD_RUNTIME_SECONDS, CLOUD_SOURCE_MAX_BYTES};
 use crate::source::SourceExport;
@@ -18,11 +20,6 @@ use crate::transport::{retryable_status, Reply};
 const MEDIA_TYPE: &str = "application/x-tar";
 /// The only resource class the protocol defines; every run requests it.
 const CAPACITY: &str = "standard";
-/// The harness, models and thinking levels the cloud protocol accepts. The daemon's cloud contract
-/// checks use these same sets.
-pub const HARNESSES: [&str; 1] = ["pi"];
-pub const MODELS: [&str; 1] = ["gemini-3.8-flash"];
-pub const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
 const MIN_RUNTIME_SECONDS: u64 = 60;
 const MAX_LOG_LIMIT: u32 = 500;
 /// The longest requester the create accepts, in bytes: the protocol's `MAX_REQUESTER_LENGTH`.
@@ -48,11 +45,30 @@ const START_ATTEMPTS: u32 = 3;
 /// The service's code for a request id past its seven-day window. A submit that gets it takes a new id.
 pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
 
+/// Where a run's source comes from (DPES-1296). An archive is exported and uploaded. A reference names a commit pushed to
+/// GitHub, which the cloud clones with its own GitHub access, so nothing is uploaded.
+#[derive(Debug, Clone)]
+pub enum SubmitSource {
+    Bundle(SourceExport),
+    Reference(SourceReference),
+}
+
+/// A pushed commit on GitHub and the task text its run starts with (DPES-1296).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceReference {
+    /// `owner/name` on GitHub, the repository that holds `base_sha`.
+    pub repository: String,
+    /// The full pushed commit the run starts from.
+    pub base_sha: String,
+    /// The task text the run starts with. A reference carries no archive, so the text travels in the start body.
+    pub task: String,
+}
+
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
 /// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
 #[derive(Debug, Clone)]
 pub struct SubmitRequest {
-    pub source: SourceExport,
+    pub source: SubmitSource,
     pub target: String,
     pub harness: String,
     pub model: String,
@@ -70,9 +86,12 @@ pub struct SubmitRequest {
     /// id, and the worker writes `Task`, `Requester` and `Correlation-Id` trailers on the commit it returns. Send it only to
     /// a controller that accepts those fields.
     pub requester: Option<String>,
+    /// The dependency bundle `mao-cloud prepare` built for `source`, uploaded as the run's second object. None when the
+    /// tree needs no bundle. A reference source carries none.
+    pub dependencies: Option<DependencyBundle>,
 }
 
-/// Creates the run, uploads its source, and starts it. Returns `{run_id, request_uuid, status}`.
+/// Creates the run, uploads its source and any dependency bundle, and starts it. Returns `{run_id, request_uuid, status}`.
 ///
 /// Retry with the same `request_uuid` after `Error::NoAnswer`. The create replays the same run, so no
 /// second run is made, and a run past upload comes back with its current status. A request id past
@@ -81,37 +100,74 @@ pub struct SubmitRequest {
 /// run awaiting upload until it expires; upgrade: persist the submit record across restarts.
 pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let plan = plan(request)?;
-    // Checked before any network call, so a changed archive never reaches the service.
-    let archive = load_archive(&request.source)?;
-    let mut run = create(client, &plan)?;
-    let Some(upload) = run.upload.take() else {
+    match &request.source {
+        SubmitSource::Bundle(export) => {
+            submit_bundle(client, &plan, export, request.dependencies.as_ref())
+        }
+        SubmitSource::Reference(reference) => submit_reference(client, &plan, reference),
+    }
+}
+
+/// Creates the run, uploads its archive and any dependency bundle, and starts it.
+fn submit_bundle(
+    client: &Client,
+    plan: &Plan,
+    export: &SourceExport,
+    dependencies: Option<&DependencyBundle>,
+) -> Result<Value> {
+    // Both objects are read and checked before any network call, so a changed file never reaches the service.
+    let archive = load_archive(export)?;
+    let bundle = match dependencies {
+        Some(bundle) => Some((bundle, load_dependencies(bundle)?)),
+        None => None,
+    };
+    let mut run = create(client, plan)?;
+    // A bundle the run awaits needs its own capability, so a missing one is refused before the source is sent.
+    if bundle.is_some() && run.upload.is_some() && run.dependency_upload.is_none() {
+        return Err(missing_dependency_upload(run.status));
+    }
+    let Some(reply) = put_object(client, plan, &mut run, |run| run.upload.take(), &archive)? else {
         return accepted(&plan.request_id, &run);
     };
-    let mut reply = put_source(client, &upload, &archive)?;
-    if matches!(reply.status, 401 | 403) {
-        // An expired or refused signed URL: one create replay issues a fresh one, then one more PUT.
-        run = create(client, &plan)?;
-        let Some(fresh) = run.upload.take() else {
-            return accepted(&plan.request_id, &run);
-        };
-        reply = put_source(client, &fresh, &archive)?;
-        if matches!(reply.status, 401 | 403) {
-            return Err(Error::Http {
-                status: reply.status,
-                code: "upload_expired".to_owned(),
-                message: "the upload URL was refused twice; submit again with the same request id"
-                    .to_owned(),
-                retryable: true,
-            });
+    let object_generation = generation(&reply, "source")?;
+    let dependency_upload = match &bundle {
+        Some((dependency, bytes)) => {
+            Some(put_dependencies(client, plan, &mut run, dependency, bytes)?)
         }
-    }
-    let object_generation = generation(&reply)?;
+        None => None,
+    };
     let state = start(
         client,
-        &plan,
+        plan,
         &run.run_id,
-        object_generation,
-        &request.source,
+        "source_upload",
+        json!({
+            "object_generation": object_generation,
+            "sha256": export.archive_sha256,
+            "size_bytes": export.archive_size,
+        }),
+        dependency_upload,
+    )?;
+    Ok(receipt_json(&run.run_id, &plan.request_id, &state))
+}
+
+/// Creates the run and starts it from a pushed commit the cloud clones (DPES-1296). Nothing is uploaded.
+fn submit_reference(client: &Client, plan: &Plan, reference: &SourceReference) -> Result<Value> {
+    let run = create(client, plan)?;
+    if STARTED_STATES.contains(&run.state.as_str()) {
+        return Ok(receipt_json(&run.run_id, &plan.request_id, &run.state));
+    }
+    let state = start(
+        client,
+        plan,
+        &run.run_id,
+        "source_reference",
+        json!({
+            "repository": reference.repository,
+            "base_sha": reference.base_sha,
+            "task": reference.task,
+        }),
+        None,
     )?;
     Ok(receipt_json(&run.run_id, &plan.request_id, &state))
 }
@@ -198,7 +254,6 @@ struct Plan {
 
 fn plan(request: &SubmitRequest) -> Result<Plan> {
     check(request)?;
-    let source = &request.source;
     let request_id = canonical_request_id(request.request_uuid.as_deref())?;
     let config = json!({
         "harness": request.harness,
@@ -216,17 +271,7 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
         "thinking": request.thinking,
         "toolchain_profile": request.toolchain_profile,
         "target": {"id": request.target},
-        "source": {
-            "base_sha": source.base_sha,
-            "source_digest": source.source_digest,
-            "task_digest": source.task_digest,
-            "config_digest": canonical_digest(&config),
-        },
-        "source_upload": {
-            "size_bytes": source.archive_size,
-            "sha256": source.archive_sha256,
-            "media_type": MEDIA_TYPE,
-        },
+        "source": source_create_json(&request.source, &canonical_digest(&config)),
         "budget": {"max_runtime_seconds": request.max_runtime_seconds},
         "capacity": CAPACITY,
         "assignment": {
@@ -234,6 +279,21 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
             "workflow_correlation": request.workflow_correlation,
         },
     });
+    if let SubmitSource::Bundle(export) = &request.source {
+        body["source_upload"] = json!({
+            "size_bytes": export.archive_size,
+            "sha256": export.archive_sha256,
+            "media_type": MEDIA_TYPE,
+        });
+    }
+    if let Some(bundle) = &request.dependencies {
+        body["dependencies"] = json!({
+            "size_bytes": bundle.size_bytes,
+            "sha256": bundle.sha256,
+            "media_type": MEDIA_TYPE,
+            "manifest_digest": bundle.manifest_digest,
+        });
+    }
     if let Some(assignment_id) = &request.assignment_id {
         body["assignment_id"] = json!(assignment_id);
     }
@@ -252,10 +312,9 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
 
 /// Every field the protocol's models would reject, refused before any byte is sent.
 fn check(request: &SubmitRequest) -> Result<()> {
-    let source = &request.source;
-    one_of("harness", &request.harness, &HARNESSES)?;
-    one_of("model", &request.model, &MODELS)?;
-    one_of("thinking", &request.thinking, &THINKING_LEVELS)?;
+    one_of("harness", &request.harness, &CLOUD_HARNESSES)?;
+    one_of("model", &request.model, &CLOUD_MODELS)?;
+    one_of("thinking", &request.thinking, &CLOUD_THINKING_LEVELS)?;
     rule(
         is_target(&request.target),
         "target must be 3 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",
@@ -290,26 +349,86 @@ fn check(request: &SubmitRequest) -> Result<()> {
         (MIN_RUNTIME_SECONDS..=CLOUD_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
         "max_runtime_seconds must be 60 to 7200",
     )?;
+    if let Some(bundle) = &request.dependencies {
+        check_dependencies(&request.source, bundle)?;
+    }
+    check_source(&request.source)
+}
+
+/// The source checks: a bundle's archive and digests, or a reference's repository, commit and task.
+fn check_source(source: &SubmitSource) -> Result<()> {
+    match source {
+        SubmitSource::Bundle(export) => {
+            rule(
+                is_hex(&export.base_sha, 40),
+                "base_sha must be a 40-character lower-case hex commit",
+            )?;
+            rule(
+                is_hex(&export.source_digest, 64),
+                "source_digest must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                is_hex(&export.task_digest, 64),
+                "task_digest must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                is_hex(&export.archive_sha256, 64),
+                "archive_sha256 must be a 64-character lower-case hex SHA-256",
+            )?;
+            rule(
+                (1..=CLOUD_SOURCE_MAX_BYTES).contains(&export.archive_size),
+                "the source archive must be 1 byte to 512 MiB",
+            )
+        }
+        SubmitSource::Reference(reference) => {
+            rule(
+                is_repository(&reference.repository),
+                "repository must be owner/name on GitHub",
+            )?;
+            rule(
+                is_hex(&reference.base_sha, 40),
+                "base_sha must be a 40-character lower-case hex commit",
+            )?;
+            crate::source::validate_task_bytes(reference.task.as_bytes())
+        }
+    }
+}
+
+/// The dependency bundle's checks: it rides only on an archive source, and its fields are the protocol's.
+fn check_dependencies(source: &SubmitSource, bundle: &DependencyBundle) -> Result<()> {
     rule(
-        is_hex(&source.base_sha, 40),
-        "base_sha must be a 40-character lower-case hex commit",
+        matches!(source, SubmitSource::Bundle(_)),
+        "a reference source carries no dependency bundle; the bundle belongs to an archive source",
     )?;
     rule(
-        is_hex(&source.source_digest, 64),
-        "source_digest must be a 64-character lower-case hex SHA-256",
+        is_hex(&bundle.sha256, 64),
+        "dependencies sha256 must be a 64-character lower-case hex SHA-256",
     )?;
     rule(
-        is_hex(&source.task_digest, 64),
-        "task_digest must be a 64-character lower-case hex SHA-256",
+        is_hex(&bundle.manifest_digest, 64),
+        "dependencies manifest_digest must be a 64-character lower-case hex SHA-256",
     )?;
     rule(
-        is_hex(&source.archive_sha256, 64),
-        "archive_sha256 must be a 64-character lower-case hex SHA-256",
-    )?;
-    rule(
-        (1..=CLOUD_SOURCE_MAX_BYTES).contains(&source.archive_size),
-        "the source archive must be 1 byte to 512 MiB",
+        (1..=MAX_DEPENDENCY_BYTES).contains(&bundle.size_bytes),
+        "the dependency archive must be 1 byte to 200 MiB",
     )
+}
+
+/// The create body's `source` object. A reference has no archive, so it carries no source digest.
+fn source_create_json(source: &SubmitSource, config_digest: &str) -> Value {
+    match source {
+        SubmitSource::Bundle(export) => json!({
+            "base_sha": export.base_sha,
+            "source_digest": export.source_digest,
+            "task_digest": export.task_digest,
+            "config_digest": config_digest,
+        }),
+        SubmitSource::Reference(reference) => json!({
+            "base_sha": reference.base_sha,
+            "task_digest": sha256_hex(reference.task.as_bytes()),
+            "config_digest": config_digest,
+        }),
+    }
 }
 
 /// Reads the archive the export wrote and checks it against the digest and size it recorded. A
@@ -320,6 +439,21 @@ fn load_archive(source: &SourceExport) -> Result<Vec<u8>> {
     rule(
         bytes.len() as u64 == source.archive_size && sha256_hex(&bytes) == source.archive_sha256,
         "the source archive does not match its export digest and size; a changed source needs a new request id",
+    )?;
+    Ok(bytes)
+}
+
+/// Reads the dependency archive and checks it against the size and digest its bundle names, as `load_archive` does for
+/// the source. A changed bundle needs a new request id, so it is refused before any network call.
+fn load_dependencies(bundle: &DependencyBundle) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&bundle.archive)
+        .and_then(|file| file.take(bundle.size_bytes.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|_| Error::Local("the dependency archive could not be read".to_owned()))?;
+    rule(
+        bytes.len() as u64 == bundle.size_bytes && sha256_hex(&bytes) == bundle.sha256,
+        "the dependency archive does not match its prepared size and sha256; a changed bundle needs a new request id",
     )?;
     Ok(bytes)
 }
@@ -365,32 +499,94 @@ fn create(client: &Client, plan: &Plan) -> Result<Run> {
         state: view.run.state,
         failure: view.run.failure,
         upload: view.upload,
+        dependency_upload: view.dependency_upload,
     })
 }
 
-fn put_source(client: &Client, upload: &Upload, archive: &[u8]) -> Result<Reply> {
+fn put(client: &Client, upload: &Upload, data: &[u8]) -> Result<Reply> {
     let headers: Vec<(&str, &str)> = upload
         .headers
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    client.put_signed(&upload.url, &headers, archive)
+    client.put_signed(&upload.url, &headers, data)
 }
 
-/// The object generation the storage reply names. A 412 means an earlier upload already landed.
-fn generation(reply: &Reply) -> Result<u64> {
-    let unknown = |message: &str| Error::Http {
+/// PUTs `data` to the capability `capability` takes from the run. A refused signed URL (401 or 403) takes one create
+/// replay for a fresh capability, then one more PUT. `None` means the run names no capability for this object.
+fn put_object(
+    client: &Client,
+    plan: &Plan,
+    run: &mut Run,
+    capability: fn(&mut Run) -> Option<Upload>,
+    data: &[u8],
+) -> Result<Option<Reply>> {
+    let Some(upload) = capability(run) else {
+        return Ok(None);
+    };
+    let reply = put(client, &upload, data)?;
+    if !matches!(reply.status, 401 | 403) {
+        return Ok(Some(reply));
+    }
+    *run = create(client, plan)?;
+    let Some(fresh) = capability(run) else {
+        return Ok(None);
+    };
+    let reply = put(client, &fresh, data)?;
+    if matches!(reply.status, 401 | 403) {
+        return Err(Error::Http {
+            status: reply.status,
+            code: "upload_expired".to_owned(),
+            message: "the upload URL was refused twice; submit again with the same request id"
+                .to_owned(),
+            retryable: true,
+        });
+    }
+    Ok(Some(reply))
+}
+
+/// Uploads the dependency bundle to its capability and returns the receipt the start names.
+fn put_dependencies(
+    client: &Client,
+    plan: &Plan,
+    run: &mut Run,
+    bundle: &DependencyBundle,
+    data: &[u8],
+) -> Result<Value> {
+    let reply = put_object(client, plan, run, |run| run.dependency_upload.take(), data)?
+        .ok_or_else(|| missing_dependency_upload(run.status))?;
+    Ok(json!({
+        "object_generation": generation(&reply, "dependency bundle")?,
+        "sha256": bundle.sha256,
+        "size_bytes": bundle.size_bytes,
+    }))
+}
+
+/// The create reply names no upload for the dependency bundle the run awaits.
+fn missing_dependency_upload(status: u16) -> Error {
+    Error::Http {
+        status,
+        code: "invalid_response".to_owned(),
+        message: "the create reply names no upload for the dependency bundle".to_owned(),
+        retryable: false,
+    }
+}
+
+/// The object generation the storage reply names. A 412 means an earlier upload already landed. `what` names the object
+/// in the refusals.
+fn generation(reply: &Reply, what: &str) -> Result<u64> {
+    let unknown = |message: String| Error::Http {
         status: reply.status,
         code: "upload_unknown".to_owned(),
-        message: message.to_owned(),
+        message,
         retryable: false,
     };
     match reply.status {
         200 => {}
         412 => {
-            return Err(unknown(
-                "the source already exists under this request, so an earlier upload landed; submit again with a new request id",
-            ))
+            return Err(unknown(format!(
+                "the {what} already exists under this request, so an earlier upload landed; submit again with a new request id"
+            )))
         }
         _ => return Err(reply.refusal()),
     }
@@ -403,9 +599,9 @@ fn generation(reply: &Reply) -> Result<u64> {
         .and_then(|text| text.parse::<u64>().ok())
         .filter(|generation| *generation >= 1)
         .ok_or_else(|| {
-            unknown(
-                "the storage reply named no object generation; submit again with a new request id",
-            )
+            unknown(format!(
+                "the storage reply named no object generation for the {what}; submit again with a new request id"
+            ))
         })
 }
 
@@ -413,18 +609,18 @@ fn start(
     client: &Client,
     plan: &Plan,
     run_id: &str,
-    generation: u64,
-    source: &SourceExport,
+    source_key: &str,
+    source: Value,
+    dependency_upload: Option<Value>,
 ) -> Result<String> {
-    let body = json!({
+    let mut body = json!({
         "protocol_version": "v1",
         "canonical_digest": plan.digest,
-        "source_upload": {
-            "object_generation": generation,
-            "sha256": source.archive_sha256,
-            "size_bytes": source.archive_size,
-        },
     });
+    body[source_key] = source;
+    if let Some(receipt) = dependency_upload {
+        body["dependency_upload"] = receipt;
+    }
     let mut answer = client.start_run(run_id, &body);
     // An earlier attempt whose answer was lost or transient may have started the run. A refusal from a later attempt
     // does not prove that it did not, so the outcome stays unknown.
@@ -607,20 +803,22 @@ fn parse<T: DeserializeOwned>(body: Value) -> Result<T> {
     serde_json::from_value(body).map_err(|_| mismatch())
 }
 
-/// What a create or its replay reported for the run. `upload` is set only while the run awaits its
-/// source, so a replay past upload carries none.
+/// What a create or its replay reported for the run. The uploads are set only while the run awaits them, so a replay
+/// past upload carries neither.
 struct Run {
     status: u16,
     run_id: String,
     state: String,
     failure: Option<Failure>,
     upload: Option<Upload>,
+    dependency_upload: Option<Upload>,
 }
 
 #[derive(Deserialize)]
 struct CreateView {
     run: RunView,
     upload: Option<Upload>,
+    dependency_upload: Option<Upload>,
 }
 
 #[derive(Deserialize)]
@@ -687,6 +885,7 @@ mod tests {
     const REQUEST_ID: &str = "018f0000-0000-7000-8000-000000000001";
     const BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const ARCHIVE: &[u8] = b"source archive bytes";
+    const DEPENDENCIES: &[u8] = b"dependency archive bytes";
 
     fn test_client(base: &str) -> Client {
         let endpoints = Endpoints {
@@ -720,7 +919,7 @@ mod tests {
 
     fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitRequest {
         SubmitRequest {
-            source,
+            source: SubmitSource::Bundle(source),
             target: "target-one".to_owned(),
             harness: "pi".to_owned(),
             model: "gemini-3.8-flash".to_owned(),
@@ -733,7 +932,29 @@ mod tests {
             assignment_id: None,
             request_uuid: request_uuid.map(str::to_owned),
             requester: None,
+            dependencies: None,
         }
+    }
+
+    #[test]
+    fn a_reference_run_names_its_pushed_commit_and_uploads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request =
+            submit_request(export(&dir), Some("0190c4f0-0000-7000-8000-000000000001"));
+        let base = "0123456789abcdef0123456789abcdef01234567";
+        request.source = SubmitSource::Reference(SourceReference {
+            repository: "mc-innersource/motif-mcao".to_owned(),
+            base_sha: base.to_owned(),
+            task: "Fix the parser.".to_owned(),
+        });
+        let planned = plan(&request).unwrap();
+        assert!(planned.body.get("source_upload").is_none());
+        assert_eq!(planned.body["source"]["base_sha"], base);
+        assert_eq!(
+            planned.body["source"]["task_digest"],
+            sha256_hex(b"Fix the parser.")
+        );
+        assert!(planned.body["source"].get("source_digest").is_none());
     }
 
     /// The token and ID-token exchanges every control call makes before its route.
@@ -1301,5 +1522,233 @@ mod tests {
         assert!(plan(&request).is_err());
         request.requester = Some("r".repeat(MAX_REQUESTER_BYTES + 1));
         assert!(plan(&request).is_err());
+    }
+
+    /// A dependency bundle whose archive file matches its digest and size, as `prepare_for_commit` returns one.
+    fn dependency_bundle(dir: &tempfile::TempDir) -> DependencyBundle {
+        let archive = dir.path().join("dependencies.tar");
+        std::fs::write(&archive, DEPENDENCIES).expect("the test bundle is written");
+        DependencyBundle {
+            archive,
+            sha256: sha256_hex(DEPENDENCIES),
+            size_bytes: DEPENDENCIES.len() as u64,
+            manifest_digest: sha256_hex(b"manifest"),
+        }
+    }
+
+    /// The dependency bundle's capability, as a create reply names it while the run awaits upload.
+    fn dependency_capability(base: &str) -> Value {
+        json!({
+            "object_name": "dependencies.tar",
+            "method": "PUT",
+            "url": format!("{base}/storage/dependencies.tar"),
+            "headers": {
+                "x-goog-if-generation-match": "0",
+                "x-goog-meta-sha256": sha256_hex(DEPENDENCIES),
+            },
+            "expires_at": "2026-11-26T12:10:00Z",
+        })
+    }
+
+    #[test]
+    fn submit_uploads_the_dependency_bundle_after_the_source_and_starts_with_its_receipt() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let bundle = dependency_bundle(&dir);
+        let start_target = format!("/v1/runs/{RUN_ID}:start");
+        let served_start = start_target.clone();
+        let server = fake::serve(move |request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    201,
+                    json!({
+                        "run": run_view("awaiting_upload"),
+                        "upload": upload_capability(&base),
+                        "dependency_upload": dependency_capability(&base),
+                    }),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("PUT", "/storage/dependencies.tar") => stored(8),
+                ("POST", target) if target == served_start => {
+                    Response::json(200, json!({"run_id": RUN_ID, "state": "queued"}))
+                }
+                _ => not_found(),
+            }
+        });
+
+        let mut request = submit_request(export(&dir), None);
+        request.dependencies = Some(bundle.clone());
+        let receipt = submit(&test_client(&server.base), &request).expect("the run starts");
+        assert_eq!(receipt["status"], "queued");
+
+        let seen = server.requests.lock().expect("recorded requests");
+        let index = |method: &str, target: &str| {
+            seen.iter()
+                .position(|r| r.method == method && r.target == target)
+                .expect("the request is sent")
+        };
+        let create = index("POST", "/v1/runs");
+        let source = index("PUT", "/storage/source.tar");
+        let dependencies = index("PUT", "/storage/dependencies.tar");
+        let start = seen
+            .iter()
+            .position(|r| r.target == start_target)
+            .expect("the run is started");
+        assert!(
+            create < source && source < dependencies && dependencies < start,
+            "create, source, dependencies, then start"
+        );
+        assert_eq!(seen[dependencies].body, DEPENDENCIES);
+        assert!(
+            seen[dependencies].header("authorization").is_none(),
+            "the signed upload carries no credential"
+        );
+
+        let create_body: Value =
+            serde_json::from_slice(&seen[create].body).expect("the create body is JSON");
+        assert_eq!(
+            create_body["dependencies"],
+            json!({
+                "size_bytes": bundle.size_bytes,
+                "sha256": bundle.sha256,
+                "media_type": "application/x-tar",
+                "manifest_digest": bundle.manifest_digest,
+            })
+        );
+        let start_body: Value =
+            serde_json::from_slice(&seen[start].body).expect("the start body is JSON");
+        assert_eq!(
+            start_body["dependency_upload"],
+            json!({
+                "object_generation": 8,
+                "sha256": bundle.sha256,
+                "size_bytes": bundle.size_bytes,
+            })
+        );
+        assert_eq!(start_body["source_upload"]["object_generation"], 7);
+        assert_eq!(
+            start_body["canonical_digest"],
+            create_body["canonical_digest"]
+        );
+    }
+
+    #[test]
+    fn a_create_reply_without_the_dependency_capability_is_invalid_and_uploads_nothing() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let mut request = submit_request(export(&dir), None);
+        request.dependencies = Some(dependency_bundle(&dir));
+        let server = fake::serve(|request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    201,
+                    json!({"run": run_view("awaiting_upload"), "upload": upload_capability(&base)}),
+                ),
+                _ => not_found(),
+            }
+        });
+
+        match submit(&test_client(&server.base), &request).expect_err("the reply is invalid") {
+            Error::Http { code, .. } => assert_eq!(code, "invalid_response"),
+            other => panic!("expected an invalid response, got {other:?}"),
+        }
+        let seen = server.requests.lock().expect("recorded requests");
+        assert!(
+            seen.iter().all(|r| r.method != "PUT"),
+            "no object is uploaded"
+        );
+        assert!(
+            seen.iter().all(|r| !r.target.ends_with(":start")),
+            "the run is not started"
+        );
+    }
+
+    #[test]
+    fn a_dependency_upload_that_landed_earlier_is_refused_and_the_run_is_not_started() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let mut request = submit_request(export(&dir), None);
+        request.dependencies = Some(dependency_bundle(&dir));
+        let server = fake::serve(|request| {
+            if let Some(reply) = auth(request) {
+                return reply;
+            }
+            let base = base_of(request);
+            match (request.method.as_str(), request.target.as_str()) {
+                ("POST", "/v1/runs") => Response::json(
+                    201,
+                    json!({
+                        "run": run_view("awaiting_upload"),
+                        "upload": upload_capability(&base),
+                        "dependency_upload": dependency_capability(&base),
+                    }),
+                ),
+                ("PUT", "/storage/source.tar") => stored(7),
+                ("PUT", "/storage/dependencies.tar") => Response::empty(412),
+                _ => not_found(),
+            }
+        });
+
+        match submit(&test_client(&server.base), &request).expect_err("the bundle already landed") {
+            Error::Http { code, .. } => assert_eq!(code, "upload_unknown"),
+            other => panic!("expected upload_unknown, got {other:?}"),
+        }
+        let seen = server.requests.lock().expect("recorded requests");
+        assert!(
+            seen.iter().all(|r| !r.target.ends_with(":start")),
+            "a 412 never starts the run"
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_differs_from_its_record_is_refused_before_any_send() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let bundle = dependency_bundle(&dir);
+        std::fs::write(&bundle.archive, b"changed bytes").expect("the bundle is changed");
+        let mut request = submit_request(export(&dir), None);
+        request.dependencies = Some(bundle);
+        let server = fake::serve(|_| not_found());
+
+        match submit(&test_client(&server.base), &request).expect_err("the bundle is refused") {
+            Error::Refused(message) => assert!(message.contains("does not match"), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(
+            server
+                .requests
+                .lock()
+                .expect("recorded requests")
+                .is_empty(),
+            "nothing is sent"
+        );
+    }
+
+    #[test]
+    fn a_dependency_bundle_rides_only_on_an_archive_source_and_is_in_the_canonical_digest() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let plain = plan(&submit_request(export(&dir), Some(REQUEST_ID))).expect("the plan");
+        let mut request = submit_request(export(&dir), Some(REQUEST_ID));
+        request.dependencies = Some(dependency_bundle(&dir));
+        let bundled = plan(&request).expect("the plan");
+        assert!(plain.body.get("dependencies").is_none());
+        assert_ne!(
+            plain.digest, bundled.digest,
+            "the bundle is part of the manifest"
+        );
+
+        request.source = SubmitSource::Reference(SourceReference {
+            repository: "mc-innersource/motif-mcao".to_owned(),
+            base_sha: BASE_SHA.to_owned(),
+            task: "Fix the parser.".to_owned(),
+        });
+        assert!(
+            matches!(plan(&request), Err(Error::Refused(_))),
+            "a reference source carries no bundle"
+        );
     }
 }

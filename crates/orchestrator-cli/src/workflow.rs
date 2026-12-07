@@ -67,6 +67,8 @@ use orchestrator_store::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::placement_view::{self, Placement};
 #[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
@@ -361,6 +363,7 @@ pub async fn run_task(
         project.is_in_place(),
     );
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.clone(),
         project_id,
         parent_id: None,
@@ -1105,17 +1108,39 @@ async fn monitor_agent(
     })
 }
 
-pub fn list_tasks(data_dir: &Path) -> Result<(), String> {
+/// Whether a task was submitted with the cloud as its execution target. Overflow placements are a
+/// separate record and are not checked here.
+fn submitted_to_cloud(task: &orchestrator_store::TaskRecord) -> bool {
+    task.contract.execution_target == Some(orchestrator_core::contract::ExecutionTarget::Cloud)
+}
+
+pub fn list_tasks(data_dir: &Path, placement: Option<Placement>) -> Result<(), String> {
     let store = open_store(data_dir)?;
     let tasks = store
         .list()
         .map_err(|error| format!("cannot list tasks in {}: {error}", data_dir.display()))?;
-    if tasks.is_empty() {
+    let placed = store
+        .placement_reasons()
+        .map_err(|error| format!("cannot read placement in {}: {error}", data_dir.display()))?;
+    let rows: Vec<_> = tasks
+        .iter()
+        .map(|task| {
+            let overflowed = placed.contains_key(&task.contract.id);
+            (task, Placement::of(overflowed || submitted_to_cloud(task)))
+        })
+        .filter(|(_, where_it_runs)| placement_view::listed(placement, *where_it_runs))
+        .collect();
+    if rows.is_empty() {
         println!("no tasks");
         return Ok(());
     }
-    for task in tasks {
-        println!("{}\t{:?}", task.contract.id, task.state);
+    for (task, where_it_runs) in rows {
+        println!(
+            "{}\t{:?}\t{}",
+            task.contract.id,
+            task.state,
+            where_it_runs.as_str()
+        );
     }
     Ok(())
 }
@@ -1335,6 +1360,24 @@ pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot inspect task {task_id}: {error}"))?;
     println!("task: {}", task.contract.id);
     println!("status: {:?}", task.state);
+    let placed = store
+        .placement_reasons()
+        .map_err(|error| format!("cannot read placement for {task_id}: {error}"))?;
+    if placed.contains_key(task_id) {
+        let reason_json = store
+            .cloud_placement(task_id)
+            .map_err(|error| format!("cannot read placement reason for {task_id}: {error}"))?
+            .map(|placement| placement.reason_json);
+        println!("placement: cloud");
+        println!(
+            "{}",
+            placement_view::reason_line(task.state, reason_json.as_deref())
+        );
+    } else if submitted_to_cloud(&task) {
+        println!("placement: cloud");
+    } else {
+        println!("placement: local");
+    }
     for owner in store
         .open_cancellation_owners()
         .map_err(|error| format!("cannot inspect cancellation owners for {task_id}: {error}"))?
@@ -2134,7 +2177,7 @@ fn acquire_data_directory_lock(data_dir: &Path) -> Result<DataDirectoryLock, Str
     }
 }
 
-fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
+pub(crate) fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
     SqliteStore::open_with_first_run_defaults(&data_dir.join(STORE_FILE_NAME))
         .map_err(|error| format!("cannot open task store in {}: {error}", data_dir.display()))
 }
@@ -2683,6 +2726,7 @@ mod tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: task_id.into(),
             project_id,
             parent_id: None,
@@ -3839,6 +3883,7 @@ mod tests {
             settings: serde_json::json!({}),
         });
         let contract = TaskContract {
+            cloud_overflow: None,
             id: task_id.into(),
             project_id,
             parent_id: None,
@@ -4129,6 +4174,7 @@ mod candidate_stamp_tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: TASK.into(),
             project_id: worktree.to_str().unwrap().into(),
             parent_id: None,

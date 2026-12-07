@@ -323,3 +323,27 @@ describe("effective policy in the New task form", () => {
     expect(effective).toHaveBeenLastCalledWith(PROJECT, { kind: "Investigate" });
   });
 });
+
+describe("project defaults overflow to cloud", () => {
+  const OVERFLOW = "Allow overflow to cloud";
+  const OFF = "Cloud execution is off for this project, so its tasks cannot overflow.";
+
+  it("project_detail_defaults_disables_the_overflow_checkbox_with_the_explanation_when_cloud_execution_is_off", async () => {
+    await page(source(answering({ ...SAVED, cloudExecution: false, cloudOverflow: true }), vi.fn()));
+    const box = await screen.findByRole("checkbox", { name: OVERFLOW });
+    expect(box).toBeDisabled();
+    expect(box).toBeChecked();
+    expect(box).toHaveAccessibleDescription(expect.stringContaining(OFF));
+  });
+
+  it("project_detail_defaults_saves_cloud_overflow_when_enabled", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, cloudExecution: true, cloudOverflow: false }), set));
+    const box = await screen.findByRole("checkbox", { name: OVERFLOW });
+    expect(box).toBeEnabled();
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ cloudOverflow: true }));
+  });
+});

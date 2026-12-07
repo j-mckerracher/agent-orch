@@ -780,16 +780,6 @@ function Conversation({
     }
   };
 
-  // Enter in the model picker confirms its choice; it never sends the message.
-  const onSend = () => {
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ws-model-root")) return;
-    void send();
-  };
-  const onSteer = () => {
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ws-model-root")) return;
-    void steer();
-  };
-
   const headingId = `${ids}-heading`;
   const runtimeUnavailable =
     live && turn?.state === "failed" && turn.errorCode === "runtime_unavailable" && !turnStatusInTranscript;
@@ -1041,14 +1031,14 @@ function Conversation({
         sendLabel={userRunning ? `Queue message to ${option.label}` : `Send message to ${option.label}`}
         value={draft}
         onChange={onDraft}
-        onSend={onSend}
+        onSend={() => void send()}
         canSend={canSend}
         busy={busy}
         placeholder={userRunning ? "Queue a follow-up (Enter) or steer (Ctrl/Cmd+Shift+Enter)…" : COMPOSER_PLACEHOLDER}
         blocked={blocked}
         history={historyEntries}
         running={userRunning}
-        onSteer={surfaces.conversation.steer ? onSteer : undefined}
+        onSteer={surfaces.conversation.steer ? () => void steer() : undefined}
         onInterrupt={surfaces.conversation.interrupt ? () => void interrupt() : undefined}
         interrupting={interrupting}
         queued={queuedMessages}

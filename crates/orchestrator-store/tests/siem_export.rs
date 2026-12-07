@@ -2061,6 +2061,7 @@ fn write_config(data_dir: &Path, port: u16, key_path: &Path, enabled: bool) {
 
 fn task_contract() -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: TASK.into(),
         project_id: "project-1".into(),
         parent_id: None,

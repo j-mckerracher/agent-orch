@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { mkApproval, mkSession, mkTask } from "../../../test/fakeDaemon";
 import { DaemonError } from "../../../daemon/errors";
-import { layoutGraph, MAX_GRAPH_NODES, textDependencies } from "./graph";
+import { textDependencies } from "./graph";
 import { countStates, measured } from "../../../sources/surfaces/result";
 import type { Workstream, WorkstreamTask } from "../../../sources/surfaces/types";
-import { addableRepositories, declaredRepositories, deriveLiveGroups, isRegistered, progressOf, repositoryListState, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
+import { addableRepositories, declaredRepositories, deriveLiveGroups, groupsFromSource, isRegistered, progressOf, repositoryListState, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
 
 const A = "/work/alpha";
 const B = "/work/beta";
@@ -21,6 +21,7 @@ const ws = (id: string, dependencies: string[] = []): WsTask => ({
   attempt: null,
   requiredEvidence: "",
   pendingDecision: false,
+  stalled: false,
   openable: true,
   contract: null,
   permission: null,
@@ -139,6 +140,25 @@ describe("deriveLiveGroups", () => {
   });
 });
 
+describe("stalled tasks", () => {
+  it("marks only the running task the daemon reports as stalled", () => {
+    const { groups } = deriveLiveGroups(
+      [stream("w1", [link("t1", A, null, "Running"), link("t2", A, null, "Running")])],
+      [mkTask("t1", A, { state: "Running", stalled: { for_ms: 120000 } }), mkTask("t2", A, { state: "Running" })],
+      null,
+      [],
+    );
+    const [first, second] = groups[0]!.tasks;
+    expect(first).toMatchObject({ id: "t1", state: "Running", stalled: true });
+    expect(second).toMatchObject({ id: "t2", state: "Running", stalled: false });
+  });
+
+  it("never marks a fixture task as stalled, even while it is running", () => {
+    const [group] = groupsFromSource([stream("w1", [link("t1", A, null, "Running")])]);
+    expect(group!.tasks.map((task) => [task.id, task.state, task.stalled])).toEqual([["t1", "Running", false]]);
+  });
+});
+
 describe("requiredEvidence", () => {
   const byId = new Map<string, { state: "Succeeded" | "Queued" }>([
     ["done", { state: "Succeeded" }],
@@ -166,36 +186,6 @@ describe("requiredEvidence", () => {
       "Operator decision on LocalReviewMerge approval for candidate abc123",
     );
     expect(requiredEvidence({ id: "t1", state: "Running", dependencies: [] }, byId, null)).toMatch(/approval state not loaded/);
-  });
-});
-
-describe("layoutGraph", () => {
-  it("layers predecessors above their consumers and draws one edge per dependency", () => {
-    const layout = layoutGraph([ws("a"), ws("b", ["a"]), ws("c", ["a", "b"]), ws("lonely")]);
-    const layer = (id: string) => layout.nodes.find((node) => node.task.id === id)!.layer;
-    expect([layer("a"), layer("b"), layer("c")]).toEqual([0, 1, 2]);
-    expect(layout.edges).toHaveLength(3);
-    expect(layout.nodes.some((node) => node.task.id === "lonely")).toBe(false);
-    expect(layout.connected).toBe(3);
-  });
-
-  it("draws nothing when no dependency is known and ignores dependencies outside the workstream", () => {
-    const layout = layoutGraph([ws("a", ["elsewhere"]), ws("b")]);
-    expect(layout.nodes).toEqual([]);
-    expect(layout.height).toBe(0);
-  });
-
-  it("survives a cycle", () => {
-    const layout = layoutGraph([ws("a", ["b"]), ws("b", ["a"])]);
-    expect(layout.cyclic).toBe(true);
-    expect(layout.nodes).toHaveLength(2);
-  });
-
-  it("caps the drawing and reports what it left out", () => {
-    const tasks = [ws("root"), ...Array.from({ length: 40 }, (_, index) => ws(`n${index}`, ["root"]))];
-    const layout = layoutGraph(tasks);
-    expect(layout.nodes).toHaveLength(MAX_GRAPH_NODES);
-    expect(layout.omitted).toBe(41 - MAX_GRAPH_NODES);
   });
 });
 

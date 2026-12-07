@@ -479,8 +479,14 @@ impl DaemonApi {
     /// request mode, whose envelope grants both the pull request delivery and the cloud execution.
     pub(super) fn may_open_pull_request(&self, task: &TaskRecord) -> Result<bool, Refusal> {
         let contract = &task.contract;
+        let is_cloud = contract.execution_target == Some(ExecutionTarget::Cloud)
+            || self
+                .store
+                .cloud_placement(&contract.id)
+                .map_err(|_| "internal")?
+                .is_some();
         if task.state != TaskState::Succeeded
-            || contract.execution_target != Some(ExecutionTarget::Cloud)
+            || !is_cloud
             || contract.delivery != DeliveryPolicy::PullRequest
         {
             return Ok(false);

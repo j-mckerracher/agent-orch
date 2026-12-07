@@ -86,6 +86,7 @@ fn open(directory: &Path) -> SqliteStore {
 /// leaves a live run.
 fn run_task(store: &SqliteStore, id: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p".into(),
         parent_id: None,
@@ -924,6 +925,7 @@ fn a_running_task_takes_messages_and_one_not_started_queues_it_for_the_launch() 
     assert_eq!(target.agent_session_id.as_deref(), Some("agent-busy-1"));
     assert!(store.tasks_ready_to_resume().unwrap().contains("busy_user"));
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "early".into(),
         project_id: "p".into(),
         parent_id: None,

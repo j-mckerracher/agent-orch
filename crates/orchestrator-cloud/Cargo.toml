@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+orchestrator-core = { path = "../orchestrator-core" }
 # Git calls reuse the hardened command builder: hooks off, fsmonitor off, long paths, no console window.
 orchestrator-git = { path = "../orchestrator-git" }
 # Scans the task text for secret shapes in-process; same pin and features as orchestrator-daemon.

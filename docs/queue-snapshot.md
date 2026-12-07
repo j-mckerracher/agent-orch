@@ -20,20 +20,24 @@ limits.
   "epoch": "…journal epoch…",
   "limits": { "max_concurrent_workers": 2, "max_workers_per_project": 2 },
   "dispatch_blocked": false,
-  "running": [{ "task_id": "…", "project_id": "…", "agent": "codex" }],
+  "cloud": { "running": 0, "queued": 0 },
+  "running": [{ "task_id": "…", "project_id": "…", "agent": "codex", "placement": null, "placement_reason": null, "placement_target": null }],
   "queued": [{
     "task_id": "…", "project_id": "…",
     "position": 1,
     "waiting_reason": "global_cap",
     "waiting_on": null,
-    "waiting_detail": null
+    "waiting_detail": null,
+    "placement": null, "placement_reason": null, "placement_target": null
   }]
 }
 ```
 
 - `running`: tasks in state `Running`, ordered by task id.
 - `queued`: tasks in state `Queued` only (`Created` tasks are not admitted),
-  ordered by `position` (nulls last) then task id.
+  ordered by `position` (nulls last) then task id. Placed entries come after every local queued entry and sort by task id among themselves.
+- Cloud-target tasks that overflow did not place are in neither list. A local task that overflow placed on the cloud is listed, with `placement` set to `"cloud"`. See [Cloud placement](#cloud-placement).
+- The `cloud` object gives `running` and `queued` counts. Each count covers every cloud-target task in that state, placed tasks included.
 - **`Waiting` tasks appear in neither list** (DPES-1108 phase 4). Their worker
   ended its turn to wait for a reply, so no process runs and no cap counts them.
   One with a reply to deliver and no open question is planned like a queued
@@ -73,7 +77,7 @@ limits.
     workstream is active again), `dispatch_pending` (scheduler-eligible, not proof of launch),
     `dispatch_blocked` (the restart gate blocks all launches), `work_paused` (a manual pause
     holds new dispatch), `battery_low` (the [low-battery pause](settings.md#low-battery-pause)
-    holds new dispatch) or `not_queued`.
+    holds new dispatch), `not_queued`, or `cloud_pending` (a task that overflow placed on the cloud; see [Cloud placement](#cloud-placement)).
   - Capacity reasons carry no `waiting_on`/`waiting_detail`, unless a manual or low-battery
     pause also holds dispatch, in which case the category reports as `other` with
     `waiting_detail` `work_paused` or `battery_low` instead of the capacity reason: the held
@@ -93,6 +97,18 @@ limits.
 
 Implementation: `crates/orchestrator-daemon/src/api_queue.rs`; scheduler read
 accessors and `WaitingReason` in `crates/orchestrator-core/src/scheduler.rs`.
+
+## Cloud placement
+
+The fields below describe placement. Overflow itself is covered in [Cloud overflow](cloud-overflow.md).
+
+- Every entry in `running` and `queued` has `placement`, `placement_reason` and `placement_target`. A local entry has all three set to `null`.
+- `placement` is `"cloud"` for a task that overflow placed on the cloud, and `null` otherwise.
+- `placement_reason` is `null`, or an object with `source` (`load` or `admission`), `reason_code`, `observed`, `limit` and `held_ms`. For CPU, memory and disk, `observed` and `limit` are percents that may be fractional. For running agents, they are counts.
+- `placement_target` is `null`, or an object with `agent`, `model` and `thinking`. They name the cloud agent, model and thinking level that run the task.
+- A placed running entry takes its `agent` from its consent, so `agent` is the cloud agent.
+- A placed queued entry waits as `cloud_pending`. Its `position` is `null`, its `waiting_reason` is `other`, its `waiting_detail` is `cloud_pending`, and its `waiting_on` is `null`. It has no `load` object.
+- A placed queued entry sorts after every local queued entry. Placed entries sort by task id among themselves.
 
 ## Desktop queue feedback
 

@@ -31,6 +31,7 @@ fn gate(id: &str) -> AcceptanceGate {
 
 fn contract(id: &str, project: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,

@@ -395,6 +395,7 @@ fn daemon_survives_accept_descriptor_exhaustion() {
 
 fn blocker_contract() -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: "blocker".into(),
         project_id: "project-1".into(),
         parent_id: None,

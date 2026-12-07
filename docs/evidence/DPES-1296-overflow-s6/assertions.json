@@ -1,0 +1,392 @@
+{
+  "summary": {
+    "project": "/private/tmp/dpes1296-s6/work/r-UwHc9l/repo",
+    "load_hold_seen": false,
+    "disk_percent_observed": 78,
+    "state_encoding_sample": "\"Failed\"",
+    "seeded_rows": "task-762cb83d72c53e5ae3c446113f98d20e63f80cd7f935d62b64c59f69f820d6b5|\"Queued\"|cloud|[\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\"]\ntask-a23ded187d2fe045bd95a51a031231cd74009a9bdd9dc20af673e8e83ca7aca2|\"Cancelled\"|cloud|[\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\"]",
+    "after_settle": {
+      "blocker": {
+        "state": "Failed",
+        "placement": null,
+        "reason": null,
+        "target": null
+      },
+      "local": {
+        "state": "Queued",
+        "placement": null,
+        "reason": null,
+        "target": null
+      },
+      "cloud": {
+        "state": "Queued",
+        "placement": "cloud",
+        "reason": {
+          "held_ms": 130000,
+          "limit": 50,
+          "observed": 78,
+          "reason_code": "disk_over_threshold",
+          "source": "load"
+        },
+        "target": {
+          "agent": "pi",
+          "model": "gemini-3.8-flash",
+          "thinking": "medium"
+        }
+      },
+      "done": {
+        "state": "Cancelled",
+        "placement": "cloud",
+        "reason": {
+          "held_ms": 45000,
+          "limit": 1,
+          "observed": 1,
+          "reason_code": "running_agents_at_limit",
+          "source": "admission"
+        },
+        "target": {
+          "agent": "pi",
+          "model": "gemini-3.8-flash",
+          "thinking": "medium"
+        }
+      }
+    },
+    "queue_snapshot_raw": {
+      "as_of_sequence": 12,
+      "cloud": {
+        "queued": 1,
+        "running": 0
+      },
+      "dispatch_blocked": false,
+      "epoch": "110b481105eb682368759fb814e46798",
+      "limits": {
+        "max_concurrent_workers": 10,
+        "max_workers_per_project": 10
+      },
+      "queued": [
+        {
+          "placement": null,
+          "placement_reason": null,
+          "placement_target": null,
+          "position": null,
+          "project_id": "/private/tmp/dpes1296-s6/work/r-UwHc9l/repo",
+          "task_id": "task-50cc2c0e2d0d0ca602c04328cfdd3e510d59e0540fad28602128a58777cd5bf4",
+          "waiting_detail": null,
+          "waiting_on": "task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7",
+          "waiting_reason": "dependency"
+        },
+        {
+          "placement": "cloud",
+          "placement_reason": {
+            "held_ms": 130000,
+            "limit": 50,
+            "observed": 78,
+            "reason_code": "disk_over_threshold",
+            "source": "load"
+          },
+          "placement_target": {
+            "agent": "pi",
+            "model": "gemini-3.8-flash",
+            "thinking": "medium"
+          },
+          "position": null,
+          "project_id": "/private/tmp/dpes1296-s6/work/r-UwHc9l/repo",
+          "task_id": "task-762cb83d72c53e5ae3c446113f98d20e63f80cd7f935d62b64c59f69f820d6b5",
+          "waiting_detail": "cloud_pending",
+          "waiting_on": null,
+          "waiting_reason": "other"
+        }
+      ],
+      "running": []
+    },
+    "settings_before_ui": {
+      "after_seconds": 90,
+      "agent": "pi",
+      "enabled": true,
+      "model": "gemini-3.8-flash",
+      "thinking": "medium"
+    },
+    "final_settings": {
+      "after_seconds": 90,
+      "agent": "pi",
+      "enabled": true,
+      "model": "gemini-3.8-flash",
+      "thinking": "medium"
+    },
+    "final_project_defaults": {
+      "agent": null,
+      "base_branch": null,
+      "branch_prefix": null,
+      "checks": [],
+      "cloud_execution": true,
+      "cloud_overflow": true,
+      "focused_checks": [],
+      "merge_method": "squash",
+      "mode": "direct-pr",
+      "rules": null
+    },
+    "final_task_states": {
+      "cloud_queued": {
+        "state": "Queued",
+        "placement": "cloud",
+        "reason": {
+          "held_ms": 130000,
+          "limit": 50,
+          "observed": 78,
+          "reason_code": "disk_over_threshold",
+          "source": "load"
+        },
+        "target": {
+          "agent": "pi",
+          "model": "gemini-3.8-flash",
+          "thinking": "medium"
+        }
+      },
+      "cloud_done": {
+        "state": "Cancelled",
+        "placement": "cloud",
+        "reason": {
+          "held_ms": 45000,
+          "limit": 1,
+          "observed": 1,
+          "reason_code": "running_agents_at_limit",
+          "source": "admission"
+        },
+        "target": {
+          "agent": "pi",
+          "model": "gemini-3.8-flash",
+          "thinking": "medium"
+        }
+      }
+    },
+    "page_errors": [],
+    "daemon_stderr_tail": "{\"component\":\"daemon\",\"event\":\"daemon_start\",\"level\":\"info\",\"pid\":\"31677\",\"ts\":\"2026-12-07T11:23:15Z\",\"version\":\"0.1.113\"}\n{\"component\":\"retention\",\"deps_dirs_removed\":\"0\",\"event\":\"pass_done\",\"level\":\"info\",\"tasks_pruned\":\"0\",\"ts\":\"2026-12-07T11:23:17Z\",\"worktree_slots_removed\":\"0\"}\n{\"component\":\"executor\",\"event\":\"recovery_gate_open\",\"interrupted_task_ids\":\"\",\"level\":\"info\",\"still_running_task_ids\":\"\",\"ts\":\"2026-12-07T11:23:17Z\"}\n{\"component\":\"projects\",\"event\":\"defaults_changed\",\"level\":\"info\",\"mode\":\"direct-pr\",\"project\":\"p-ca68988d\",\"ts\":\"2026-12-07T11:23:17Z\"}\n{\"cloud_overflow_after_seconds\":\"90\",\"cloud_overflow_enabled\":\"true\",\"component\":\"settings\",\"event\":\"settings_changed\",\"level\":\"info\",\"ts\":\"2026-12-07T11:23:17Z\"}\n{\"component\":\"settings\",\"disk_percent\":\"50\",\"event\":\"settings_changed\",\"level\":\"info\",\"ts\":\"2026-12-07T11:23:17Z\"}\n{\"attempt_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7-attempt-1\",\"component\":\"executor\",\"event\":\"task_attempt_failed\",\"level\":\"error\",\"records_complete\":\"true\",\"recovery\":\"worktree kept; retry the task or inspect the worktree\",\"task_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\",\"ts\":\"2026-12-07T11:23:18Z\",\"uncommitted_paths\":\"0\",\"worktree\":\"/private/tmp/dpes1296-s6/work/r-UwHc9l/d/worktrees/.treehouse/repo-ca6898/1/repo\"}\n{\"agent\":\"codex\",\"attempt_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7-attempt-1\",\"component\":\"executor\",\"error\":\"the agent executable was not found\",\"event\":\"agent_launch_failed\",\"level\":\"error\",\"task_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\",\"ts\":\"2026-12-07T11:23:18Z\",\"uncommitted_paths\":\"0\",\"worktree\":\"/private/tmp/dpes1296-s6/work/r-UwHc9l/d/worktrees/.treehouse/repo-ca6898/1/repo\"}\n{\"attempt_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7-attempt-1\",\"component\":\"executor\",\"event\":\"verification_superseded\",\"level\":\"info\",\"task_id\":\"task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\",\"ts\":\"2026-12-07T11:23:18Z\"}\n{\"cloud_overflow_enabled\":\"false\",\"component\":\"settings\",\"event\":\"settings_changed\",\"level\":\"info\",\"ts\":\"2026-12-07T11:24:30Z\"}\n{\"cloud_overflow_enabled\":\"true\",\"component\":\"settings\",\"event\":\"settings_changed\",\"level\":\"info\",\"ts\":\"2026-12-07T11:24:31Z\"}\n{\"component\":\"projects\",\"event\":\"defaults_changed\",\"level\":\"info\",\"mode\":\"direct-pr\",\"project\":\"p-ca68988d\",\"ts\":\"2026-12-07T11:24:31Z\"}\n{\"component\":\"projects\",\"event\":\"defaults_changed\",\"level\":\"info\",\"mode\":\"direct-pr\",\"project\":\"p-ca68988d\",\"ts\":\"2026-12-07T11:24:32Z\"}\n",
+    "console_errors": []
+  },
+  "assertions": [
+    {
+      "id": "Q1",
+      "surface": "Queue",
+      "assertion": "Placed row shows the Cloud badge",
+      "expected": "badge \"Cloud\" in the placed row",
+      "observed": "badges=1",
+      "pass": true
+    },
+    {
+      "id": "Q2",
+      "surface": "Queue",
+      "assertion": "Placed row reason line",
+      "expected": "Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s.",
+      "observed": "S6 overflow candidate placed on the cloud – Queued i Cloud Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s. Cloud agent: pi, model gemini-3.8-flash, thinking medium. Codex – Auto",
+      "pass": true
+    },
+    {
+      "id": "Q3",
+      "surface": "Queue",
+      "assertion": "Placed row names the cloud agent",
+      "expected": "Cloud agent: pi, model gemini-3.8-flash, thinking medium.",
+      "observed": "S6 overflow candidate placed on the cloud – Queued i Cloud Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s. Cloud agent: pi, model gemini-3.8-flash, thinking medium. Codex – Auto",
+      "pass": true
+    },
+    {
+      "id": "Q4",
+      "surface": "Queue",
+      "assertion": "Local dependency row shows its wait and no placement note",
+      "expected": "text \"Waiting for task-3aa350dd02126b63c09ddd54891390e5cb540e4dd16ad3e0c6b1bb8e16398ce7\" and 0 placement notes",
+      "observed": "S6 local task waiting on its dependency – Queued Codex – Auto | placement notes=0",
+      "pass": false
+    },
+    {
+      "id": "Q5",
+      "surface": "Queue",
+      "assertion": "Only the placed row carries a placement note",
+      "expected": "1 placement note in the table",
+      "observed": "1",
+      "pass": true
+    },
+    {
+      "id": "S1",
+      "surface": "Settings: overflow section",
+      "assertion": "Section heading",
+      "expected": "When this machine is over its limits",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "S2",
+      "surface": "Settings: overflow section",
+      "assertion": "Section intro",
+      "expected": "When CPU, memory, or disk use is over its limit, or this machine is running as many agents as it allows, a waiting task can run in the cloud instead. Tasks held by the project or daemon-wide caps stay here.",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "S3",
+      "surface": "Settings: overflow section",
+      "assertion": "Overflow switch is on, as the daemon reports",
+      "expected": "checked",
+      "observed": "checked",
+      "pass": true
+    },
+    {
+      "id": "S4",
+      "surface": "Settings: overflow section",
+      "assertion": "Switch help text",
+      "expected": "Turning this off stops new placements in the cloud. Tasks already placed on the cloud still run.",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "S5",
+      "surface": "Settings: overflow section",
+      "assertion": "Wait field shows the daemon value",
+      "expected": "90",
+      "observed": "90",
+      "pass": true
+    },
+    {
+      "id": "S6",
+      "surface": "Settings: overflow section",
+      "assertion": "Wait field hint",
+      "expected": "Whole number, at least 30. A task waits this long on this machine before it moves to the cloud.",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "S7",
+      "surface": "Settings: overflow section",
+      "assertion": "Read-only cloud agent line",
+      "expected": "Cloud agent: pi, model gemini-3.8-flash, thinking medium.",
+      "observed": "Cloud agent: pi, model gemini-3.8-flash, thinking medium.",
+      "pass": true
+    },
+    {
+      "id": "S8",
+      "surface": "Settings: overflow section",
+      "assertion": "Data boundary sentence",
+      "expected": "Overflowed tasks run on pi (gemini-3.8-flash). What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.",
+      "observed": "Overflowed tasks run on pi (gemini-3.8-flash). What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
+      "pass": false
+    },
+    {
+      "id": "S9",
+      "surface": "Settings: overflow section",
+      "assertion": "Overflow section sits between current load and machine load limits",
+      "expected": "overflow heading before 'Machine load limits'",
+      "observed": "overflow=3 machine=4; headings=Settings | Limits | Current machine load | When this machine is over its limits | Machine load limits | Low-battery pause | Worker limits | Checks on running work | Automatic replies",
+      "pass": true
+    },
+    {
+      "id": "S10",
+      "surface": "Settings: overflow section",
+      "assertion": "Wait below the minimum shows the error",
+      "expected": "Enter a whole number of seconds, at least 30.",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "S11",
+      "surface": "Settings: overflow section",
+      "assertion": "Invalid wait is not saved",
+      "expected": "daemon after_seconds stays 90",
+      "observed": "after_seconds=90",
+      "pass": true
+    },
+    {
+      "id": "S12",
+      "surface": "Settings: overflow section",
+      "assertion": "Turning the switch off saves to the daemon at once",
+      "expected": "saved message shown; daemon enabled=false; switch unchecked",
+      "observed": "saved message=true; daemon enabled=false; switch unchecked=true",
+      "pass": true
+    },
+    {
+      "id": "S13",
+      "surface": "Settings: overflow section",
+      "assertion": "Turning the switch back on saves to the daemon",
+      "expected": "daemon enabled=true; switch checked",
+      "observed": "daemon ok=true; switch ok=true",
+      "pass": true
+    },
+    {
+      "id": "P1",
+      "surface": "Project card",
+      "assertion": "Allow overflow to cloud is on, as saved",
+      "expected": "checked",
+      "observed": "checked",
+      "pass": true
+    },
+    {
+      "id": "P2",
+      "surface": "Project card",
+      "assertion": "Checkbox is enabled while cloud execution is on",
+      "expected": "enabled",
+      "observed": "enabled",
+      "pass": true
+    },
+    {
+      "id": "P3",
+      "surface": "Project card",
+      "assertion": "Overflow hint text",
+      "expected": "When this machine is over its limits, a task in this repository may run in the cloud instead of waiting here.",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "P4",
+      "surface": "Project card",
+      "assertion": "No cloud-off note while cloud execution is on",
+      "expected": "absent",
+      "observed": "count=0",
+      "pass": true
+    },
+    {
+      "id": "P5",
+      "surface": "Project card",
+      "assertion": "Cloud-off note and disabled checkbox when cloud execution is off",
+      "expected": "note shown; checkbox disabled",
+      "observed": "note count=1; checkbox enabled=false",
+      "pass": true
+    },
+    {
+      "id": "T1",
+      "surface": "Task detail",
+      "assertion": "Queued placed task shows the waiting heading",
+      "expected": "Waiting to start",
+      "observed": "count=1",
+      "pass": true
+    },
+    {
+      "id": "T2",
+      "surface": "Task detail",
+      "assertion": "Queued placed task names the cloud agent",
+      "expected": "Cloud agent: pi, model gemini-3.8-flash, thinking medium.",
+      "observed": "Waiting to start ! Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s. Cloud agent: pi, model gemini-3.8-flash, thinking medium. Next step: The cloud agent runs this task. Its result comes home only through reviewed delivery, never applied automatically. Selected agent: Codex. No provider quota check is available from queue status. Refresh queue status Last checked: 4:24:32 AM. Checks again every 15 seconds.",
+      "pass": true
+    },
+    {
+      "id": "T3",
+      "surface": "Task detail",
+      "assertion": "Queue status says the wait is for the cloud, without the raw wire value",
+      "expected": "mentions cloud; no 'cloud_pending'",
+      "observed": "Waiting to start ! Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s. Cloud agent: pi, model gemini-3.8-flash, thinking medium. Next step: The cloud agent runs this task. Its result comes home only through reviewed delivery, never applied automatically. Selected agent: Codex. No provider quota check is available from queue status. Refresh queue status Last checked: 4:24:32 AM. Checks again every 15 seconds.",
+      "pass": true
+    },
+    {
+      "id": "T4",
+      "surface": "Task detail",
+      "assertion": "Placed task page shows the Cloud badge and reason line",
+      "expected": "Cloud badge and \"Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s.\"",
+      "observed": "placement notes=0; reason count=1; queue status: Waiting to start ! Queued for the cloud because disk 78% is over the 50% limit. Held 2m 10s. Cloud agent: pi, model gemini-3.8-flash, thinking medium. Next step: The cloud agent runs this task. Its result comes home only through reviewed delivery, never applied automatically. Selected agent: Codex. No provider quota check is available from queue status. Refresh queue status Last checked: 4:24:32 AM. Checks again every 15 seconds.",
+      "pass": false
+    },
+    {
+      "id": "T5",
+      "surface": "Task detail",
+      "assertion": "Placed task whose run ended: Cloud badge and reason line",
+      "expected": "Cloud badge and \"Placed on the cloud because running agents are at the limit of 1 (1 running). Held 45s.\"",
+      "observed": "badges=1; reason count=1",
+      "pass": true
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import type {
   RoleChoiceWire,
   SettingsPatchWire,
   SettingsWire,
+  CloudOverflowPatchWire,
   WorkClassesWire,
   WorkClassInput,
 } from "../../daemon/types";
@@ -139,6 +140,17 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
             onAcPower: wire.low_battery.on_ac_power,
           },
         }),
+    ...(wire.cloud_overflow === undefined
+      ? {}
+      : {
+          cloudOverflow: {
+            enabled: wire.cloud_overflow.enabled,
+            afterSeconds: wire.cloud_overflow.after_seconds,
+            agent: wire.cloud_overflow.agent ?? null,
+            model: wire.cloud_overflow.model ?? null,
+            thinking: wire.cloud_overflow.thinking ?? null,
+          },
+        }),
   };
 }
 
@@ -181,7 +193,7 @@ function patchOf(patch: Partial<LoadLimits>): Partial<LoadLimitsWire> {
 /** Only the fields present are sent, and a group with no field is left out: the daemon refuses an empty group. */
 export function groupsPatchOf(
   patch: GroupsPatch,
-): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused" | "question_stance" | "low_battery_threshold_percent"> {
+): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused" | "question_stance" | "low_battery_threshold_percent" | "cloud_overflow"> {
   const { supervision: s, wakeLimits: w } = patch;
   const supervision = {
     ...(s?.baseIntervalSecs === undefined ? {} : { base_interval_secs: s.baseIntervalSecs }),
@@ -195,6 +207,12 @@ export function groupsPatchOf(
     ...(w?.hourlyCap === undefined ? {} : { hourly_cap: w.hourlyCap }),
     ...(w?.dailyCap === undefined ? {} : { daily_cap: w.dailyCap }),
     ...(w?.dailyTokenBudget === undefined ? {} : { daily_token_budget: w.dailyTokenBudget }),
+  };
+  // Only the fields present are sent: the daemon refuses an empty cloud_overflow group.
+  const overflow = patch.cloudOverflow;
+  const cloudOverflowWire: CloudOverflowPatchWire = {
+    ...(overflow?.enabled === undefined ? {} : { enabled: overflow.enabled }),
+    ...(overflow?.afterSeconds === undefined ? {} : { after_seconds: overflow.afterSeconds }),
   };
   return {
     ...(Object.keys(supervision).length === 0 ? {} : { supervision }),
@@ -223,6 +241,7 @@ export function groupsPatchOf(
     ...(patch.autoCreatePullRequests === undefined ? {} : { auto_create_pull_requests: patch.autoCreatePullRequests }),
     ...(patch.workPaused === undefined ? {} : { work_paused: patch.workPaused }),
     ...(patch.lowBatteryThresholdPercent === undefined ? {} : { low_battery_threshold_percent: patch.lowBatteryThresholdPercent }),
+    ...(Object.keys(cloudOverflowWire).length === 0 ? {} : { cloud_overflow: cloudOverflowWire }),
   };
 }
 

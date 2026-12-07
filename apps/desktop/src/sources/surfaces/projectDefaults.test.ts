@@ -252,3 +252,19 @@ describe("project defaults refusal text", () => {
     expect(saveFailureText(new DaemonError("invalid-params", ""))).toMatch(/^The daemon refused these values\./);
   });
 });
+
+describe("live project defaults cloud overflow (DPES-1296)", () => {
+  it("project_defaults_live_reads_cloud_execution_and_cloud_overflow", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.get_defaults", { defaults: { ...WIRE, cloud_execution: true, cloud_overflow: false } });
+    const result = await (await liveSource(fake)).get(PROJECT);
+    expect(result.status === "ok" && result.data).toMatchObject({ cloudExecution: true, cloudOverflow: false });
+  });
+
+  it("project_defaults_live_save_sends_cloud_overflow_when_the_card_sets_it", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.set_defaults", { defaults: { ...WIRE, cloud_overflow: true } });
+    await (await liveSource(fake)).set(PROJECT, { ...defaultsOf(DRAFT), cloudOverflow: true });
+    expect(fake.callsTo("projects.set_defaults")[0]?.params).toMatchObject({ cloud_overflow: true });
+  });
+});

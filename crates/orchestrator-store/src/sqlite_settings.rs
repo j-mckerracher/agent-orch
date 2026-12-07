@@ -45,6 +45,10 @@ pub struct OrchestratorSettings {
     pub mode: MonitoringMode,
     /// Phase 4b: chat may propose a task that ends in a pull request. Off by default.
     pub chat_pr_delivery: bool,
+    /// DPES-1296: the daemon-wide switch for cloud overflow. On by default; off stops new placements, and in-flight runs finish.
+    pub cloud_overflow_enabled: bool,
+    /// DPES-1296: how long a machine hold lasts before a held task overflows to the cloud. Never below 30.
+    pub cloud_overflow_after_seconds: u32,
     /// Phase 6b: the read-only task tools for the orchestrator chat. On by default for every install
     /// (migration 0077); the user can turn it off in Settings.
     pub mcp: McpSettings,
@@ -357,6 +361,8 @@ pub struct SettingsPatch {
     /// `settings.set` never sets it; `monitoring.set` sets only it.
     pub mode: Option<MonitoringMode>,
     pub chat_pr_delivery: Option<bool>,
+    pub cloud_overflow_enabled: Option<bool>,
+    pub cloud_overflow_after_seconds: Option<u32>,
     pub mcp: McpPatch,
     /// `Some(None)` clears the home directory.
     pub home_directory: Option<Option<String>>,
@@ -418,7 +424,8 @@ const SETTINGS_COLUMNS: &str = "load_cpu_percent, load_memory_percent, load_disk
     orchestrator_rules, unattended_pr_tasks, unattended_full_permission, \
     default_task_permission, max_concurrent_workers, max_workers_per_project, \
     auto_create_pull_requests, work_paused, question_stance, pr_resume_max_per_check, \
-    pr_resume_max_per_pr, open_work_check_minutes, idle_check_minutes, low_battery_threshold_percent";
+    pr_resume_max_per_pr, open_work_check_minutes, idle_check_minutes, low_battery_threshold_percent, \
+    cloud_overflow_enabled, cloud_overflow_after_seconds";
 
 impl SqliteStore {
     /// Opens the store a user's machine runs on. A path with no store yet gets the first-run
@@ -584,6 +591,20 @@ impl SqliteStore {
             }
             if let Some(value) = patch.chat_pr_delivery {
                 named.push(("chat_pr_delivery", Bound::Integer(i64::from(value))));
+            }
+            if let Some(value) = patch.cloud_overflow_enabled {
+                named.push(("cloud_overflow_enabled", Bound::Integer(i64::from(value))));
+            }
+            if let Some(value) = patch.cloud_overflow_after_seconds {
+                if value < 30 {
+                    return Err(invalid_input(
+                        "cloud_overflow_after_seconds must be at least 30",
+                    ));
+                }
+                named.push((
+                    "cloud_overflow_after_seconds",
+                    Bound::Integer(i64::from(value)),
+                ));
             }
             if let Some(value) = patch.autonomous_actions {
                 named.push(("autonomous_actions", Bound::Integer(i64::from(value))));
@@ -906,6 +927,11 @@ pub(crate) async fn read_settings(
         wake_limits,
         mode,
         chat_pr_delivery: row.try_get::<i64, _>("chat_pr_delivery")? != 0,
+        cloud_overflow_enabled: row.try_get::<i64, _>("cloud_overflow_enabled")? != 0,
+        cloud_overflow_after_seconds: u32::try_from(
+            row.try_get::<i64, _>("cloud_overflow_after_seconds")?,
+        )
+        .map_err(|_| damaged())?,
         mcp: McpSettings {
             enabled: row.try_get::<i64, _>("mcp_server_enabled")? != 0,
         },

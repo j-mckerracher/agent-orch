@@ -34,6 +34,7 @@ pub mod load_gate;
 pub mod mcp_server;
 pub mod memory;
 pub mod orchestrator_action;
+pub mod overflow;
 pub mod permission;
 pub mod policy_layers;
 pub mod pr_feedback;

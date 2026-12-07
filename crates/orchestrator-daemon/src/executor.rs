@@ -140,6 +140,51 @@ impl WorkerLimits {
     }
 }
 
+/// The instant a scheduling pass reads for the load gate and the overflow dwell (DPES-1296). Production reads the system
+/// clock; a test supplies its own instant.
+#[derive(Clone)]
+pub(crate) struct PassClock(Arc<dyn Fn() -> Instant + Send + Sync>);
+
+impl PassClock {
+    pub(crate) fn system() -> Self {
+        Self(Arc::new(Instant::now))
+    }
+
+    /// A clock that reads `now`. Tests move the dwell by hand (DPES-1296).
+    #[cfg(test)]
+    pub(crate) fn from_fn(now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
+    pub(crate) fn now(&self) -> Instant {
+        (self.0)()
+    }
+}
+
+/// The machine hold an admission deferral names, for the four causes overflow covers (DPES-1296).
+fn admission_hold(
+    decision: &orchestrator_host_metrics::Decision,
+) -> Option<orchestrator_core::overflow::MachineHold> {
+    use orchestrator_core::overflow::{MachineHold, OverflowCause};
+    use orchestrator_host_metrics::ReasonCode;
+    let cause = match decision.reason_code {
+        ReasonCode::CpuOverThreshold => OverflowCause::CpuOverThreshold,
+        ReasonCode::MemoryOverThreshold => OverflowCause::MemoryOverThreshold,
+        ReasonCode::DiskOverThreshold => OverflowCause::DiskOverThreshold,
+        ReasonCode::RunningAgentsAtLimit => OverflowCause::RunningAgentsAtLimit,
+        ReasonCode::Admitted | ReasonCode::AdmittedMetricUnknown => return None,
+    };
+    let breach = decision
+        .breaches
+        .iter()
+        .find(|breach| breach.reason_code == decision.reason_code)?;
+    Some(MachineHold {
+        cause,
+        observed: breach.observed,
+        limit: breach.threshold,
+    })
+}
+
 /// Launch settings. `*_program` overrides the executable resolved from PATH.
 #[derive(Clone)]
 pub(crate) struct ExecutorConfig {
@@ -208,6 +253,8 @@ pub(crate) struct ExecutorConfig {
     /// daemon starts with `AGENT_ORCH_LOAD_GATE=off`, so a spawned test daemon
     /// does not read the real machine's load.
     pub(crate) load_feed: bool,
+    /// The clock a scheduling pass reads for the load gate and the overflow dwell. Tests replace it.
+    pub(crate) clock: PassClock,
     /// Finds the bundled pstack workflow agent each attempt runs as. Tests inject a fixture.
     pub(crate) locate_workflow_agent: fn() -> Option<WorkflowAgent>,
     /// Agents that reported a provider limit, so a role's backup takes over (DPES-1106).
@@ -248,13 +295,14 @@ impl CloudConfig {
     }
 }
 
-/// The cloud run settings a run needs beyond the origin and invoker: the target, the toolchain profile, and whether a run
-/// names its requester (DPES-741). The daemon reads them from its environment at startup and a caller never sets them. A
-/// value that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
+/// The cloud run settings a run needs beyond the origin and invoker: the target, an optional toolchain profile, and
+/// whether a run names its requester (DPES-741). The daemon reads them from its environment at startup and a caller
+/// never sets them. A value that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CloudRunSettings {
     pub(crate) target: String,
-    pub(crate) toolchain_profile: String,
+    /// The profile every run is submitted with. Unset, each run derives its profile from the tree it runs (DPES-1032).
+    pub(crate) toolchain_profile: Option<String>,
     /// Whether each run names the home requester and its request id, which the worker writes as commit trailers. Only a
     /// controller that accepts those fields may run with it on.
     pub(crate) attribution: bool,
@@ -273,8 +321,9 @@ const CLOUD_TOOLCHAIN_PROFILE_ENV: &str = "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE";
 const CLOUD_ATTRIBUTION_ENV: &str = "AGENT_ORCH_CLOUD_ATTRIBUTION";
 
 impl CloudRunSettings {
-    /// Reads and validates both settings with the client's rules. Nothing here panics: the daemon starts
-    /// whether or not they are set, and each launch is refused until they are.
+    /// Reads and validates the settings with the client's rules. Nothing here panics: the daemon starts whether or not
+    /// they are set, and each launch is refused until the target and attribution are valid. An unset toolchain profile
+    /// is not an error: each run derives its own.
     pub(crate) fn from_env() -> Result<Self, CloudRunSettingsError> {
         let read = |name: &'static str| {
             std::env::var(name)
@@ -286,10 +335,14 @@ impl CloudRunSettings {
         if !is_target(&target) {
             return Err(CloudRunSettingsError::Invalid(CLOUD_TARGET_ENV));
         }
-        let toolchain_profile = read(CLOUD_TOOLCHAIN_PROFILE_ENV)?;
-        if !is_toolchain_profile(&toolchain_profile) {
-            return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV));
-        }
+        let toolchain_profile = match std::env::var(CLOUD_TOOLCHAIN_PROFILE_ENV) {
+            Err(std::env::VarError::NotPresent) => None,
+            Ok(value) if value.is_empty() => None,
+            Ok(value) if is_toolchain_profile(&value) => Some(value),
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV))
+            }
+        };
         let attribution = match std::env::var(CLOUD_ATTRIBUTION_ENV) {
             Err(std::env::VarError::NotPresent) => false,
             Ok(value) if value == "0" => false,
@@ -709,6 +762,7 @@ impl ExecutorConfig {
             catalog_ttl: Duration::from_secs(5 * 60),
             load: Arc::default(),
             load_feed,
+            clock: PassClock::system(),
             locate_workflow_agent: workflow_agent::locate,
             provider_limits: Arc::default(),
             steer: Arc::default(),
@@ -836,6 +890,8 @@ pub(crate) struct Inner {
     /// and the wake scheduler's stall check.
     board: Arc<ActivityBoard>,
     admission: AdmissionGate,
+    /// Dwell clocks of the tasks a machine hold keeps local, across passes (DPES-1296).
+    pub(crate) overflow: Mutex<orchestrator_core::overflow::HeldClocks>,
     low_battery: LowBatteryMonitor,
     /// What the last battery-held pass would start: whether queued work would start, the queue's pending count, and the
     /// journal sequence both were read at. None when no held pass recorded it (see `Inner::record_battery_work`).
@@ -912,6 +968,7 @@ impl Executor {
             config,
             treehouse,
             admission,
+            overflow: Mutex::default(),
             low_battery,
             battery_work: Mutex::default(),
             dirty: Mutex::new(true),
@@ -951,6 +1008,12 @@ impl Executor {
     /// The registry the wake scheduler's stall check reads.
     pub(crate) fn board(&self) -> Arc<ActivityBoard> {
         self.inner.board.clone()
+    }
+
+    /// The executor's shared state, for the daemon's own tests.
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// Asks the scheduler to run a pass now (task admitted, retried, finished).
@@ -1908,8 +1971,10 @@ impl Inner {
         // A closed load gate leaves every task Queued; running tasks are not touched.
         let (open_questions, resumable, suspended) = holds;
         let forced = std::mem::take(&mut *lock(&self.forced));
+        let now = self.config.clock.now();
+        let gate = self.config.load.start_gate(now);
         let scheduler = scheduler
-            .with_start_gate(self.config.load.start_gate(Instant::now()))
+            .with_start_gate(gate)
             .with_open_questions(&open_questions)
             .with_suspended(&suspended)
             .with_resumable(&resumable)
@@ -1920,6 +1985,7 @@ impl Inner {
             .filter(|snapshot| snapshot.state == TaskState::Running)
             .count();
         let mut deferred = Vec::new();
+        let mut admission_holds = Vec::new();
         let mut last_decision = None;
         let mut deferred_decision = None;
         let mut launched_project = None;
@@ -1971,6 +2037,9 @@ impl Inner {
             if !forced.contains(task_id) {
                 let decision = self.admission.check(running);
                 if !decision.admitted {
+                    if let Some(hold) = admission_hold(&decision) {
+                        admission_holds.push((task_id.clone(), hold));
+                    }
                     deferred.push(task_id.clone());
                     deferred_decision = Some(decision.clone());
                     last_decision = Some(decision);
@@ -1988,6 +2057,14 @@ impl Inner {
             drop(pause_guard);
         }
         if !paused_mid_pass {
+            self.overflow_pass(
+                now,
+                &tasks,
+                &admission_holds,
+                &plan.rejected,
+                &forced,
+                matches!(gate, orchestrator_core::scheduler::StartGate::Open),
+            );
             self.dispatch_cloud_tasks();
         }
         self.reconcile_cloud_tasks();
@@ -6227,6 +6304,7 @@ mod running_listing_tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: "task-cloud".into(),
             project_id: "project-1".into(),
             parent_id: None,

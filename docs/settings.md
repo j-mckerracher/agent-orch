@@ -30,6 +30,16 @@ Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Te
 
 New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. The defaults are CPU 80, Memory 85, and Disk 90. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off. Running tasks are never stopped.
 
+## Cloud overflow
+
+A queued task can run in the cloud instead of waiting here when this machine stays over its limits. [Cloud overflow](cloud-overflow.md) explains when a task moves. The section titled **When this machine is over its limits** holds the settings below.
+
+- **Overflow to cloud** (`cloud_overflow.enabled`) is on by default. Turning it off is the kill switch. New placements stop on the next scheduling pass. Tasks already placed on the cloud still run, because dispatch does not read the switch yet.
+- **Wait before overflow (seconds)** (`cloud_overflow.after_seconds`) is how long a held task waits on this machine before it may move. Enter a whole number of seconds, at least 30. The default is 120.
+- The agent, model and thinking level are read-only. They are `pi`, `gemini-3.8-flash` and `medium`, the names moved tasks run with. They come from the build.
+
+From the command line, `orchestrator-cli settings get` prints all five `cloud_overflow` values. `orchestrator-cli settings set cloud_overflow.enabled true|false` and `orchestrator-cli settings set cloud_overflow.after_seconds <seconds>` change the two settings. The daemon's `settings.set` takes the same two fields under `cloud_overflow`.
+
 ## Worker limits
 
 Under **Limits**, two numbers cap how many tasks run at once:

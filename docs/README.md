@@ -12,6 +12,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 - [Verification profiles](verification-profiles.md): what each profile runs, how escalation and evidence work, and how to read the regression matrix.
 - [Repository defaults](project-defaults.md): delivery mode, base branch, branch prefix, checks, and merge method.
 - [Settings](settings.md): worker and machine load limits, Agent Permissions and CLI permissions, standing approvals, orchestrator rules, preferences and learnings, and monitoring.
+- [Cloud overflow](cloud-overflow.md): when a queued task moves to the cloud, what is sent, and how its result comes back.
 - [SIEM export](siem-export.md): send audit events to a SIEM receiver with a durable spool and replay.
 
 ## Reference

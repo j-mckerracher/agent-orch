@@ -1,21 +1,29 @@
 import { useState } from "react";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
+import type { Placement, PlacementTarget } from "../daemon/placement";
+import { cloudAgentLine } from "./cloudOverflowCopy";
 import { QUEUE_RECHECK_MS, useQueueActivity } from "./QueueWaitNote";
 import { useGate, useServices } from "./services";
 import { Button } from "./theme";
 import { Notice } from "./widgets";
 
+/** The runner a placed task has: the queue snapshot's target when it has one, else the task record's. */
+function runnerOf(queued: Placement | undefined, record: Placement): PlacementTarget | null {
+  if (queued?.kind === "cloud" && queued.target !== null) return queued.target;
+  return record.kind === "cloud" ? record.target : null;
+}
+
 /** Queue diagnostics are observations, not proof of an agent launch or provider quota. */
-export function TaskQueueStatus({ taskId, agent }: { taskId: string; agent: string }) {
+export function TaskQueueStatus({ taskId, agent, recordPlacement }: { taskId: string; agent: string; recordPlacement: Placement }) {
   const { data } = useServices();
   const gate = useGate();
   const [revision, setRevision] = useState(0);
   // A manual refresh changes the key and shows "Checking"; automatic re-reads keep the last answer on screen.
   const activity = useQueueActivity(`task-queue:${taskId}:${revision}`);
   const live = activity.status !== "loading" && activity.provenance.kind === "daemon";
-  const waiting = activity.status === "ok" && live
-    ? activity.data.queued.find((entry) => entry.taskId === taskId)?.waiting
-    : null;
+  const entry = activity.status === "ok" && live ? activity.data.queued.find((queued) => queued.taskId === taskId) : undefined;
+  const waiting = entry?.waiting;
+  const runner = runnerOf(entry?.placement, recordPlacement);
   let detail: string;
   let nextStep: string | undefined;
   // A failed read is an error, not a status line: it must be announced as an alert.
@@ -45,9 +53,10 @@ export function TaskQueueStatus({ taskId, agent }: { taskId: string; agent: stri
       <Notice key={failed ? "alert" : "status"} tone={activity.status === "loading" && gate.connected ? "info" : "warn"} role={failed ? "alert" : "status"}>
         {detail}
       </Notice>
+      {runner !== null && <p className="muted">{cloudAgentLine(runner)}</p>}
       {nextStep && <p><strong>Next step:</strong> {nextStep}</p>}
       <p className="muted">
-        Selected agent: {agentDisplayName(agent)}. No provider quota check is available from queue status.
+        {runner === null ? `Selected agent: ${agentDisplayName(agent)}. ` : ""}No provider quota check is available from queue status.
       </p>
       <div className="ps-actions">
         {/* Pending while the read runs; the Last checked time below confirms when it finished. */}

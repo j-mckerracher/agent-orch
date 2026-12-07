@@ -261,6 +261,7 @@ pub(super) fn chat_submit(key: &str, objective: &str) -> TaskSubmitParams {
 /// The contract the chat envelope fixes for a proposal, with id `id`.
 pub(super) fn chat_contract(id: &str, objective: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: ALPHA.to_owned(),
         parent_id: None,
@@ -1688,6 +1689,7 @@ fn a_proposal_carries_the_permission_dependencies_parent_and_limits_it_names() {
     let dependency = proposed_task_id("dependency-proposal");
     for id in [&parent, &dependency] {
         let contract = orchestrator_core::contract::TaskContract {
+            cloud_overflow: None,
             execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
             id: id.clone(),
             project_id: ALPHA.to_owned(),

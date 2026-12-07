@@ -51,6 +51,7 @@ fn stamp(path: &Path, sequence: i64, observed_at: Option<&str>, created_at: Opti
 
 fn contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p1".into(),
         parent_id: None,

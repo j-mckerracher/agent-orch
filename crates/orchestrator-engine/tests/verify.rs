@@ -169,6 +169,7 @@ fn create_task(
 ) {
     store.register_project(project).expect("register project");
     let contract = TaskContract {
+        cloud_overflow: None,
         id: TASK.into(),
         project_id: project.id.clone(),
         parent_id: None,

@@ -1951,6 +1951,7 @@ fn link(store: &SqliteStore, workstream_id: &str, task_id: &str) {
         "user",
     );
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: "p-route".into(),
         parent_id: None,
