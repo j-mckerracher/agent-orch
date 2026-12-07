@@ -357,6 +357,26 @@ describe("preferences section", () => {
     expect(screen.getByRole("link", { name: "Open Repositories" })).toHaveAttribute("href", "#/projects");
   });
 
+  it("the_workstream_picker_says_when_its_preferences_are_loading_and_when_they_cannot_be_read", async () => {
+    const { fake, user } = await section({
+      configure: (daemon) => {
+        daemon.projects = [{ id: "/Users/me/code/shop" }];
+        installFakeWorkstreams(daemon, { workstreams: [{ id: "ws-1", title: "First stream", summary: "", state: "active", revision: 1, repositories: [] }] });
+      },
+    });
+    await addShared();
+    const picker = screen.getByRole("combobox", { name: "Preferences for" });
+    await waitFor(() => expect(within(picker).getAllByRole("option", { name: "First stream" })).toHaveLength(1));
+    fake.delayNext("memory.list", 300);
+    await user.selectOptions(picker, "workstream:ws-1");
+    expect(await screen.findByText("Loading workstream preferences.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Loading workstream preferences.")).not.toBeInTheDocument());
+    fake.failNext("memory.list", { code: -32602, message: "invalid params" });
+    await user.selectOptions(picker, "");
+    await user.selectOptions(picker, "workstream:ws-1");
+    expect(await screen.findByText(/Workstream preferences could not be read\./)).toBeInTheDocument();
+  });
+
   it("lists_the_standing_brief_and_the_open_commitments_of_the_chosen_scope", async () => {
     const { fake } = await section({
       docs: {
