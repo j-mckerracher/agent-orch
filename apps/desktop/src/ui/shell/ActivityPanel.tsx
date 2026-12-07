@@ -171,7 +171,7 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
   const cancelReason = canCancel(entry.state) ? null : `The task is ${stateLabel(entry.state)}; it can no longer be canceled.`;
   return (
     <li className="activity-row" data-testid={`activity-task-${entry.taskId}`}>
-      <details className="activity-item">
+      <details className="activity-item" open={mine && stop.action.state.phase !== "idle" ? true : undefined}>
         <summary>
           <Pill tone={entry.state === "Running" || entry.state === "Verifying" ? "info" : "neutral"}>{stateLabel(entry.state)}</Pill>
           <span className="activity-item-title">{entry.objective}</span>

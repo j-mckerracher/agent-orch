@@ -425,7 +425,7 @@ describe("live mode", () => {
     await waitFor(() => expect(fake.callsTo("tasks.cancel")).toHaveLength(1));
     await waitFor(() => expect(within(panel).queryByTestId("activity-task-t1")).not.toBeInTheDocument());
     expect(fake.callsTo("tasks.cancel")[0].params).toMatchObject({ task_id: "t1" });
-    expect(await within(panel).findByTestId("activity-notice")).toHaveTextContent("not proof");
+    await waitFor(() => expect(within(panel).getByTestId("activity-notice")).toHaveTextContent("not proof"));
     await waitFor(() => expect(within(panel).getByTestId("activity-notice")).toHaveFocus());
   });
 
