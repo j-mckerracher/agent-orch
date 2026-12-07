@@ -3921,6 +3921,8 @@ mod cloud_github_tests;
 #[cfg(test)]
 #[path = "api_cloud_profile_tests.rs"]
 mod cloud_profile_tests;
+#[path = "api_cloud_source.rs"]
+pub(crate) mod cloud_source;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "conversation_files.rs"]

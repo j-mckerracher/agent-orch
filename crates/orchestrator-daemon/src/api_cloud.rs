@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::cloud_source::{choose_source, github_source_of, GithubSource, SourceChoice};
 use super::projects_defaults::envelope_for;
 use super::*;
 use crate::executor::{unix_now_ms, CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
@@ -583,6 +584,18 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::AwaitingSettlement => {
             RpcError::InvalidParamsDetail(execution_guard::AWAITING_SETTLEMENT.to_owned())
         }
+        CloudRefusal::GithubNotConnected => {
+            RpcError::InvalidParamsDetail("github_not_connected".to_owned())
+        }
+        CloudRefusal::GithubAuthorizationExpired => {
+            RpcError::InvalidParamsDetail("github_authorization_expired".to_owned())
+        }
+        CloudRefusal::GithubSourceOff => {
+            RpcError::InvalidParamsDetail("github_source_off".to_owned())
+        }
+        CloudRefusal::GithubUnreachable => {
+            RpcError::InvalidParamsDetail("github_unreachable".to_owned())
+        }
     }
 }
 
@@ -726,8 +739,8 @@ impl DaemonApi {
         self.submit_cloud_run_for_task_with(request, || connect(&self.config.cloud))
     }
 
-    /// [`Self::submit_cloud_run_for_task`] over any uploader. `connect` runs only after every refusal before the
-    /// upload has passed.
+    /// [`Self::submit_cloud_run_for_task`] over any uploader. `connect` runs once the grant, slot and settings have
+    /// passed, so the GitHub source can be read before the export.
     pub(super) fn submit_cloud_run_for_task_with<U: Uploader>(
         &self,
         request: &SubmitParams,
@@ -811,20 +824,16 @@ impl DaemonApi {
         }
         let caps = self.config.cloud_caps;
         let started = with_scratch(|scratch| {
-            let exported = export_run(&derived, scratch, caps.source_max_bytes)?;
-            let tree = match derived.tree.as_deref() {
-                Some(tree) => tree.to_vec(),
-                None => source::commit_paths(&derived.repo, &derived.commit)
-                    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
-            };
-            let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
             let uploader = connect()?;
-            let mut upload = run_request(
-                derived,
-                submit::SubmitSource::Bundle(exported),
-                request_uuid.clone(),
-                dependencies,
-            );
+            let (source, dependencies) = run_source(
+                &uploader,
+                scratch,
+                &derived,
+                placement.is_some(),
+                caps.source_max_bytes,
+                &self.config.diagnostics,
+            )?;
+            let mut upload = run_request(derived, source, request_uuid.clone(), dependencies);
             submit_with_retries(&self.store, task_id, &mut upload, &uploader)
         })
         .and_then(|answer| {
@@ -975,6 +984,7 @@ impl Inner {
 
     /// One overflow pass (DPES-1296), run after the local launches and before cloud dispatch. It advances the dwell
     /// clocks, places the held tasks the cloud can take, and takes back placed tasks once the machine is clear.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn overflow_pass(
         &self,
         now: Instant,
@@ -983,6 +993,7 @@ impl Inner {
         rejections: &[TaskRejection],
         forced: &BTreeSet<String>,
         gate_open: bool,
+        github: &dyn Fn() -> Result<GithubSource, CloudRefusal>,
     ) {
         let diag = &self.config.diagnostics;
         let settings = match self.store.orchestrator_settings() {
@@ -1080,7 +1091,7 @@ impl Inner {
                 continue;
             };
             let source = sources.get(candidate.task_id).copied().unwrap_or("unknown");
-            self.place_overflowed(task, candidate.hold, candidate.held_for, source);
+            self.place_overflowed(task, candidate.hold, candidate.held_for, source, github);
         }
         // A pass with no machine hold means the machine would start the task now: a placed task that has no cloud request
         // yet goes back to the local queue, so only a run that exists finishes in the cloud (DPES-1296, D7).
@@ -1096,11 +1107,14 @@ impl Inner {
         hold: MachineHold,
         held_for: Duration,
         source: &str,
+        github: &dyn Fn() -> Result<GithubSource, CloudRefusal>,
     ) {
         let diag = &self.config.diagnostics;
         let task_id = task.contract.id.as_str();
-        match self.overflow_check(&task.contract.project_id) {
+        match self.overflow_check(&task.contract.project_id, github) {
             OverflowCheck::Refused(code) => self.refuse_overflow(task_id, code),
+            OverflowCheck::Waiting(reason) => self.wait_for_github(task_id, reason),
+            OverflowCheck::GithubOff => {}
             OverflowCheck::Unreadable(error) => diag.error(
                 "cloud",
                 "cloud_overflow_unreadable",
@@ -1154,9 +1168,31 @@ impl Inner {
         }
     }
 
+    /// Records the GitHub connection a queued task waits for, once, so the desktop can ask for it (DPES-1292).
+    fn wait_for_github(&self, task_id: &str, reason: &'static str) {
+        let diag = &self.config.diagnostics;
+        match self.store.set_placement_wait(task_id, Some(reason)) {
+            Ok(true) => diag.info(
+                "cloud",
+                "cloud_overflow_waiting",
+                &[("task_id", task_id), ("reason", reason)],
+            ),
+            Ok(false) => {}
+            Err(error) => diag.error(
+                "cloud",
+                "cloud_overflow_unreadable",
+                &[("task_id", task_id), ("error", error.to_string().as_str())],
+            ),
+        }
+    }
+
     /// Whether the project's repository can take a placement: origin is a GitHub repository, and the base branch names a
     /// commit that origin holds (DPES-1296). A read that fails is retried on a later pass.
-    fn overflow_check(&self, project_id: &str) -> OverflowCheck {
+    fn overflow_check(
+        &self,
+        project_id: &str,
+        github: &dyn Fn() -> Result<GithubSource, CloudRefusal>,
+    ) -> OverflowCheck {
         let project = match self.store.get_project(project_id) {
             Ok(project) => project,
             Err(error) => return OverflowCheck::Unreadable(error.to_string()),
@@ -1164,6 +1200,16 @@ impl Inner {
         let root = Path::new(&project.root_path);
         if origin_repository_of(root).is_err() {
             return OverflowCheck::Refused("origin_repository");
+        }
+        match github() {
+            Ok(GithubSource::Connected) => {}
+            Ok(GithubSource::Disconnected) => {
+                return OverflowCheck::Waiting("github_not_connected")
+            }
+            Ok(GithubSource::Off) => return OverflowCheck::GithubOff,
+            Err(_) => {
+                return OverflowCheck::Unreadable("the GitHub source could not be read".to_owned())
+            }
         }
         let base_branch = match self.store.project_defaults(project_id) {
             Ok(defaults) => defaults.and_then(|row| row.base_branch),
@@ -1182,6 +1228,15 @@ impl Inner {
             Ok(false) => OverflowCheck::Refused("base_not_pushed"),
             Err(reason) => OverflowCheck::Unreadable(reason.to_owned()),
         }
+    }
+
+    /// The owner's GitHub source, read at most once per TTL (DPES-1292). The controller is asked only when stale.
+    pub(crate) fn github_source(&self) -> Result<GithubSource, CloudRefusal> {
+        self.cloud_reconcile.github_source.current(|| {
+            let client =
+                connect(&self.config.cloud).map_err(|_| CloudRefusal::GithubUnreachable)?;
+            github_source_of(client.github_status())
+        })
     }
 
     /// Returns every placed queued task with no cloud request row to the local queue, a bounded page at a time. A task
@@ -1559,6 +1614,8 @@ pub(super) fn start_cloud_upload(
 /// production, a recording fake in tests (DPES-882).
 pub(super) trait Uploader {
     fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError>;
+    /// The owner's GitHub grant as the controller reports it (DPES-1292).
+    fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError>;
 
     fn pause(&self, pause: Duration) {
         std::thread::sleep(pause);
@@ -1568,6 +1625,10 @@ pub(super) trait Uploader {
 impl Uploader for Client {
     fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError> {
         submit::submit(self, request)
+    }
+
+    fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+        Client::github_status(self)
     }
 }
 
@@ -1609,6 +1670,10 @@ enum OverflowCheck {
     Refused(&'static str),
     /// A read that failed: the task is checked again on a later pass.
     Unreadable(String),
+    /// The owner has no GitHub grant. The task waits for a connection, and a later pass checks again.
+    Waiting(&'static str),
+    /// The controller has GitHub switched off, so overflow does not place the task.
+    GithubOff,
 }
 
 /// Whether `commit` is reachable from a remote-tracking ref of `origin`, so it is pushed as far as this checkout last
@@ -1651,6 +1716,19 @@ fn refusal_code(refusal: &CloudRefusal) -> &'static str {
         CloudRefusal::SubmitRejected { .. } => "submit_rejected",
         CloudRefusal::BundleRefused { .. } => "bundle_refused",
         CloudRefusal::AwaitingSettlement => "awaiting_settlement",
+        CloudRefusal::GithubNotConnected => "github_not_connected",
+        CloudRefusal::GithubAuthorizationExpired => "github_authorization_expired",
+        CloudRefusal::GithubSourceOff => "github_source_off",
+        CloudRefusal::GithubUnreachable => "github_unreachable",
+    }
+}
+
+/// The wait code of a refusal that waits for the owner's GitHub connection, or `None` for any other refusal.
+fn github_wait_code(refusal: &CloudRefusal) -> Option<&'static str> {
+    match refusal {
+        CloudRefusal::GithubNotConnected => Some("github_not_connected"),
+        CloudRefusal::GithubAuthorizationExpired => Some("github_authorization_expired"),
+        _ => None,
     }
 }
 
@@ -1666,7 +1744,11 @@ fn revert_refused_overflow(
         return false;
     }
     let code = refusal_code(refusal);
-    match store.revert_refused_placement(task_id, code) {
+    let reverted = match github_wait_code(refusal) {
+        Some(reason) => store.revert_placement_waiting_for_github(task_id, reason),
+        None => store.revert_refused_placement(task_id, code),
+    };
+    match reverted {
         Ok(true) => {
             diag.warn(
                 "cloud",
@@ -1804,7 +1886,8 @@ pub(crate) fn submit_cloud_run(store: &SqliteStore, config: &ExecutorConfig, tas
     submit_cloud_run_with(store, config, task_id, || connect(&config.cloud));
 }
 
-/// [`submit_cloud_run`] over any uploader. `connect` runs only after every refusal before the upload has passed.
+/// [`submit_cloud_run`] over any uploader. `connect` runs once the grant, slot and settings have passed, so the GitHub
+/// source can be read before the export.
 pub(super) fn submit_cloud_run_with<U: Uploader>(
     store: &SqliteStore,
     config: &ExecutorConfig,
@@ -1910,10 +1993,9 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     record_run_failure(store, &config.diagnostics, task_id, &failure);
 }
 
-/// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config,
-/// the run settings, the origin repository, the export with its size check and the dependency bundle, then the submit
-/// under the retry rules. A placed task sends a reference, which carries no dependency bundle; a warning records when
-/// its tree needed one. Nothing is uploaded unless every earlier step passes. Returns the run id the service issued.
+/// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config, the run
+/// settings, the origin repository, the source choice and its export, then the submit under the retry rules. Nothing is
+/// uploaded unless every earlier step passes. Returns the run id the service issued.
 fn launch<U: Uploader>(
     store: &SqliteStore,
     config: &ExecutorConfig,
@@ -1925,50 +2007,15 @@ fn launch<U: Uploader>(
     ensure_transfer_configured(&config.cloud)?;
     let derived = derive_submit(store, config, task, placement)?;
     with_scratch(|scratch| {
-        // A placed task names its source by reference: the cloud clones the pushed commit, so nothing is exported.
-        // A reference carries no dependency bundle, so a tree that needs one is warned about instead of sent.
-        let (source, dependencies) = match placement {
-            Some(_) => {
-                let tree = match derived.tree.as_deref() {
-                    Some(tree) => tree.to_vec(),
-                    None => source::commit_paths(&derived.repo, &derived.commit)
-                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
-                };
-                if needs_dependency_bundle(tree.iter().map(String::as_str)) {
-                    config.diagnostics.warn(
-                        "cloud",
-                        "cloud_bundle_not_sent",
-                        &[("reason", "reference_source")],
-                    );
-                }
-                let task_file = write_task_file(&derived.objective, scratch)?;
-                let export = source::export_reference(
-                    &derived.origin_repository,
-                    &derived.commit,
-                    &task_file,
-                    scratch,
-                )
-                .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
-                (
-                    submit::SubmitSource::Reference {
-                        repository: derived.origin_repository.clone(),
-                        export,
-                    },
-                    None,
-                )
-            }
-            None => {
-                let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
-                let tree = match derived.tree.as_deref() {
-                    Some(tree) => tree.to_vec(),
-                    None => source::commit_paths(&derived.repo, &derived.commit)
-                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
-                };
-                let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
-                (submit::SubmitSource::Bundle(exported), dependencies)
-            }
-        };
         let uploader = connect()?;
+        let (source, dependencies) = run_source(
+            &uploader,
+            scratch,
+            &derived,
+            placement.is_some(),
+            config.cloud_caps.source_max_bytes,
+            &config.diagnostics,
+        )?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = store
             .ensure_cloud_request(task_id, &submit::new_request_id())
@@ -1977,6 +2024,59 @@ fn launch<U: Uploader>(
         let receipt = submit_with_retries(store, task_id, &mut request, &uploader)?;
         Ok(run_id_of(&receipt)?.to_owned())
     })
+}
+
+/// Chooses the run's source and exports it into `scratch` (DPES-1292). The owner's GitHub source is read fresh for the
+/// choice. A reference exports the task text alone. An upload exports the repository and prepares its dependency bundle.
+/// A reference carries no bundle, so a tree that needs one is warned about instead of sent.
+fn run_source<U: Uploader>(
+    uploader: &U,
+    scratch: &Path,
+    derived: &Derived,
+    placed: bool,
+    source_max_bytes: u64,
+    diag: &orchestrator_diagnostics::Diagnostics,
+) -> Result<(submit::SubmitSource, Option<DependencyBundle>), LaunchFailure> {
+    let github = github_source_of(uploader.github_status()).map_err(LaunchFailure::Refused)?;
+    match choose_source(placed, github).map_err(LaunchFailure::Refused)? {
+        SourceChoice::Reference => {
+            let tree = match derived.tree.as_deref() {
+                Some(tree) => tree.to_vec(),
+                None => source::commit_paths(&derived.repo, &derived.commit)
+                    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+            };
+            if needs_dependency_bundle(tree.iter().map(String::as_str)) {
+                diag.warn(
+                    "cloud",
+                    "cloud_bundle_not_sent",
+                    &[("reason", "reference_source")],
+                );
+            }
+            let task_file = write_task_file(&derived.objective, scratch)?;
+            let export = source::export_reference(
+                &derived.origin_repository,
+                &derived.commit,
+                &task_file,
+                scratch,
+            )
+            .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
+            let source = submit::SubmitSource::Reference {
+                repository: derived.origin_repository.clone(),
+                export,
+            };
+            Ok((source, None))
+        }
+        SourceChoice::Upload => {
+            let exported = export_run(derived, scratch, source_max_bytes)?;
+            let tree = match derived.tree.as_deref() {
+                Some(tree) => tree.to_vec(),
+                None => source::commit_paths(&derived.repo, &derived.commit)
+                    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+            };
+            let dependencies = prepare_dependencies(derived, &tree, scratch)?;
+            Ok((submit::SubmitSource::Bundle(exported), dependencies))
+        }
+    }
 }
 
 /// The values one cloud run is submitted with, derived from its task, the task's project and the daemon's run

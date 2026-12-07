@@ -870,6 +870,8 @@ pub(crate) struct CloudReconcile {
     pub(crate) check_queue: Mutex<VecDeque<(String, String)>>,
     /// Import retries in a row per run, by task id. A run that keeps failing to import fails after a bound (DPES-882).
     pub(crate) import_retries: Mutex<BTreeMap<String, u32>>,
+    /// The owner's GitHub source, read at most once per TTL by the overflow pass (DPES-1292).
+    pub(crate) github_source: crate::api::cloud_source::GithubSourceCache,
 }
 
 pub(crate) struct Inner {
@@ -2069,6 +2071,7 @@ impl Inner {
                 &plan.rejected,
                 &forced,
                 matches!(gate, orchestrator_core::scheduler::StartGate::Open),
+                &|| self.github_source(),
             );
             self.dispatch_cloud_tasks();
         }

@@ -95,6 +95,8 @@ struct PlacementView {
     placement_reason: Option<Value>,
     /// The cloud agent, model and thinking level that run the task.
     placement_target: Option<PlacementTarget>,
+    /// The GitHub connection a queued local task waits for before overflow can place it (DPES-1292), else `null`.
+    placement_wait: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +118,7 @@ impl PlacementView {
     /// and the cloud agent, model and thinking level its consent names.
     fn cloud(consent: Option<&CloudOverflowConsent>, reason_json: Option<&str>) -> Self {
         Self {
+            placement_wait: None,
             placement: Some("cloud"),
             placement_reason: reason_json.and_then(|json| serde_json::from_str(json).ok()),
             placement_target: consent.map(|consent| PlacementTarget {
@@ -123,6 +126,14 @@ impl PlacementView {
                 model: consent.model.clone(),
                 thinking: consent.thinking.clone(),
             }),
+        }
+    }
+
+    /// The view of a queued local task: no placement, and the GitHub connection it waits for, if any (DPES-1292).
+    fn waiting(wait: Option<&String>) -> Self {
+        Self {
+            placement_wait: wait.cloned(),
+            ..Self::default()
         }
     }
 }
@@ -179,6 +190,8 @@ pub(super) struct Reading {
     pub(super) suspended: BTreeSet<String>,
     /// Waiting tasks with a reply to deliver: a pass resumes them under the same caps.
     pub(super) resumable: BTreeSet<String>,
+    /// Queued local tasks an overflow placement waits to put on the cloud, by the GitHub code they wait for (DPES-1292).
+    pub(super) placement_waits: BTreeMap<String, String>,
     /// Cloud-target tasks by state, for the snapshot's `cloud` counts (DPES-882).
     cloud_running: usize,
     cloud_queued: usize,
@@ -250,6 +263,7 @@ impl DaemonApi {
                         .store
                         .tasks_ready_to_resume()
                         .map_err(map_store_error)?,
+                    placement_waits: self.store.placement_waits().map_err(map_store_error)?,
                     cloud_running: self
                         .store
                         .count_cloud_tasks(
@@ -459,7 +473,7 @@ pub(super) fn build_snapshot(
                 waiting_on,
                 waiting_detail: detail,
                 load,
-                placement: PlacementView::default(),
+                placement: PlacementView::waiting(reading.placement_waits.get(task_id)),
             }
         })
         .chain(

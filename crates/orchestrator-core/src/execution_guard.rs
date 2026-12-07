@@ -58,6 +58,15 @@ pub enum CloudRefusal {
     /// stored request id, and only the cloud's settlement can say which. Permanent until then (DPES-881, DPES-882
     /// Part B). While the outcome is unknown an expired id is not rotated, so the task waits here too.
     AwaitingSettlement,
+    /// The owner has no GitHub grant, so the run cannot name its commit. An overflow placement waits for a connection.
+    GithubNotConnected,
+    /// The owner's GitHub grant has expired. An overflow placement waits for a reconnection.
+    GithubAuthorizationExpired,
+    /// The controller's GitHub source is switched off, so no run can name a commit. An overflow placement returns to
+    /// the local queue.
+    GithubSourceOff,
+    /// GitHub or the controller could not answer the source check. Retryable.
+    GithubUnreachable,
 }
 
 impl CloudRefusal {
@@ -65,7 +74,10 @@ impl CloudRefusal {
     pub const fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::QueueFull { .. } | Self::ConcurrencyFull { .. } | Self::UploadInFlight
+            Self::QueueFull { .. }
+                | Self::ConcurrencyFull { .. }
+                | Self::UploadInFlight
+                | Self::GithubUnreachable
         )
     }
 }

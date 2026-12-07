@@ -69,6 +69,9 @@ pub enum PlacementRevert {
     PressureCleared,
     /// The cloud refused the task before any run existed. The task stays local and is never offered overflow again.
     Refused { refusal: String },
+    /// The owner's GitHub connection is missing or expired, so the cloud refused the run before any run existed. The
+    /// task returns to the local queue, stays eligible for overflow, and waits for the connection (DPES-1292).
+    GithubWait { reason: String },
 }
 
 impl SqliteStore {
@@ -654,6 +657,81 @@ impl SqliteStore {
         })
     }
 
+    /// Records the GitHub connection a queued local task waits for before overflow can place it, or clears it with
+    /// `None` (DPES-1292). Returns false when nothing changed.
+    pub fn set_placement_wait(
+        &self,
+        task_id: &str,
+        reason: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if let Some(reason) = reason {
+            if !is_valid_wait_code(reason) {
+                return Err(StoreError::InvalidPlacement {
+                    field: "reason",
+                    reason: "must be a GitHub wait code",
+                });
+            }
+        }
+        let task_id = task_id.to_owned();
+        let reason = reason.map(str::to_owned);
+        let queued = encode(&TaskState::Queued)?;
+        self.call(move |pool| async move {
+            let changed = sqlx::query(
+                "UPDATE tasks SET placement_wait = ? WHERE id = ? AND state = ? AND placement IS NULL \
+                 AND placement_wait IS NOT ?",
+            )
+            .bind(reason.as_deref())
+            .bind(&task_id)
+            .bind(queued)
+            .bind(reason.as_deref())
+            .execute(&pool)
+            .await?;
+            Ok(changed.rows_affected() == 1)
+        })
+    }
+
+    /// The GitHub connection each queued local task waits for, keyed by task id (DPES-1292). One query reads them all.
+    pub fn placement_waits(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.call(move |pool| async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id, placement_wait FROM tasks WHERE placement_wait IS NOT NULL ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows.into_iter().collect())
+        })
+    }
+
+    /// Reverts a placement the owner's GitHub connection refused before any run existed (DPES-1292). The task returns
+    /// to the local queue, stays eligible for overflow, and waits for `reason`. The request row goes in the same
+    /// transaction, and only when it holds no run and no unknown outcome.
+    pub fn revert_placement_waiting_for_github(
+        &self,
+        task_id: &str,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let revert = PlacementRevert::GithubWait {
+            reason: reason.to_owned(),
+        };
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query(
+                "DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NULL AND outcome_unknown = 0",
+            )
+            .bind(&task_id)
+            .execute(&mut *transaction)
+            .await?;
+            let reverted = Self::unplace_in(&mut transaction, &task_id, &revert).await?;
+            if reverted {
+                transaction.commit().await?;
+            }
+            Ok(reverted)
+        })
+    }
+
     /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
     /// commit together. It returns `false` and writes nothing unless the task is still local, unplaced, queued with
     /// no pending or running attempt, and carries the overflow consent, and its project holds both the cloud grant and
@@ -678,7 +756,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let placed = sqlx::query(
-                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ? \
+                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND json_type(contract_json, '$.cloud_overflow') = 'object' \
@@ -925,8 +1003,8 @@ impl SqliteStore {
         task_id: &str,
         revert: &PlacementRevert,
     ) -> Result<bool, StoreError> {
-        let (cause, refusal, ineligible) = match revert {
-            PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64),
+        let (cause, refusal, ineligible, wait) = match revert {
+            PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64, None),
             PlacementRevert::Refused { refusal } => {
                 if !is_valid_refusal_code(refusal) {
                     return Err(StoreError::InvalidPlacement {
@@ -934,16 +1012,26 @@ impl SqliteStore {
                         reason: "must be a bounded lowercase identifier (1..=64 of [a-z0-9_])",
                     });
                 }
-                ("refused", Some(refusal.clone()), 1_i64)
+                ("refused", Some(refusal.clone()), 1_i64, None)
+            }
+            PlacementRevert::GithubWait { reason } => {
+                if !is_valid_wait_code(reason) {
+                    return Err(StoreError::InvalidPlacement {
+                        field: "reason",
+                        reason: "must be a GitHub wait code",
+                    });
+                }
+                ("github", None, 0_i64, Some(reason.clone()))
             }
         };
         let queued = encode(&TaskState::Queued)?;
         let reverted = sqlx::query(
             "UPDATE tasks SET placement = NULL, placement_base = NULL, placement_reason_json = NULL, \
-             overflow_ineligible = MAX(overflow_ineligible, ?) \
+             placement_wait = ?, overflow_ineligible = MAX(overflow_ineligible, ?) \
              WHERE id = ? AND state = ? AND placement IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id)",
         )
+        .bind(wait)
         .bind(ineligible)
         .bind(task_id)
         .bind(queued)
@@ -993,6 +1081,13 @@ fn is_valid_refusal_code(code: &str) -> bool {
         && code
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_valid_wait_code(code: &str) -> bool {
+    matches!(
+        code,
+        "github_not_connected" | "github_authorization_expired"
+    )
 }
 
 /// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it
