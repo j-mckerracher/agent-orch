@@ -2347,6 +2347,7 @@ mod tests {
     fn a_pull_request_line_names_its_watch_and_branch_after_its_fields() {
         let (_directory, store) = store();
         make_project(&store, "p-1", "/tmp/p-1", serde_json::json!({}));
+        make_task_in(&store, "p-1", "t-1", "Add the retry budget");
         store
             .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
                 project_id: "p-1".into(),
