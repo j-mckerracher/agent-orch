@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use orchestrator_core::contract::{CLOUD_HARNESSES, CLOUD_MODELS, CLOUD_THINKING_LEVELS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,11 +19,6 @@ use crate::transport::{retryable_status, Reply};
 const MEDIA_TYPE: &str = "application/x-tar";
 /// The only resource class the protocol defines; every run requests it.
 const CAPACITY: &str = "standard";
-/// The harness, models and thinking levels the cloud protocol accepts. The daemon's cloud contract
-/// checks use these same sets.
-pub const HARNESSES: [&str; 1] = ["pi"];
-pub const MODELS: [&str; 1] = ["gemini-3.8-flash"];
-pub const THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
 const MIN_RUNTIME_SECONDS: u64 = 60;
 const MAX_LOG_LIMIT: u32 = 500;
 /// The longest requester the create accepts, in bytes: the protocol's `MAX_REQUESTER_LENGTH`.
@@ -253,9 +249,9 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
 /// Every field the protocol's models would reject, refused before any byte is sent.
 fn check(request: &SubmitRequest) -> Result<()> {
     let source = &request.source;
-    one_of("harness", &request.harness, &HARNESSES)?;
-    one_of("model", &request.model, &MODELS)?;
-    one_of("thinking", &request.thinking, &THINKING_LEVELS)?;
+    one_of("harness", &request.harness, &CLOUD_HARNESSES)?;
+    one_of("model", &request.model, &CLOUD_MODELS)?;
+    one_of("thinking", &request.thinking, &CLOUD_THINKING_LEVELS)?;
     rule(
         is_target(&request.target),
         "target must be 3 to 63 characters: a lower-case letter, then lower-case letters, digits, or hyphens",

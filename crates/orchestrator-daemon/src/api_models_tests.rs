@@ -1408,6 +1408,7 @@ fn admission_refuses_a_base_branch_that_names_no_commit() {
         })
         .unwrap();
     let contract = orchestrator_core::contract::TaskContract {
+        cloud_overflow: None,
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         id: "missing-base".into(),
         project_id: fixture.project_id(),

@@ -5526,6 +5526,7 @@ mod running_listing_tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: "task-cloud".into(),
             project_id: "project-1".into(),
             parent_id: None,

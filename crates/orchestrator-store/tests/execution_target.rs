@@ -32,6 +32,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn cloud_contract(id: &str, target: Option<ExecutionTarget>) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: PROJECT.to_owned(),
         parent_id: None,

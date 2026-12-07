@@ -195,6 +195,7 @@ fn store_for_repository(temp: &TempDir, root: &Path) -> SqliteStore {
 
 fn cloud_contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: PROJECT.into(),
         parent_id: None,

@@ -26,6 +26,7 @@ fn assignment_for(contract: &TaskContract, profile: AssignmentProfile) -> TaskAs
 
 fn create_task(store: &SqliteStore, id: &str, profile: AssignmentProfile) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -509,6 +510,7 @@ fn all_delivery_steps_survive_reopen() {
         &action(ActionKind::LocalReviewMerge, 7, CANDIDATE),
     );
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-2".into(),
         project_id: "project-1".into(),
         parent_id: None,

@@ -52,6 +52,7 @@ fn open(directory: &Path) -> SqliteStore {
 /// A task with a Running attempt `{id}-a1` and a Running session `{id}-s1`.
 fn run_task(store: &SqliteStore, id: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p".into(),
         parent_id: None,

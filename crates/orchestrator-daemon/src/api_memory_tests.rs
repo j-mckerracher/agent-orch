@@ -660,6 +660,7 @@ fn cutover_04_save_user_directives_and_keep_them_on_every_relevant_turn() {
     // Link tasks from both projects into the workstream.
     for (idx, p) in [(1, proj_a), (2, proj_b)] {
         let task = orchestrator_core::contract::TaskContract {
+            cloud_overflow: None,
             id: format!("t-04-{idx}"),
             project_id: p.into(),
             parent_id: None,

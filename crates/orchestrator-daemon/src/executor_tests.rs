@@ -2079,6 +2079,7 @@ fn agents_capabilities_reports_installed_state_without_paths() {
 
 fn queued_contract(fixture: &Fixture, id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -3828,6 +3829,7 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
     fixture.register(&store);
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "queued-task".into(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -6163,6 +6165,7 @@ fn cloud_contract(fixture: &Fixture, id: &str) -> orchestrator_core::contract::T
         VerificationPolicy,
     };
     TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -6252,6 +6255,7 @@ fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
         })
         .unwrap();
     let contract = orchestrator_core::contract::TaskContract {
+        cloud_overflow: None,
         id: "task-cloud".into(),
         project_id: "project-1".into(),
         parent_id: None,

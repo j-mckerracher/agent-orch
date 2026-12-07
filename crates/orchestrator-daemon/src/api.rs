@@ -1555,6 +1555,7 @@ impl DaemonApi {
             project.is_in_place(),
         )?;
         let contract = TaskContract {
+            cloud_overflow: None,
             id: idempotency::stable_id("task", key),
             project_id: request.contract.project_id.clone(),
             parent_id: request.contract.parent_id.clone(),

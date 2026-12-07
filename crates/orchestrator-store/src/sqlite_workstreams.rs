@@ -1527,6 +1527,7 @@ mod tests {
             .unwrap();
             for (id, parent) in [("t1", None), ("t2", Some("t1"))] {
                 let contract = TaskContract {
+                    cloud_overflow: None,
                     id: id.into(),
                     project_id: "p1".into(),
                     parent_id: parent.map(str::to_owned),

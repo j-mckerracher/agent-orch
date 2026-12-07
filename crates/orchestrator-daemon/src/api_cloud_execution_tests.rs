@@ -1058,8 +1058,8 @@ fn authority_refuses_before_capacity_when_both_fail() {
     project(&api, false);
     api.config.cloud_caps.max_queued = 0;
     let selection = orchestrator_core::contract::ModelSelection {
-        model: Some(submit::MODELS[0].to_owned()),
-        effort: Some(submit::THINKING_LEVELS[0].to_owned()),
+        model: Some(orchestrator_core::contract::CLOUD_MODELS[0].to_owned()),
+        effort: Some(orchestrator_core::contract::CLOUD_THINKING_LEVELS[0].to_owned()),
     };
     assert_eq!(
         api.cloud_admission(PROJECT, TaskKind::Implement, "pi", Some(&selection)),
@@ -1408,6 +1408,7 @@ fn a_stopped_cloud_proposal_is_not_admitted_past_the_guard_on_its_rerun() {
     let ids = super::actions_tests::propose(&api, "cloud-turn-stop", &block);
     let task_id = super::actions_task_tests::proposed_task_id(&ids[0]);
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.clone(),
         project_id: PROJECT.to_owned(),
         parent_id: None,

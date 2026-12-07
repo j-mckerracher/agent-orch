@@ -103,6 +103,7 @@ fn a_new_store_reads_the_new_default_wake_caps() {
 
 fn contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p1".into(),
         parent_id: None,

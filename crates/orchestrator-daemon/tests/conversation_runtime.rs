@@ -3412,6 +3412,7 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
             .unwrap();
     }
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: "seed-project".into(),
         parent_id: None,
@@ -4500,6 +4501,7 @@ fn seed_merge_target(layout: &Layout) {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: SEEDED_TASK.into(),
         project_id: "seed-project".into(),
         parent_id: None,

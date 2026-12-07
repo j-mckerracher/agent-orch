@@ -15,8 +15,8 @@
 
 use crate::authorization::Authorization;
 use crate::contract::{
-    validate_proposal, AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskKind, TaskProposal,
-    Validation, VerificationPolicy,
+    validate_proposal, AutonomyPolicy, CloudOverflowConsent, DeliveryPolicy, ExecutionTarget,
+    TaskKind, TaskProposal, Validation, VerificationPolicy,
 };
 use crate::landing::MergeRefusal;
 use crate::orchestrator_action::ProposeTask;
@@ -94,6 +94,20 @@ pub fn task_envelope_for(
     }
 }
 
+/// The standing cloud-overflow consent for a proposal targeting `target` (DPES-1296). It is
+/// `Some` only when the daemon and the project both have overflow on, the envelope grants the
+/// cloud, and the task is local: a cloud task has nothing to overflow.
+pub fn standing_cloud_overflow(
+    daemon_on: bool,
+    project_on: bool,
+    envelope: &Authorization,
+    target: Option<ExecutionTarget>,
+) -> Option<CloudOverflowConsent> {
+    let wanted = daemon_on && project_on && target == Some(ExecutionTarget::Local);
+    let granted = envelope.execution_grants(ExecutionTarget::Cloud);
+    (wanted && granted).then(CloudOverflowConsent::standing)
+}
+
 fn report_only(envelope: Authorization) -> Authorization {
     Authorization {
         delivery: [DeliveryPolicy::ReportOnly].into_iter().collect(),
@@ -117,6 +131,7 @@ pub fn task_proposal(action: &ProposeTask, envelope: &Authorization) -> TaskProp
         max_retries: action.max_retries.unwrap_or(CHAT_TASK_MAX_RETRIES),
         max_repairs: action.max_repairs.unwrap_or(CHAT_TASK_MAX_REPAIRS),
         execution_target: action.execution_target,
+        cloud_overflow: action.cloud_overflow.clone(),
     }
 }
 
@@ -203,6 +218,7 @@ mod tests {
 
     fn propose(delivery: DeliveryPolicy) -> ProposeTask {
         ProposeTask {
+            cloud_overflow: None,
             project: "p-3fa9c1d2".to_owned(),
             objective: "Add unit tests for the retry module.".to_owned(),
             title: None,
@@ -497,6 +513,7 @@ mod tests {
         let envelope = chat_task_envelope();
         // Fails all four checks at once; each step fixes the one that fired.
         let mut proposal = TaskProposal {
+            cloud_overflow: None,
             objective: "  ".to_owned(),
             kind: TaskKind::Implement,
             agent: "codex".to_owned(),
@@ -558,5 +575,58 @@ mod tests {
             assert_eq!(proposal.max_repairs, CHAT_TASK_MAX_REPAIRS);
             assert!(proposal.dependencies.is_empty());
         }
+    }
+
+    #[test]
+    fn standing_overflow_needs_both_settings_a_cloud_grant_and_a_local_target() {
+        let local = Some(ExecutionTarget::Local);
+        let standing = Some(CloudOverflowConsent::standing());
+        let pr = ProjectDefaults {
+            mode: ProjectMode::DirectPr,
+            cloud_execution: true,
+            ..ProjectDefaults::LOCAL
+        };
+        let granted = task_envelope_for(Some(&pr), false, TaskKind::Implement);
+        assert_eq!(
+            standing_cloud_overflow(true, true, &granted, local),
+            standing
+        );
+        assert_eq!(standing_cloud_overflow(false, true, &granted, local), None);
+        assert_eq!(standing_cloud_overflow(true, false, &granted, local), None);
+        assert_eq!(
+            standing_cloud_overflow(true, true, &granted, Some(ExecutionTarget::Cloud)),
+            None
+        );
+        let investigate = task_envelope_for(Some(&pr), false, TaskKind::Investigate);
+        assert_eq!(
+            standing_cloud_overflow(true, true, &investigate, local),
+            None
+        );
+        let local_only = ProjectDefaults {
+            cloud_execution: true,
+            ..ProjectDefaults::LOCAL
+        };
+        let refused = task_envelope_for(Some(&local_only), false, TaskKind::Implement);
+        assert_eq!(standing_cloud_overflow(true, true, &refused, local), None);
+    }
+
+    #[test]
+    fn a_cloud_overflow_consent_is_refused_without_the_cloud_grant() {
+        let action = ProposeTask {
+            task_kind: TaskKind::Implement,
+            cloud_overflow: Some(CloudOverflowConsent::standing()),
+            ..propose(DeliveryPolicy::LocalReview)
+        };
+        assert_eq!(
+            check_task(&action, &chat_task_envelope()),
+            Err(Denial::Execution)
+        );
+        let granted = Authorization {
+            execution: [ExecutionTarget::Local, ExecutionTarget::Cloud]
+                .into_iter()
+                .collect(),
+            ..chat_task_envelope()
+        };
+        assert_eq!(check_task(&action, &granted), Ok(()));
     }
 }
