@@ -1183,9 +1183,7 @@ impl DaemonApi {
             .execution_target
             .ok_or_else(target_required)?;
         if !request.contract.agent.trim().is_empty() {
-            request.contract.agent = canonical_agent_id(&request.contract.agent)
-                .ok_or(RpcError::InvalidParams)?
-                .to_owned();
+            request.contract.agent = task_agent_id(&request.contract.agent)?.to_owned();
         }
         let key = request.idempotency_key.clone();
         if let Some(reply) = idempotency::replay(&self.store, "tasks.submit", &key, &request)? {
@@ -2546,6 +2544,17 @@ fn canonical_agent_id(agent: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         _ => None,
     }
+}
+
+/// The launcher ID a task names. An unknown name is refused with the task agents, the choices a
+/// task can actually take (DPES-1128).
+fn task_agent_id(agent: &str) -> Result<&'static str, RpcError> {
+    canonical_agent_id(agent).ok_or_else(|| {
+        RpcError::InvalidParamsDetail(format!(
+            "the agent is not one this daemon runs for a task; choose one of {}",
+            orchestrator_agents::permission::TASK_AGENTS.join(", ")
+        ))
+    })
 }
 
 impl DaemonApi {

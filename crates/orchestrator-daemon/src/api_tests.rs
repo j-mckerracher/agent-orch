@@ -270,7 +270,9 @@ fn task_submission_normalizes_display_agent_names_and_rejects_unknown_agents() {
     unknown["contract"]["agent"] = json!("not-a-launcher");
     assert_eq!(
         api.dispatch("tasks.submit", unknown),
-        Err(RpcError::InvalidParams)
+        Err(RpcError::InvalidParamsDetail(
+            "the agent is not one this daemon runs for a task; choose one of codex, claude-code, github-copilot".to_owned()
+        ))
     );
     assert_eq!(api.store.list().unwrap().len(), 1);
 }
