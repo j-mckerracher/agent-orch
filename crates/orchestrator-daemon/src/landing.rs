@@ -579,6 +579,20 @@ impl DaemonApi {
                 .map_err(|_| GitHubError::Failed("store"))?;
         }
 
+        // A rewritten head of a pull request that is not adopted must be checked before observing it, because the
+        // observation replaces the stored head the watch compares with (DPES-1295).
+        if let Some(row) = previous.as_ref().filter(|row| {
+            !row.adopted && view.state == PrState::Open && row.head_sha != view.head_sha
+        }) {
+            self.rewritten_pull_request(
+                &task.task_id,
+                number,
+                &row.head_sha,
+                &view.head_sha,
+                &row.project_id,
+            );
+        }
+
         let change = self
             .store
             .observe_pull_request(&seen, now)
