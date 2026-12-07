@@ -9,13 +9,19 @@ use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ModelSelection, TaskContract, TaskKind, VerificationPolicy,
 };
+use orchestrator_core::landing::{CheckState, PrState};
+use orchestrator_core::pr_feedback::{Comment, Feedback};
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{AuditEvent, TaskState};
+use orchestrator_core::task::{Session, SessionState};
+use orchestrator_git::github::{CheckDetail, GitHub, PullRequestView, RepoRef};
+use orchestrator_git::github_fake::{FakeGitHub, Method};
 use orchestrator_host_metrics::{
     Meter, MeterId, MeterKind, MeterState, Snapshot, Thresholds, Unit,
 };
 use orchestrator_ipc::{RpcError, RpcHandler};
 use orchestrator_store::{AgentChoice, DispatchDefaults, SettingsPatch};
+use orchestrator_store::{PullRequestSeen, ReplyKind, WatchState};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -167,6 +173,20 @@ impl Fixture {
         let mut config = self.config(&data, program);
         adjust(&mut config);
         DaemonApi::with_executor(&data, config).unwrap()
+    }
+
+    /// [`Self::api_with`] with a GitHub double, so the watch reads the pull requests a test scripts.
+    pub(crate) fn api_with_github(
+        &self,
+        program: &Path,
+        github: Arc<FakeGitHub>,
+        adjust: impl FnOnce(&mut ExecutorConfig),
+    ) -> DaemonApi {
+        let data = self.data();
+        self.register(&SqliteStore::new(&data.join("store.sqlite")).unwrap());
+        let mut config = self.config(&data, program);
+        adjust(&mut config);
+        DaemonApi::with_executor_using(&data, config, github as Arc<dyn GitHub>).unwrap()
     }
 
     fn submit(&self, api: &DaemonApi, key: &str, max_retries: u32) -> String {
@@ -7395,4 +7415,449 @@ fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
         - orchestrator_agents::omp::COMMAND_ID_OVERHEAD;
     assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
     assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
+}
+
+// Babysit of a finished task's pull request (DPES-1295). The watch queues an event for the task, the executor
+// starts a babysit session for it, and the session's exit or interrupt settles it.
+
+const BABYSIT_PR: u64 = 7;
+const BABYSIT_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const SETTLED_AT: &str = "2026-12-07T10:00:00Z";
+/// An hour on: past every watch interval, so the next watch read is due.
+const LATER_MS: u64 = 3_600_000;
+
+/// A Claude Code stand-in for babysit sessions. Run `n`, counted from 1, exits at once while `n` is below
+/// `hold_from`; a later run touches `started` and holds until `release` exists.
+struct Babysitter {
+    program: PathBuf,
+    started: PathBuf,
+    release: PathBuf,
+}
+
+impl Babysitter {
+    fn new(fixture: &Fixture, hold_from: u32) -> Self {
+        let (runs, started, release) = (
+            fixture.marker("babysit-runs"),
+            fixture.marker("babysit-started"),
+            fixture.marker("babysit-release"),
+        );
+        let program = fixture.script(
+            "babysit-claude",
+            &format!(
+                "n=0\n[ -f '{runs}' ] && n=$(cat '{runs}')\nn=$((n + 1))\necho $n > '{runs}'\n\
+                 {THREAD_STARTED}{TURN_COMPLETED}[ \"$n\" -lt {hold_from} ] && exit 0\n\
+                 touch '{started}'\nwhile [ ! -f '{release}' ]; do sleep 0.05; done\n",
+                runs = runs.display(),
+                started = started.display(),
+                release = release.display(),
+            ),
+        );
+        Self {
+            program,
+            started,
+            release,
+        }
+    }
+}
+
+impl Drop for Babysitter {
+    /// Ends a session that still holds, so a failing test leaves no process behind.
+    fn drop(&mut self) {
+        let _ = fs::write(&self.release, "");
+    }
+}
+
+/// A Codex task that ran to Succeeded in the fixture repository. Its daemon-opened pull request is stored as
+/// open and watched through the GitHub double, and the executor babysits it once the watch queues an event.
+struct Finished {
+    api: DaemonApi,
+    github: Arc<FakeGitHub>,
+    store: SqliteStore,
+    repo: RepoRef,
+    project: String,
+    task: String,
+    branch: String,
+}
+
+impl Finished {
+    fn start(fixture: &Fixture, babysitter: &Babysitter) -> Self {
+        let github = Arc::new(FakeGitHub::new());
+        let repo = RepoRef::parse("acme", "widgets").unwrap();
+        github.set_repo(repo.clone());
+        github.set_viewer("octo-cat");
+        github.set_feedback_all(&repo, BABYSIT_PR, Ok(babysit_feedback(Vec::new())));
+        let api = fixture.api_with_github(&succeeding_agent(fixture), github.clone(), |config| {
+            config.claude_program = Some(babysitter.program.clone());
+        });
+        // The key names no babysit, so no session id of this task contains "-babysit-".
+        let task = fixture.submit_full(&api, "finished-task", "codex", 0, &[]);
+        wait_state(&api, &task, "Succeeded");
+        let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+        let slot = store
+            .workspaces_for_task(&task)
+            .unwrap()
+            .last()
+            .unwrap()
+            .path
+            .clone();
+        // The stand-in agent left an untracked file, and a slot with changes is never released.
+        run_git(Path::new(&slot), &["clean", "-fdq"]);
+        let project = fixture.project_id();
+        let branch = store
+            .workspaces_for_task(&task)
+            .unwrap()
+            .last()
+            .unwrap()
+            .branch
+            .clone();
+        store
+            .observe_pull_request(
+                &PullRequestSeen {
+                    task_id: task.clone(),
+                    project_id: project.clone(),
+                    number: BABYSIT_PR,
+                    branch: branch.clone(),
+                    base_branch: "main".to_owned(),
+                    state: PrState::Open,
+                    head_sha: BABYSIT_HEAD.to_owned(),
+                    mergeable: Some(true),
+                    checks: Vec::new(),
+                    title: "Add tests".to_owned(),
+                    merged_at: None,
+                    closed_at: None,
+                },
+                unix_now_ms() as i64,
+            )
+            .unwrap();
+        store
+            .bind_pull_request_repo(&task, "acme", "widgets")
+            .unwrap();
+        github.set_pull_request(&repo, babysit_view(&branch, PrState::Open));
+        Self {
+            api,
+            github,
+            store,
+            repo,
+            project,
+            task,
+            branch,
+        }
+    }
+
+    /// Scripts a failed check on the head, then runs one watch pass at `at`, which queues its event.
+    fn fail_check(&self, at: u64) {
+        self.github.set_check_details(
+            &self.repo,
+            BABYSIT_PR,
+            vec![CheckDetail {
+                name: "ci / test".to_owned(),
+                state: CheckState::Failed,
+                link: None,
+                workflow: None,
+            }],
+        );
+        self.watch(at);
+    }
+
+    /// Runs one watch pass at `at`, which reads the pull request once.
+    fn watch(&self, at: u64) {
+        assert_eq!(self.api.pr_watch_tick(at), 1);
+    }
+
+    /// GitHub now reports the pull request in `state`, and one watch pass at `at` reads it.
+    fn settle(&self, state: PrState, at: u64) {
+        self.github
+            .set_pull_request(&self.repo, babysit_view(&self.branch, state));
+        self.watch(at);
+    }
+
+    /// Returns the task's own slots to the pool, so the next babysit must lease a slot of its own.
+    fn return_task_slots(&self) {
+        let workspaces = self.store.workspaces_for_task(&self.task).unwrap();
+        self.api
+            .executor()
+            .expect("the daemon runs an executor")
+            .release_workspaces(&workspaces);
+    }
+
+    /// The path of the newest slot the task holds.
+    fn latest_path(&self) -> String {
+        self.store
+            .workspaces_for_task(&self.task)
+            .unwrap()
+            .last()
+            .unwrap()
+            .path
+            .clone()
+    }
+
+    /// The pull request events no session has taken yet.
+    fn pending_events(&self) -> Vec<String> {
+        self.store
+            .pending_replies(&self.task)
+            .unwrap()
+            .into_iter()
+            .filter(|reply| reply.kind == ReplyKind::PullRequestEvents)
+            .map(|reply| reply.text)
+            .collect()
+    }
+
+    fn babysit_sessions(&self) -> Vec<Session> {
+        self.store
+            .get(&self.task)
+            .unwrap()
+            .sessions
+            .into_iter()
+            .filter(|session| session.id.contains("-babysit-"))
+            .collect()
+    }
+
+    /// Waits until every babysit session has ended, then returns them.
+    fn babysit_ended(&self) -> Vec<Session> {
+        wait_until("the babysit sessions to end", || {
+            let sessions = self.babysit_sessions();
+            !sessions.is_empty()
+                && sessions.iter().all(|session| {
+                    !matches!(
+                        session.state,
+                        SessionState::Spawning | SessionState::Running
+                    )
+                })
+        });
+        self.babysit_sessions()
+    }
+
+    fn watch_state(&self) -> (WatchState, Option<String>) {
+        let watch = self.store.pull_request_watch(&self.task).unwrap().unwrap();
+        (watch.watch_state, watch.stopped_reason)
+    }
+
+    fn slot_released(&self, path: &str) -> bool {
+        self.store
+            .worktree_slots(&self.project)
+            .unwrap()
+            .iter()
+            .any(|slot| slot.slot_path == path && slot.released_at_ms.is_some())
+    }
+
+    fn create_calls(&self) -> usize {
+        self.github
+            .calls()
+            .iter()
+            .filter(|call| call.method() == Method::CreatePullRequest)
+            .count()
+    }
+}
+
+fn babysit_view(branch: &str, state: PrState) -> PullRequestView {
+    let (merged, closed) = (state == PrState::Merged, state == PrState::Closed);
+    PullRequestView {
+        number: BABYSIT_PR,
+        url: format!("https://github.com/acme/widgets/pull/{BABYSIT_PR}"),
+        state,
+        head_branch: branch.to_owned(),
+        base_branch: "main".to_owned(),
+        head_sha: BABYSIT_HEAD.to_owned(),
+        mergeable: Some(true),
+        title: "Add tests".to_owned(),
+        checks: Vec::new(),
+        merge_sha: merged.then(|| "e".repeat(40)),
+        merged_at: merged.then(|| SETTLED_AT.to_owned()),
+        closed_at: closed.then(|| SETTLED_AT.to_owned()),
+        draft: false,
+        same_repository: true,
+    }
+}
+
+fn babysit_feedback(comments: Vec<Comment>) -> Feedback {
+    Feedback {
+        reviews: Vec::new(),
+        comments,
+        threads: Vec::new(),
+        complete: true,
+    }
+}
+
+#[test]
+fn a_babysit_of_a_codex_pull_request_runs_in_the_task_slot_and_ends_succeeded() {
+    let fixture = Fixture::new();
+    let babysitter = Babysitter::new(&fixture, u32::MAX);
+    let finished = Finished::start(&fixture, &babysitter);
+    let task_slot = finished.latest_path();
+
+    finished.fail_check(unix_now_ms());
+    let sessions = finished.babysit_ended();
+
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(
+        sessions[0].adapter, "claude-code",
+        "Codex cannot enforce merge denials, so Claude Code babysits"
+    );
+    assert_eq!(sessions[0].state, SessionState::Exited);
+    assert_eq!(task(&finished.api, &finished.task)["state"], "Succeeded");
+    assert_eq!(
+        finished
+            .store
+            .workspaces_for_task(&finished.task)
+            .unwrap()
+            .len(),
+        1,
+        "the babysit reuses the task's own slot"
+    );
+    assert!(
+        !finished.slot_released(&task_slot),
+        "a clean exit keeps the slot"
+    );
+    assert_eq!(finished.watch_state(), (WatchState::Active, None));
+    assert!(
+        finished.pending_events().is_empty(),
+        "the babysit took the event"
+    );
+    assert_eq!(
+        finished.create_calls(),
+        0,
+        "a babysit never opens a second pull request"
+    );
+}
+
+#[test]
+fn a_babysit_on_a_returned_slot_leases_a_slot_on_the_pull_request_branch() {
+    let fixture = Fixture::new();
+    let babysitter = Babysitter::new(&fixture, u32::MAX);
+    let finished = Finished::start(&fixture, &babysitter);
+    finished.return_task_slots();
+
+    finished.fail_check(unix_now_ms());
+    let sessions = finished.babysit_ended();
+
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(sessions[0].state, SessionState::Exited);
+    let workspaces = finished.store.workspaces_for_task(&finished.task).unwrap();
+    assert_eq!(workspaces.len(), 2, "the babysit leased a slot of its own");
+    let lease = workspaces.last().unwrap();
+    assert_eq!(
+        lease.branch, finished.branch,
+        "the lease checks out the pull request's branch"
+    );
+    wait_until("the babysit's lease to return", || {
+        finished.slot_released(&lease.path)
+    });
+    assert_eq!(finished.create_calls(), 0);
+}
+
+#[test]
+fn a_babysit_running_at_its_merge_is_interrupted_and_returns_its_lease() {
+    let fixture = Fixture::new();
+    let babysitter = Babysitter::new(&fixture, 1);
+    let finished = Finished::start(&fixture, &babysitter);
+    finished.return_task_slots();
+    finished.fail_check(unix_now_ms());
+    wait_until("the babysit to start", || babysitter.started.exists());
+    let lease = finished.latest_path();
+
+    finished.settle(PrState::Merged, unix_now_ms() + LATER_MS);
+    let sessions = finished.babysit_ended();
+
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(
+        sessions[0].state,
+        SessionState::Aborted,
+        "the merge interrupts the babysit"
+    );
+    wait_until("the babysit's lease to return", || {
+        finished.slot_released(&lease)
+    });
+    assert_eq!(
+        finished.watch_state(),
+        (WatchState::Ended, Some("merged".to_owned()))
+    );
+    assert_eq!(task(&finished.api, &finished.task)["state"], "Succeeded");
+}
+
+#[test]
+fn a_babysit_running_at_its_close_is_interrupted_and_the_task_keeps_its_slot() {
+    let fixture = Fixture::new();
+    let babysitter = Babysitter::new(&fixture, 1);
+    let finished = Finished::start(&fixture, &babysitter);
+    let task_slot = finished.latest_path();
+    finished.fail_check(unix_now_ms());
+    wait_until("the babysit to start", || babysitter.started.exists());
+
+    finished.settle(PrState::Closed, unix_now_ms() + LATER_MS);
+    let sessions = finished.babysit_ended();
+
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(
+        sessions[0].state,
+        SessionState::Aborted,
+        "the close interrupts the babysit"
+    );
+    assert_eq!(
+        finished.watch_state(),
+        (WatchState::Ended, Some("closed".to_owned()))
+    );
+    assert!(
+        !finished.slot_released(&task_slot),
+        "a closed pull request keeps the task's slot for a retry"
+    );
+}
+
+#[test]
+fn a_daemon_babysits_a_finished_pull_request_from_a_failed_check_to_its_merge() {
+    let fixture = Fixture::new();
+    // The first babysit ends cleanly; the second holds until its pull request settles.
+    let babysitter = Babysitter::new(&fixture, 2);
+    let finished = Finished::start(&fixture, &babysitter);
+    let task_slot = finished.latest_path();
+    let now = unix_now_ms();
+
+    finished.fail_check(now);
+    let first = finished.babysit_ended();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].adapter, "claude-code");
+    assert_eq!(first[0].state, SessionState::Exited);
+    assert!(
+        finished.pending_events().is_empty(),
+        "the first babysit took the failed check"
+    );
+    assert_eq!(task(&finished.api, &finished.task)["state"], "Succeeded");
+
+    finished.github.set_feedback_all(
+        &finished.repo,
+        BABYSIT_PR,
+        Ok(babysit_feedback(vec![Comment {
+            id: "IC_2".to_owned(),
+            author: Some("bob".to_owned()),
+            body: "Please split this.".to_owned(),
+            url: format!("https://github.com/acme/widgets/pull/{BABYSIT_PR}#issuecomment-IC_2"),
+            created_at: "2026-11-25T09:00:00Z".to_owned(),
+        }])),
+    );
+    finished.watch(now + LATER_MS);
+    wait_until("the second babysit to start", || {
+        babysitter.started.exists()
+    });
+
+    finished.settle(PrState::Merged, now + 2 * LATER_MS);
+    let sessions = finished.babysit_ended();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let count = |state: SessionState| sessions.iter().filter(|s| s.state == state).count();
+    assert_eq!(count(SessionState::Exited), 1, "{sessions:?}");
+    assert_eq!(
+        count(SessionState::Aborted),
+        1,
+        "the merge interrupts the second babysit"
+    );
+    wait_until("the task's slot to return with its merge", || {
+        finished.slot_released(&task_slot)
+    });
+    assert_eq!(
+        finished.watch_state(),
+        (WatchState::Ended, Some("merged".to_owned()))
+    );
+    assert_eq!(
+        finished.create_calls(),
+        0,
+        "a babysit never opens a second pull request"
+    );
 }
