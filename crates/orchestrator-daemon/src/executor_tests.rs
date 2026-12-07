@@ -7517,6 +7517,18 @@ impl Finished {
         github.set_repo(repo.clone());
         github.set_viewer("octo-cat");
         github.set_feedback_all(&repo, BABYSIT_PR, Ok(babysit_feedback(Vec::new())));
+        let project = fixture.project_id();
+        // Add the HTTPS origin before leasing the task's worktree: treehouse keys its pool by
+        // origin URL when present, so adding origin later moves status() to a different pool.
+        run_git(
+            Path::new(&project),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git",
+            ],
+        );
         let api = fixture.api_with_github(&succeeding_agent(fixture), github.clone(), |config| {
             config.claude_program = Some(babysitter.program.clone());
         });
@@ -7533,17 +7545,6 @@ impl Finished {
             .clone();
         // The stand-in agent left an untracked file, and a slot with changes is never released.
         run_git(Path::new(&slot), &["clean", "-fdq"]);
-        let project = fixture.project_id();
-        // A babysit pushes to the pull request, so the project publishes to a permitted HTTPS origin with a base.
-        run_git(
-            Path::new(&project),
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/acme/widgets.git",
-            ],
-        );
         store
             .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
                 project_id: project.clone(),
