@@ -49,7 +49,8 @@ use orchestrator_engine::verify::{verify_attempt, Verified};
 use orchestrator_git::commit_trailers::{require_branch, CandidateTrailers};
 use orchestrator_git::github::{GhCli, GitHub};
 use orchestrator_git::{
-    create_task_worktree, release_task_worktree, BranchPrefix, Released, Repository, Treehouse,
+    create_task_worktree, release_task_worktree, slot_attached_to, BranchPrefix, Released,
+    Repository, Treehouse,
 };
 use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
 #[cfg(test)]
@@ -2051,6 +2052,16 @@ fn ensure_registered_worktree(repository: &Repository, worktree: &Path) -> Resul
             repository.path().display()
         ));
     }
+    ensure_attached_worktree(repository, &canonical)
+}
+
+fn ensure_attached_worktree(repository: &Repository, worktree: &Path) -> Result<(), String> {
+    if !slot_attached_to(worktree, repository.git_common_dir()) {
+        return Err(format!(
+            "worktree {} is attached to a different Git repository; refusing Git operation",
+            worktree.display()
+        ));
+    }
     Ok(())
 }
 
@@ -2338,6 +2349,13 @@ fn commit_candidate(
     task_id: &str,
     attempt_id: &str,
 ) -> Result<String, String> {
+    let repository = Repository::new(&metadata.repository).map_err(|error| {
+        format!(
+            "cannot validate repository {}: {error}",
+            metadata.repository.display()
+        )
+    })?;
+    ensure_attached_worktree(&repository, &metadata.worktree)?;
     let status = git_output(
         &metadata.worktree,
         &["status", "--porcelain", "--untracked-files=all"],
@@ -4114,7 +4132,7 @@ mod candidate_stamp_tests {
     use orchestrator_store::siem_export::CONFIG_FILE;
     use orchestrator_store::{SqliteStore, Store};
 
-    use super::{commit_candidate, TaskMetadata};
+    use super::{cleanup_task, commit_candidate, paths, show_diff, write_metadata, TaskMetadata};
 
     const TASK: &str = "task-candidate";
     const ATTEMPT: &str = "task-candidate-attempt-1";
@@ -4125,6 +4143,7 @@ mod candidate_stamp_tests {
     struct Candidate {
         _directory: tempfile::TempDir,
         data_dir: PathBuf,
+        repository: PathBuf,
         worktree: PathBuf,
         store: SqliteStore,
         base: String,
@@ -4147,25 +4166,37 @@ mod candidate_stamp_tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// A repository whose base commit is on `BRANCH`, with the task seeded in its store. With `changes`, the worktree
+    /// A repository whose task worktree is on `BRANCH`, with the task seeded in its store. With `changes`, the worktree
     /// holds an uncommitted file, which the run commits as its candidate.
     fn candidate(changes: bool) -> Candidate {
         let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("repo");
         let worktree = directory.path().join("worktree");
         let data_dir = directory.path().join("data");
-        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&repository).unwrap();
         fs::create_dir_all(&data_dir).unwrap();
-        git(&worktree, &["init", "-q", "-b", "main"]);
-        fs::write(worktree.join("base.txt"), "base").unwrap();
-        git(&worktree, &["add", "base.txt"]);
-        git(&worktree, &["commit", "-q", "-m", "base"]);
-        let base = git(&worktree, &["rev-parse", "HEAD"]);
-        git(&worktree, &["checkout", "-q", "-b", BRANCH]);
+        git(&repository, &["init", "-q", "-b", "main"]);
+        fs::write(repository.join("base.txt"), "base").unwrap();
+        git(&repository, &["add", "base.txt"]);
+        git(&repository, &["commit", "-q", "-m", "base"]);
+        let base = git(&repository, &["rev-parse", "HEAD"]);
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                BRANCH,
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
         if changes {
             fs::write(worktree.join("feature.txt"), "feature").unwrap();
         }
         let store = SqliteStore::new(&data_dir.join("store.sqlite")).unwrap();
-        let project = worktree.to_str().unwrap().to_owned();
+        let project = repository.to_str().unwrap().to_owned();
         store
             .register_project(&Project {
                 id: project.clone(),
@@ -4176,7 +4207,7 @@ mod candidate_stamp_tests {
         let contract = TaskContract {
             cloud_overflow: None,
             id: TASK.into(),
-            project_id: worktree.to_str().unwrap().into(),
+            project_id: repository.to_str().unwrap().into(),
             parent_id: None,
             objective: "stamp the run candidate".into(),
             kind: TaskKind::Implement,
@@ -4214,6 +4245,7 @@ mod candidate_stamp_tests {
         Candidate {
             _directory: directory,
             data_dir,
+            repository,
             worktree,
             store,
             base,
@@ -4222,7 +4254,7 @@ mod candidate_stamp_tests {
 
     fn metadata(candidate: &Candidate) -> TaskMetadata {
         TaskMetadata {
-            repository: candidate.worktree.clone(),
+            repository: candidate.repository.clone(),
             worktree: candidate.worktree.clone(),
             branch: BRANCH.to_owned(),
             base_ref: "main".to_owned(),
@@ -4376,5 +4408,75 @@ mod candidate_stamp_tests {
             candidate.base
         );
         assert!(!git(&candidate.worktree, &["status", "--porcelain"]).is_empty());
+    }
+
+    #[test]
+    fn a_reattached_worktree_is_refused_before_commit_candidate() {
+        let candidate = candidate(true);
+        let foreign = candidate._directory.path().join("foreign");
+        fs::create_dir_all(&foreign).unwrap();
+        git(&foreign, &["init", "-q", "-b", BRANCH]);
+        fs::write(
+            candidate.worktree.join(".git"),
+            format!("gitdir: {}\n", foreign.join(".git").display()),
+        )
+        .unwrap();
+
+        let result = commit_candidate(
+            &candidate.store,
+            &candidate.data_dir,
+            &metadata(&candidate),
+            TASK,
+            ATTEMPT,
+        );
+        let error = result.expect_err("re-attached worktree must be refused");
+        assert!(
+            error.contains("attached to a different Git repository"),
+            "{error}"
+        );
+        assert!(candidate.store.stamped_commits(TASK).unwrap().is_empty());
+    }
+
+    #[test]
+    fn show_diff_and_cleanup_refuse_a_reattached_worktree() {
+        let candidate = candidate(false);
+        let mut meta = metadata(&candidate);
+        meta.repository = fs::canonicalize(&candidate.repository).unwrap();
+        meta.worktree = fs::canonicalize(&candidate.worktree).unwrap();
+        let task_paths = paths(&candidate.data_dir, TASK);
+        fs::create_dir_all(&task_paths.task_dir).unwrap();
+        write_metadata(&task_paths.metadata, &meta).unwrap();
+        // Settle the task so cleanup_task reaches metadata validation.
+        candidate
+            .store
+            .transition(TASK, TaskEvent::ExecutionStarted)
+            .unwrap();
+        candidate
+            .store
+            .transition(TASK, TaskEvent::ExecutionFailed)
+            .unwrap();
+
+        let foreign = candidate._directory.path().join("foreign");
+        fs::create_dir_all(&foreign).unwrap();
+        git(&foreign, &["init", "-q", "-b", BRANCH]);
+        fs::write(
+            meta.worktree.join(".git"),
+            format!("gitdir: {}\n", foreign.join(".git").display()),
+        )
+        .unwrap();
+
+        let diff_err =
+            show_diff(&candidate.data_dir, TASK).expect_err("show_diff must refuse re-attached");
+        assert!(
+            diff_err.contains("attached to a different Git repository"),
+            "{diff_err}"
+        );
+
+        let cleanup_err = cleanup_task(&candidate.data_dir, TASK)
+            .expect_err("cleanup_task must refuse re-attached");
+        assert!(
+            cleanup_err.contains("attached to a different Git repository"),
+            "{cleanup_err}"
+        );
     }
 }

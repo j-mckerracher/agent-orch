@@ -933,6 +933,10 @@ fn check_candidate_unchanged(
     expected_branch: &str,
     expected_commit: &str,
 ) -> CheckOutcome {
+    // Checked before any Git runs in the slot: a validation command may have re-attached it.
+    if !crate::worktree::slot_attached_to(worktree_path, repository.git_common_dir()) {
+        return CheckOutcome::Rejected("worktree changed Git repositories".into());
+    }
     let branch = match slot_read(
         guard,
         worktree_path,
@@ -1695,6 +1699,94 @@ mod tests {
                 .iter()
                 .any(|n| n.eq_ignore_ascii_case("M6_VERIFY_UNLISTED_TOKEN")),
             "unlisted names must not be inherited: {names:?}"
+        );
+    }
+
+    #[test]
+    fn check_candidate_unchanged_rejects_reattached_worktree_before_running_git() {
+        let temp = TempDir::new().unwrap();
+        let primary = temp.path().join("primary");
+        let worktree = temp.path().join("worktree");
+        fs::create_dir_all(&primary).unwrap();
+        git(&primary, &["init", "-q", "-b", "main"]);
+        git(&primary, &["config", "user.name", "Verify Test"]);
+        git(
+            &primary,
+            &["config", "user.email", "verify@example.invalid"],
+        );
+        fs::write(primary.join("base.txt"), "base\n").unwrap();
+        git(&primary, &["add", "base.txt"]);
+        git(&primary, &["commit", "-q", "-m", "base"]);
+        git(
+            &primary,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "orchestrator/task-1",
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let commit = git(&worktree, &["rev-parse", "HEAD"]);
+        let repository = Repository::new(&primary).unwrap();
+
+        assert_eq!(
+            check_candidate_unchanged(&repository, None, &worktree, "orchestrator/task-1", &commit),
+            CheckOutcome::Passed
+        );
+
+        // Clone primary into a foreign repository with the same branch and commit so Git
+        // checks alone would pass if attachment were not checked first.
+        let foreign = temp.path().join("foreign");
+        let foreign_wt = temp.path().join("foreign-wt");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-q",
+                primary.to_str().unwrap(),
+                foreign.to_str().unwrap(),
+            ],
+        );
+        git(
+            &foreign,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "orchestrator/task-1",
+                foreign_wt.to_str().unwrap(),
+                &commit,
+            ],
+        );
+        let original_gitfile = fs::read_to_string(worktree.join(".git")).unwrap();
+        let foreign_gitfile = fs::read_to_string(foreign_wt.join(".git")).unwrap();
+        fs::write(worktree.join(".git"), &foreign_gitfile).unwrap();
+
+        let reattached =
+            check_candidate_unchanged(&repository, None, &worktree, "orchestrator/task-1", &commit);
+        assert_eq!(
+            reattached,
+            CheckOutcome::Rejected("worktree changed Git repositories".into())
+        );
+
+        // Restoring the original gitfile but planting config.worktree must also be rejected.
+        fs::write(worktree.join(".git"), &original_gitfile).unwrap();
+        let gitdir = original_gitfile
+            .trim()
+            .strip_prefix("gitdir:")
+            .unwrap()
+            .trim();
+        fs::write(Path::new(gitdir).join("config.worktree"), "[core]\n").unwrap();
+
+        let with_worktree_config =
+            check_candidate_unchanged(&repository, None, &worktree, "orchestrator/task-1", &commit);
+        assert_eq!(
+            with_worktree_config,
+            CheckOutcome::Rejected("worktree changed Git repositories".into())
         );
     }
 
