@@ -123,12 +123,16 @@ impl SqliteStore {
         let (succeeded, waiting) = (encode(&TaskState::Succeeded)?, encode(&TaskState::Waiting)?);
         let after_task_id = after_task_id.to_owned();
         self.call(move |pool| async move {
+            let qualified_columns = PULL_REQUEST_COLUMNS
+                .split(',')
+                .map(|column| format!("p.{}", column.trim()))
+                .collect::<Vec<_>>()
+                .join(", ");
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
-                "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests p \
+                "SELECT {qualified_columns} FROM pull_requests p \
                  JOIN tasks t ON t.id = p.task_id \
                  LEFT JOIN pull_request_watch w ON w.task_id = p.task_id \
-                 WHERE p.state = 'open' \
                    AND t.archived_at IS NULL \
                    AND t.id NOT IN (SELECT task_id FROM task_discards) \
                    AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.id = p.project_id AND pr.archived_at IS NOT NULL) \
