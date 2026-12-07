@@ -2,14 +2,14 @@
  * The Add MCP server dialog, shared by Settings and the MCP view. It opens blank, or from a server another tool
  * configures: the names come across, and each header or variable value is asked for before Save unlocks.
  */
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import type { McpServerReceipt, McpServerScope, McpServerTransportInput } from "../../../sources/surfaces/types";
+import { ActionStatus, useAction } from "../../action";
 import { Dialog } from "../../Dialog";
 import { basename } from "../../format";
 import { useGate, useServices, useStore } from "../../services";
 import { Button } from "../../theme";
-import { Notice } from "../../widgets";
 import { projectCode } from "../settings/projectCode";
 import { type McpDraft, type Transport, useMcpAccess } from "./McpServerControls";
 
@@ -61,10 +61,9 @@ export function AddMcpServerDialog({
   );
   const [scopeKind, setScopeKind] = useState<"machine" | "project">("machine");
   const [projectId, setProjectId] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const save = useAction();
+  const { clear } = save;
 
-  const working = useRef(false);
   const pairSeq = useRef(draft.secretNames.length);
   const argSeq = useRef(draft.args.length);
   const ids = {
@@ -94,11 +93,8 @@ export function AddMcpServerDialog({
   ];
   const formBlocked = reasons.find((reason) => reason !== null) ?? null;
 
-  const saveServer = async () => {
-    if (formBlocked !== null || working.current) return;
-    working.current = true;
-    setBusy(true);
-    setError(null);
+  const saveServer = () => {
+    if (formBlocked !== null) return;
     const entries = pairs
       .filter((pair) => pair.name.trim() !== "")
       .map((pair) => ({ name: pair.name.trim(), value: pair.value }));
@@ -114,15 +110,20 @@ export function AddMcpServerDialog({
           ? { kind: "sse", url: url.trim(), headers: entries }
           : { kind: "http", url: url.trim(), headers: entries };
     const scope: McpServerScope = scopeKind === "machine" ? { kind: "machine" } : { kind: "project", id: projectId };
-    try {
-      onSaved(await surfaces.mcpServers.add({ name: trimmedName, transport: transportInput, scope, enabled: true }));
-    } catch {
-      setError("Could not add the MCP server. Check the details and try again.");
-    } finally {
-      working.current = false;
-      setBusy(false);
-    }
+    void save.run("Saving…", async () => {
+      let receipt: McpServerReceipt;
+      try {
+        receipt = await surfaces.mcpServers.add({ name: trimmedName, transport: transportInput, scope, enabled: true });
+      } catch {
+        throw new Error("Could not add the MCP server. Check the details and try again.");
+      }
+      onSaved(receipt);
+      return { kind: "saved", text: `Added ${trimmedName}.` };
+    });
   };
+
+  // An edit makes the failed run's values stale: its Retry would send them again, so the result goes.
+  useEffect(() => clear(), [name, transport, url, command, args, pairs, scopeKind, projectId, clear]);
 
   return (
     <Dialog
@@ -130,8 +131,9 @@ export function AddMcpServerDialog({
       onClose={onClose}
       footer={
         <>
+          <ActionStatus action={save} />
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={formBlocked !== null || busy} pending={busy} onClick={() => void saveServer()}>
+          <Button variant="primary" disabled={formBlocked !== null || save.pending} pending={save.pending} onClick={saveServer}>
             Save server
           </Button>
         </>
@@ -139,12 +141,15 @@ export function AddMcpServerDialog({
     >
       <form
         noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          void saveServer();
+        onKeyDown={(event) => {
+          // Save sits in the footer, outside this form, so the browser has no submit button to send Enter to.
+          if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
+            event.preventDefault();
+            saveServer();
+          }
         }}
       >
-        <fieldset className="settings-fieldset" disabled={locked || busy}>
+        <fieldset className="settings-fieldset" disabled={locked || save.pending}>
           <div className="settings-row">
             <label htmlFor={ids.name} className="settings-label">
               Name
@@ -337,11 +342,6 @@ export function AddMcpServerDialog({
         </fieldset>
         {formBlocked !== null && <p className="settings-reason">{formBlocked}</p>}
       </form>
-      {error !== null && (
-        <Notice tone="bad" role="alert">
-          {error}
-        </Notice>
-      )}
     </Dialog>
   );
 }
