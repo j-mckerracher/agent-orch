@@ -840,7 +840,10 @@ impl DaemonApi {
             }
         }
         let viewer = self.viewer_login(now_ms)?;
-        let view = self.github.view(&repo, row.number).map_err(Stop::Host)?;
+        let view = match self.take_read_view(task, row.number, now_ms) {
+            Some(view) => view,
+            None => self.github.view(&repo, row.number).map_err(Stop::Host)?,
+        };
         if view.state != PrState::Open {
             self.end_watch_when_settled(task, view.state, now_ms);
             return Ok(());

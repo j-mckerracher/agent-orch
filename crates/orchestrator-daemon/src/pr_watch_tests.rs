@@ -15,7 +15,7 @@ use orchestrator_ipc::RpcHandler;
 use orchestrator_store::{DecisionQuestion, ReplyKind, SessionWindow, SettingsPatch};
 use serde_json::json;
 
-use super::landing_tests::{Landing, NUMBER, now, view};
+use super::landing_tests::{Landing, NUMBER, landing, now, view};
 use super::monitoring::rfc3339;
 use super::pr_adopt_tests::{URL, WORKER_BRANCH, harness, question_with_key};
 use super::pr_watch::{
@@ -1062,4 +1062,103 @@ fn pulls_list_reports_the_watch_state_and_its_resumes() {
     assert_eq!(row["watch_state"], json!("stopped"));
     assert_eq!(row["stopped_reason"], json!("user_stopped"));
     assert_eq!(row["resumes_total"], json!(0));
+}
+
+/// A babysit session of a finished task takes the pull request's undelivered events, then exits. Its
+/// attempt is the task's latest one, which is the attempt a babysit always runs under.
+fn babysit_session_exits(l: &Landing, task: &str, number: u32) {
+    let replies: Vec<i64> = l
+        .api
+        .store
+        .pending_replies(task)
+        .unwrap()
+        .into_iter()
+        .filter(|reply| reply.kind == ReplyKind::PullRequestEvents)
+        .map(|reply| reply.id)
+        .collect();
+    let record = l.api.store.get(task).unwrap();
+    let attempt = record.attempts.last().unwrap().id.clone();
+    let session = format!("{task}-babysit-{number}");
+    l.api
+        .store
+        .begin_babysit(
+            task,
+            &Session {
+                id: session.clone(),
+                attempt_id: attempt,
+                adapter: "claude-code".into(),
+                state: SessionState::Spawning,
+            },
+            &replies,
+        )
+        .unwrap();
+    l.api
+        .store
+        .update_session_state(task, &session, SessionState::Exited)
+        .unwrap();
+}
+
+#[test]
+fn a_finished_task_whose_pull_request_fails_a_check_queues_a_babysit_message() {
+    let l = landing();
+    let t = now();
+    l.tick(t);
+    assert!(!l.row().adopted, "the daemon opened this pull request");
+    l.github.set_viewer(VIEWER);
+    l.github.set_check_details(
+        &l.repo,
+        NUMBER,
+        vec![check("ci / test", CheckState::Failed)],
+    );
+    script(&l, feedback(vec![], vec![], vec![]));
+
+    assert_eq!(pass(&l, t), 1);
+    let messages = pr_messages(&l, &l.task);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("Checks failed on head"),
+        "{}",
+        messages[0]
+    );
+    let ready = l.api.store.tasks_ready_to_babysit().unwrap();
+    assert!(ready.contains(&l.task));
+
+    babysit_session_exits(&l, &l.task, 1);
+    let ready = l.api.store.tasks_ready_to_babysit().unwrap();
+    assert!(!ready.contains(&l.task), "the babysit took the message");
+    assert_eq!(
+        l.api.store.get(&l.task).unwrap().state,
+        TaskState::Succeeded,
+        "a babysit leaves its task Succeeded"
+    );
+}
+
+#[test]
+fn a_finished_task_whose_check_keeps_failing_stops_at_its_cap() {
+    let l = landing();
+    let t = now();
+    l.tick(t);
+    l.github.set_viewer(VIEWER);
+    script(&l, feedback(vec![], vec![], vec![]));
+    set_caps(&l, 2, 10);
+
+    fail_at(&l, &sha('a'), t);
+    babysit_session_exits(&l, &l.task, 1);
+    fail_at(&l, &sha('b'), t + PR_WATCH_INTERVAL_MS);
+    babysit_session_exits(&l, &l.task, 2);
+    fail_at(&l, &sha('c'), t + 2 * PR_WATCH_INTERVAL_MS);
+
+    assert!(
+        pr_messages(&l, &l.task).is_empty(),
+        "the capped watch queues nothing"
+    );
+    let question = question_with_key(&l, CAP_QUESTION_KEY).expect("the cap question");
+    assert_eq!(question.task_id.as_deref(), Some(l.task.as_str()));
+    let watch = l
+        .api
+        .store
+        .pull_request_watch(&l.task)
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(watch.stopped_reason.as_deref(), Some("per_check_cap"));
 }

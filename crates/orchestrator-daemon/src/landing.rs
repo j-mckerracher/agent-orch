@@ -111,11 +111,24 @@ pub(super) struct Schedule {
     pub(super) pr_watch_due: BTreeMap<String, u64>,
     /// The login the worker posts as and when the cache entry expires (`pr_watch`).
     pub(super) viewer: Option<(String, u64)>,
+    /// The pull request views the landing poll read, by task, for the watch pass that follows it.
+    read_views: BTreeMap<String, ReadView>,
     /// No revert pass before this time (see `landing_reverts`).
     pub(super) reverts_next_ms: u64,
     /// When each (project, base branch) pair's next revert scan may run (see `landing_reverts`).
     pub(super) reverts_due: BTreeMap<(String, String), u64>,
 }
+
+/// A pull request view the landing poll read, kept for the watch pass that reads the same pull request
+/// next (DPES-1295). A view serves one watch pass, and only while it is recent.
+struct ReadView {
+    number: u64,
+    observed_ms: u64,
+    view: PullRequestView,
+}
+
+/// How long a view the landing poll read serves the watch pass that follows it.
+const READ_VIEW_REUSE_MS: u64 = 30_000;
 
 /// The landing thread's handle, signal and schedule, kept by the API.
 #[derive(Default)]
@@ -579,6 +592,7 @@ impl DaemonApi {
             self.store
                 .end_pull_request_watch(&task.task_id, reason, now)
                 .map_err(|_| GitHubError::Failed("store"))?;
+            self.stop_babysit_when_settled(&task.task_id);
         }
         // merges nowhere else.
         self.store
@@ -593,6 +607,7 @@ impl DaemonApi {
         if let Some(previous) = previous.filter(|row| row.adopted) {
             self.follow_adopted_pull_request(&previous);
         }
+        self.remember_read_view(&task.task_id, number, view, now_ms);
         Ok(change)
     }
 
@@ -635,6 +650,36 @@ impl DaemonApi {
             .next_due
             .insert(task_id.to_owned(), now_ms + BUSY_INTERVAL_MS);
         trim(&mut schedule.next_due, now_ms);
+    }
+
+    /// Keeps the view the poll read of `task_id`'s pull request, so the watch pass of the same tick does not
+    /// read it again (DPES-1295). Views older than [`READ_VIEW_REUSE_MS`] are dropped.
+    fn remember_read_view(&self, task_id: &str, number: u64, view: &PullRequestView, now_ms: u64) {
+        let mut schedule = lock(&self.landing.schedule);
+        schedule
+            .read_views
+            .retain(|_, read| now_ms.saturating_sub(read.observed_ms) <= READ_VIEW_REUSE_MS);
+        schedule.read_views.insert(
+            task_id.to_owned(),
+            ReadView {
+                number,
+                observed_ms: now_ms,
+                view: view.clone(),
+            },
+        );
+    }
+
+    /// Takes the view the poll read of `task_id`'s pull request `number`, when it is recent. A view serves one
+    /// watch pass.
+    pub(super) fn take_read_view(
+        &self,
+        task_id: &str,
+        number: u64,
+        now_ms: u64,
+    ) -> Option<PullRequestView> {
+        let read = lock(&self.landing.schedule).read_views.remove(task_id)?;
+        (read.number == number && now_ms.saturating_sub(read.observed_ms) <= READ_VIEW_REUSE_MS)
+            .then_some(read.view)
     }
 
     /// Doubles the wait before this task is read again, up to 15 minutes. A read that failed

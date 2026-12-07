@@ -95,7 +95,7 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
 /// Whether an agent has pre-execution merge denial rules. Only agents that enforce pre-execution
 /// merge denials may own pull requests, because the brief and post-hoc detection cannot undo an
 /// irreversible merge.
-fn agent_enforces_merge_denial(agent: &str) -> bool {
+pub(crate) fn agent_enforces_merge_denial(agent: &str) -> bool {
     matches!(agent, "claude-code" | "github-copilot")
 }
 
@@ -210,7 +210,11 @@ pub(crate) fn owns_pull_request_for(
 }
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
 /// Read-only tasks are never refused here.
-fn shell_refusal(kind: TaskKind, agent: &str, level: PermissionLevel) -> Option<&'static str> {
+pub(crate) fn shell_refusal(
+    kind: TaskKind,
+    agent: &str,
+    level: PermissionLevel,
+) -> Option<&'static str> {
     if kind != TaskKind::Implement {
         return None;
     }

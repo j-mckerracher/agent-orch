@@ -2378,6 +2378,7 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         slot: None,
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
+        babysit: None,
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -2441,6 +2442,7 @@ fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
         slot: None,
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
+        babysit: None,
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -4393,6 +4395,7 @@ mod usage_paths {
             slot: None,
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
+            babysit: None,
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -4623,6 +4626,7 @@ mod usage_paths {
             slot: None,
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
+            babysit: None,
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -5844,6 +5848,7 @@ mod steer_paths {
                     slot: None,
                     status_dir: PathBuf::new(),
                     session: JobSession::New(String::new()),
+                    babysit: None,
                     diag: orchestrator_diagnostics::Diagnostics::memory(),
                     output: Default::default(),
                 };
