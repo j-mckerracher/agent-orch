@@ -1,9 +1,10 @@
 /**
  * The MCP server pieces Settings and the MCP view share: the draft an Add dialog starts from, the configured list
- * with its switch and remove, and the status line a change leaves behind.
+ * with its switch and remove, and the status line a remove or an add leaves behind.
  */
 import { useRef, useState } from "react";
 import type { DiscoveredMcpServer, McpServer, McpServerTransport } from "../../../sources/surfaces/types";
+import { ActionStatus, useAction, type Outcome } from "../../action";
 import { basename } from "../../format";
 import { useGate, useServices, useStore } from "../../services";
 import { Button, Pill } from "../../theme";
@@ -68,7 +69,7 @@ export interface McpAnnouncement {
   text: string;
 }
 
-/** Switch and remove for a list of configured servers, and the status line they leave behind. */
+/** Enable and remove for a list of configured servers. A switch reports in its row; remove reports in the status line. */
 export function useMcpServerActions(reload: () => void) {
   const { surfaces } = useServices();
   const { locked } = useMcpAccess();
@@ -79,17 +80,20 @@ export function useMcpServerActions(reload: () => void) {
   const finish = (kind: McpAnnouncement["kind"], text: string, notice: string | null = null) =>
     setAnnouncement({ kind, text: notice === null ? text : `${text} ${notice}` });
 
-  const toggle = async (server: McpServer) => {
-    if (locked || working.current) return;
+  const toggle = async (server: McpServer): Promise<Outcome> => {
+    if (locked || working.current) {
+      throw new Error("Another MCP server change is already running. Try again.");
+    }
     working.current = true;
     setBusy(`toggle:${server.id}`);
-    setAnnouncement(null);
     try {
       const receipt = await surfaces.mcpServers.setEnabled(server.id, !server.enabled);
-      finish("ok", `${receipt.server.enabled ? "Enabled" : "Disabled"} ${server.name}.`, receipt.simulated ? receipt.notice : null);
       reload();
+      const text = `${receipt.server.enabled ? "Enabled" : "Disabled"} ${server.name}.`;
+      const notice = receipt.simulated ? receipt.notice : null;
+      return { kind: "saved", text: notice === null ? text : `${text} ${notice}` };
     } catch {
-      finish("bad", `Could not change ${server.name}.`);
+      throw new Error(`Could not change ${server.name}.`);
     } finally {
       working.current = false;
       setBusy(null);
@@ -133,6 +137,65 @@ export function McpServerResult({ busy, announcement }: { busy: string | null; a
   );
 }
 
+/** One configured server. A switch change reports in its row, not in the list's status line. */
+function McpServerRow({
+  server,
+  scopeText,
+  locked,
+  busy,
+  onToggle,
+  onRemove,
+}: {
+  server: McpServer;
+  scopeText: string;
+  locked: boolean;
+  busy: string | null;
+  onToggle: (server: McpServer) => Promise<Outcome>;
+  onRemove: (server: McpServer) => void;
+}) {
+  const toggle = useAction();
+  const secretNames = secretNamesOf(server.transport);
+  return (
+    <li className="settings-grant">
+      <div className="settings-grant-title">
+        <code>{server.name}</code>
+        <span>{TRANSPORT_LABEL[server.transport.kind]}</span>
+        <span>{scopeText}</span>
+        <Pill tone={server.enabled ? "ok" : "neutral"}>{server.enabled ? "Enabled" : "Disabled"}</Pill>
+      </div>
+      <span className="settings-hint">{endpointOf(server.transport)}</span>
+      {secretNames.length > 0 && (
+        <span className="settings-hint">
+          {secretLabelOf(server.transport)}: {secretNames.join(", ")}
+        </span>
+      )}
+      <div className="settings-grant-actions">
+        <div className="settings-switch">
+          <input
+            id={`mcp-enabled-${server.id}`}
+            type="checkbox"
+            role="switch"
+            aria-label={`Enabled: ${server.name}`}
+            checked={server.enabled}
+            disabled={locked || busy !== null || toggle.pending}
+            onChange={() => void toggle.run(server.enabled ? "Turning off…" : "Turning on…", () => onToggle(server))}
+          />
+          <label htmlFor={`mcp-enabled-${server.id}`}>{server.enabled ? "On" : "Off"}</label>
+        </div>
+        <Button
+          aria-label={`Remove MCP server: ${server.name}`}
+          disabled={locked || (busy !== null && busy !== `remove:${server.id}`)}
+          pending={busy === `remove:${server.id}`}
+          onClick={() => onRemove(server)}
+        >
+          Remove
+        </Button>
+        <ActionStatus action={toggle} />
+      </div>
+    </li>
+  );
+}
+
 /** The configured servers, each with its switch and remove. Callers show their own empty state. */
 export function McpServerList({
   label,
@@ -146,7 +209,7 @@ export function McpServerList({
   servers: McpServer[];
   locked: boolean;
   busy: string | null;
-  onToggle: (server: McpServer) => void;
+  onToggle: (server: McpServer) => Promise<Outcome>;
   onRemove: (server: McpServer) => void;
 }) {
   const { data } = useServices();
@@ -158,44 +221,16 @@ export function McpServerList({
       {servers.map((server) => {
         const scopeText =
           server.scope.kind === "machine" ? "All projects" : `Project ${projectNames.get(server.scope.id) ?? server.scope.id}`;
-        const secretNames = secretNamesOf(server.transport);
         return (
-          <li key={server.id} className="settings-grant">
-            <div className="settings-grant-title">
-              <code>{server.name}</code>
-              <span>{TRANSPORT_LABEL[server.transport.kind]}</span>
-              <span>{scopeText}</span>
-              <Pill tone={server.enabled ? "ok" : "neutral"}>{server.enabled ? "Enabled" : "Disabled"}</Pill>
-            </div>
-            <span className="settings-hint">{endpointOf(server.transport)}</span>
-            {secretNames.length > 0 && (
-              <span className="settings-hint">
-                {secretLabelOf(server.transport)}: {secretNames.join(", ")}
-              </span>
-            )}
-            <div className="settings-grant-actions">
-              <div className="settings-switch">
-                <input
-                  id={`mcp-enabled-${server.id}`}
-                  type="checkbox"
-                  role="switch"
-                  aria-label={`Enabled: ${server.name}`}
-                  checked={server.enabled}
-                  disabled={locked || busy !== null}
-                  onChange={() => onToggle(server)}
-                />
-                <label htmlFor={`mcp-enabled-${server.id}`}>{server.enabled ? "On" : "Off"}</label>
-              </div>
-              <Button
-                aria-label={`Remove MCP server: ${server.name}`}
-                disabled={locked || (busy !== null && busy !== `remove:${server.id}`)}
-                pending={busy === `remove:${server.id}`}
-                onClick={() => onRemove(server)}
-              >
-                Remove
-              </Button>
-            </div>
-          </li>
+          <McpServerRow
+            key={server.id}
+            server={server}
+            scopeText={scopeText}
+            locked={locked}
+            busy={busy}
+            onToggle={onToggle}
+            onRemove={onRemove}
+          />
         );
       })}
     </ul>

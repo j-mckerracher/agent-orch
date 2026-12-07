@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { McpServerWire } from "../../../daemon/types";
+import type { McpServersSurface } from "../../../sources/surfaces/types";
 import { FakeDaemon, StubRpcError, until } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
@@ -54,12 +55,25 @@ afterEach(() => {
   while (stops.length) stops.pop()!();
 });
 
+/** The daemon fake answers at once; this holds `setEnabled` until `gate` resolves, so a change can stay pending. */
+function gatedSetEnabled(base: McpServersSurface, gate: Promise<void>): McpServersSurface {
+  return {
+    ...base,
+    setEnabled: async (serverId, enabled) => {
+      await gate;
+      return base.setEnabled(serverId, enabled);
+    },
+  };
+}
+
 interface Options {
   configured?: McpServerWire[];
   configure?: (fake: FakeDaemon) => void;
+  /** Holds the Enabled switch's change until this resolves, so a test can see it pending. */
+  switchGate?: Promise<void>;
 }
 
-async function renderView({ configured = [], configure }: Options = {}) {
+async function renderView({ configured = [], configure, switchGate }: Options = {}) {
   const fake = new FakeDaemon();
   fake.approver = true;
   const current = configured.map((item) => ({ ...item }));
@@ -97,6 +111,7 @@ async function renderView({ configured = [], configure }: Options = {}) {
     connection: { backoffMs: [5], requestTimeoutMs: 250 },
     data: { coalesceMs: 10 },
   });
+  if (switchGate) services.surfaces.mcpServers = gatedSetEnabled(services.surfaces.mcpServers, switchGate);
   stops.push(() => {
     services.connection.stop();
     services.data.dispose();
@@ -193,5 +208,42 @@ describe("McpView", () => {
     });
     await user.click(screen.getByRole("button", { name: "Remove MCP server: atlassian" }));
     expect(await screen.findByText("Removed atlassian.")).toBeInTheDocument();
+  });
+
+  it("holds a switch while its change is saved, and says so in its row", async () => {
+    let open!: () => void;
+    const switchGate = new Promise<void>((resolve) => (open = resolve));
+    const { user } = await renderView({ configured: [ATLASSIAN], switchGate });
+    await user.click(await screen.findByRole("tab", { name: "Configured" }));
+    const row = within(await screen.findByRole("list", { name: "Configured MCP servers" })).getByRole("listitem");
+    await user.click(within(row).getByRole("switch", { name: "Enabled: atlassian" }));
+    expect(within(row).getByRole("switch", { name: "Enabled: atlassian" })).toBeDisabled();
+    expect(within(row).getByRole("status")).toHaveTextContent("Turning off…");
+    open();
+    await waitFor(() => expect(within(row).getByRole("switch", { name: "Enabled: atlassian" })).not.toBeChecked());
+  });
+
+  it("says in its row that a switch change was saved", async () => {
+    const { fake, user } = await renderView({ configured: [ATLASSIAN] });
+    await user.click(await screen.findByRole("tab", { name: "Configured" }));
+    const row = within(await screen.findByRole("list", { name: "Configured MCP servers" })).getByRole("listitem");
+    await user.click(within(row).getByRole("switch", { name: "Enabled: atlassian" }));
+    expect(await within(row).findByText("Disabled atlassian.")).toBeInTheDocument();
+    expect(fake.callsTo("mcp_servers.set_enabled")).toHaveLength(1);
+  });
+
+  it("says in its row when a switch change fails, and retries it", async () => {
+    const { fake, user } = await renderView({
+      configured: [ATLASSIAN],
+      configure: (daemon) => daemon.failNext("mcp_servers.set_enabled", { code: -32603, message: "config file is locked" }),
+    });
+    await user.click(await screen.findByRole("tab", { name: "Configured" }));
+    const row = within(await screen.findByRole("list", { name: "Configured MCP servers" })).getByRole("listitem");
+    await user.click(within(row).getByRole("switch", { name: "Enabled: atlassian" }));
+    const failed = await within(row).findByRole("alert");
+    expect(failed).toHaveTextContent("Could not change atlassian.");
+    await user.click(within(failed).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Disabled atlassian.")).toBeInTheDocument();
+    expect(fake.callsTo("mcp_servers.set_enabled")).toHaveLength(2);
   });
 });

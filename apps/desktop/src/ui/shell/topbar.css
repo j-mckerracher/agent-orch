@@ -298,6 +298,20 @@
   gap: 6px;
 }
 
+.top-dispatch-pause-group {
+  position: relative;
+  display: inline-flex;
+}
+
+.top-dispatch-pause-status {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 31;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 36px));
+}
+
 .top-dispatch-dot {
   width: 7px;
   height: 7px;

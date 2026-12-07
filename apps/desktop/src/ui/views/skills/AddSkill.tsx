@@ -94,6 +94,7 @@ export function AddSkill({
     setBusy("cancel");
     try {
       await source.discard(stageId);
+      setAnnouncement({ kind: "ok", text: "Review cancelled. Nothing was installed." });
     } catch (error) {
       setAnnouncement({ kind: "bad", text: failureText("Cancelling the review", asDaemonError(error)) });
     } finally {
@@ -312,7 +313,7 @@ function StageReview({
         ))}
       </div>
       <div className="skills-actions">
-        <Button onClick={onCancel} disabled={busy !== null}>
+        <Button onClick={onCancel} pending={busy === "cancel"} disabled={busy === "review" || busy === "install"}>
           Cancel
         </Button>
         <Button variant="primary" disabled={locked || reason !== null || busy !== null} pending={busy === "install"} onClick={onInstall}>

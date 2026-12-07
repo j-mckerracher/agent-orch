@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
@@ -36,7 +36,7 @@ async function renderSkills(configure?: (fake: FakeDaemon) => void) {
       <SkillsView />
     </ServicesProvider>,
   );
-  return { fake, user: userEvent.setup(), unmount: view.unmount };
+  return { fake, services, user: userEvent.setup(), unmount: view.unmount };
 }
 
 async function openAddTab(user: UserEvent) {
@@ -367,6 +367,29 @@ describe("SkillsView add tab", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Review pdf-tools" })).not.toBeInTheDocument());
     expect(fake.callsTo("skills.discard")[0]?.params).toEqual({ stage_id: "stage-1" });
+  });
+
+  it("shows Cancel as pending while the staged copy is discarded, then says nothing was installed", async () => {
+    const { services, user } = await renderSkills();
+    await openAddTab(user);
+    await user.type(screen.getByLabelText("Folder path"), "/Users/you/pdf-tools");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Review pdf-tools" });
+    const discard = services.surfaces.skills.discard.bind(services.surfaces.skills);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(services.surfaces.skills, "discard").mockImplementation(async (stageId) => {
+      await held;
+      return discard(stageId);
+    });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await user.click(cancel);
+    expect(cancel).toHaveAttribute("aria-busy", "true");
+    expect(cancel).toBeEnabled();
+    release();
+    expect(await screen.findByRole("status")).toHaveTextContent("Review cancelled. Nothing was installed.");
   });
 
   it("labels a warning as not blocking, so a script the daemon flags leaves Install enabled", async () => {

@@ -135,14 +135,32 @@ describe("first-run notifications card", () => {
     await waitFor(() => expect(fake.sets).toEqual([{ enabled: true, request_permission: true }]));
   });
 
-  it("answers Not now without changing the saved notifications, and hides the card at once", async () => {
+  it("answers Not now without changing the saved notifications, and hides the card once the answer is saved", async () => {
     const user = userEvent.setup();
     const fake = fakeHost(snapshot());
+    let answer: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
     renderCard(fake.client);
 
-    await user.click(await screen.findByRole("button", { name: "Not now" }));
-    expect(card()).not.toBeInTheDocument();
-    await waitFor(() => expect(fake.sets).toEqual([{ enabled: null, request_permission: false, answer_first_run: true }]));
+    await screen.findByRole("dialog", { name: HEADING });
+    // The status line is there before any save, so its text can appear without moving the footer.
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Turn on notifications" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Saving…");
+    expect(card()).toBeInTheDocument();
+    // Not now sends enabled: null, so the host keeps the saved on or off state.
+    expect(fake.client.set).toHaveBeenCalledWith({ enabled: null, request_permission: false, answer_first_run: true });
+
+    await act(async () => answer?.(snapshot({ onboarding: false })));
+    await waitFor(() => expect(card()).not.toBeInTheDocument());
   });
 
   it("keeps the card up while the turn-on request is pending, even after the host has saved the choice", async () => {
@@ -209,6 +227,35 @@ describe("first-run notifications card", () => {
     expect(card()).not.toBeInTheDocument();
   });
 
+  it("offers Retry when a turn-on cannot be saved, and a second success shows its outcome", async () => {
+    const user = userEvent.setup();
+    const fake = fakeHost(snapshot());
+    let answerRetry: ((next: DecisionNotificationSnapshot) => void) | undefined;
+    vi.mocked(fake.client.set)
+      .mockRejectedValueOnce(new Error("Notification settings could not be saved."))
+      .mockImplementationOnce(
+        () =>
+          new Promise<DecisionNotificationSnapshot>((resolve) => {
+            answerRetry = resolve;
+          }),
+      );
+    renderCard(fake.client);
+
+    await user.click(await screen.findByRole("button", { name: "Turn on notifications" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Notification settings could not be saved.");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Close" })).toHaveFocus());
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Turning on…")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Turn on notifications" })).toHaveFocus());
+    expect(fake.client.set).toHaveBeenLastCalledWith({ enabled: true, request_permission: true });
+
+    await act(async () => answerRetry?.(snapshot({ enabled: true, permission: "granted", onboarding: false })));
+    expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(fake.client.set).toHaveBeenCalledTimes(2);
+  });
+
   it("brings the card back with the reason when Not now cannot be saved", async () => {
     const user = userEvent.setup();
     const fake = fakeHost(snapshot());
@@ -218,6 +265,33 @@ describe("first-run notifications card", () => {
     await user.click(await screen.findByRole("button", { name: "Not now" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Notification settings could not be saved.");
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(card()).not.toBeInTheDocument());
+    expect(fake.client.set).toHaveBeenCalledTimes(2);
+    expect(fake.client.set).toHaveBeenLastCalledWith({ enabled: null, request_permission: false, answer_first_run: true });
+  });
+
+  it("hides the card on Escape during a pending Not now, and does not show its later failure", async () => {
+    const user = userEvent.setup();
+    const fake = fakeHost(snapshot());
+    let fail: ((reason: Error) => void) | undefined;
+    vi.mocked(fake.client.set).mockImplementationOnce(
+      () =>
+        new Promise<DecisionNotificationSnapshot>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    renderCard(fake.client);
+
+    await user.click(await screen.findByRole("button", { name: "Not now" }));
+    await user.keyboard("{Escape}");
+    expect(card()).not.toBeInTheDocument();
+
+    await act(async () => fail?.(new Error("Notification settings could not be saved.")));
+    await settle();
+    expect(card()).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("closes on Escape without writing, returns focus to where it was, and shows the card again on the next launch", async () => {
