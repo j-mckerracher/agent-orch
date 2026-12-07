@@ -392,18 +392,22 @@ fn continuable_tasks(store: &SqliteStore) -> Result<BTreeSet<String>, StoreError
     Ok(ids)
 }
 
-/// The records the local scheduler reads (DPES-882): every local task, and each cloud task a local task
-/// depends on, looked up by id, so the cloud backlog is never loaded. A dependency with no record cannot
-/// satisfy its task, so it is left out.
+/// The records the local scheduler reads (DPES-882): every local task, each cloud task a local task depends on,
+/// and each cloud task whose babysit is ready or live (DPES-1295), looked up by id, so the cloud backlog is never
+/// loaded. A dependency with no record cannot satisfy its task, so it is left out.
 pub(crate) fn local_scheduler_records(store: &SqliteStore) -> Result<Vec<TaskRecord>, StoreError> {
     let mut records = store.list_local_tasks()?;
     let local: BTreeSet<String> = records
         .iter()
         .map(|task| task.contract.id.clone())
         .collect();
+    // A finished cloud task has no local dependent, yet its babysit needs its record (DPES-1295).
+    let mut babysits = store.tasks_ready_to_babysit()?;
+    babysits.extend(store.finished_tasks_with_live_session()?);
     let cloud_dependencies: BTreeSet<String> = records
         .iter()
         .flat_map(|task| task.contract.dependencies.iter())
+        .chain(babysits.iter())
         .filter(|id| !local.contains(id.as_str()))
         .cloned()
         .collect();
@@ -1496,7 +1500,11 @@ impl Inner {
         };
         let sessions: Vec<(&str, &str)> = tasks
             .iter()
-            .filter(|task| task.state == TaskState::Running && !foreign.contains(&task.contract.id))
+            // A finished task keeps its babysit session, which a shutdown stops too (DPES-1295).
+            .filter(|task| {
+                matches!(task.state, TaskState::Running | TaskState::Succeeded)
+                    && !foreign.contains(&task.contract.id)
+            })
             .flat_map(|task| {
                 task.sessions
                     .iter()
@@ -5901,10 +5909,10 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         })
         .map(|owner| owner.task_id)
         .collect();
-    for task in tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Running && !owned.contains(&task.contract.id))
-    {
+    for task in tasks.iter().filter(|task| {
+        matches!(task.state, TaskState::Running | TaskState::Succeeded)
+            && !owned.contains(&task.contract.id)
+    }) {
         for session in task
             .sessions
             .iter()
