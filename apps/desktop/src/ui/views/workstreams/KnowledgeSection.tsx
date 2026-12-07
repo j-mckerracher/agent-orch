@@ -268,7 +268,13 @@ function KnowledgeBody({
   };
 
   /** The result of one row's control, beside that row. Nothing shows while the control is idle. */
-  const rowStatus = (key: string) => (rows.actionFor(key).state.phase === "idle" ? null : <ActionStatus action={rows.actionFor(key)} />);
+  const rowStatus = (key: string) => {
+    const rowAction = rows.actionFor(key);
+    if (rowAction.state.phase === "idle") return null;
+    const isWrite = key.startsWith("confirm:") || key.startsWith("restore:");
+    const guarded = isWrite ? { ...rowAction, retry: () => { if (!writeOff) rowAction.retry(); } } : rowAction;
+    return <ActionStatus action={guarded} />;
+  };
 
   /** A refusal in the core's words: the sentence, and the code and field a test or a support person can read. */
   const refused = (code: KnowledgeRefusalCode | null, field: KnowledgeField | null, bytes: number | null, budgetOf: number | null): Status => ({
@@ -519,10 +525,10 @@ function KnowledgeBody({
               </Button>
             </div>
             {rowStatus(`view:${doc.key}`)}
-            {rowStatus(`open:${doc.key}`)}
             {rowStatus(`confirm:${doc.key}`)}
           </>
         )}
+        {rowStatus(`open:${doc.key}`)}
         {shown?.key === doc.key && (
           <div className="ws-doc-body">
             <Markdown text={shown.body} />
@@ -653,11 +659,13 @@ function KnowledgeBody({
               </li>
             ))}
           </ul>
-          {archiveHasMore && (
+          {(archiveHasMore || olderFailure !== null) && (
             <div className="ws-row">
-              <Button pending={olderLoading} onClick={showOlder}>
-                Show older removed documents
-              </Button>
+              {archiveHasMore && (
+                <Button pending={olderLoading} onClick={showOlder}>
+                  Show older removed documents
+                </Button>
+              )}
               {olderFailure !== null && (
                 <Notice tone="bad" role="alert">
                   Older removed documents could not be read. {olderFailure}{" "}

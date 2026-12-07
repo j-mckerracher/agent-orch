@@ -89,8 +89,8 @@ interface Controls {
 
 /** A list row's own action: its result sits beside the row, and the rows wait for one another while a write runs. */
 export interface RowControls {
-  /** The action of one row, keyed by the row's id. */
-  action: (id: string) => Action;
+  /** The action of one row, keyed by the row's id and operation kind. */
+  action: (id: string, op?: "unlink" | "archive") => Action;
   /** True while a row's write runs. */
   busy: boolean;
   /** Disabled with this reason when set (archived workstream). */
@@ -460,7 +460,7 @@ export function LinkTaskForm({
 export function UnlinkButton({ group, task, controls }: { group: WsGroup; task: WsTask; controls: RowControls }) {
   const { surfaces } = useServices();
   const reasonId = useId();
-  const row = controls.action(task.id);
+  const row = controls.action(task.id, "unlink");
   const run = useGroupRunner(row);
   // The daemon refuses to unlink a task that a gate cites as evidence, so say so up front.
   const cited =
@@ -498,7 +498,7 @@ export function ArchiveTaskButton({ task, controls }: { task: WsTask; controls: 
   const { data } = useServices();
   const { archiveUnsupported } = useStore(data);
   const reasonId = useId();
-  const row = controls.action(task.id);
+  const row = controls.action(task.id, "archive");
   const run = useGroupRunner(row);
   const finished = canArchive(task.state);
   if (archiveUnsupported) return null;

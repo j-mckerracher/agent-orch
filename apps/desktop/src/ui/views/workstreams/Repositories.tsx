@@ -3,7 +3,7 @@
  * and the repositories its tasks touch without declaring them. Each write quotes the revision the operator read, so a
  * stale write reloads the workstream instead of overwriting it (see `useGroupRunner`).
  */
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import type { DaemonError } from "../../../daemon/errors";
 import { MAX_WORKSTREAM_REPOSITORIES, type ProjectRow } from "../../../daemon/types";
 import { ActionStatus, useAction, useKeyedActions, type KeyedActions } from "../../action";
@@ -57,8 +57,13 @@ function DeclaredRepository({
   onRun: () => void;
 }) {
   const { surfaces } = useServices();
-  const action = keyed.actionFor(row.id);
-  const run = useGroupRunner(action, repositoryFailure);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const rawAction = keyed.actionFor(row.id);
+  const action = { ...rawAction, retry: () => { if (!disabledRef.current) rawAction.retry(); } };
+  const run = useGroupRunner(rawAction, repositoryFailure);
   return (
     <li data-testid="ws-repository">
       <strong>{row.removed ? `${row.name} (removed from this computer)` : row.name}</strong>{" "}
@@ -71,8 +76,10 @@ function DeclaredRepository({
         aria-label={`Remove ${row.name}`}
         aria-describedby={describedBy}
         onClick={() => {
-          onRun();
-          void run(`Remove repository ${row.name}`, () => surfaces.workstreams.removeRepository(target, row.id));
+          void run(`Remove repository ${row.name}`, () => {
+            onRun();
+            return surfaces.workstreams.removeRepository(targetRef.current, row.id);
+          });
         }}
       >
         Remove
@@ -99,8 +106,13 @@ function TouchedRepository({
   onRun: () => void;
 }) {
   const { surfaces } = useServices();
-  const action = keyed.actionFor(id);
-  const run = useGroupRunner(action, repositoryFailure);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const rawAction = keyed.actionFor(id);
+  const action = { ...rawAction, retry: () => { if (!disabledRef.current) rawAction.retry(); } };
+  const run = useGroupRunner(rawAction, repositoryFailure);
   return (
     <>
       <Button
@@ -108,8 +120,10 @@ function TouchedRepository({
         disabled={disabled && !action.pending}
         aria-describedby={describedBy}
         onClick={() => {
-          onRun();
-          void run(`Declare repository ${basename(id)}`, () => surfaces.workstreams.addRepository(target, id));
+          void run(`Declare repository ${basename(id)}`, () => {
+            onRun();
+            return surfaces.workstreams.addRepository(targetRef.current, id);
+          });
         }}
       >
         Add to declared repositories

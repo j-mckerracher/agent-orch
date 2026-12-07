@@ -366,18 +366,26 @@ export function WorkstreamDetail({
   const { router } = useServices();
   const taskRows = useKeyedActions<string>();
   const [lastRow, setLastRow] = useState<string | null>(null);
-  const rowAction = (id: string): Action => {
+  const [activeOp, setActiveOp] = useState<{ id: string; op: "unlink" | "archive" } | null>(null);
+  // Unlink and archive share the task table, so while either runs every row's buttons wait for it.
+  const rowBusy = group.tasks.some((task) => taskRows.actionFor(task.id).pending);
+  const rowAction = (id: string, op?: "unlink" | "archive"): Action => {
     const action = taskRows.actionFor(id);
+    const pending = op === undefined ? action.pending : action.pending && activeOp?.id === id && activeOp.op === op;
     return {
       ...action,
-      run: (text, fn) => {
-        setLastRow(id);
-        return action.run(text, fn);
+      pending,
+      run: (text, fn) =>
+        action.run(text, () => {
+          setLastRow(id);
+          if (op !== undefined) setActiveOp({ id, op });
+          return fn();
+        }),
+      retry: () => {
+        if (!rowBusy && locked === null) action.retry();
       },
     };
   };
-  // Unlink and archive share the task table, so while either runs every row's buttons wait for it.
-  const rowBusy = group.tasks.some((task) => taskRows.actionFor(task.id).pending);
   const rowControls: RowControls = { action: rowAction, busy: rowBusy, locked };
   const decision = group.tasks.find((task) => task.pendingDecision);
   const evidence = useReviewEvidence(group.tasks, !fixture);
@@ -439,7 +447,7 @@ export function WorkstreamDetail({
                     <td className="ws-table-action">
                       <UnlinkButton group={group} task={task} controls={rowControls} />
                       <ArchiveTaskButton task={task} controls={rowControls} />
-                      {taskRows.actionFor(task.id).state.phase === "idle" ? null : <ActionStatus action={taskRows.actionFor(task.id)} />}
+                      {taskRows.actionFor(task.id).state.phase === "idle" ? null : <ActionStatus action={rowAction(task.id)} />}
                     </td>
                   )}
                 </tr>
