@@ -704,6 +704,7 @@ export function RepositoryListNotice({ projects }: { projects: Loadable<ProjectR
   return (
     <Notice tone={failed ? "bad" : "warn"} role="alert">
       {failed ? LIST_FAILED : LIST_STALE}{" "}
+      <Button
         disabled={!connected}
         pending={reread.pending}
         onClick={() =>
