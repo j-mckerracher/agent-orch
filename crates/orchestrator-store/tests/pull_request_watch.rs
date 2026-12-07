@@ -925,5 +925,5 @@ fn a_user_stopped_watch_does_not_hold_a_resume_but_a_capped_one_does() {
             .stop_pull_request_watch_by_user("t1", "user_stopped", 5_000)
             .unwrap()
     );
-    assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
+    assert!(!store.tasks_ready_to_resume().unwrap().contains("t1"));
 }
