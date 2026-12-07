@@ -1299,6 +1299,7 @@ dependencies = [
 name = "orchestrator-cloud"
 version = "0.1.113"
 dependencies = [
+ "orchestrator-core",
  "orchestrator-git",
  "regex",
  "serde",

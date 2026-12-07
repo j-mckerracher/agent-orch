@@ -591,9 +591,9 @@ impl DaemonApi {
         selection: Option<&ModelSelection>,
     ) -> Result<(), RpcError> {
         let protocol = CloudProtocol {
-            harnesses: &submit::HARNESSES,
-            models: &submit::MODELS,
-            thinking: &submit::THINKING_LEVELS,
+            harnesses: &orchestrator_core::contract::CLOUD_HARNESSES,
+            models: &orchestrator_core::contract::CLOUD_MODELS,
+            thinking: &orchestrator_core::contract::CLOUD_THINKING_LEVELS,
         };
         execution_guard::admission_contract(
             agent,

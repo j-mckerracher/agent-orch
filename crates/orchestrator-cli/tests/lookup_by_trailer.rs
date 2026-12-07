@@ -26,6 +26,7 @@ const NAMES_NO_TASK: &str = "0190d6e1-7c2a-7f00-8a00-0000000000ff";
 
 fn task_contract() -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: TASK.into(),
         project_id: "project-1".into(),
         parent_id: None,

@@ -30,6 +30,7 @@ fn project() -> Project {
 
 fn contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "project".into(),
         parent_id: None,

@@ -85,6 +85,7 @@ pub(super) fn succeeded_task(
     delivery: DeliveryPolicy,
 ) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: project.to_owned(),
         parent_id: None,
@@ -148,6 +149,7 @@ pub(super) fn succeeded_task(
 /// A task that delivers by pull request and failed.
 pub(super) fn failed_pr_task(api: &DaemonApi, id: &str, project: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: project.to_owned(),
         parent_id: None,
@@ -458,6 +460,7 @@ fn landing_poller_ignores_tasks_that_do_not_deliver_by_pull_request_or_have_not_
 pub(super) fn submit_pr_task_not_finished(api: &DaemonApi, project: &str) -> String {
     let id = "task-queued".to_owned();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.clone(),
         project_id: project.to_owned(),
         parent_id: None,

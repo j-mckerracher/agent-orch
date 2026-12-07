@@ -678,6 +678,7 @@ mod tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: "t1".into(),
             project_id: "p".into(),
             parent_id: None,

@@ -42,6 +42,7 @@ fn project() -> Project {
 
 fn contract() -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: "t1".into(),
         project_id: "p1".into(),
         parent_id: None,

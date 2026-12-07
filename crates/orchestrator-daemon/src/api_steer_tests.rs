@@ -37,6 +37,7 @@ fn running_session(api: &DaemonApi, adapter: &str) -> String {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: "project-1".into(),
         parent_id: None,

@@ -139,6 +139,7 @@ fn make_task(api: &DaemonApi, id: &str, kind: TaskKind, project: &str) -> String
         register_project(api, project);
     }
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: project.to_owned(),
         parent_id: None,

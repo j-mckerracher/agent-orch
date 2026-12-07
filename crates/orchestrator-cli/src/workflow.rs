@@ -361,6 +361,7 @@ pub async fn run_task(
         project.is_in_place(),
     );
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.clone(),
         project_id,
         parent_id: None,
@@ -2683,6 +2684,7 @@ mod tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: task_id.into(),
             project_id,
             parent_id: None,
@@ -3839,6 +3841,7 @@ mod tests {
             settings: serde_json::json!({}),
         });
         let contract = TaskContract {
+            cloud_overflow: None,
             id: task_id.into(),
             project_id,
             parent_id: None,
@@ -4129,6 +4132,7 @@ mod candidate_stamp_tests {
             })
             .unwrap();
         let contract = TaskContract {
+            cloud_overflow: None,
             id: TASK.into(),
             project_id: worktree.to_str().unwrap().into(),
             parent_id: None,

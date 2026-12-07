@@ -80,6 +80,7 @@ fn scalars(path: &Path, sql: &'static str) -> Vec<String> {
 
 fn contract(id: &str, project: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,

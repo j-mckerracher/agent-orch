@@ -730,6 +730,7 @@ mod tests {
 
     fn make_task(store: &SqliteStore, id: &str, objective: &str) {
         let contract = TaskContract {
+            cloud_overflow: None,
             id: id.into(),
             project_id: "p".into(),
             parent_id: None,
@@ -1051,6 +1052,7 @@ mod tests {
             .unwrap();
         let create = |id: &str, project: &str, kind: TaskKind, delivery: DeliveryPolicy| {
             let contract = TaskContract {
+                cloud_overflow: None,
                 id: id.into(),
                 project_id: project.into(),
                 parent_id: None,

@@ -27,6 +27,7 @@ fn new_api() -> (tempfile::TempDir, DaemonApi) {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: TASK.into(),
         project_id: "project-1".into(),
         parent_id: None,

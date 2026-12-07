@@ -156,6 +156,38 @@ pub enum ExecutionTarget {
 /// The refusal text for a submission or proposal that names no execution target.
 pub const EXECUTION_TARGET_REQUIRED: &str = "execution_target is required: \"local\" or \"cloud\"";
 
+/// The harnesses, models and thinking levels the cloud protocol accepts (DPES-1296). The cloud
+/// client submits only these, and a cloud-overflow consent may name only these.
+pub const CLOUD_HARNESSES: [&str; 1] = ["pi"];
+pub const CLOUD_MODELS: [&str; 1] = ["gemini-3.8-flash"];
+pub const CLOUD_THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+/// Standing consent that a local task may move to the cloud when this machine is over its limits
+/// (DPES-1296). It names the one harness, model and thinking level the cloud runs, so the approved
+/// contract records what may run. It carries no source: the cloud clones the repository itself.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudOverflowConsent {
+    /// A harness from [`CLOUD_HARNESSES`].
+    pub agent: String,
+    /// A model from [`CLOUD_MODELS`].
+    pub model: String,
+    /// A thinking level from [`CLOUD_THINKING_LEVELS`].
+    pub thinking: String,
+}
+
+impl CloudOverflowConsent {
+    /// The consent a project gets when overflow is on: the one harness and model the cloud runs,
+    /// at medium thinking.
+    pub fn standing() -> Self {
+        Self {
+            agent: CLOUD_HARNESSES[0].to_owned(),
+            model: CLOUD_MODELS[0].to_owned(),
+            thinking: "medium".to_owned(),
+        }
+    }
+}
+
 /// The persisted, validated contract for one unit of work.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TaskContract {
@@ -204,6 +236,10 @@ pub struct TaskContract {
     /// Absent on legacy contracts, and omitted from JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Standing consent to overflow this task to the cloud (DPES-1296). Absent on every contract
+    /// written before the feature, and then omitted from the JSON, so their digests are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_overflow: Option<CloudOverflowConsent>,
 }
 
 impl TaskContract {
@@ -256,6 +292,14 @@ pub enum ContractError {
     EmptyWorkItemField(&'static str),
     /// Task title is blank or exceeds [`limits::MAX_TASK_TITLE_WORDS`] words.
     InvalidTitle,
+    /// A cloud-overflow consent names a harness, model or thinking level the cloud does not run;
+    /// the payload names the field.
+    CloudOverflowUnsupported(&'static str),
+    /// A cloud-overflow consent sits on an `Investigate` task, which has no candidate to import.
+    CloudOverflowOnInvestigate,
+    /// A cloud-overflow consent sits on a task that already targets the cloud: only a local task
+    /// overflows.
+    CloudOverflowOnCloudTask,
 }
 
 /// Size bounds for untrusted contract fields. The 1 MiB IPC frame is the
@@ -334,6 +378,15 @@ impl std::fmt::Display for ContractError {
             ContractError::InvalidTitle => {
                 write!(f, "task title must be 1 to 5 words")
             }
+            ContractError::CloudOverflowUnsupported(field) => {
+                write!(f, "cloud overflow {field} is not one the cloud runs")
+            }
+            ContractError::CloudOverflowOnInvestigate => {
+                write!(f, "an investigate task cannot overflow to the cloud")
+            }
+            ContractError::CloudOverflowOnCloudTask => {
+                write!(f, "only a local task can overflow to the cloud")
+            }
         }
     }
 }
@@ -382,6 +435,34 @@ pub fn validate(contract: &TaskContract) -> Result<(), ContractError> {
     }
     if let Some(item) = &contract.work_item {
         validate_work_item(item)?;
+    }
+    if let Some(consent) = &contract.cloud_overflow {
+        validate_cloud_overflow(consent, contract.kind, contract.execution_target)?;
+    }
+    Ok(())
+}
+
+/// A consent names only what the cloud runs, and sits on a local `Implement` task: an
+/// investigation has no candidate to import, and a cloud task has nothing to overflow.
+fn validate_cloud_overflow(
+    consent: &CloudOverflowConsent,
+    kind: TaskKind,
+    target: Option<ExecutionTarget>,
+) -> Result<(), ContractError> {
+    if kind == TaskKind::Investigate {
+        return Err(ContractError::CloudOverflowOnInvestigate);
+    }
+    if target == Some(ExecutionTarget::Cloud) {
+        return Err(ContractError::CloudOverflowOnCloudTask);
+    }
+    if !CLOUD_HARNESSES.contains(&consent.agent.as_str()) {
+        return Err(ContractError::CloudOverflowUnsupported("agent"));
+    }
+    if !CLOUD_MODELS.contains(&consent.model.as_str()) {
+        return Err(ContractError::CloudOverflowUnsupported("model"));
+    }
+    if !CLOUD_THINKING_LEVELS.contains(&consent.thinking.as_str()) {
+        return Err(ContractError::CloudOverflowUnsupported("thinking"));
     }
     Ok(())
 }
@@ -550,6 +631,9 @@ pub struct TaskProposal {
     pub max_repairs: u32,
     /// The execution target the proposal names. An absent target is denied by `validate_proposal`.
     pub execution_target: Option<ExecutionTarget>,
+    /// The standing cloud-overflow consent (DPES-1296), carried from the action the daemon proposed.
+    /// It needs the envelope's cloud grant, and a cloud-target proposal cannot carry one.
+    pub cloud_overflow: Option<CloudOverflowConsent>,
 }
 
 /// The result of validating a proposal against a caller's authorization
@@ -585,6 +669,8 @@ pub enum Validation {
 /// 3. **Verification.** The proposal must retain the authorized gate.
 ///
 /// 4. **Execution.** The proposal must name a target, and the envelope must grant it.
+///
+/// A cloud-overflow consent also needs the cloud grant, so a local-only project never gets one.
 ///
 /// Delivery and autonomy are orthogonal; neither implies the other.
 pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> Validation {
@@ -626,6 +712,12 @@ pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> V
             reason: format!("execution {target:?} is not among the envelope's authorized targets"),
         };
     }
+    // A cloud-overflow consent is a grant to run in the cloud, so the envelope must grant it.
+    if proposal.cloud_overflow.is_some() && !envelope.execution_grants(ExecutionTarget::Cloud) {
+        return Validation::Denied {
+            reason: "cloud overflow needs the cloud grant".into(),
+        };
+    }
     let probe = TaskContract {
         id: String::new(),
         project_id: String::new(),
@@ -644,6 +736,7 @@ pub fn validate_proposal(proposal: &TaskProposal, envelope: &Authorization) -> V
         work_item: None,
         execution_target: proposal.execution_target,
         title: None,
+        cloud_overflow: proposal.cloud_overflow.clone(),
     };
     match validate(&probe) {
         Ok(()) => Validation::Accept,
@@ -659,6 +752,7 @@ mod tests {
 
     fn contract() -> TaskContract {
         TaskContract {
+            cloud_overflow: None,
             id: "t1".into(),
             project_id: "p1".into(),
             parent_id: None,
@@ -904,8 +998,46 @@ mod tests {
         assert!(serde_json::from_value::<TaskContract>(value).is_err());
     }
 
+    #[test]
+    fn cloud_overflow_consent_round_trips_and_is_absent_when_unset() {
+        let consented = TaskContract {
+            cloud_overflow: Some(CloudOverflowConsent::standing()),
+            ..contract()
+        };
+        let value = serde_json::to_value(&consented).unwrap();
+        assert_eq!(
+            value["cloud_overflow"],
+            serde_json::json!({"agent": "pi", "model": "gemini-3.8-flash", "thinking": "medium"})
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskContract>(value).unwrap(),
+            consented
+        );
+
+        let plain = serde_json::to_value(contract()).unwrap();
+        assert!(plain.get("cloud_overflow").is_none());
+        assert_eq!(
+            serde_json::from_value::<TaskContract>(plain)
+                .unwrap()
+                .cloud_overflow,
+            None
+        );
+    }
+
+    #[test]
+    fn cloud_overflow_consent_rejects_any_field_beyond_harness_model_and_thinking() {
+        let mut value = serde_json::to_value(TaskContract {
+            cloud_overflow: Some(CloudOverflowConsent::standing()),
+            ..contract()
+        })
+        .unwrap();
+        value["cloud_overflow"]["max_runtime_seconds"] = serde_json::json!(60);
+        assert!(serde_json::from_value::<TaskContract>(value).is_err());
+    }
+
     fn proposal() -> TaskProposal {
         TaskProposal {
+            cloud_overflow: None,
             execution_target: Some(ExecutionTarget::Local),
             objective: "Add unit tests".into(),
             kind: TaskKind::Implement,
@@ -1028,12 +1160,98 @@ mod tests {
     }
 
     #[test]
+    fn cloud_overflow_consent_needs_the_cloud_grant() {
+        let mut p = proposal();
+        p.cloud_overflow = Some(CloudOverflowConsent::standing());
+        let local_only = granting(&p, ExecutionTarget::Local);
+        assert!(matches!(
+            validate_proposal(&p, &local_only),
+            Validation::Denied { .. }
+        ));
+        let with_cloud = Authorization {
+            execution: [ExecutionTarget::Local, ExecutionTarget::Cloud]
+                .into_iter()
+                .collect(),
+            ..local_only
+        };
+        assert_eq!(validate_proposal(&p, &with_cloud), Validation::Accept);
+    }
+
+    #[test]
+    fn a_cloud_target_proposal_cannot_carry_an_overflow_consent() {
+        let mut p = proposal();
+        p.execution_target = Some(ExecutionTarget::Cloud);
+        p.cloud_overflow = Some(CloudOverflowConsent::standing());
+        assert_eq!(
+            validate_proposal(&p, &granting(&p, ExecutionTarget::Cloud)),
+            Validation::Invalid(ContractError::CloudOverflowOnCloudTask)
+        );
+    }
+
+    #[test]
     fn a_contract_without_an_execution_target_is_refused() {
         let mut contract = contract();
         contract.execution_target = None;
         assert_eq!(
             validate(&contract),
             Err(ContractError::ExecutionTargetRequired)
+        );
+    }
+
+    #[test]
+    fn cloud_overflow_consent_names_only_what_the_cloud_runs() {
+        let standing = CloudOverflowConsent::standing();
+        for (field, consent) in [
+            (
+                "agent",
+                CloudOverflowConsent {
+                    agent: "claude".into(),
+                    ..standing.clone()
+                },
+            ),
+            (
+                "model",
+                CloudOverflowConsent {
+                    model: "gpt-5".into(),
+                    ..standing.clone()
+                },
+            ),
+            (
+                "thinking",
+                CloudOverflowConsent {
+                    thinking: "max".into(),
+                    ..standing.clone()
+                },
+            ),
+        ] {
+            let mut contract = contract();
+            contract.cloud_overflow = Some(consent);
+            assert_eq!(
+                validate(&contract),
+                Err(ContractError::CloudOverflowUnsupported(field))
+            );
+        }
+        let mut contract = contract();
+        contract.cloud_overflow = Some(standing);
+        assert_eq!(validate(&contract), Ok(()));
+    }
+
+    #[test]
+    fn cloud_overflow_is_refused_on_an_investigation_and_on_a_cloud_task() {
+        let mut investigate = contract();
+        investigate.kind = TaskKind::Investigate;
+        investigate.cloud_overflow = Some(CloudOverflowConsent::standing());
+        assert_eq!(
+            validate(&investigate),
+            Err(ContractError::CloudOverflowOnInvestigate)
+        );
+
+        let mut cloud = contract();
+        cloud.execution_target = Some(ExecutionTarget::Cloud);
+        cloud.cloud_overflow = Some(CloudOverflowConsent::standing());
+        assert_eq!(
+            validate(&cloud),
+            Err(ContractError::CloudOverflowOnCloudTask)
         );
     }
 

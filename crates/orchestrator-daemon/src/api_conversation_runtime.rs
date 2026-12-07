@@ -2341,6 +2341,7 @@ mod mcp_gate_tests {
             None
         );
         let make_task = |id: &str, project_id: &str| TaskContract {
+            cloud_overflow: None,
             id: id.into(),
             project_id: project_id.into(),
             parent_id: None,

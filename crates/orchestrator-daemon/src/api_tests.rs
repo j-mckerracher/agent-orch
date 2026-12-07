@@ -47,6 +47,7 @@ fn create_running_task(api: &DaemonApi, task_id: &str) {
     use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
 
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -316,6 +317,7 @@ fn task_submission_accepts_an_existing_parent() {
     let (_directory, api) = new_api();
     register_project(&api);
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "parent-task".into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -370,6 +372,7 @@ fn session_events_replay_task_and_only_selected_session_events() {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -850,6 +853,7 @@ fn approval_resolution_uses_allowlisted_actor_and_is_idempotent() {
     let (_directory, api) = new_api();
     register_project(&api);
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,

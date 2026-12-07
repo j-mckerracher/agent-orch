@@ -79,6 +79,7 @@ fn fixture() -> Fixture {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -172,6 +173,7 @@ fn invalid_path_fixture() -> (TempDir, DaemonApi, PathBuf, PathBuf) {
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,

@@ -8,8 +8,8 @@
 
 use std::sync::MutexGuard;
 
-use orchestrator_cloud::submit;
 use orchestrator_core::charter::ReportVerb;
+use orchestrator_core::contract::CLOUD_HARNESSES;
 use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
 use orchestrator_core::memory::{self, MemoryKind, MemoryScope};
 use orchestrator_core::orchestrator_action::{
@@ -1332,7 +1332,7 @@ pub(super) fn with_default_task_permission(store: &SqliteStore, block: ActionBlo
 /// Whether the cloud protocol refuses a cloud proposal's harness, the list cloud admission checks at
 /// execution. The model and effort are not judged here: a dispatch default may still fill them (DPES-882).
 fn cloud_harness_refused(propose: &ProposeTask) -> bool {
-    propose.agent != "default" && !submit::HARNESSES.contains(&propose.agent.as_str())
+    propose.agent != "default" && !CLOUD_HARNESSES.contains(&propose.agent.as_str())
 }
 
 /// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task

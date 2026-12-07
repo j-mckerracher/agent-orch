@@ -141,6 +141,7 @@ fn assignment_for(contract: &TaskContract) -> TaskAssignment {
 /// A `Created` task of `project`.
 fn task(store: &SqliteStore, id: &str, project: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,

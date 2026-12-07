@@ -15,7 +15,8 @@ use crate::approval::ParameterDigest;
 use crate::assignment_profile::AssignmentProfile;
 use crate::authorization::Authorization;
 use crate::contract::{
-    limits, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind,
+    limits, CloudOverflowConsent, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection,
+    TaskKind,
 };
 use crate::knowledge::{DocumentKind, KnowledgeField, KnowledgeOwnerKind, KnowledgeRefusal};
 use crate::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
@@ -705,6 +706,11 @@ pub struct ProposeTask {
     /// requires one. Left out when absent, so a stored digest stays valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<ExecutionTarget>,
+    /// The standing cloud-overflow consent (DPES-1296). The daemon sets it from its own and the
+    /// project's settings when it proposes the task. `serde(skip)` keeps it off the wire in both
+    /// directions, so an agent cannot name it and the canonical form is unchanged.
+    #[serde(skip)]
+    pub cloud_overflow: Option<CloudOverflowConsent>,
 }
 
 /// A work item a `task.propose` carries. Its criteria are plain text, so a proposal cannot mark
@@ -2689,6 +2695,15 @@ mod tests {
             parse(&block(&local)),
             Err(BlockError::InvalidField("agent"))
         );
+    }
+
+    #[test]
+    fn an_agent_cannot_name_its_cloud_overflow_consent() {
+        let named = propose(&[(
+            "cloud_overflow",
+            json!({"agent": "pi", "model": "gemini-3.8-flash", "thinking": "medium"}),
+        )]);
+        assert!(parse(&block(&named)).is_err());
     }
 
     fn parse(text: &str) -> Result<ActionBlock, BlockError> {

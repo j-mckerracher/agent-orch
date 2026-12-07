@@ -1248,6 +1248,7 @@ mod tests {
 
     fn contract(kind: TaskKind, delivery: DeliveryPolicy) -> TaskContract {
         TaskContract {
+            cloud_overflow: None,
             id: "t-1".into(),
             project_id: "/repo".into(),
             parent_id: None,

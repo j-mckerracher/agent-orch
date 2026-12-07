@@ -117,6 +117,7 @@ pub fn seed_review(data_dir: &Path, repo: &Path, worktrees: &Path, task_id: &str
             .expect("project");
     }
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: PROJECT_ID.into(),
         parent_id: None,

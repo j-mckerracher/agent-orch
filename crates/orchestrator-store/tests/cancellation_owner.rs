@@ -32,6 +32,7 @@ fn running_task(store: &SqliteStore, task_id: &str, register_owner: bool) -> Can
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: "project".into(),
         parent_id: None,

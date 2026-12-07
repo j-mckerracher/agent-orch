@@ -60,6 +60,7 @@ mod tests {
     fn record(kind: TaskKind, agent: &str, permission: PermissionLevel) -> TaskRecord {
         TaskRecord {
             contract: orchestrator_core::contract::TaskContract {
+                cloud_overflow: None,
                 id: "t-1".into(),
                 project_id: "/repo".into(),
                 parent_id: None,

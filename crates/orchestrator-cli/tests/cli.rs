@@ -206,6 +206,7 @@ fn seed_running_session(fixture: &Fixture, task_id: &str, identity: Option<Proce
         })
         .unwrap();
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.to_owned(),
         project_id,
         parent_id: None,
