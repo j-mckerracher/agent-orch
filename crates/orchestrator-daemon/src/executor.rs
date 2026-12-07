@@ -5179,8 +5179,8 @@ fn can_babysit(agent: &str, kind: TaskKind, level: PermissionLevel) -> bool {
 }
 
 /// Ends a babysit session (DPES-1295). It never verifies a candidate, publishes a pull request, or fails its
-/// task: the task keeps `Succeeded`, the session records how it ended, and a workspace the babysit leased goes
-/// back to the pool.
+/// task: the task keeps `Succeeded`, and the session records how it ended. The slots it returns are those of
+/// [`babysit_slots_to_return`].
 fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &MonitorOutcome) {
     let (outcome, code, reason) = describe_exit(&monitored.exit);
     let ended_alone = matches!(
@@ -5209,11 +5209,43 @@ fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &Mon
             &job.event_fields(&[("error", &error.to_string())]),
         );
     }
-    if let Some(Babysit {
-        leased: Some(workspace),
-    }) = &job.babysit
-    {
-        inner.release_workspaces(std::slice::from_ref(workspace));
+    inner.release_workspaces(&babysit_slots_to_return(inner, store, job));
+}
+
+/// The slots a babysit ending returns: the lease it made, and, once its pull request merged, every slot the
+/// task still holds, since no other run reads them. A closed pull request keeps the task's slot, so its work
+/// stays available for a retry.
+fn babysit_slots_to_return(inner: &Inner, store: &SqliteStore, job: &Job) -> Vec<Workspace> {
+    let merged = store
+        .pull_request_watch(&job.task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|watch| watch.stopped_reason.as_deref() == Some("merged"));
+    if !merged {
+        return job
+            .babysit
+            .as_ref()
+            .and_then(|babysit| babysit.leased.clone())
+            .into_iter()
+            .collect();
+    }
+    match store.workspaces_for_task(&job.task_id) {
+        Ok(workspaces) => workspaces
+            .into_iter()
+            .filter(|workspace| {
+                inner
+                    .slot_leased(&job.project_id, workspace)
+                    .unwrap_or(false)
+            })
+            .collect(),
+        Err(error) => {
+            job.diag.warn(
+                LOG,
+                "babysit_slots_not_read",
+                &job.event_fields(&[("error", &error.to_string())]),
+            );
+            Vec::new()
+        }
     }
     reopen_after_babysit(inner, store, job);
 }
