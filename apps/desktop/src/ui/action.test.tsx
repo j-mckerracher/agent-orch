@@ -222,6 +222,8 @@ describe("useKeyedActions", () => {
     act(() => rows.clear("alpha"));
     expect(within(rowOf("alpha")).queryByText("Alpha saved.")).not.toBeInTheDocument();
     expect(within(rowOf("beta")).getByRole("status")).toHaveTextContent("Beta saved.");
+    act(() => rows.retry("alpha"));
+    expect(work.alpha).toHaveBeenCalledTimes(1);
   });
 
   it("clear(key) is ignored while that row runs", async () => {

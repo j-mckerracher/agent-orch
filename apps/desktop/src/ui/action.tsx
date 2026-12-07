@@ -119,6 +119,7 @@ export function useKeyedActions<K>(): KeyedActions<K> {
   const forget = useCallback((key: K) => {
     clearTimeout(timers.current.get(key));
     timers.current.delete(key);
+    last.current.delete(key);
     setStates((prev) => {
       if (!prev.has(key)) return prev;
       const next = new Map(prev);
