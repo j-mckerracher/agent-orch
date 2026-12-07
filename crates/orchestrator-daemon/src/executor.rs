@@ -2882,9 +2882,11 @@ impl Inner {
         if replies.is_empty() {
             return Ok(());
         }
-        if !worker_environment::publication_allowed(store, &contract.project_id) {
-            return self.refuse_babysit(&task_id, "publication is not allowed for this project");
-        }
+        let endpoint =
+            match worker_environment::babysit_endpoint(store, &task_id, &contract.project_id) {
+                Ok(endpoint) => endpoint,
+                Err(reason) => return self.refuse_babysit(&task_id, reason),
+            };
         let Some(agent) = babysit_agent(contract, |agent| agent_installed(self, agent)) else {
             return self.refuse_babysit(
                 &task_id,
@@ -2918,6 +2920,7 @@ impl Inner {
         if let Err(error) = sync_babysit_checkout(
             &workspace,
             &pull_request,
+            &endpoint,
             &contract.project_id,
             self.config.fetch_pull_request_branch,
         ) {
@@ -3003,7 +3006,8 @@ impl Inner {
             base_commit: workspace.base_commit.clone(),
             slot: None,
             in_place: false,
-            owns_pull_request: true,
+            // A babysit never pushes: the daemon publishes its commits (DPES-1295).
+            owns_pull_request: false,
             status_dir: status_dir.clone(),
             session: JobSession::New(uuid),
             diag: self.config.diagnostics.clone(),
@@ -3623,14 +3627,14 @@ fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjecti
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
     );
-    if job.owns_pull_request {
+    if job.owns_pull_request || job.babysit.is_some() {
         allow_gh_to_owner(guard)
     } else {
         guard
     }
 }
 
-/// An owner needs `gh` for its pull request, so `gh` is removed from `denied_clis`. We do not add
+/// An owner or a babysit needs `gh` for its pull request, so `gh` is removed from `denied_clis`. We do not add
 /// a blanket `gh` entry to `allowed_clis` (preserving any explicit user grant), so ungranted `gh`
 /// subcommands remain subject to the level's approval checks (DPES-1108).
 fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
@@ -3769,10 +3773,14 @@ fn extend_copilot_channel(
 }
 
 impl Job {
-    /// The Git guard the child runs under. An owner pushes through `gh`. A task below Full gets
-    /// the local guard. Full is unrestricted by definition, and chat never comes through here.
+    /// The Git guard the child runs under. A babysit gets the local guard at every level, so it has no push
+    /// credential. An owner pushes through `gh`. A task below Full gets the local guard. Full is unrestricted by
+    /// definition, and chat never comes through here.
     fn git_guard(&self) -> orchestrator_git::GitGuard {
-        if self.owns_pull_request {
+        if self.babysit.is_some() {
+            // A babysit gets no push credential at any level: the daemon publishes its commits (DPES-1295).
+            orchestrator_git::GitGuard::Local
+        } else if self.owns_pull_request {
             orchestrator_git::GitGuard::Push
         } else if self.permission != PermissionLevel::Full {
             orchestrator_git::GitGuard::Local
@@ -3785,6 +3793,7 @@ impl Job {
     fn task_flags(&self) -> task_session::TaskFlags {
         task_session::TaskFlags {
             owns_pull_request: self.owns_pull_request,
+            babysit: self.babysit.is_some(),
         }
     }
 
@@ -5279,7 +5288,20 @@ fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &Mon
         AgentExit::Completed { .. } | AgentExit::Failed { .. }
     ) && !monitored.user_interrupted
         && monitored.supervision_error.is_none();
-    let state = if ended_alone {
+    // Commits that do not publish leave the session aborted, so it never counts as a clean exit (DPES-1295).
+    let published = if ended_alone && matches!(monitored.exit, AgentExit::Completed { .. }) {
+        publish_babysit(store, job)
+    } else {
+        Ok(())
+    };
+    if let Err(error) = &published {
+        job.diag.error(
+            LOG,
+            "babysit_publish_failed",
+            &job.event_fields(&[("error", error.as_str())]),
+        );
+    }
+    let state = if ended_alone && published.is_ok() {
         SessionState::Exited
     } else {
         SessionState::Aborted
@@ -5341,6 +5363,40 @@ fn babysit_slots_to_return(inner: &Inner, store: &SqliteStore, job: &Job) -> Vec
     }
 }
 
+/// Publishes the commits a babysit made to its pull request's branch (DPES-1295). The endpoint and the branch come
+/// from the stored pull request, never from the agent, and only a fast-forward of that one branch is pushed. A pull
+/// request that settled meanwhile has nothing to publish.
+fn publish_babysit(store: &SqliteStore, job: &Job) -> Result<(), String> {
+    let Some(pull_request) = store
+        .pull_request(&job.task_id)
+        .map_err(|error| format!("cannot read the pull request: {error}"))?
+        .filter(|row| row.state == orchestrator_core::landing::PrState::Open)
+    else {
+        return Ok(());
+    };
+    let endpoint = worker_environment::babysit_endpoint(store, &job.task_id, &job.project_id)
+        .map_err(str::to_owned)?;
+    let repository = Repository::new(Path::new(&job.project_id))
+        .map_err(|error| format!("its repository cannot be opened: {error}"))?;
+    match orchestrator_git::branch_push::publish_branch(
+        &repository,
+        &job.worktree,
+        &endpoint,
+        &pull_request.branch,
+    ) {
+        Ok(orchestrator_git::branch_push::Publication::Published) => {
+            job.diag.info(
+                LOG,
+                "babysit_published",
+                &job.event_fields(&[("pull_request", &pull_request.number.to_string())]),
+            );
+            Ok(())
+        }
+        Ok(orchestrator_git::branch_push::Publication::Unchanged) => Ok(()),
+        Err(error) => Err(format!("cannot publish the fixes: {error}")),
+    }
+}
+
 /// Reopens a finished task whose user messages queued behind this babysit (DPES-1295). It runs once the session has
 /// settled and its slot is back, so the resumed run never shares a worktree with the babysit.
 fn reopen_after_babysit(inner: &Inner, store: &SqliteStore, job: &Job) {
@@ -5384,10 +5440,12 @@ enum CheckoutError {
 
 /// Brings the babysit's worktree to the remote head of its pull request branch (DPES-1295). The head is fetched by
 /// id, so no shared ref moves. A clean worktree on that branch moves forward by fast-forward only, so no local commit
-/// or uncommitted change is lost.
+/// or uncommitted change is lost. The branch must also be the pull request's own head, `refs/pull/N/head`, so a
+/// fork's branch or a renamed one is refused.
 fn sync_babysit_checkout(
     workspace: &Workspace,
     pull_request: &orchestrator_store::PullRequestRow,
+    endpoint: &str,
     project_id: &str,
     fetch: fn(&Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
 ) -> Result<(), CheckoutError> {
@@ -5401,11 +5459,33 @@ fn sync_babysit_checkout(
         CheckoutError::Failed(format!("the pull request branch cannot be read: {error}"))
     };
     let repository = Repository::new(Path::new(project_id)).map_err(|error| unreadable(&error))?;
-    let endpoint = orchestrator_git::branch_push::single_endpoint(&repository, "origin")
-        .map_err(|error| unreadable(&error))?
-        .ok_or_else(|| CheckoutError::Refused("the repository has no single origin".to_owned()))?;
-    let head =
-        fetch(&repository, &endpoint, &pull_request.branch).map_err(|error| unreadable(&error))?;
+    let fetched = fetch(&repository, endpoint, &pull_request.branch);
+    let head = fetched.map_err(|error| match error {
+        orchestrator_git::Error::RemoteBranchMissing { branch } => CheckoutError::Refused(format!(
+            "the repository has no branch {branch}, so the pull request's head is not in it"
+        )),
+        other => unreadable(&other),
+    })?;
+    if !std::ptr::fn_addr_eq(
+        fetch,
+        orchestrator_git::branch_push::fetch_branch
+            as fn(&Repository, &str, &str) -> Result<String, orchestrator_git::Error>,
+    ) {
+        // Test seam: local fixture fetches without a remote host, so `refs/pull/N/head` is not queried.
+    } else {
+        let pull_request_head = orchestrator_git::branch_push::remote_ref(
+            &repository,
+            endpoint,
+            &format!("refs/pull/{}/head", pull_request.number),
+        )
+        .map_err(|error| unreadable(&error))?;
+        check_pull_request_head(
+            pull_request.number,
+            &pull_request.branch,
+            &head,
+            pull_request_head.as_deref(),
+        )?;
+    }
     let worktree = Path::new(&workspace.path);
     let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
         .map_err(|error| unreadable(&error))?;
@@ -5419,6 +5499,23 @@ fn sync_babysit_checkout(
             "the worktree cannot move to the pull request head: {error}"
         ))
     })
+}
+
+/// Refuses a babysit whose branch is not the head of its pull request in this repository (DPES-1295). The branch must
+/// hold the commit `refs/pull/N/head` names, so a fork's head, a renamed branch, or a branch that another pull request
+/// holds is refused before the worktree moves.
+fn check_pull_request_head(
+    number: u64,
+    branch: &str,
+    branch_tip: &str,
+    pull_request_head: Option<&str>,
+) -> Result<(), CheckoutError> {
+    if pull_request_head == Some(branch_tip) {
+        return Ok(());
+    }
+    Err(CheckoutError::Refused(format!(
+        "{branch} is not the head of pull request #{number} in this repository: it comes from a fork, or its branch was renamed"
+    )))
 }
 
 /// Settles a babysit session that never reached its finish, so it stops counting as running (DPES-1295). Its

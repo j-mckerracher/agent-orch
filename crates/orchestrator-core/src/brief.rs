@@ -972,7 +972,7 @@ pub fn render_babysit_batch(
     let intro = format!(
         "MCAO is babysitting pull request #{pull_request} for this finished task. Its branch is \
          {} and it merges into {}. You start in a fresh working copy of that branch, so the \
-         events below are your whole brief. Push to the branch and end your turn. Do not write \
+         events below are your whole brief. Commit your fixes and end your turn. Do not write \
          to the status file.",
         data(head_branch, QUOTED_FIELD_BYTES),
         data(base_branch, QUOTED_FIELD_BYTES),
@@ -980,14 +980,15 @@ pub fn render_babysit_batch(
     render_replies_batch(&intro, &babysit_delivery_rules(), replies)
 }
 
-/// The publication rules of a babysit (DPES-1295). The pull request already exists, so a babysit only updates its
-/// head branch: it never opens another pull request, never writes a status line, and never merges.
+/// The publication rules of a babysit (DPES-1295). The pull request already exists, so a babysit only changes its
+/// head branch: it commits there, MCAO publishes those commits, and it never opens another pull request, writes a
+/// status line, or merges.
 fn babysit_delivery_rules() -> String {
     "## Babysit publication rules\n\
-     This turn only fixes the pull request named above. Push your fixes to its head branch with \
-     `git push origin HEAD:<branch>`, using the branch named above. Never run `gh pr create`, never open another \
-     pull request, never merge, never force-push or rewrite pushed history, and never poll, sleep or run pr-watch. \
-     Do not write to the status file. End your turn once the fixes are pushed.\n"
+     This turn only fixes the pull request named above. Commit your fixes on its head branch and do not push: when \
+     your turn ends, MCAO publishes your commits to that branch and to no other. Never run `gh pr create`, never \
+     open another pull request, never merge, never force-push or rewrite pushed history, and never poll, sleep or \
+     run pr-watch. Do not write to the status file. End your turn once the fixes are committed.\n"
         .to_owned()
 }
 

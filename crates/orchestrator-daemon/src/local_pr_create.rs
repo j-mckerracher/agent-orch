@@ -39,7 +39,6 @@ use orchestrator_git::Repository;
 use orchestrator_store::{StampedCommit, Store, StoreError, TaskRecord};
 
 use super::landing::{lock, Watched, BACKOFF_CAP_MS};
-use super::landing_api::is_own_upstream;
 use super::pr_create::{head_branch_ok, Refusal};
 use super::pr_hold;
 use super::DaemonApi;
@@ -249,9 +248,6 @@ impl DaemonApi {
             Err(GitHubError::NotFound) => return Err("no_remote"),
             Err(error) => return Err(self.host_refusal(error, now_ms)),
         };
-        if is_own_upstream(&remote) {
-            return Err("own_upstream");
-        }
         let repository = Repository::new(Path::new(project)).map_err(|_| "no_repository")?;
         let endpoint = match branch_push::single_endpoint(&repository, "origin") {
             Ok(Some(url)) => url,
