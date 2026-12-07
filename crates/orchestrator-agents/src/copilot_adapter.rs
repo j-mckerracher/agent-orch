@@ -286,10 +286,13 @@ impl CopilotAdapter {
             }
             PermissionLevel::Full => {
                 let mut flags = vec!["--allow-all".to_owned()];
-                if task.owns_pull_request {
+                if task.owns_pull_request || task.babysit {
                     for rule in OWNER_SHELL_DENIALS {
                         flags.extend(["--deny-tool".to_owned(), rule.to_owned()]);
                     }
+                }
+                if task.babysit {
+                    flags.extend(pairs(&[("--deny-tool", "shell(git push)")]));
                 }
                 for cli in &cli_guard.denied_clis {
                     flags.extend(["--deny-tool".to_owned(), format!("shell({cli}:*)")]);
@@ -554,11 +557,12 @@ fn auto_flags(scratch: &Path, cli_guard: &CliGuardProjection, task: TaskFlags) -
         ("--deny-tool", "url"),
         ("--deny-tool", "memory"),
     ]));
-    if task.owns_pull_request {
+    if task.owns_pull_request || task.babysit {
         for rule in OWNER_SHELL_DENIALS {
             args.extend(["--deny-tool".to_owned(), rule.to_owned()]);
         }
-    } else {
+    }
+    if !task.owns_pull_request {
         args.extend(pairs(&[("--deny-tool", "shell(git push)")]));
     }
     for cli in &cli_guard.denied_clis {

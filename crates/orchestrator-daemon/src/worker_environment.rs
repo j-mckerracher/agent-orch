@@ -181,20 +181,49 @@ fn local_origin_default_branch(project_id: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_owned())
 }
 
-/// Whether MCAO may publish to `project_id` at all: the project is not local-only, publishing is switched on, its
-/// origin is a permitted HTTPS repository (never MCAO's own upstream), and its base branch is validated. A babysit
-/// pushes fixes to an existing pull request, so it needs these publication and destination checks, without the
-/// task's own kind and delivery (DPES-1295).
-pub(crate) fn publication_allowed(store: &SqliteStore, project_id: &str) -> bool {
-    let project_local_only =
-        landing_of(store, project_id).map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
-    let auto_create_pull_requests = store
-        .orchestrator_settings()
-        .is_ok_and(|settings| settings.auto_create_pull_requests);
-    !project_local_only
-        && auto_create_pull_requests
-        && project_has_permitted_https_origin(project_id)
-        && pull_request_base_for(store, project_id).is_some()
+/// The endpoint a babysit of `task_id`'s pull request may publish to (DPES-1295). The pull request's recorded
+/// repository is the authority: the project's one origin must be that repository, reached over plain HTTPS. The
+/// project's publishing switches do not gate it, because a babysit changes a pull request that already exists.
+/// Refusals name no URL, so a credential in an origin never reaches a log.
+pub(crate) fn babysit_endpoint(
+    store: &SqliteStore,
+    task_id: &str,
+    project_id: &str,
+) -> Result<String, &'static str> {
+    let (owner, name) = store
+        .pull_request_repo(task_id)
+        .ok()
+        .flatten()
+        .ok_or("the pull request's repository is not recorded")?;
+    let bound =
+        RepoRef::parse(&owner, &name).ok_or("the pull request's repository is not valid")?;
+    let repository = Repository::new(Path::new(project_id))
+        .map_err(|_| "the project repository cannot be opened")?;
+    let endpoint = branch_push::single_endpoint(&repository, "origin")
+        .ok()
+        .flatten()
+        .ok_or("the project does not have exactly one origin")?;
+    check_babysit_endpoint(&bound, &endpoint)?;
+    Ok(endpoint)
+}
+
+/// Whether `endpoint` is a plain HTTPS GitHub URL of `bound`, the repository the pull request belongs to, and
+/// `bound` is not MCAO's own upstream.
+fn check_babysit_endpoint(bound: &RepoRef, endpoint: &str) -> Result<(), &'static str> {
+    if is_own_upstream(bound) {
+        return Err("a babysit never publishes to MCAO's own upstream repository");
+    }
+    if !endpoint.starts_with("https://") || endpoint.contains('@') {
+        return Err("the origin is not a plain HTTPS URL without credentials");
+    }
+    let origin =
+        RepoRef::from_remote_url(endpoint).ok_or("the origin is not a GitHub repository")?;
+    if !origin.owner().eq_ignore_ascii_case(bound.owner())
+        || !origin.name().eq_ignore_ascii_case(bound.name())
+    {
+        return Err("the origin is not the repository the pull request belongs to");
+    }
+    Ok(())
 }
 
 /// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
@@ -641,6 +670,34 @@ mod tests {
             "claude-code",
             Auto,
         ));
+    }
+
+    #[test]
+    fn a_babysit_publishes_only_to_the_repository_its_pull_request_belongs_to() {
+        let bound = RepoRef::parse("acme", "widgets").unwrap();
+        assert_eq!(
+            check_babysit_endpoint(&bound, "https://github.com/acme/widgets"),
+            Ok(())
+        );
+        assert_eq!(
+            check_babysit_endpoint(&bound, "https://github.com/acme/gadgets"),
+            Err("the origin is not the repository the pull request belongs to")
+        );
+    }
+
+    #[test]
+    fn a_babysit_refuses_mcaos_own_upstream_ssh_and_a_credential_in_the_origin() {
+        let upstream = RepoRef::parse("mc-innersource", "motif-mcao").unwrap();
+        assert!(
+            check_babysit_endpoint(&upstream, "https://github.com/mc-innersource/motif-mcao")
+                .is_err()
+        );
+        let bound = RepoRef::parse("acme", "widgets").unwrap();
+        assert!(check_babysit_endpoint(&bound, "git@github.com:acme/widgets.git").is_err());
+        // Built at run time so the source holds no credential-shaped literal for the secret scanner.
+        let credentialed = ["https://user:", "TOKENVALUE", "@github.com/acme/widgets"].concat();
+        let refused = check_babysit_endpoint(&bound, &credentialed).unwrap_err();
+        assert!(!refused.contains("TOKENVALUE"));
     }
 
     #[test]

@@ -1100,11 +1100,23 @@ fn merge_and_force_denials() -> Vec<&'static str> {
         .collect()
 }
 
+/// The Bash denials a babysit has at every level: no push, because the daemon publishes its commits, and the
+/// owner's merge and force-push denials (DPES-1295).
+fn babysit_denials() -> Vec<&'static str> {
+    PUSH_DENIALS
+        .iter()
+        .copied()
+        .chain(merge_and_force_denials())
+        .collect()
+}
+
 /// The Bash denials a task worker has at Auto, beyond remote, credential and config. A worker
 /// that does not own its pull request cannot push; one that does may push, and never merges or
-/// rewrites pushed history.
+/// rewrites pushed history. A babysit has the babysit denials (see [`babysit_denials`]).
 fn auto_bash_denials(flags: TaskFlags) -> Vec<&'static str> {
-    if flags.owns_pull_request {
+    if flags.babysit {
+        babysit_denials()
+    } else if flags.owns_pull_request {
         merge_and_force_denials()
     } else {
         PUSH_DENIALS.to_vec()
@@ -1242,7 +1254,9 @@ impl ClaudeCodeAdapter {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-                let owner_denials = if flags.owns_pull_request {
+                let owner_denials = if flags.babysit {
+                    babysit_denials()
+                } else if flags.owns_pull_request {
                     merge_and_force_denials()
                 } else {
                     Vec::new()
@@ -2469,6 +2483,7 @@ mod tests {
             &owner_gh,
             TaskFlags {
                 owns_pull_request: true,
+                babysit: false,
             },
             &[],
         );
@@ -2512,6 +2527,7 @@ mod tests {
             &CliGuardProjection::default(),
             TaskFlags {
                 owns_pull_request: true,
+                babysit: false,
             },
             &[],
         );
@@ -2536,6 +2552,40 @@ mod tests {
                 "Bash(git * push *--mirror*)",
             ]
         );
+    }
+
+    /// A babysit never pushes, at Auto or Full, and keeps the owner's merge and force-push denials. The daemon
+    /// publishes its commits, so no push is left for the agent to make (DPES-1295).
+    #[test]
+    fn a_babysit_never_pushes_and_never_merges_at_auto_or_full() {
+        let babysit = TaskFlags {
+            owns_pull_request: false,
+            babysit: true,
+        };
+        for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+            let argv = ClaudeCodeAdapter::args_for_task(
+                level,
+                "do it",
+                None,
+                None,
+                None,
+                &CliGuardProjection::default(),
+                babysit,
+                &[],
+            );
+            let at = argv
+                .iter()
+                .position(|arg| arg == "--disallowedTools")
+                .unwrap();
+            for rule in [
+                "Bash(git push *)",
+                "Bash(git * push *)",
+                "Bash(gh pr merge *)",
+                "Bash(git push *--force*)",
+            ] {
+                assert!(argv[at + 1..].iter().any(|arg| arg == rule), "{rule}");
+            }
+        }
     }
 
     /// A task that does not own its pull request is argv-identical to before: the push denials at
