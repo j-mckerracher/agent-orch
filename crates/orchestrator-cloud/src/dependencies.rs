@@ -333,8 +333,15 @@ fn read_bundle(out: &Path, commit: &str) -> Result<DependencyBundle> {
         ));
     }
     let archive = out.join(ARCHIVE_NAME);
-    let bytes = fs::read(&archive)
+    let mut bytes = Vec::new();
+    File::open(&archive)
+        .and_then(|file| file.take(MAX_DEPENDENCY_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|_| local("mao-cloud prepare wrote no readable dependency archive"))?;
+    if bytes.len() as u64 > MAX_DEPENDENCY_BYTES {
+        return Err(refused(
+            "the dependency archive is larger than the 200 MiB the cloud admits",
+        ));
+    }
     if bytes.len() as u64 != record.dependency_size
         || sha256_hex(&bytes) != record.dependency_sha256
     {

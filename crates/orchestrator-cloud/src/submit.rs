@@ -446,7 +446,10 @@ fn load_archive(source: &SourceExport) -> Result<Vec<u8>> {
 /// Reads the dependency archive and checks it against the size and digest its bundle names, as `load_archive` does for
 /// the source. A changed bundle needs a new request id, so it is refused before any network call.
 fn load_dependencies(bundle: &DependencyBundle) -> Result<Vec<u8>> {
-    let bytes = std::fs::read(&bundle.archive)
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&bundle.archive)
+        .and_then(|file| file.take(bundle.size_bytes.saturating_add(1)).read_to_end(&mut bytes))
         .map_err(|_| Error::Local("the dependency archive could not be read".to_owned()))?;
     rule(
         bytes.len() as u64 == bundle.size_bytes && sha256_hex(&bytes) == bundle.sha256,

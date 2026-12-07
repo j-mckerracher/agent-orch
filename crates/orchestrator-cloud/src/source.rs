@@ -229,7 +229,14 @@ impl Scratch {
     pub(crate) fn create() -> Result<Self> {
         let path =
             std::env::temp_dir().join(format!("orchestrator-cloud-export-{}", Uuid::now_v7()));
-        fs::create_dir(&path).map_err(|error| {
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&path);
+        created.map_err(|error| {
             local(format!(
                 "cannot create the export scratch directory: {error}"
             ))
