@@ -542,13 +542,22 @@ async fn latest_attempt_id(
     Ok(attempt)
 }
 
-/// Whether a message may be queued now: the same key is not queued twice, no question holds the
-/// task, and no earlier pull request message waits for the worker.
+/// Whether a message may be queued now: the watch is active, the same key is not queued twice,
+/// no question holds the task, and no earlier pull request message waits for the worker.
 async fn may_queue(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     key: &str,
 ) -> Result<bool, StoreError> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT watch_state FROM pull_request_watch WHERE task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    if state.as_deref().is_some_and(|s| s != "active") {
+        return Ok(false);
+    }
     if message_queued(transaction, key).await? {
         return Ok(false);
     }

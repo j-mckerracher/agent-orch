@@ -621,10 +621,9 @@ impl SqliteStore {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
                 "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests \
-                 WHERE state = 'open' AND (changed_ms > ? OR (changed_ms = ? AND task_id > ?)) \
+                 WHERE state = 'open' AND (changed_ms, task_id) > (?, ?) \
                  ORDER BY changed_ms, task_id LIMIT ?"
             )))
-            .bind(after_changed_ms)
             .bind(after_changed_ms)
             .bind(&after_task_id)
             .bind(limit)
@@ -640,6 +639,19 @@ impl SqliteStore {
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM tasks WHERE archived_at IS NOT NULL \
                  UNION SELECT task_id FROM task_discards",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
+        })
+    }
+
+    /// Tasks whose pull request has already settled (merged or closed). Read in one query so the
+    /// discovery pass does not issue a per-task lookup for settled history.
+    pub fn settled_pull_request_task_ids(&self) -> Result<BTreeSet<String>, StoreError> {
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT task_id FROM pull_requests WHERE state IN ('merged', 'closed')",
             )
             .fetch_all(&pool)
             .await?;

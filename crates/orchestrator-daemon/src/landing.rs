@@ -388,6 +388,10 @@ impl DaemonApi {
             .store
             .archived_or_discarded_task_ids()
             .map_err(|_| ())?;
+        let settled = self
+            .store
+            .settled_pull_request_task_ids()
+            .map_err(|_| ())?;
         let open = self.open_pull_requests()?;
         let mut modes: HashMap<String, bool> = HashMap::new();
         let mut watched: Vec<(u64, Watched)> = Vec::new();
@@ -407,13 +411,7 @@ impl DaemonApi {
                 continue;
             }
             let row = open.get(&task.contract.id);
-            if row.is_none()
-                && self
-                    .store
-                    .pull_request(&task.contract.id)
-                    .map_err(|_| ())?
-                    .is_some()
-            {
+            if row.is_none() && settled.contains(&task.contract.id) {
                 // The task's pull request settled (merged or closed), so there is nothing to read.
                 continue;
             }
@@ -568,22 +566,20 @@ impl DaemonApi {
                 .map_err(|_| GitHubError::Failed("store"))?;
         }
 
+        let change = self
+            .store
+            .observe_pull_request(&seen, now)
+            .map_err(|_| GitHubError::Failed("store"))?;
         let ended = match view.state {
             PrState::Merged => Some("merged"),
             PrState::Closed => Some("closed"),
             _ => None,
         };
         if let Some(reason) = ended {
-            // Ended before the observation: a failed write fails this read, so the next read ends it again.
             self.store
                 .end_pull_request_watch(&task.task_id, reason, now)
                 .map_err(|_| GitHubError::Failed("store"))?;
         }
-        let change = self
-            .store
-            .observe_pull_request(&seen, now)
-            .map_err(|_| GitHubError::Failed("store"))?;
-        // The first repository a pull request is read from stays its repository: a merge grant
         // merges nowhere else.
         self.store
             .bind_pull_request_repo(&task.task_id, repo.owner(), repo.name())

@@ -24,3 +24,7 @@ WHERE task_id IN (SELECT task_id FROM pull_requests WHERE state IN ('merged', 'c
 UPDATE pull_request_watch
 SET watch_state = 'capped'
 WHERE watch_state = 'active' AND stopped_reason IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS pull_requests_open_changed_idx
+    ON pull_requests (changed_ms, task_id)
+    WHERE state = 'open';
