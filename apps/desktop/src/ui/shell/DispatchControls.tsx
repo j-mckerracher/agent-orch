@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
-import { asDaemonError, type DaemonError } from "../../daemon/errors";
+import type { DaemonError } from "../../daemon/errors";
 import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
@@ -17,6 +17,7 @@ import type {
   SurfaceReceipt,
   SurfaceResult,
 } from "../../sources/surfaces/types";
+import { ActionStatus, useAction } from "../action";
 import { canCancel } from "../format";
 import { useGate, useServices, useStore, useSurface } from "../services";
 import { Button, Pill } from "../theme";
@@ -94,7 +95,7 @@ export function DispatchControls() {
   const [stopConfirmScope, setStopConfirmScope] = useState<BulkStopScope | null>(null);
   const [bulkStopping, setBulkStopping] = useState(false);
   const [pauseNonce, setPauseNonce] = useState(0);
-  const [pausePending, setPausePending] = useState(false);
+  const pause = useAction();
   const [pauseOverride, setPauseOverride] = useState<{ paused: boolean; nonce: number } | null>(null);
   const [receipts, setReceipts] = useState<SurfaceReceipt[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -185,11 +186,9 @@ export function DispatchControls() {
       setReceipts((all) => [...all, receipt]);
       return;
     }
-    if (pausePending || !canTogglePause || workPauseState === "unknown") return;
+    if (!canTogglePause || workPauseState === "unknown") return;
     const nextPaused = workPauseState !== "paused";
-    setPausePending(true);
-    setErrorAction(nextPaused ? "Pausing new dispatch" : "Resuming dispatch");
-    try {
+    await pause.run(nextPaused ? "Pausing new dispatch…" : "Resuming dispatch…", async () => {
       const receipt = await settingsSource.setGroups({ workPaused: nextPaused });
       const nextNonce = pauseNonce + 1;
       setPauseOverride({
@@ -198,13 +197,12 @@ export function DispatchControls() {
       });
       setPauseNonce(nextNonce);
       window.dispatchEvent(new Event("mcao:work-pause-changed"));
-      announce(nextPaused ? "Work paused: orchestrators stopped assigning new work." : "Work resumed: orchestrators may assign work.");
-    } catch (thrown) {
-      setError(asDaemonError(thrown));
-    } finally {
-      setPausePending(false);
-    }
-  }, [fixture, source, pausePending, canTogglePause, workPauseState, settingsSource, pauseNonce]);
+      return {
+        kind: "saved",
+        text: nextPaused ? "Work paused: orchestrators stopped assigning new work." : "Work resumed: orchestrators may assign work.",
+      };
+    });
+  }, [fixture, source, canTogglePause, workPauseState, settingsSource, pauseNonce, pause.run]);
 
   const running = snapshot?.running ?? [];
   const queued = snapshot?.queued ?? [];
@@ -334,18 +332,21 @@ export function DispatchControls() {
           {pauseReason}
         </span>
       )}
-      <Button
-        className="top-dispatch-pause"
-        variant={workPauseState === "paused" ? "primary" : "secondary"}
-        pending={pausePending}
-        disabled={pauseReason !== null}
-        title={pauseReason ?? undefined}
-        aria-describedby={pauseReason !== null ? pauseReasonId : undefined}
-        onClick={() => void toggleWorkPause()}
-      >
-        <span className="top-dispatch-dot" aria-hidden="true" />
-        {workPauseState === "paused" ? "Resume dispatch" : "Pause new dispatch"}
-      </Button>
+      <span className="top-dispatch-pause-group">
+        <Button
+          className="top-dispatch-pause"
+          variant={workPauseState === "paused" ? "primary" : "secondary"}
+          pending={pause.pending}
+          disabled={pauseReason !== null}
+          title={pauseReason ?? undefined}
+          aria-describedby={pauseReason !== null ? pauseReasonId : undefined}
+          onClick={() => void toggleWorkPause()}
+        >
+          <span className="top-dispatch-dot" aria-hidden="true" />
+          {workPauseState === "paused" ? "Resume dispatch" : "Pause new dispatch"}
+        </Button>
+        <ActionStatus action={pause} className="top-dispatch-pause-status" />
+      </span>
       <Button
         id={menuTriggerId}
         className="top-dispatch-trigger"
