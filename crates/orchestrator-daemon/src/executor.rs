@@ -2748,7 +2748,10 @@ impl Inner {
             return self.refuse_babysit(&task_id, "publication is not allowed for this project");
         }
         let Some(agent) = babysit_agent(contract, |agent| agent_installed(self, agent)) else {
-            return self.raise_babysit_question(&task_id, pull_request.number);
+            return self.refuse_babysit(
+                &task_id,
+                "no agent that enforces merge denials can run this task's permission level",
+            );
         };
         let Some(previous) = store
             .list_workspaces()
@@ -2943,41 +2946,6 @@ impl Inner {
             &[("task_id", task_id), ("detail", detail)],
         );
         Ok(())
-    }
-
-    /// Raises the question that asks the user to sign in an agent able to babysit the pull request.
-    fn raise_babysit_question(&self, task_id: &str, number: u64) -> Result<(), String> {
-        let stance = self
-            .store
-            .orchestrator_settings()
-            .map_err(|error| format!("cannot read the question stance: {error}"))?
-            .question_stance;
-        let question = format!(
-            "MCAO cannot babysit pull request #{number}: no agent that enforces merge denials can run \
-             this task's permission level. Sign in to Claude Code or GitHub Copilot, then answer Keep going."
-        );
-        let id = crate::idempotency::stable_id(
-            BABYSIT_QUESTION_KEY,
-            &format!("{task_id}\n{}", unix_now_ms()),
-        );
-        self.store
-            .raise_question_detailed(
-                &id,
-                Some(task_id),
-                None,
-                None,
-                &question,
-                &[orchestrator_core::question::QuestionOption::from(
-                    BABYSIT_KEEP_GOING.to_owned(),
-                )],
-                None,
-                Some(BABYSIT_QUESTION_KEY),
-                orchestrator_store::QuestionRaiser::Orchestrator,
-                orchestrator_core::question::QuestionRouting::User,
-                stance,
-            )
-            .map(drop)
-            .map_err(|error| format!("cannot raise the babysit question: {error}"))
     }
 }
 
@@ -5091,8 +5059,6 @@ const BABYSIT_AGENTS: [&str; 2] = ["claude-code", COPILOT_AGENT];
 const BABYSIT_PREPARATION_FAILED: &str = "preparation_failed";
 /// The start of the error for a babysit launch the agent refused. A refused launch is permanent, so the watch stops.
 const BABYSIT_LAUNCH_REFUSED: &str = "the babysit launch was refused";
-const BABYSIT_QUESTION_KEY: &str = "pr-babysit-agent";
-const BABYSIT_KEEP_GOING: &str = "Keep going";
 
 /// The agent that babysits a finished task's pull request (DPES-1295): the task's own agent when it can, else
 /// the first of Claude Code and GitHub Copilot that can. A babysit never runs on an agent without
