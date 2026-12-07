@@ -49,7 +49,6 @@ export function TaskConversation({ taskId, questionId, projectId, state, session
   const [turns, setTurns] = useState<Turn[]>([]);
   // An answered question stays in the thread as a turn, so the open copy of it is hidden once it is one.
   const open = reply.question && !turns.some((turn) => turn.key === reply.question?.id) ? reply.question : undefined;
-  const announcement = reply.questions.announcement;
   // The session's output and thinking carry no times, so they come first and what was said in this window follows.
   const said = (
     <>
@@ -61,15 +60,9 @@ export function TaskConversation({ taskId, questionId, projectId, state, session
           <Markdown text={open.question} />
         </Bubble>
       )}
-      {/* A refused answer is shown as an alert beside the reply box, not here. */}
-      {announcement !== "" && !reply.answerFailed && (
-        <div className="ws-state">
-          <p role="status">{announcement}</p>
-        </div>
-      )}
     </>
   );
-  const scrollKey = `${turns.length}:${open?.id ?? ""}:${announcement}`;
+  const scrollKey = `${turns.length}:${open?.id ?? ""}`;
   const label = `Conversation with ${agent}`;
   return (
     <section aria-label="Agent conversation" className="ps-section task-chat">

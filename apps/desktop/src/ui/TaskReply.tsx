@@ -4,11 +4,12 @@ import { APPROVER_REQUIRED_NOTICE, type DaemonError } from "../daemon/errors";
 import type { SkillSummary, TaskState } from "../daemon/types";
 import { attachmentRefusalOf } from "../sources/surfaces/conversationLive";
 import type { QuestionItem } from "../sources/surfaces/types";
+import { ActionStatus } from "./action";
 import { ChatComposer } from "./chat/ChatComposer";
 import { imageTextBudgetFor, type PendingAttachments } from "./chat/pendingAttachments";
 import { type Gate, useGate, useServices, useStore } from "./services";
 import { Button } from "./theme";
-import { ErrorNotice, Notice } from "./widgets";
+import { ErrorNotice } from "./widgets";
 import { type QuestionsModel, useQuestions } from "./views/review/useQuestions";
 
 /** One thing the person said (or the question they answered) in this window. The daemon keeps no message history to read back. `at` is an ISO instant. */
@@ -63,10 +64,8 @@ export interface TaskReplyModel {
   reason: string | null;
   question: QuestionItem | undefined;
   questions: QuestionsModel;
-  /** Sends an answer; resolves true when the daemon confirmed it. A refusal sets `answerFailed`. */
+  /** Sends an answer; resolves true when the daemon confirmed it. Its outcome shows beside the reply box (`questions.action`). */
   answer: (question: QuestionItem, text: string) => Promise<boolean>;
-  /** The last answer was refused: the reason is `questions.announcement`, shown as an alert with Retry. */
-  answerFailed: boolean;
   state: TaskState;
 }
 
@@ -82,21 +81,15 @@ function blockedReason(gate: Gate, state: TaskState): string | null {
 export function useTaskReply(taskId: string, state: TaskState, questionId?: string): TaskReplyModel {
   const base = blockedReason(useGate(), state);
   const questions = useQuestions(base === null);
-  const [answerFailed, setAnswerFailed] = useState(false);
-  const answer = async (question: QuestionItem, text: string) => {
-    setAnswerFailed(false);
-    const ok = await questions.answer(question, text);
-    setAnswerFailed(!ok);
-    return ok;
-  };
-  if (base !== null) return { reason: base, question: undefined, questions, answer, answerFailed, state };
+  const answer = questions.answer;
+  if (base !== null) return { reason: base, question: undefined, questions, answer, state };
   // Without the list the app cannot tell whether a question is open, so a message could queue behind one.
   const unknown = !questions.supported
     ? "This daemon does not report open questions, so the app cannot tell whether one is open."
     : (questions.unavailable ?? (questions.loading ? "Checking whether a question is open." : null));
   const open = questions.items.filter((item) => item.taskId === taskId && item.state === "open");
   const question = unknown === null ? (open.find((item) => item.id === questionId) ?? open[0]) : undefined;
-  return { reason: unknown, question, questions, answer, answerFailed, state };
+  return { reason: unknown, question, questions, answer, state };
 }
 
 /** What the person is told once the daemon accepts a message. The wording follows the task's state when it was sent. */
@@ -143,6 +136,9 @@ export function TaskReply({
   const [interrupting, setInterrupting] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [error, setError] = useState<DaemonError | null>(null);
+  // Set while a steer is in flight; steerError is the refusal that a steer's Retry belongs to.
+  const [steering, setSteering] = useState(false);
+  const [steerError, setSteerError] = useState<DaemonError | null>(null);
   // The message whose outcome is unknown, as it was sent. Sending again replays it exactly, so the daemon's request key
   // matches the first send even if the task has changed state since.
   const [unsettled, setUnsettled] = useState<MessageRequest | null>(null);
@@ -260,16 +256,20 @@ export function TaskReply({
   const steer = async () => {
     if (!canSend || !running || unsettled !== null) return;
     setSending(true);
+    setSteering(true);
     setSent(null);
     setError(null);
+    setSteerError(null);
     const result = await data.steerTask(taskId, text);
     setSending(false);
+    setSteering(false);
     if (result.ok) {
       history.push(historyKey, text);
       onTurns([{ key: `message-${nextMessage++}`, from: "you", text, at: new Date().toISOString() }]);
       setText("");
       setSent("Steered. The agent received your message.");
     } else {
+      setSteerError(result.error);
       setError(result.error);
     }
   };
@@ -335,25 +335,26 @@ export function TaskReply({
         attachmentNotice={pictures.notice}
       />
       <div aria-live="polite" className="ws-feedback">
+        {steering && <p role="status">Steering the agent…</p>}
         {sent && <p role="status">{sent}</p>}
         {error && <SendError error={error} />}
+        {error !== null && error === steerError && (
+          <p>
+            <Button variant="quiet" disabled={!canSend || !running} onClick={() => void steer()}>
+              Retry
+            </Button>
+          </p>
+        )}
         {question && unsettled !== null && (
           <p role="status">
             A previous message has an unknown outcome.{" "}
-            <Button variant="quiet" disabled={reason !== null || sending} onClick={() => void submit(unsettled)}>
+            <Button variant="quiet" disabled={reason !== null} pending={sending} onClick={() => void submit(unsettled)}>
               Retry previous message
             </Button>
           </p>
         )}
       </div>
-      {reply.answerFailed && (
-        <Notice tone="bad" role="alert">
-          {questions.announcement}{" "}
-          <Button variant="quiet" onClick={() => void send()}>
-            Retry
-          </Button>
-        </Notice>
-      )}
+      <ActionStatus action={questions.action} />
     </>
   );
 }

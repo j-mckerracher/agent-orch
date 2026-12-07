@@ -1,11 +1,11 @@
 /**
  * Steer panel for one running session: attach as the single writer, send a steer, detach.
- * Pi only. The daemon decides every refusal; this panel shows them and never retries.
+ * Pi only. The daemon decides every refusal; this panel shows it and offers Retry for the same call.
  */
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { SessionClaim, SessionSteer } from "../../../daemon/api";
-import { isMissingFeature, type DaemonError } from "../../../daemon/errors";
-import { ErrorNotice } from "../../widgets";
+import { isMissingFeature, presentError, type DaemonError } from "../../../daemon/errors";
+import { ActionStatus, useAction, type Outcome } from "../../action";
 import { Control, DisabledAction } from "./common";
 
 export type SteerResult<T> = { ok: true; value: T } | { ok: false; error: DaemonError };
@@ -28,9 +28,16 @@ export const STEER_MAX_BYTES = 8192;
 
 const encoder = new TextEncoder();
 
-interface Failure {
-  error: DaemonError;
-  action: string;
+/** The steer control a status line belongs to. */
+type SteerControl = "attach" | "detach" | "send";
+
+/** A refused call for the status line: its reason, next step and the daemon's own detail, as ErrorNotice shows them. */
+function refused(label: string, error: DaemonError): Outcome {
+  const { reason, nextStep } = presentError(error);
+  const detail = `${error.kind}${error.code !== null ? ` ${error.code}` : ""}: ${error.message}`;
+  return error.committed
+    ? { kind: "committed", text: `${label}: ${reason} ${nextStep} (${detail})` }
+    : { kind: "failed", text: `${label} failed. ${reason} ${nextStep} (${detail})` };
 }
 
 export function SteerPanel({ target, actions }: { target: SteerTarget; actions: SteerActions | null }) {
@@ -56,12 +63,12 @@ function SteerFrame({ children }: { children: ReactNode }) {
 function SteerControls({ target, actions }: { target: SteerTarget; actions: SteerActions }) {
   const [writer, setWriter] = useState(false);
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
-  const [outcome, setOutcome] = useState<SessionSteer["disposition"] | null>(null);
-  const [heldElsewhere, setHeldElsewhere] = useState(false);
-  // `busy` lags a render behind; this ref stops a second request starting before the first settles.
-  const inFlight = useRef(false);
+  const [control, setControl] = useState<SteerControl | null>(null);
+  // The last refusal, so the notes below can name it. Cleared when the next call starts.
+  const [refusal, setRefusal] = useState<DaemonError | null>(null);
+  // One call runs at a time, so one status line serves all three controls. It sits below them and outside the writer
+  // and observer branches, so a refused steer that drops the claim keeps its error on screen.
+  const action = useAction();
   const counterId = useId();
 
   if (!target.running) {
@@ -82,54 +89,53 @@ function SteerControls({ target, actions }: { target: SteerTarget; actions: Stee
     );
   }
 
-  async function run<T>(action: string, call: () => Promise<SteerResult<T>>): Promise<SteerResult<T> | null> {
-    if (inFlight.current) return null;
-    inFlight.current = true;
-    setBusy(true);
-    setFailure(null);
-    setOutcome(null);
-    try {
-      const result = await call();
-      if (!result.ok) setFailure({ error: result.error, action });
-      return result;
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
+  const start = (which: SteerControl, label: string, call: () => Promise<Outcome>) => {
+    setControl(which);
+    setRefusal(null);
+    void action.run(label, call);
+  };
+  // Keeps a refusal for the notes below and returns it as the status line's Outcome.
+  const refuse = (label: string, error: DaemonError): Outcome => {
+    setRefusal(error);
+    return refused(label, error);
+  };
 
-  const attach = async () => {
-    const result = await run("Attaching to the session", () => actions.attach());
-    // The daemon grants the claim only when it is free; otherwise this connection only observes.
-    if (result?.ok) {
+  const attach = () =>
+    start("attach", "Attaching to the session…", async (): Promise<Outcome> => {
+      const result = await actions.attach();
+      if (!result.ok) return refuse("Attaching to the session", result.error);
+      // The daemon grants the claim only when it is free; otherwise this connection only observes.
       setWriter(result.value.writer);
-      setHeldElsewhere(!result.value.writer);
-    }
-  };
+      return result.value.writer
+        ? { kind: "saved", text: "Attached. You can steer this session." }
+        : { kind: "committed", text: "Another connection holds the steer claim for this session. Viewing is read-only." };
+    });
 
-  const detach = async () => {
-    const result = await run("Detaching from the session", () => actions.detach());
-    if (result?.ok) {
+  const detach = () =>
+    start("detach", "Detaching from the session…", async (): Promise<Outcome> => {
+      const result = await actions.detach();
+      if (!result.ok) return refuse("Detaching from the session", result.error);
       setWriter(false);
-      setHeldElsewhere(false);
-    }
-  };
+      return { kind: "saved", text: "Detached. Viewing is read-only." };
+    });
 
-  const send = async () => {
-    const result = await run("Sending the steer", () => actions.steer(text));
-    if (result?.ok) {
+  const send = () =>
+    start("send", "Sending the steer…", async (): Promise<Outcome> => {
+      const result = await actions.steer(text);
+      if (!result.ok) {
+        // A lost claim drops to the observer state; the error and the text stay on screen.
+        if (result.error.kind === "steer-not-writer") setWriter(false);
+        return refuse("Sending the steer", result.error);
+      }
       setText("");
-      setOutcome(result.value.disposition);
-    } else if (result?.error.kind === "steer-not-writer") {
-      // The claim is gone; drop to the observer state and keep the error and the text.
-      setWriter(false);
-    }
-  };
+      return result.value.disposition === "queued"
+        ? { kind: "saved", text: "Pi queued the steer. It is delivered after the current tool calls; that is not a read receipt." }
+        : { kind: "saved", text: "Pi handled the steer." };
+    });
 
+  const busy = action.pending;
   const bytes = encoder.encode(text).length;
   const overLimit = bytes > STEER_MAX_BYTES;
-  // The daemon reports an unconfirmed steer as its own kind: delivery may or may not have happened.
-  const unknownOutcome = failure?.error.kind === "steer-unconfirmed";
 
   return (
     <SteerFrame>
@@ -141,7 +147,11 @@ function SteerControls({ target, actions }: { target: SteerTarget; actions: Stee
             rows={3}
             value={text}
             disabled={busy}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              // Editing the draft ends a refusal, so its Retry never sends the text it replaced.
+              action.clear();
+            }}
           />
           <p id={counterId} className="agents-reason">
             {`${bytes} of ${STEER_MAX_BYTES} bytes`}
@@ -152,37 +162,35 @@ function SteerControls({ target, actions }: { target: SteerTarget; actions: Stee
             label="Send steer"
             variant="primary"
             disabled={busy || text.trim() === "" || overLimit}
+            pending={busy && control === "send"}
             reason={null}
             onClick={() => void send()}
           />
-          <Control label="Detach" variant="secondary" disabled={busy} reason={null} onClick={() => void detach()} />
-          {outcome === "queued" && (
-            <p role="status">
-              Pi queued the steer. It is delivered after the current tool calls; that is not a read receipt.
-            </p>
-          )}
-          {outcome === "handled" && <p role="status">Pi handled the steer.</p>}
+          <Control
+            label="Detach"
+            variant="secondary"
+            disabled={busy}
+            pending={busy && control === "detach"}
+            reason={null}
+            onClick={() => void detach()}
+          />
         </>
       ) : (
         <Control
           label="Attach to steer"
           variant="secondary"
           disabled={busy}
+          pending={busy && control === "attach"}
           reason="Viewing is read-only until you attach."
           onClick={() => void attach()}
         />
       )}
-      {heldElsewhere && (
-        <p role="status">Another connection holds the steer claim for this session. Viewing is read-only.</p>
+      <ActionStatus action={action} />
+      {refusal !== null && isMissingFeature(refusal) && (
+        <p role="status">This daemon does not support steering. Update the daemon.</p>
       )}
-      {failure && (
-        <>
-          <ErrorNotice error={failure.error} action={failure.action} />
-          {isMissingFeature(failure.error) && <p role="status">This daemon does not support steering. Update the daemon.</p>}
-          {unknownOutcome && (
-            <p role="status">Delivery is unknown. Send again only if a duplicate is acceptable.</p>
-          )}
-        </>
+      {refusal?.kind === "steer-unconfirmed" && (
+        <p role="status">Delivery is unknown. Send again only if a duplicate is acceptable.</p>
       )}
     </SteerFrame>
   );
