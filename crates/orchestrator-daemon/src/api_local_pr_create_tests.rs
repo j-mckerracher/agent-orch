@@ -634,11 +634,10 @@ fn a_project_that_is_local_only_is_never_offered_a_pull_request() {
 #[test]
 fn the_pull_request_may_target_motif_mcao_itself() {
     let local = local();
-    local
-        .github
-        .set_repo(RepoRef::parse("mc-innersource", "motif-mcao").unwrap());
+    let mcao = RepoRef::parse("mc-innersource", "motif-mcao").unwrap();
+    local.github.set_repo(mcao.clone());
+    local.github.set_branch_head(&mcao, BRANCH, &local.head);
     switch_on(&local.api);
-
     local.api.local_pr_create_pending(NOW);
 
     assert_eq!(refusal(&local.api), None);
