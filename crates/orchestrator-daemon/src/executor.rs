@@ -4272,7 +4272,12 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         known_session,
     );
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
-    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx);
+    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx.clone());
+    // A stop that settled the watch before this channel existed found no session to interrupt. Checking once the
+    // channel is registered closes that window, since a stop that comes later finds the channel.
+    if job.babysit.is_some() && babysit_watch_settled(store, &job.task_id) {
+        let _ = cmd_tx.try_send(TurnCommand::Interrupt);
+    }
     let board = Some(inner.board.as_ref());
     let steers = inner
         .config
@@ -5408,6 +5413,20 @@ pub(crate) fn record_report(
 
 fn fail_before_agent_exit(store: &SqliteStore, job: &Job, failure_reason: Option<&str>) {
     fail_records(store, job, SessionState::Aborted, failure_reason);
+}
+
+/// Whether the watch of a babysit's task ended or was stopped, so its session must stop (DPES-1295).
+fn babysit_watch_settled(store: &SqliteStore, task_id: &str) -> bool {
+    store
+        .pull_request_watch(task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|watch| {
+            matches!(
+                watch.watch_state,
+                orchestrator_store::WatchState::Ended | orchestrator_store::WatchState::Stopped
+            )
+        })
 }
 
 /// Records that a run never started. A babysit settles only its own session and lease, because its task is
