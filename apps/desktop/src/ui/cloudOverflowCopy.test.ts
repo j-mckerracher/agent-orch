@@ -91,30 +91,30 @@ describe("placementReasonLine", () => {
 describe("dataBoundarySentence", () => {
   it("names the agent and model and says what is and is not sent", () => {
     expect(dataBoundarySentence("omp", "gpt-5")).toBe(
-      "Overflowed tasks run on OMP (gpt-5). What is sent: the repository reference and the pushed base commit. No file content and no secrets.",
+      "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
     );
   });
 
   it("leaves the model out when none is named", () => {
     expect(dataBoundarySentence("claude-code", null)).toBe(
-      "Overflowed tasks run on Claude Code. What is sent: the repository reference and the pushed base commit. No file content and no secrets.",
+      "Overflowed tasks run on claude-code. What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
     );
   });
 
   it("does not invent an agent when none is named", () => {
     expect(dataBoundarySentence(null, null)).toBe(
-      "Overflowed tasks run on a cloud agent the daemon did not name. What is sent: the repository reference and the pushed base commit. No file content and no secrets.",
+      "Overflowed tasks run on a cloud agent the daemon did not name. What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
     );
   });
 });
 
 describe("cloudAgentLine", () => {
   it("names the agent, model and thinking", () => {
-    expect(cloudAgentLine({ agent: "claude-code", model: "sonnet", thinking: "high" })).toBe("Cloud agent: Claude Code, model sonnet, thinking high.");
+    expect(cloudAgentLine({ agent: "claude-code", model: "sonnet", thinking: "high" })).toBe("Cloud agent: claude-code, model sonnet, thinking high.");
   });
 
   it("leaves out a name the daemon did not send", () => {
-    expect(cloudAgentLine({ agent: "omp", model: null, thinking: null })).toBe("Cloud agent: OMP.");
+    expect(cloudAgentLine({ agent: "omp", model: null, thinking: null })).toBe("Cloud agent: omp.");
   });
 
   it("says the agent is not reported when none is named", () => {

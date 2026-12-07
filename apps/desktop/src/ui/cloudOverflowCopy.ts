@@ -3,7 +3,6 @@
  * project-card labels, the degrade strings, and the cloud agent naming. Views import from here; no overflow
  * text is written inline elsewhere. The CLI keeps the same wording in its own function.
  */
-import { agentDisplayName } from "../daemon/agentDisplayNames";
 import type { PlacementReason } from "../daemon/placement";
 
 export const PLACEMENT_BADGE = "Cloud";
@@ -57,18 +56,18 @@ export function placementReasonLine(reason: PlacementReason | null, phase: Place
 /** The cloud agent, model and thinking. A name the daemon did not send is left out, never invented. */
 export function cloudAgentLine(names: { agent: string | null; model: string | null; thinking: string | null }): string {
   if (names.agent === null) return UNREPORTED_AGENT;
-  const parts = [`Cloud agent: ${agentDisplayName(names.agent)}`];
+  const parts = [`Cloud agent: ${names.agent}`];
   if (names.model !== null) parts.push(`model ${names.model}`);
   if (names.thinking !== null) parts.push(`thinking ${names.thinking}`);
   return `${parts.join(", ")}.`;
 }
 
-const BOUNDARY_TAIL = "What is sent: the repository reference and the pushed base commit. No file content and no secrets.";
+const BOUNDARY_TAIL = "What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.";
 
 /** The data boundary the settings and the project card show beside the cloud agent. */
 export function dataBoundarySentence(agent: string | null, model: string | null): string {
   if (agent === null) return `Overflowed tasks run on a cloud agent the daemon did not name. ${BOUNDARY_TAIL}`;
-  const who = model === null ? agentDisplayName(agent) : `${agentDisplayName(agent)} (${model})`;
+  const who = model === null ? agent : `${agent} (${model})`;
   return `Overflowed tasks run on ${who}. ${BOUNDARY_TAIL}`;
 }
 
