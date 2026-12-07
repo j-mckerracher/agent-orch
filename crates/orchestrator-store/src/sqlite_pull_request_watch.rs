@@ -14,6 +14,7 @@ use orchestrator_core::task::TaskState;
 use sqlx::{Row, Sqlite, Transaction};
 
 use crate::sqlite_conversations::corrupt;
+use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{bump_task_version, encode, validate_task_id};
 use crate::sqlite_pull_request_claims::waits_for_pull_request;
 use crate::sqlite_pull_requests::{PULL_REQUEST_COLUMNS, PullRequestRow, pull_request_from_row};
@@ -68,6 +69,16 @@ impl WatchState {
             "stopped" => Some(Self::Stopped),
             "ended" => Some(Self::Ended),
             _ => None,
+        }
+    }
+
+    /// The wire word the orchestrator and the app read.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Capped => "capped",
+            Self::Stopped => "stopped",
+            Self::Ended => "ended",
         }
     }
 }
@@ -388,18 +399,17 @@ impl SqliteStore {
         let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let open: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pull_requests WHERE task_id = ? AND state = 'open')",
+            let number: Option<i64> = sqlx::query_scalar(
+                "SELECT number FROM pull_requests WHERE task_id = ? AND state = 'open'",
             )
             .bind(&task_id)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await?;
-            let attempt_id = if open {
-                latest_attempt_id(&mut transaction, &task_id).await?
-            } else {
-                None
+            let attempt_id = match number {
+                Some(_) => latest_attempt_id(&mut transaction, &task_id).await?,
+                None => None,
             };
-            let Some(attempt_id) = attempt_id else {
+            let (Some(number), Some(attempt_id)) = (number, attempt_id) else {
                 transaction.commit().await?;
                 return Ok(false);
             };
@@ -418,6 +428,16 @@ impl SqliteStore {
             .execute(&mut *transaction)
             .await?
             .rows_affected();
+            if written > 0 {
+                append_durable_event(
+                    &mut transaction,
+                    &task_id,
+                    None,
+                    "pr.watch_stopped",
+                    &serde_json::json!({"task_id": task_id, "pr_number": number, "reason": reason}),
+                )
+                .await?;
+            }
             transaction.commit().await?;
             Ok(written > 0)
         })

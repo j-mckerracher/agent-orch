@@ -29,9 +29,12 @@ use orchestrator_core::pr_feedback::{
 };
 use orchestrator_core::question::{MAX_QUESTION_BYTES, QuestionOption};
 use orchestrator_git::github::{CheckDetail, GitHubError, PullRequestView};
-use orchestrator_store::{PullRequestMessage, PullRequestRow, PullRequestWatch, SessionWindow};
+use orchestrator_store::{
+    PullRequestMessage, PullRequestRow, PullRequestWatch, SessionWindow, WatchState,
+};
 use sha2::{Digest, Sha256};
 
+use super::actions::ActionError;
 use super::idempotency;
 use super::landing::{BACKOFF_CAP_MS, lock, trim};
 use super::*;
@@ -603,6 +606,96 @@ impl DaemonApi {
                     && question.key.as_deref() == Some(CAP_QUESTION_KEY)
             })
         })
+    }
+}
+
+/// The reason a watch the user stopped carries for the rest of its life.
+pub(crate) const USER_STOPPED: &str = "user_stopped";
+
+/// A pull request's watch as the orchestrator and the app read it. A pull request the watch has not
+/// read yet is active, with no resumes.
+pub(crate) struct WatchView {
+    pub(crate) state: WatchState,
+    pub(crate) stopped_reason: Option<String>,
+    pub(crate) resumes_total: u32,
+}
+
+/// The watch of `task_id`'s pull request, as [`WatchView`] shows it.
+pub(crate) fn watch_view(store: &SqliteStore, task_id: &str) -> Result<WatchView, StoreError> {
+    Ok(match store.pull_request_watch(task_id)? {
+        Some(watch) => WatchView {
+            state: watch.watch_state,
+            stopped_reason: watch.stopped_reason,
+            resumes_total: watch.resumes_total,
+        },
+        None => {
+            let settled = store
+                .pull_request(task_id)?
+                .is_some_and(|pr| pr.state != orchestrator_core::landing::PrState::Open);
+            WatchView {
+                state: if settled {
+                    WatchState::Ended
+                } else {
+                    WatchState::Active
+                },
+                stopped_reason: None,
+                resumes_total: 0,
+            }
+        }
+    })
+}
+
+impl DaemonApi {
+    /// `pr.stop_watch`: stops the watch of `task_id`'s open pull request at the user's request, and asks
+    /// the agent session that babysits it to stop. The task keeps its state: nothing fails or cancels
+    /// it, and no later watch pass reads or resumes it. A watch already stopped succeeds again. Refused
+    /// when `pr_number` is not the task's open pull request, or when that pull request already merged
+    /// or closed, since its watch has ended.
+    pub(crate) fn stop_pr_watch_for_user(
+        &self,
+        task_id: &str,
+        pr_number: u64,
+        now_ms: u64,
+    ) -> Result<(), ActionError> {
+        let Some(pr) = self.store.pull_request(task_id)? else {
+            return Err(ActionError::Refused(
+                "pull_request_not_found",
+                "The task has no pull request to stop watching.",
+            ));
+        };
+        if pr.number != pr_number {
+            return Err(ActionError::Refused(
+                "pull_request_number_mismatch",
+                "The pull request number is not the task's open pull request. Its watch is unchanged.",
+            ));
+        }
+        if pr.state != PrState::Open {
+            return Err(ActionError::Refused(
+                "pull_request_ended",
+                "The pull request already merged or closed, so there is no watch to stop.",
+            ));
+        }
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        self.store
+            .stop_pull_request_watch_by_user(task_id, USER_STOPPED, now)?;
+        // The watch is stopped before its session is asked to stop, so the session's exit cannot queue
+        // a resume. The session is asked even when the watch was stopped before, so a session that
+        // outlived an earlier stop still ends.
+        if self.stop_active_babysit_session(task_id) {
+            self.config
+                .diagnostics
+                .info(LOG, "pull_request_session_stopped", &[("task", task_id)]);
+        }
+        Ok(())
+    }
+
+    /// Asks the agent session that runs `task_id`, if one runs, to stop. It settles as a user
+    /// interrupt: the task waits for the user, and is neither failed nor cancelled. Returns whether a
+    /// live session was asked.
+    pub(super) fn stop_active_babysit_session(&self, task_id: &str) -> bool {
+        self.executor
+            .as_ref()
+            .is_some_and(|executor| executor.interrupt_task(task_id).is_ok())
     }
 }
 

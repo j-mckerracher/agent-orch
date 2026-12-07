@@ -524,6 +524,11 @@ impl DaemonApi {
         wire["base_branch"] = json!(plain_text(&row.base_branch, BRANCH_BYTES));
         wire["branch"] = json!(plain_text(&row.branch, BRANCH_BYTES));
         wire["mergeable"] = json!(row.mergeable);
+        let watch =
+            super::pr_watch::watch_view(&self.store, &row.task_id).map_err(map_store_error)?;
+        wire["watch_state"] = json!(watch.state.as_str());
+        wire["stopped_reason"] = json!(watch.stopped_reason);
+        wire["resumes_total"] = json!(watch.resumes_total);
         wire["title"] = json!(remote_text(&row.title, TITLE_BYTES));
         wire["merge"] = match merge {
             Some(attempt) => json!({

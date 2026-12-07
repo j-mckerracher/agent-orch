@@ -342,6 +342,26 @@ describe("ChatComposer", () => {
     expect(screen.getByText(notice)).toHaveAttribute("aria-live", "polite");
   });
 
+  it("cancels Enter on a select in the controls row and leaves a button's Enter to its click", () => {
+    render(
+      <Harness
+        initial="keep this"
+        controls={
+          <>
+            <select aria-label="Model">
+              <option>a</option>
+              <option>b</option>
+            </select>
+            <button type="button">Chip</button>
+          </>
+        }
+      />,
+    );
+    // WebKit submits the composer form on Enter from a focused select unless that keydown is cancelled.
+    expect(fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "Enter" })).toBe(false);
+    expect(fireEvent.keyDown(screen.getByRole("button", { name: "Chip" }), { key: "Enter" })).toBe(true);
+  });
+
   describe("skill completion", () => {
     const skills = [
       { name: "shell", description: "Run a shell step." },

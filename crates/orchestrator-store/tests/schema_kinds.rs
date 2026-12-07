@@ -146,6 +146,8 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
          VALUES ('turn-2', 'conversation:global', 'completed', 'rt', '1.0.0')",
         "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
          VALUES ('turn-3', 'conversation:global', 'completed', 'rt', '1.0.0')",
+        "INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version) \
+         VALUES ('turn-4', 'conversation:global', 'completed', 'rt', '1.0.0')",
     ] {
         run(path, statement, &[]).unwrap();
     }
@@ -154,7 +156,7 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
     for (position, kind) in ActionKind::ALL.into_iter().enumerate() {
         let (id, turn) = (
             format!("proposal-{position}"),
-            ["turn-1", "turn-2", "turn-3"][position / 10],
+            ["turn-1", "turn-2", "turn-3", "turn-4"][position / 10],
         );
         let (idx, digest) = ((position % 10).to_string(), format!("{position:064x}"));
         run(
