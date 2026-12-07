@@ -65,7 +65,7 @@ function CliPermissionsBody({
   const [busy, setBusy] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const revokes = useKeyedActions<string>();
-  const [departed, setDeparted] = useState<{ id: string; index: number } | null>(null);
+  const [departed, setDeparted] = useState<ReadonlyMap<string, number>>(() => new Map());
 
   const working = useRef(false);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -102,12 +102,9 @@ function CliPermissionsBody({
   const activeGrants = grants.filter((grant) => isCliGrantActive(grant, nowMs));
   const endedGrants = grants.filter((grant) => !isCliGrantActive(grant, nowMs));
   const visibleGrants = showEnded ? grants : activeGrants;
-  // A revoked grant that leaves the list keeps its result where its row was, until that result clears.
-  const gone = departed !== null && !visibleGrants.some((grant) => grant.id === departed.id) && revokes.actionFor(departed.id).state.phase !== "idle" ? departed : null;
-  const goneRow = gone && (
-    <li className="settings-grant">
-      <ActionStatus action={revokes.actionFor(gone.id)} />
-    </li>
+  // Revoked grants that leave the list keep their results where their rows were until each keyed action clears.
+  const goneEntries = Array.from(departed.entries()).filter(
+    ([id]) => !visibleGrants.some((grant) => grant.id === id) && revokes.actionFor(id).state.phase !== "idle",
   );
 
   const finish = (kind: "ok" | "bad", text: string, minor = false) => {
@@ -150,7 +147,7 @@ function CliPermissionsBody({
       .run(grant.id, "Revoking…", async () => {
         try {
           const receipt = await source.revoke(grant.id);
-          setDeparted({ id: grant.id, index });
+          setDeparted((prev) => new Map(prev).set(grant.id, index));
           reload();
           return {
             kind: receipt.simulated ? "fixture" : "saved",
@@ -316,7 +313,7 @@ function CliPermissionsBody({
         </label>
       )}
 
-      {visibleGrants.length === 0 && gone === null ? (
+      {visibleGrants.length === 0 && goneEntries.length === 0 ? (
         <p className="settings-hint">No active CLI permissions. Guarded CLIs will prompt before running.</p>
       ) : (
         <ul className="settings-grants" aria-label="CLI permissions">
@@ -326,7 +323,13 @@ function CliPermissionsBody({
             const scope = cliScopeText(grant);
             return (
               <Fragment key={grant.id}>
-                {gone?.index === index && goneRow}
+                {goneEntries
+                  .filter(([, at]) => at === index)
+                  .map(([id]) => (
+                    <li key={`gone:${id}`} className="settings-grant">
+                      <ActionStatus action={revokes.actionFor(id)} />
+                    </li>
+                  ))}
                 <li
                   ref={(node) => {
                     if (node) rows.current.set(grant.id, node);
@@ -357,7 +360,13 @@ function CliPermissionsBody({
               </Fragment>
             );
           })}
-          {gone !== null && gone.index >= visibleGrants.length && goneRow}
+          {goneEntries
+            .filter(([, at]) => at >= visibleGrants.length)
+            .map(([id]) => (
+              <li key={`gone:${id}`} className="settings-grant">
+                <ActionStatus action={revokes.actionFor(id)} />
+              </li>
+            ))}
         </ul>
       )}
       {locked && (

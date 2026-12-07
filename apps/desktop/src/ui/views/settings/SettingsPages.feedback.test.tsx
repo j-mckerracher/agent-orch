@@ -290,6 +290,7 @@ describe("Settings controls changed by DPES-1170 slice S2 give feedback", () => 
     it(`${row.name}: says why and offers Retry when it fails`, async () => {
       const { user, control, scope } = await renderRow(row, "fails");
       await user.click(control);
+      await waitFor(() => expect(control).not.toHaveAttribute("aria-busy", "true"));
       await waitFor(() => expect(within(scope).getByRole("alert")).toHaveTextContent(row.failure));
       expect(within(scope).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     });

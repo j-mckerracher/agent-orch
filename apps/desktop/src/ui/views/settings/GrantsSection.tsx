@@ -81,7 +81,8 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
   const [confirmDelete, setConfirmDelete] = useState<GrantItem | null>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const grantActions = useKeyedActions<string>();
-  const [departed, setDeparted] = useState<{ id: string; index: number } | null>(null);
+  const [departed, setDeparted] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [lastKind, setLastKind] = useState<ReadonlyMap<string, "revoke" | "delete">>(() => new Map());
   const [mergeTyped, setMergeTyped] = useState<MergeDraft | null>(null);
   const [mergeTouched, setMergeTouched] = useState<ReadonlySet<MergeField>>(new Set());
   const mergeGuard = useSaveGuard();
@@ -115,12 +116,9 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
     setMergeTouched((current) => new Set(current).add(field));
   };
   const nowMs = Date.now();
-  // A deleted grant leaves the list; its result stays where its row was, until that result clears.
-  const gone = departed !== null && !grants.some((grant) => grant.id === departed.id) && grantActions.actionFor(`delete:${departed.id}`).state.phase !== "idle" ? departed : null;
-  const goneRow = gone && (
-    <li className="settings-grant">
-      <ActionStatus action={grantActions.actionFor(`delete:${gone.id}`)} />
-    </li>
+  // Deleted grants leave the list; each keeps its result where its row was until its keyed action clears.
+  const goneEntries = Array.from(departed.entries()).filter(
+    ([id]) => !grants.some((grant) => grant.id === id) && grantActions.actionFor(`delete:${id}`).state.phase !== "idle",
   );
   const deleting = confirmDelete !== null && grantActions.actionFor(`delete:${confirmDelete.id}`).pending;
 
@@ -189,6 +187,7 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
 
   const revoke = (grant: GrantItem) => {
     if (locked) return;
+    setLastKind((prev) => new Map(prev).set(grant.id, "revoke"));
     void grantActions
       .run(`revoke:${grant.id}`, "Revoking…", async () => {
         try {
@@ -223,13 +222,14 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
 
   const remove = (grant: GrantItem) => {
     if (locked) return;
+    setLastKind((prev) => new Map(prev).set(grant.id, "delete"));
     const index = grants.findIndex((item) => item.id === grant.id);
     void grantActions.run(`delete:${grant.id}`, "Deleting…", async () => {
       try {
         const receipt = await source.delete(grant.id);
         focusAfterDelete(grant.id);
         setConfirmDelete(null);
-        setDeparted({ id: grant.id, index });
+        setDeparted((prev) => new Map(prev).set(grant.id, index));
         reload();
         return {
           kind: receipt.simulated ? "fixture" : "saved",
@@ -501,20 +501,39 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
           {announced}
         </Dialog>
       )}
-      {grants.length === 0 && gone === null ? (
+      {grants.length === 0 && goneEntries.length === 0 ? (
         <p className="settings-hint">None yet. Nothing runs without your approval.</p>
       ) : (
         <ul className="settings-grants" aria-label="Standing approvals">
           {grants.map((grant, index) => {
             const chip = statusChip(grant, nowMs);
             const name = `${scopeText(grant)}, ${shortGrantId(grant.id)}`;
+            const active = isActive(grant, nowMs);
             const revokeAction = grantActions.actionFor(`revoke:${grant.id}`);
-            const deleteAction = grantActions.actionFor(`delete:${grant.id}`);
+            const rawDeleteAction = grantActions.actionFor(`delete:${grant.id}`);
+            // Retrying a failed delete of an active grant reopens the confirmation dialog instead of deleting directly.
+            const deleteAction = active
+              ? { ...rawDeleteAction, retry: () => setConfirmDelete(grant) }
+              : rawDeleteAction;
             // One status per row: whichever of its two actions ran last shows its result.
-            const rowAction = deleteAction.state.phase !== "idle" ? deleteAction : revokeAction;
+            const last = lastKind.get(grant.id);
+            const rowAction =
+              last === "revoke"
+                ? revokeAction
+                : last === "delete"
+                  ? deleteAction
+                  : deleteAction.state.phase !== "idle"
+                    ? deleteAction
+                    : revokeAction;
             return (
               <Fragment key={grant.id}>
-                {gone?.index === index && goneRow}
+                {goneEntries
+                  .filter(([, at]) => at === index)
+                  .map(([id]) => (
+                    <li key={`gone:${id}`} className="settings-grant">
+                      <ActionStatus action={grantActions.actionFor(`delete:${id}`)} />
+                    </li>
+                  ))}
                 <li
                   className="settings-grant"
                   tabIndex={-1}
@@ -565,7 +584,13 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
               </Fragment>
             );
           })}
-          {gone !== null && gone.index >= grants.length && goneRow}
+          {goneEntries
+            .filter(([, at]) => at >= grants.length)
+            .map(([id]) => (
+              <li key={`gone:${id}`} className="settings-grant">
+                <ActionStatus action={grantActions.actionFor(`delete:${id}`)} />
+              </li>
+            ))}
         </ul>
       )}
       {locked && (
