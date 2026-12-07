@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../../../daemon/errors";
 import { FakeDaemon, mkEvent, mkSession, mkTask } from "../../../test/fakeDaemon";
 import App from "../../../App";
@@ -549,6 +549,24 @@ describe("Agents, the task view", () => {
       expect.objectContaining({ task_id: "t-run", session_id: "s-1" }),
     );
     expect(detail.queryByRole("button", { name: /diagnostic|retained evidence/i })).not.toBeInTheDocument();
+  });
+
+  it("says the execution feed could not be loaded, and Retry reads it again from the start", async () => {
+    const fake = seeded();
+    fake.events = [mkEvent(1, "t-run", "s-1")];
+    fake.failNext("sessions.events", { code: -32603, message: "the daemon stopped answering" });
+    const { user, services } = await liveView(fake);
+    const detail = within(await openTask(user, "t-run"));
+    await user.click(detail.getByRole("tab", { name: "Event feed" }));
+
+    const refusal = await detail.findByText(/The execution feed could not be loaded: the daemon stopped answering/);
+    const alert = refusal.closest<HTMLElement>('[role="alert"]');
+    expect(alert).not.toBeNull();
+    const reload = vi.spyOn(services.data, "loadTimeline");
+    await user.click(within(alert!).getByRole("button", { name: "Retry" }));
+
+    expect(reload).toHaveBeenCalledWith("t-run", "s-1", "reset");
+    expect(await detail.findByRole("table", { name: "Execution feed" })).toBeInTheDocument();
   });
 
   it("offers a session picker only when the task has more than one session", async () => {
