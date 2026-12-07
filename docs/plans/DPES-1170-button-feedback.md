@@ -167,7 +167,7 @@ KnowledgeSection renders its own status block and does not use `ActionStatus`.
 
 ### 3.4 Full controls (regression rows)
 
-Each control below already shows pending, success and failure beside it. Slice S8 gives each one a row in its view's guard test (section 6).
+Each control below already shows pending, success and failure beside it. Slices S2 through S7 give each one a regression row in its view's feedback test (section 6); slice S8 covers layout stability with the Playwright bounding-box spec.
 
 **Settings** (33)
 - `pageSave.tsx:118` Save changes; `pageSave.tsx:102` Enter in a field saves the page
