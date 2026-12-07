@@ -34,6 +34,7 @@ CREATE TABLE action_proposals_new (
     grant_tried INTEGER NOT NULL DEFAULT 0 CHECK (grant_tried IN (0, 1)),
     error_detail TEXT CHECK (error_detail IS NULL OR length(error_detail) BETWEEN 1 AND 1024),
     why TEXT CHECK (why IS NULL OR length(why) BETWEEN 1 AND 280),
+    failure_woken INTEGER NOT NULL DEFAULT 0 CHECK (failure_woken IN (0, 1)),
     UNIQUE (turn_id, idx),
     CHECK ((state = 'failed') = (error_code IS NOT NULL)),
     CHECK ((denial IS NOT NULL) = (error_code IS NOT NULL AND error_code = 'action_denied'))
@@ -41,9 +42,11 @@ CREATE TABLE action_proposals_new (
 
 INSERT INTO action_proposals_new
     (rowid, id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, state,
-     result_ref, error_code, denial, created_at, updated_at, grant_tried, error_detail, why)
+     result_ref, error_code, denial, created_at, updated_at, grant_tried, error_detail, why,
+     failure_woken)
 SELECT rowid, id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, state,
-       result_ref, error_code, denial, created_at, updated_at, grant_tried, error_detail, why
+       result_ref, error_code, denial, created_at, updated_at, grant_tried, error_detail, why,
+       failure_woken
 FROM action_proposals;
 
 DROP TABLE action_proposals;
@@ -56,6 +59,9 @@ CREATE INDEX action_proposals_pending_subject
     ON action_proposals(scope, kind, subject) WHERE state = 'pending';
 CREATE INDEX action_proposals_grant_untried ON action_proposals(created_at)
     WHERE state = 'pending' AND grant_tried = 0;
+CREATE INDEX action_proposals_unwoken_failed
+    ON action_proposals(created_at)
+    WHERE state = 'failed' AND failure_woken = 0;
 
 CREATE TRIGGER action_proposals_gated_delete
 BEFORE DELETE ON action_proposals
