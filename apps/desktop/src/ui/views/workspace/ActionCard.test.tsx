@@ -74,7 +74,7 @@ describe("ActionCard for a repository its workstream does not declare", () => {
     const user = userEvent.setup();
     const { onDecide, onDeclareRepository } = renderCard();
     await user.click(screen.getByRole("button", { name: DECLARE }));
-    expect(onDeclareRepository).toHaveBeenCalledWith("ws-1", 2, "/work/alpha", "alpha");
+    expect(onDeclareRepository).toHaveBeenCalledWith("ws-1", 2, "/work/alpha");
     expect(onDecide).not.toHaveBeenCalled();
   });
 

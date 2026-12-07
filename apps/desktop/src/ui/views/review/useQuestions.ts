@@ -31,6 +31,8 @@ export interface QuestionsModel {
   action: Action;
   /** The question the last answer or deferral was for; null before the first. Its card shows the result. */
   actionId: string | null;
+  /** Snapshot of the acted-on question so a host can keep its card visible if it leaves `items` during a pending/failed action. */
+  actionQuestion?: QuestionItem | null;
   /** The last result's words, or "" before the first change. */
   announcement: string;
   /** Sends `text` exactly as given. Resolves true when the daemon confirmed it. */
@@ -66,10 +68,10 @@ export function useQuestions(enabled = true): QuestionsModel {
   const active = enabled && supported;
   const [nonce, setNonce] = useState(0);
   const [key, setKey] = useState<string | null>(null);
+  const [actionQuestion, setActionQuestion] = useState<QuestionItem | null>(null);
   const action = useAction();
   // Busy lasts as long as the action is pending, which includes its minimum visible time, so a fast answer still shows a spinner.
   const busy = action.pending ? key : null;
-
   const loaded = useSurface(
     () =>
       active
@@ -90,11 +92,12 @@ export function useQuestions(enabled = true): QuestionsModel {
         : null;
 
   const change = useCallback(
-    async (id: string, operation: "answer" | "defer", send: () => Promise<QuestionReceipt>, done: string): Promise<boolean> => {
+    async (question: QuestionItem, operation: "answer" | "defer", send: () => Promise<QuestionReceipt>, done: string): Promise<boolean> => {
       if (busy !== null) return false;
       let confirmed = false;
       await action.run(operation === "answer" ? "Sending answer…" : "Deferring…", async (): Promise<Outcome> => {
-        setKey(id);
+        setKey(question.id);
+        setActionQuestion(question);
         try {
           const receipt = await send();
           setNonce((value) => value + 1);
@@ -115,7 +118,7 @@ export function useQuestions(enabled = true): QuestionsModel {
       text.trim() === ""
         ? Promise.resolve(false)
         : change(
-            question.id,
+            question,
             "answer",
             () => source.answer(question.id, text),
             `Answered: ${question.taskTitle || question.taskId || question.question}.`,
@@ -126,7 +129,7 @@ export function useQuestions(enabled = true): QuestionsModel {
   const defer = useCallback(
     (question: QuestionItem, until: string) =>
       change(
-        question.id,
+        question,
         "defer",
         () => source.defer(question.id, until),
         `Deferred: ${question.taskTitle || question.taskId || question.question} until ${formatHoldDay(until, true)}.`,
@@ -145,6 +148,7 @@ export function useQuestions(enabled = true): QuestionsModel {
     busy,
     action,
     actionId: key,
+    actionQuestion,
     announcement: action.state.phase === "done" ? action.state.outcome.text : "",
     answer,
     defer,

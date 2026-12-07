@@ -29,8 +29,7 @@ import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
-import { ActionStatus, useAction, type Outcome } from "../../action";
-import { useLastingAction } from "../../lastingAction";
+import { ActionStatus, useKeyedActions, type Outcome } from "../../action";
 import { Notice, failureText } from "../../widgets";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { nameDirectoryOf, nestUnderParents } from "../workstreams/tree";
@@ -311,10 +310,16 @@ function Conversation({
   const ids = useId();
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
-  const sendAction = useAction();
-  const steerAction = useAction();
-  const stopAction = useLastingAction();
-  const cancelAction = useLastingAction();
+  const sendActions = useKeyedActions<string>();
+  const steerActions = useKeyedActions<string>();
+  const stopActions = useKeyedActions<string>();
+  const cancelActions = useKeyedActions<string>();
+  const sendAction = sendActions.actionFor(option.key);
+  const steerAction = steerActions.actionFor(option.key);
+  const stopAction = stopActions.actionFor(option.key);
+  const cancelAction = cancelActions.actionFor(option.key);
+  const sendReceiptTurn = useRef<Record<string, string | null>>({});
+  const steerReceiptTurn = useRef<Record<string, string | null>>({});
   const [continuing, setContinuing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const busy = sendAction.pending || steerAction.pending || continuing || clearing;
@@ -474,6 +479,18 @@ function Conversation({
     const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
     return () => clearTimeout(timer);
   }, [running, awaitingDaemon, nonce]);
+  // Clear the "Waiting for the orchestrator's reply" receipt once its turn is no longer running.
+  useEffect(() => {
+    if (!turn || turn.state === "running") return;
+    if (sendReceiptTurn.current[option.key] === turn.id) {
+      sendReceiptTurn.current[option.key] = null;
+      if (sendAction.state.phase === "done" && sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
+    }
+    if (steerReceiptTurn.current[option.key] === turn.id) {
+      steerReceiptTurn.current[option.key] = null;
+      if (steerAction.state.phase === "done" && steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
+    }
+  }, [option.key, turn?.id, turn?.state, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
 
   // Mark this conversation's updates seen once it is on screen and rendered (debounced 1 s), then read the counts again.
   const unseenHere = monitoring.supported ? unseenFor(monitoring.state, target) : 0;
@@ -571,7 +588,10 @@ function Conversation({
       })
       .catch((thrown: unknown) => {
         const error = asDaemonError(thrown);
-        if (!cancelled && error.kind !== "method-unavailable") setComposerFailure({ key: option.key, error });
+        if (!cancelled && error.kind !== "method-unavailable") {
+          delete lastSentComposer.current[option.key];
+          setComposerFailure({ key: option.key, error });
+        }
       });
     return () => {
       cancelled = true;
@@ -646,10 +666,10 @@ function Conversation({
       images.length === 0 ? undefined : images.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
     const sendingFiles = files.length === 0 ? undefined : files.map((file) => ({ id: file.id, name: file.name, data: file.base64 }));
     setAttachmentRefusal(null);
-    cancelAction.clear();
+    cancelActions.clear(key);
     // A refused attachment shows under the composer, where it is, so it leaves no result beside Send.
     let refused = false;
-    await sendAction.run("Sending…", async (): Promise<Outcome> => {
+    await sendActions.run(key, "Sending…", async (): Promise<Outcome> => {
       try {
         const receipt = await surfaces.conversation.send(
           target,
@@ -666,6 +686,7 @@ function Conversation({
           onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
         } else {
           if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
+          sendReceiptTurn.current[key] = receipt.turn?.state === "running" ? receipt.turn.id : null;
           setNonce((value) => value + 1);
         }
         // Keep anything typed while the send was in flight.
@@ -688,7 +709,7 @@ function Conversation({
         return { kind: "saved", text: "" };
       }
     });
-    if (refused) sendAction.clear();
+    if (refused) sendActions.clear(key);
   };
 
   const steer = async () => {
@@ -696,11 +717,12 @@ function Conversation({
     if (!canSend || !userRunning || !turn || !steerTurn) return;
     const key = option.key;
     const sent = draft;
-    await steerAction.run("Steering…", async (): Promise<Outcome> => {
+    await steerActions.run(key, "Steering…", async (): Promise<Outcome> => {
       try {
         const receipt = await steerTurn(target, turn.id, sent, choiceOnWire, permissionOnWire, modeOnWire);
         history.push(key, sent);
         if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
+        steerReceiptTurn.current[key] = receipt.turn?.state === "running" ? receipt.turn.id : null;
         setNonce((value) => value + 1);
         if (drafts.workspaceDraft(key) === sent) onDraft("");
         return { kind: "saved", text: receipt.notice };
@@ -713,12 +735,13 @@ function Conversation({
   const interrupt = async () => {
     const interruptTurn = surfaces.conversation.interrupt;
     if (!turn || !interruptTurn) return;
-    await stopAction.run("Stopping…", async (): Promise<Outcome> => {
+    const key = option.key;
+    await stopActions.run(key, "Stopping…", async (): Promise<Outcome> => {
       try {
         const result = await interruptTurn(target, turn.id);
         setNonce((value) => value + 1);
         return {
-          kind: "saved",
+          kind: "committed",
           text: result.applied ? "Interrupted the reply." : "The reply had already finished; nothing was interrupted.",
         };
       } catch (thrown) {
@@ -748,12 +771,13 @@ function Conversation({
   const cancel = async () => {
     const cancelTurn = surfaces.conversation.cancel;
     if (!turn || !cancelTurn) return;
-    await cancelAction.run("Canceling…", async (): Promise<Outcome> => {
+    const key = option.key;
+    await cancelActions.run(key, "Canceling…", async (): Promise<Outcome> => {
       try {
         const result = await cancelTurn(target, turn.id);
         setNonce((value) => value + 1);
         return {
-          kind: "saved",
+          kind: "committed",
           text: result.applied ? "Canceled the reply." : "The reply had already finished; nothing was canceled.",
         };
       } catch (thrown) {
@@ -810,6 +834,17 @@ function Conversation({
         (item.turnId === null || !loadedTurns.has(item.turnId)),
     )
     .map((question) => ({ question, answeredText: null }));
+  const actedQuestion = questions.actionQuestion;
+  if (
+    actedQuestion &&
+    actedQuestion.id === questions.actionId &&
+    questions.action.state.phase !== "idle" &&
+    actedQuestion.scope === conversationScope &&
+    (actedQuestion.turnId === null || !loadedTurns.has(actedQuestion.turnId)) &&
+    !waitingQuestions.some((entry) => entry.question.id === actedQuestion.id)
+  ) {
+    waitingQuestions.push({ question: actedQuestion, answeredText: null });
+  }
   const leading: ReactNode =
     waiting.length > 0 || waitingQuestions.length > 0 ? (
       <section className="ws-action-group" aria-label="Waiting for your decision">
@@ -909,9 +944,10 @@ function Conversation({
             durations={cliPolicy?.durations}
             onGrant={async (input) => {
               await surfaces.cliPermissions.grant(input);
-              grantHold.hold(`${turnId}:${cli}`);
+              grantHold.hold(`${turnId}:${cli}`, false);
               setCliGrantsNonce((value) => value + 1);
             }}
+            onDone={() => grantHold.releaseSoon(`${turnId}:${cli}`)}
             onRetry={blocked === null ? () => sendContinuation(cli) : undefined}
             onDismiss={() =>
               setDismissedCliCards((current) => {

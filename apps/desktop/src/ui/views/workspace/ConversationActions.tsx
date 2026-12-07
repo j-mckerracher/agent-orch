@@ -146,7 +146,7 @@ export function ConversationActions({
             </div>
           )}
         </div>
-        {clearAction.state.phase !== "idle" && <ActionStatus action={clearAction} />}
+        {history && clearAction.state.phase !== "idle" && <ActionStatus action={clearAction} />}
       </div>
 
       {clearing && (

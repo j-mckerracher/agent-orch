@@ -175,11 +175,11 @@ function SessionThread({
             durations={cliPolicy?.durations}
             onGrant={async (input) => {
               await surfaces.cliPermissions.grant(input);
-              grantHold.hold(cli);
+              grantHold.hold(cli, false);
               setCliGrantsNonce((value) => value + 1);
             }}
+            onDone={() => grantHold.releaseSoon(cli)}
             onRetry={onRetry}
-            onDismiss={() =>
               setDismissed((current) => {
                 const next = new Set(current);
                 next.add(cli);
