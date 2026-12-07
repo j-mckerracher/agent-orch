@@ -870,12 +870,12 @@ fn a_local_only_project_requests_no_pull_request_approval() {
 }
 
 #[test]
-fn an_own_upstream_project_requests_no_pull_request_approval() {
+fn an_own_upstream_project_requests_a_pull_request_approval() {
     let pr = ready();
     pr.github
         .set_repo(RepoRef::parse("mc-innersource", "motif-mcao").unwrap());
     pr.api.pr_create_pending();
-    assert_eq!(pr.requested_pull_request(), None);
+    assert!(pr.requested_pull_request().is_some());
 }
 
 // ----- settling the receipts an earlier attempt left in flight (DPES-880 S4) -----

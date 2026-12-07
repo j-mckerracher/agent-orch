@@ -35,10 +35,13 @@ pub enum TaskSession<'a> {
 
 /// What a task run may do beyond its level's flags (DPES-1108). A worker that owns its pull
 /// request pushes its branch, so it loses the push denials. It never merges or force-pushes, so
-/// the merge and force-push denials hold at every level.
+/// the merge and force-push denials hold at every level. A babysit (DPES-1295) never pushes at any
+/// level, because the daemon publishes its commits, and it never merges or force-pushes either.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TaskFlags {
     pub owns_pull_request: bool,
+    /// A babysit session (DPES-1295). The daemon publishes its commits, so the agent never pushes.
+    pub babysit: bool,
 }
 
 /// Why `agent` at `level` cannot resume a task session, or `None` when it can. A run that

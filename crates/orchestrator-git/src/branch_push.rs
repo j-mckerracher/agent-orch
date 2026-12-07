@@ -1,10 +1,12 @@
-//! Creating the remote branch that a pull request opens from (DPES-880 S3).
+//! Creating the remote branch that a pull request opens from (DPES-880 S3), and publishing a
+//! babysit's commits to its pull request branch (DPES-1295).
 //!
-//! The push is create-only. It carries `--force-with-lease` with an empty expectation, which git
-//! accepts only while the remote branch does not exist, so a branch that appears before the push is
-//! refused too. Nothing overwrites a remote branch. Hooks are off for the push, and follow-tags and
-//! submodule recursion are too, so the write stays on the approved ref. Every remote call has a
-//! deadline, and the remote head is read back after the push.
+//! The create-only push carries `--force-with-lease` with an empty expectation, which git accepts
+//! only while the remote branch does not exist, so a branch that appears before the push is refused
+//! too. The publish is a fast-forward push to the one branch its worktree has checked out, and it
+//! never forces. Hooks are off for both pushes, and follow-tags and submodule recursion are too, so
+//! each write stays on the approved ref. Every remote call has a deadline, and the remote head is
+//! read back after each push.
 
 use std::path::Path;
 use std::process::Command;
@@ -72,11 +74,20 @@ pub fn remote_head(
     remote: &str,
     branch: &str,
 ) -> Result<Option<String>, Error> {
-    let refname = format!("refs/heads/{branch}");
+    remote_ref(repository, remote, &format!("refs/heads/{branch}"))
+}
+
+/// The commit the full ref `refname`, such as `refs/pull/7/head`, points at on `remote`, or `None` when the remote
+/// does not advertise it.
+pub fn remote_ref(
+    repository: &Repository,
+    remote: &str,
+    refname: &str,
+) -> Result<Option<String>, Error> {
     let listing = git_bounded(
-        "ls_remote_branch",
+        "ls_remote_ref",
         repository.path(),
-        &["ls-remote", remote, refname.as_str()],
+        &["ls-remote", remote, refname],
         READ_TIMEOUT,
     )?;
     Ok(listing.lines().find_map(|line| {
@@ -200,6 +211,26 @@ fn rewrite_prefixes(repository: &Repository) -> Result<Vec<String>, Error> {
 /// The commit the work tree at `worktree` has checked out.
 pub fn head_commit(worktree: &Path) -> Result<String, Error> {
     slot_git("read_head", worktree, ["rev-parse", "--verify", "HEAD"])
+}
+
+/// Whether the work tree at `worktree` has no uncommitted or untracked change.
+pub fn worktree_is_clean(worktree: &Path) -> Result<bool, Error> {
+    let status = slot_git(
+        "read_status",
+        worktree,
+        ["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    Ok(status.is_empty())
+}
+
+/// Moves the branch checked out at `worktree` forward to `commit`, by fast-forward only, so no local commit is lost.
+pub fn fast_forward_worktree(worktree: &Path, commit: &str) -> Result<(), Error> {
+    slot_git(
+        "fast_forward",
+        worktree,
+        ["merge", "--ff-only", "--quiet", commit],
+    )
+    .map(|_| ())
 }
 
 /// Whether `ancestor` is `descendant` itself or one of its ancestors, in the repository at
@@ -364,6 +395,73 @@ fn push_if_absent(
         PUSH_TIMEOUT,
     )
     .map(|_| ())
+}
+
+/// What [`publish_branch`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Publication {
+    /// The remote branch already holds the local commit, so nothing was pushed.
+    Unchanged,
+    /// The local commit was pushed and read back from the remote.
+    Published,
+}
+
+/// Publishes the commit checked out at `worktree` to `branch` on `remote_url`, the pinned endpoint of the branch's
+/// pull request (DPES-1295). The worktree must be on `branch`, and the remote tip must be an ancestor of the local
+/// commit, so the push is a fast-forward of that one ref: it never forces, pushes no tags, runs no hooks and
+/// recurses into no submodules.
+pub fn publish_branch(
+    repository: &Repository,
+    worktree: &Path,
+    remote_url: &str,
+    branch: &str,
+) -> Result<Publication, Error> {
+    let refname = format!("refs/heads/{branch}");
+    let checked_out =
+        slot_git("read_branch", worktree, ["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+    if checked_out != refname {
+        return Err(Error::WrongBranch {
+            branch: branch.to_owned(),
+            found: checked_out,
+        });
+    }
+    let local = head_commit(worktree)?;
+    let remote =
+        remote_head(repository, remote_url, branch)?.ok_or_else(|| Error::RemoteBranchMissing {
+            branch: branch.to_owned(),
+        })?;
+    if remote == local {
+        return Ok(Publication::Unchanged);
+    }
+    // A remote tip this clone does not hold is no descent, so it is refused with the rest.
+    if !is_ancestor(worktree, &remote, &local).unwrap_or(false) {
+        return Err(Error::NotFastForward {
+            branch: branch.to_owned(),
+        });
+    }
+    let refspec = format!("{local}:{refname}");
+    git_bounded(
+        "publish_branch",
+        repository.path(),
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "push.followTags=false",
+            "-c",
+            "push.recurseSubmodules=no",
+            "push",
+            remote_url,
+            refspec.as_str(),
+        ],
+        PUSH_TIMEOUT,
+    )?;
+    match remote_head(repository, remote_url, branch)? {
+        Some(head) if head == local => Ok(Publication::Published),
+        _ => Err(Error::PublishUnconfirmed {
+            branch: branch.to_owned(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -654,5 +752,116 @@ mod tests {
             },
             "moa/x"
         ));
+    }
+
+    /// A clone of `origin` on a pull request branch `feature`, with that branch pushed and one commit ahead of `main`.
+    fn pull_request_clone(root: &Path) -> Repository {
+        let repo = clone_of_origin(root);
+        run_git(repo.path(), &["checkout", "-q", "-b", "feature"]);
+        commit(repo.path(), "feature.txt", "feature");
+        run_git(repo.path(), &["push", "-q", "origin", "feature"]);
+        repo
+    }
+
+    #[test]
+    fn publish_branch_fast_forwards_only_the_checked_out_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        let main_before = remote_head(&repo, origin_url, "main").unwrap();
+        let fix = commit(repo.path(), "fix.txt", "fix");
+        assert_eq!(
+            publish_branch(&repo, repo.path(), origin_url, "feature").unwrap(),
+            Publication::Published
+        );
+        assert_eq!(
+            remote_head(&repo, origin_url, "feature").unwrap(),
+            Some(fix)
+        );
+        assert_eq!(remote_head(&repo, origin_url, "main").unwrap(), main_before);
+    }
+
+    #[test]
+    fn publish_branch_is_a_no_op_when_the_remote_already_holds_the_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        assert_eq!(
+            publish_branch(&repo, repo.path(), origin_url, "feature").unwrap(),
+            Publication::Unchanged
+        );
+    }
+
+    #[test]
+    fn publish_branch_refuses_a_worktree_on_another_branch_and_pushes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        let feature_before = remote_head(&repo, origin_url, "feature").unwrap();
+        run_git(repo.path(), &["checkout", "-q", "-b", "elsewhere"]);
+        commit(repo.path(), "elsewhere.txt", "elsewhere");
+        assert!(matches!(
+            publish_branch(&repo, repo.path(), origin_url, "feature"),
+            Err(Error::WrongBranch { .. })
+        ));
+        assert_eq!(
+            remote_head(&repo, origin_url, "feature").unwrap(),
+            feature_before
+        );
+    }
+
+    #[test]
+    fn publish_branch_refuses_a_remote_that_holds_a_commit_it_lacks() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        let other = root.path().join("other");
+        run_git(
+            root.path(),
+            &[
+                "clone",
+                "-q",
+                "--branch",
+                "feature",
+                origin_url,
+                other.to_str().unwrap(),
+            ],
+        );
+        let theirs = commit(&other, "theirs.txt", "theirs");
+        run_git(&other, &["push", "-q", "origin", "feature"]);
+        commit(repo.path(), "mine.txt", "mine");
+        assert!(matches!(
+            publish_branch(&repo, repo.path(), origin_url, "feature"),
+            Err(Error::NotFastForward { .. })
+        ));
+        assert_eq!(
+            remote_head(&repo, origin_url, "feature").unwrap(),
+            Some(theirs)
+        );
+    }
+
+    #[test]
+    fn remote_ref_reads_a_pull_request_head_and_reports_an_absent_one() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        let head = git_out(repo.path(), &["rev-parse", "HEAD"]);
+        run_git(
+            repo.path(),
+            &["push", "-q", "origin", "HEAD:refs/pull/7/head"],
+        );
+        assert_eq!(
+            remote_ref(&repo, origin_url, "refs/pull/7/head").unwrap(),
+            Some(head)
+        );
+        assert_eq!(
+            remote_ref(&repo, origin_url, "refs/pull/8/head").unwrap(),
+            None
+        );
     }
 }

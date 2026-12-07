@@ -574,9 +574,19 @@ impl DaemonApi {
             CAP_QUESTION_KEY,
             &format!("{task_id}\n{}\n{now_ms}", cap.reason),
         );
-        let options: Vec<QuestionOption> = [KEEP_GOING, STOP_WATCHING, CANCEL_TASK]
-            .into_iter()
-            .map(|label| QuestionOption::from(label.to_owned()))
+        // A finished task keeps its state, so Cancel would not be applicable. Only the answers the handler applies are offered.
+        let finished = self
+            .store
+            .get(task_id)
+            .is_ok_and(|task| task.state == orchestrator_core::task::TaskState::Succeeded);
+        let labels: &[&str] = if finished {
+            &[KEEP_GOING, STOP_WATCHING]
+        } else {
+            &[KEEP_GOING, STOP_WATCHING, CANCEL_TASK]
+        };
+        let options: Vec<QuestionOption> = labels
+            .iter()
+            .map(|label| QuestionOption::from((*label).to_owned()))
             .collect();
         if self
             .ask_inner(
@@ -851,7 +861,10 @@ impl DaemonApi {
             }
         }
         let viewer = self.viewer_login(now_ms)?;
-        let view = self.github.view(&repo, row.number).map_err(Stop::Host)?;
+        let view = match self.take_read_view(task, row.number, now_ms) {
+            Some(view) => view,
+            None => self.github.view(&repo, row.number).map_err(Stop::Host)?,
+        };
         if view.state != PrState::Open {
             self.end_watch_when_settled(task, view.state, now_ms);
             return Ok(());

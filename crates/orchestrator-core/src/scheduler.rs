@@ -389,6 +389,7 @@ pub struct Scheduler<'a> {
     suspended: &'a BTreeSet<String>,
     resumable: &'a BTreeSet<String>,
     forced: &'a BTreeSet<String>,
+    babysitting: &'a BTreeSet<String>,
 }
 
 impl<'a> Scheduler<'a> {
@@ -413,6 +414,7 @@ impl<'a> Scheduler<'a> {
             suspended: &NO_QUESTIONS,
             resumable: &NO_QUESTIONS,
             forced: &NO_QUESTIONS,
+            babysitting: &NO_QUESTIONS,
         })
     }
 
@@ -450,14 +452,28 @@ impl<'a> Scheduler<'a> {
         self
     }
 
-    /// Names the `Waiting` tasks that have a reply to deliver (DPES-1108 phase 4). Each one is
-    /// planned like a queued task whose dependencies succeeded, under the same capacity, load
-    /// gate, question and authorization checks, so a resume never runs past a cap. The caller
-    /// resumes a started `Waiting` task instead of launching it. [`Scheduler::new`] starts with
-    /// none; a waiting task not named here stays parked and counts toward no cap.
+    /// Names the tasks that continue: each `Waiting` task with a reply to deliver (DPES-1108 phase 4),
+    /// and each `Succeeded` task whose pull request a babysit session keeps (DPES-1295). Each one is
+    /// planned like a queued task whose dependencies succeeded, under the same capacity, load gate,
+    /// question and authorization checks, so a resume or a babysit never runs past a cap. The caller
+    /// resumes a started `Waiting` task and babysits a started `Succeeded` one. [`Scheduler::new`]
+    /// starts with none; a task not named here stays parked and counts toward no cap.
     pub fn with_resumable(mut self, task_ids: &'a BTreeSet<String>) -> Self {
         self.resumable = task_ids;
         self
+    }
+
+    /// Names the tasks whose pull request a babysit session keeps (DPES-1295). Each occupies a worker slot and counts
+    /// toward the global and per-project caps as a running task does, but keeps its state, so a dependent of a
+    /// finished task is not blocked by its babysit. [`Scheduler::new`] starts with none.
+    pub fn with_babysitting(mut self, task_ids: &'a BTreeSet<String>) -> Self {
+        self.babysitting = task_ids;
+        self
+    }
+
+    /// Whether `task` holds a worker slot: it runs, or a babysit session of it runs (DPES-1295).
+    fn occupies_slot(&self, task: &TaskSnapshot<'a>) -> bool {
+        task.state == TaskState::Running || self.babysitting.contains(task.contract.id.as_str())
     }
 
     /// Return starts and a reason for every task that does not start.
@@ -479,8 +495,8 @@ impl<'a> Scheduler<'a> {
         let mut eligible = Vec::new();
         for &index in order {
             let task = &tasks[index];
-            let resumes =
-                task.state == TaskState::Waiting && self.resumable.contains(&task.contract.id);
+            let resumes = matches!(task.state, TaskState::Waiting | TaskState::Succeeded)
+                && self.resumable.contains(&task.contract.id);
             if task.state != TaskState::Queued && !resumes {
                 rejections[index] = Some(RejectionReason::TaskNotQueued { state: task.state });
                 continue;
@@ -538,7 +554,7 @@ impl<'a> Scheduler<'a> {
         let mut owners = Vec::new();
         for &index in order {
             let task = &tasks[index];
-            if task.state != TaskState::Running {
+            if !self.occupies_slot(task) {
                 continue;
             }
             running += 1;

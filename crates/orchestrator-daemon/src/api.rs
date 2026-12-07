@@ -2186,6 +2186,7 @@ impl DaemonApi {
                     contract,
                     &contract.agent,
                 ),
+                babysit: false,
             },
             &external,
         ) else {
