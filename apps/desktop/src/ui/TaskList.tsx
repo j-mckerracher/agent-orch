@@ -33,8 +33,8 @@ export function TaskList({ projectId, filter }: { projectId: string; filter: Tas
   // Without approvals, review membership is unknown: no filter narrows the rows by it.
   const unfiltered = approvals.data === null && filter === "review";
   const rows = unfiltered ? own : own.filter((task) => taskBucket(task, approvalList) === filter);
-  // The queue is read for a queued row and for a cloud-placed row, the one read that also gives the runner.
-  const queue = useQueueRows(rows.some((task) => task.state === "Queued" || placementOfTask(task).kind !== "local"));
+  // The queue holds only queued/running tasks; finished rows read placement directly from the task record.
+  const queue = useQueueRows(rows.some((task) => task.state === "Queued"));
 
   return (
     <div>

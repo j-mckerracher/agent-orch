@@ -175,7 +175,9 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
         </summary>
         <div className="activity-item-body">
           <span className="activity-row-meta">
-            {basename(entry.projectId)} · {agentDisplayName(entry.agent)} · {entry.taskId}
+            {entry.placement?.kind === "cloud"
+              ? [basename(entry.projectId), entry.placement.agent, entry.taskId].filter(Boolean).join(" · ")
+              : `${basename(entry.projectId)} · ${agentDisplayName(entry.agent)} · ${entry.taskId}`}
           </span>
           {(isNext || waiting || entry.stalled) && (
             <span className="activity-row-pills">

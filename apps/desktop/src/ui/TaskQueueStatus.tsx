@@ -56,7 +56,7 @@ export function TaskQueueStatus({ taskId, agent, recordPlacement }: { taskId: st
       {runner !== null && <p className="muted">{cloudAgentLine(runner)}</p>}
       {nextStep && <p><strong>Next step:</strong> {nextStep}</p>}
       <p className="muted">
-        Selected agent: {agentDisplayName(agent)}. No provider quota check is available from queue status.
+        {runner === null ? `Selected agent: ${agentDisplayName(agent)}. ` : ""}No provider quota check is available from queue status.
       </p>
       <div className="ps-actions">
         {/* Pending while the read runs; the Last checked time below confirms when it finished. */}
