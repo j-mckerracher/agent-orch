@@ -7510,6 +7510,12 @@ struct Finished {
     branch: String,
 }
 
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.api.shutdown();
+    }
+}
+
 impl Finished {
     fn start(fixture: &Fixture, babysitter: &Babysitter) -> Self {
         let github = Arc::new(FakeGitHub::new());
