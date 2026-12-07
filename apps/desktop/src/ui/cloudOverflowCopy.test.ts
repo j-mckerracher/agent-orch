@@ -91,19 +91,19 @@ describe("placementReasonLine", () => {
 describe("dataBoundarySentence", () => {
   it("names the agent and model and says what is and is not sent", () => {
     expect(dataBoundarySentence("omp", "gpt-5")).toBe(
-      "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
+      "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.",
     );
   });
 
   it("leaves the model out when none is named", () => {
     expect(dataBoundarySentence("claude-code", null)).toBe(
-      "Overflowed tasks run on claude-code. What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
+      "Overflowed tasks run on claude-code. What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.",
     );
   });
 
   it("does not invent an agent when none is named", () => {
     expect(dataBoundarySentence(null, null)).toBe(
-      "Overflowed tasks run on a cloud agent the daemon did not name. What is sent: the repository reference, the pushed base commit, and the task's objective and acceptance text. No file content and no secrets.",
+      "Overflowed tasks run on a cloud agent the daemon did not name. What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.",
     );
   });
 });
