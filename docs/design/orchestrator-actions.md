@@ -39,7 +39,7 @@ Decided by the user. IDs are stable; other documents cite them.
 - A proposal whose permission is above Auto, or that carries a work item, is never run on its own. It stays a card. The card shows the level, the dependencies, the parent, and each acceptance criterion. Approving the card confirms each criterion, so the orchestrator cannot confirm its own criteria: a work item that reaches the daemon is always sent unconfirmed, and the daemon marks it confirmed only at approval.
 - Dependencies must name existing tasks, and a missing one refuses the proposal (`action_denied`) at store time, at approval, and at the autonomous pass. Before this, the store's foreign key refused it at submit as an internal error. A revision keeps the permission, parent and attempt limits of the task it revises. It does not keep a work item, because the objective changes.
 - The subject of a proposal includes its dependencies and parent only when named, so every stored digest from before this change stays valid. The permission is not in the subject: a lower-level proposal may supersede a pending card at a higher level, and gains no authority by doing so.
-- The actions preamble stays under the 7 KiB cap that DPES-1105 review cards raised it to (from the 6 KiB cap part 3b set on main). The prompt names each field, the permission values, the attempt-limit range, and PullRequest with its condition. The daemon, not the prompt, enforces the rules: Extended and Full wait for the user, and dependencies must exist. See `docs/design/firstmate-behavior-decisions.md`, DPES-1105 PR4.
+- The actions preamble stays under the 7.5 KiB cap that DPES-1294 raised it to (from the 7 KiB cap DPES-1105 review cards set, itself raised from the 6 KiB cap part 3b set on main), to fit `pr.stop_watch`. The prompt names each field, the permission values, the attempt-limit range, and PullRequest with its condition. The daemon, not the prompt, enforces the rules: Extended and Full wait for the user, and dependencies must exist. See `docs/design/firstmate-behavior-decisions.md`, DPES-1105 PR4.
 - Migration 0081 turns `chat_pr_delivery` on for every install, including one the user had switched off. A pull-request task still stays a card (`autonomy_check`).
 
 ## What the code says today
@@ -290,6 +290,15 @@ fork is refused (`cross_repo`) and is never bound to a task.
   a fresh read shows the bound head merged. A red, pending or missing required check refuses. The
   host call is `gh pr merge --match-head-commit <sha>` with one of `--merge`, `--squash` or
   `--rebase`. It never passes `--admin` or `--auto`.
+- **`pr.stop_watch` (DPES-1294).** Stops babysitting a task's open pull request at the user's
+  request: `task_id` and `pr_number`, autonomous, workstream-scoped like `task.cancel`. The watch
+  stops before the live babysit session, if any, is asked to stop through the executor's
+  `interrupt_task`; the session settles as a user interrupt, so the task keeps its state and is
+  neither failed nor cancelled. Refused as `pull_request_number_mismatch` when `pr_number` is not
+  the task's open pull request, and as `pull_request_ended` when it already merged or closed. A
+  repeat stop succeeds again with no new effect. The read-only `pulls_list` MCP tool and the
+  `pulls.list` RPC both report each pull request's `watch_state` (`active`, `capped`, `stopped` or
+  `ended`), `stopped_reason` and `resumes_total`.
 
 ### Unattended merge grant
 
@@ -319,7 +328,7 @@ Every action has an `ActionAuthority`, from one exhaustive `match` over `ActionK
 
 | Class | Kinds | What happens |
 | --- | --- | --- |
-| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `workstream.remove_repository`, `objective.add`, `objective.revise`, `task.propose`, `task.cancel`, `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`, `task.message`, `memory.set` with `document: learnings`, `brief` or `commitment` (from a turn with the user's words), `coordinator.route` (Global to an active top-level workstream, or a top-level workstream to its own sub-workstream), `workstream.transfer_work` (a top-level workstream moves unstarted work to its own sub-workstream), `coordinator.report` (a coordinator only). A top-level workstream's `workstream.create` makes its own sub-workstream, also without a card, when fewer than 8 are open and the child declares only repositories the parent declares | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
+| Autonomous | `workstream.create`, `workstream.update` (not to `archived`), `workstream.remove_repository`, `objective.add`, `objective.revise`, `task.propose`, `task.cancel`, `task.retry`, `workstream.link_task`, `decision.ask`, `decision.answer`, `decision.escalate`, `task.message`, `memory.set` with `document: learnings`, `brief` or `commitment` (from a turn with the user's words), `coordinator.route` (Global to an active top-level workstream, or a top-level workstream to its own sub-workstream), `workstream.transfer_work` (a top-level workstream moves unstarted work to its own sub-workstream), `coordinator.report` (a coordinator only), `pr.stop_watch` (DPES-1294; stops babysitting a pull request at the user's request and never writes to the forge). A top-level workstream's `workstream.create` makes its own sub-workstream, also without a card, when fewer than 8 are open and the child declares only repositories the parent declares | The card is stored as before, then the daemon approves it as `agent` and runs it through the same execute path as a user approval. The card shows "Done on its own". |
 | User word | `task.revise`, `delivery.merge`, `project.remove`, `project.register`, `workstream.add_repository`, `decision.hold`, `workstream.update` to `archived`, `memory.set` with `document: shared` or `local` | A card the user approves. Only `delivery.merge` may be covered by a merge grant; `workstream.add_repository` may be covered by a workstream standing grant; the never-grantable list is unchanged, so no grant covers `task.cancel` while the switch is off. |
 
 Bounds, all checked by the daemon (`api_authority.rs`, `autonomy_check` in core):
