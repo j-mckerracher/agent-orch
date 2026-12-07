@@ -2350,6 +2350,8 @@ impl DaemonApi {
             }),
             None => Value::Null,
         };
+        let mut waits = self.store.placement_waits().map_err(map_store_error)?;
+        value["placement_wait"] = json!(waits.remove(&record.contract.id));
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)

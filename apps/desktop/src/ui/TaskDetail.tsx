@@ -15,6 +15,8 @@ import { useGate, useServices, useSource, useStore } from "./services";
 import { Button, Disclosure, Pill } from "./theme";
 import { TaskQueueStatus } from "./TaskQueueStatus";
 import { PlacementNote } from "./PlacementNote";
+import { GitHubWaitNote } from "./GitHubWaitNote";
+import { deliveryCheckLine } from "./githubWaitCopy";
 import { placementOfTask } from "../daemon/placement";
 import { TaskConversation } from "./TaskConversation";
 import { TaskPermissionBadge, ToolsNotice } from "./TaskPermission";
@@ -360,6 +362,12 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
               <>
                 {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} recordPlacement={placementOfTask(record)} />}
                 {record.state !== "Queued" && <PlacementNote placement={placementOfTask(record)} state={record.state} />}
+                {record.state === "Queued" && record.placement_wait && <GitHubWaitNote code={record.placement_wait} />}
+                {record.delivery_check && (
+                  <p className="muted" data-testid="delivery-check">
+                    {deliveryCheckLine(record.delivery_check.state)}
+                  </p>
+                )}
                 {record.state === "Queued" && record.sessions.length === 0 && (
                   <p role="status">
                     Queued: the daemon has admitted this task but no agent has been launched and no session is recorded.
