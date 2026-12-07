@@ -24,10 +24,14 @@ use uuid::Uuid;
 use super::projects_defaults::envelope_for;
 use super::*;
 use crate::executor::{unix_now_ms, CloudConfig, CloudRunSettingsError, ExecutorConfig, Inner};
+use orchestrator_cloud::dependencies::{
+    prepare_for_commit, DependencyBundle, PrepareSettings, SystemRunner,
+};
 use orchestrator_cloud::limits::{
     CLOUD_DISPATCH_PAGE_SIZE, CLOUD_REQUEST_SWEEP_PAGE, CLOUD_RUNTIME_SECONDS,
     CLOUD_SUBMIT_ATTEMPTS, CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
 };
+use orchestrator_cloud::toolchain::{needs_dependency_bundle, profile_for_paths};
 use orchestrator_core::execution_guard::{self, CloudProtocol, CloudRefusal, DispatchGate};
 use orchestrator_store::{SqliteStore, StoreError, TaskRecord};
 use std::collections::HashMap;
@@ -575,6 +579,7 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::SubmitRejected { .. } => {
             RpcError::InvalidParamsDetail("the cloud refused the submit".to_owned())
         }
+        CloudRefusal::BundleRefused { detail } => RpcError::InvalidParamsDetail(detail),
         CloudRefusal::AwaitingSettlement => {
             RpcError::InvalidParamsDetail(execution_guard::AWAITING_SETTLEMENT.to_owned())
         }
@@ -807,11 +812,18 @@ impl DaemonApi {
         let caps = self.config.cloud_caps;
         let started = with_scratch(|scratch| {
             let exported = export_run(&derived, scratch, caps.source_max_bytes)?;
+            let tree = match derived.tree.as_deref() {
+                Some(tree) => tree.to_vec(),
+                None => source::commit_paths(&derived.repo, &derived.commit)
+                    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+            };
+            let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
             let uploader = connect()?;
             let mut upload = run_request(
                 derived,
                 submit::SubmitSource::Bundle(exported),
                 request_uuid.clone(),
+                dependencies,
             );
             submit_with_retries(&self.store, task_id, &mut upload, &uploader)
         })
@@ -1637,6 +1649,7 @@ fn refusal_code(refusal: &CloudRefusal) -> &'static str {
         CloudRefusal::OriginRepository { .. } => "origin_repository",
         CloudRefusal::SubmitAttemptsExhausted { .. } => "submit_attempts_exhausted",
         CloudRefusal::SubmitRejected { .. } => "submit_rejected",
+        CloudRefusal::BundleRefused { .. } => "bundle_refused",
         CloudRefusal::AwaitingSettlement => "awaiting_settlement",
     }
 }
@@ -1898,8 +1911,9 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
 }
 
 /// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config,
-/// the run settings, the origin repository, the export and its size check, then the submit under the
-/// retry rules. Nothing is uploaded unless every earlier step passes. Returns the run id the service issued.
+/// the run settings, the origin repository, the export with its size check and the dependency bundle, then the submit
+/// under the retry rules. A placed task sends a reference, which carries no dependency bundle; a warning records when
+/// its tree needed one. Nothing is uploaded unless every earlier step passes. Returns the run id the service issued.
 fn launch<U: Uploader>(
     store: &SqliteStore,
     config: &ExecutorConfig,
@@ -1912,24 +1926,47 @@ fn launch<U: Uploader>(
     let derived = derive_submit(store, config, task, placement)?;
     with_scratch(|scratch| {
         // A placed task names its source by reference: the cloud clones the pushed commit, so nothing is exported.
-        let source = match placement {
-            Some(_) => submit::SubmitSource::Reference(submit::SourceReference {
-                repository: derived.origin_repository.clone(),
-                base_sha: derived.commit.clone(),
-                task: derived.objective.clone(),
-            }),
-            None => submit::SubmitSource::Bundle(export_run(
-                &derived,
-                scratch,
-                config.cloud_caps.source_max_bytes,
-            )?),
+        // A reference carries no dependency bundle, so a tree that needs one is warned about instead of sent.
+        let (source, dependencies) = match placement {
+            Some(_) => {
+                let tree = match derived.tree.as_deref() {
+                    Some(tree) => tree.to_vec(),
+                    None => source::commit_paths(&derived.repo, &derived.commit)
+                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+                };
+                if needs_dependency_bundle(tree.iter().map(String::as_str)) {
+                    config.diagnostics.warn(
+                        "cloud",
+                        "cloud_bundle_not_sent",
+                        &[("reason", "reference_source")],
+                    );
+                }
+                (
+                    submit::SubmitSource::Reference(submit::SourceReference {
+                        repository: derived.origin_repository.clone(),
+                        base_sha: derived.commit.clone(),
+                        task: derived.objective.clone(),
+                    }),
+                    None,
+                )
+            }
+            None => {
+                let exported = export_run(&derived, scratch, config.cloud_caps.source_max_bytes)?;
+                let tree = match derived.tree.as_deref() {
+                    Some(tree) => tree.to_vec(),
+                    None => source::commit_paths(&derived.repo, &derived.commit)
+                        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
+                };
+                let dependencies = prepare_dependencies(&derived, &tree, scratch)?;
+                (submit::SubmitSource::Bundle(exported), dependencies)
+            }
         };
         let uploader = connect()?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = store
             .ensure_cloud_request(task_id, &submit::new_request_id())
             .map_err(map_store_error)?;
-        let mut request = run_request(derived, source, request_uuid);
+        let mut request = run_request(derived, source, request_uuid, dependencies);
         let receipt = submit_with_retries(store, task_id, &mut request, &uploader)?;
         Ok(run_id_of(&receipt)?.to_owned())
     })
@@ -1942,7 +1979,9 @@ struct Derived {
     repo: PathBuf,
     /// The task's pinned base commit.
     commit: String,
-    /// The task file's content. The daemon writes it into its own scratch directory, so no caller names it.
+    /// The files the commit holds, populated during derive when the profile is derived from the tree
+    /// and lazily after claim when an explicit profile is configured.
+    tree: Option<Vec<String>>,
     objective: String,
     target: String,
     harness: String,
@@ -2026,21 +2065,40 @@ fn derive_submit(
     } else {
         None
     };
+    let (tree, toolchain_profile) = match settings.toolchain_profile.as_deref() {
+        Some(explicit) => (None, explicit.to_owned()),
+        None => {
+            let paths = source::commit_paths(Path::new(&project.root_path), &commit)
+                .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
+            let profile = toolchain_profile_for(None, &paths);
+            (Some(paths), profile)
+        }
+    };
     Ok(Derived {
         repo: PathBuf::from(&project.root_path),
         commit,
+        tree,
         objective: contract.objective.clone(),
         target: settings.target.clone(),
         harness,
         model,
         thinking,
-        toolchain_profile: settings.toolchain_profile.clone(),
+        toolchain_profile,
         max_runtime_seconds: CLOUD_RUNTIME_SECONDS,
         task_id: contract.id.clone(),
         workflow_correlation: contract.id.clone(),
         origin_repository,
         requester,
     })
+}
+
+/// The toolchain profile a run is submitted with (DPES-1032). An explicit daemon setting wins for every task.
+/// Otherwise the commit's tree decides.
+pub(super) fn toolchain_profile_for(explicit: Option<&str>, tree: &[String]) -> String {
+    match explicit {
+        Some(profile) => profile.to_owned(),
+        None => profile_for_paths(tree.iter().map(String::as_str)).to_owned(),
+    }
 }
 
 /// The home requester an attributed run names: the identity the imported commits are stamped with, read by the daemon and
@@ -2147,11 +2205,36 @@ fn export_run(
     Ok(exported)
 }
 
-/// The request for an exported run: every submit value is the derived one, and the request id is the stored one.
+/// Prepares the dependency bundle the commit's lockfiles need, in `scratch` (DPES-1032). A refusal is the launch's
+/// refusal, and a step that cannot run is a fault. A commit with no lockfile gets no bundle, and no prepare process runs.
+fn prepare_dependencies(
+    derived: &Derived,
+    tree: &[String],
+    scratch: &Path,
+) -> Result<Option<DependencyBundle>, LaunchFailure> {
+    prepare_for_commit(
+        &SystemRunner,
+        &derived.repo,
+        &derived.commit,
+        tree,
+        PrepareSettings::from_env,
+        scratch,
+    )
+    .map_err(|error| match error {
+        CloudError::Refused(detail) => {
+            LaunchFailure::Refused(CloudRefusal::BundleRefused { detail })
+        }
+        other => LaunchFailure::Fault(cloud_error(other)),
+    })
+}
+
+/// The request for an exported run: every submit value is the derived one, and the request id is the stored one. The
+/// dependency bundle is the one prepared for the commit, when there is one.
 fn run_request(
     derived: Derived,
     source: submit::SubmitSource,
     request_uuid: String,
+    dependencies: Option<DependencyBundle>,
 ) -> submit::SubmitRequest {
     submit::SubmitRequest {
         source,
@@ -2167,6 +2250,7 @@ fn run_request(
         assignment_id: None,
         request_uuid: Some(request_uuid),
         requester: derived.requester,
+        dependencies,
     }
 }
 

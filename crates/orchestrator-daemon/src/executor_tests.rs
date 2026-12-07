@@ -6201,7 +6201,7 @@ fn cloud_config(fixture: &Fixture, data: &Path, origin: String) -> ExecutorConfi
     };
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     config

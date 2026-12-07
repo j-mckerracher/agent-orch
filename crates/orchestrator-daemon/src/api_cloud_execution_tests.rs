@@ -465,7 +465,7 @@ fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
     api.base_resolver = Arc::new(PinnedBase(base));
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     api.config.cloud = configured_cloud();
@@ -700,6 +700,7 @@ fn submit_request() -> submit::SubmitRequest {
         assignment_id: None,
         request_uuid: Some("uuid-1".to_owned()),
         requester: None,
+        dependencies: None,
     }
 }
 
@@ -2346,7 +2347,7 @@ fn a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound() {
     config.cloud = configured_cloud();
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     let uploads = Arc::clone(&config.cloud_uploads);
@@ -2613,7 +2614,7 @@ fn an_attributed_dispatch_names_the_requester_and_binds_the_attempt_to_its_reque
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     api.config.export_user_id = Some(REQUESTER.to_owned());
@@ -2638,7 +2639,7 @@ fn an_attributed_dispatch_whose_requester_the_trailers_cannot_name_refuses_befor
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     // Neither a GitHub login nor an `hmac-sha256:` pseudonym: `valid_requester` refuses it.
@@ -2663,7 +2664,7 @@ fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before
     let (_repository, directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     // No export id configured: `home_requester` falls back to the local account's pseudonym, which needs
@@ -2690,7 +2691,7 @@ fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     api.config.export_user_id = Some(REQUESTER.to_owned());
