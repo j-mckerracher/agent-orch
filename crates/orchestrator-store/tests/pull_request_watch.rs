@@ -18,6 +18,7 @@ use orchestrator_core::task::{
 use orchestrator_core::worker_status::PullRequestReport;
 use orchestrator_store::{
     PullRequestClaim, PullRequestMessage, PullRequestSeen, ReplyKind, SqliteStore, Store,
+    WatchState, WorkerQuestion,
 };
 use sqlx::Connection;
 use sqlx::migrate::Migrator;
@@ -530,9 +531,14 @@ fn a_waiting_attempt_is_not_a_running_attempt_for_the_wall_clock_until_it_resume
     );
 }
 
-/// The worker reads what is pending, runs in a new session, and ends its turn waiting for its pull
-/// request again.
-fn resume_and_wait_again(store: &SqliteStore, id: &str, session: &str) {
+/// The worker reads what is pending, runs in a new session, and ends its turn waiting on `reason`.
+fn resume_and_wait_on(
+    store: &SqliteStore,
+    id: &str,
+    session: &str,
+    reason: WaitReason,
+    questions: &[WorkerQuestion],
+) {
     let ids: Vec<i64> = store
         .pending_replies(id)
         .unwrap()
@@ -556,14 +562,14 @@ fn resume_and_wait_again(store: &SqliteStore, id: &str, session: &str) {
         .update_session_state(id, session, SessionState::Running)
         .unwrap();
     store
-        .enter_waiting(
-            id,
-            &format!("{id}-a1"),
-            session,
-            WaitReason::PullRequest,
-            &[],
-        )
+        .enter_waiting(id, &format!("{id}-a1"), session, reason, questions)
         .unwrap();
+}
+
+/// The worker reads what is pending, runs in a new session, and ends its turn waiting for its pull
+/// request again.
+fn resume_and_wait_again(store: &SqliteStore, id: &str, session: &str) {
+    resume_and_wait_on(store, id, session, WaitReason::PullRequest, &[]);
 }
 
 fn queue_failing(store: &SqliteStore, key: &str, check: &str) {
@@ -663,19 +669,16 @@ fn keeping_going_clears_the_resume_count_the_streaks_and_the_stop_reason() {
     waiting_on_adopted_pull_request(&store, "t1");
     queue_failing(&store, "pr:t1:a", "ci / test");
     store
-        .stop_pull_request_watch("t1", "per_check_cap")
+        .stop_pull_request_watch("t1", "per_check_cap", 3_000)
         .unwrap();
-    assert_eq!(
-        store
-            .pull_request_watch("t1")
-            .unwrap()
-            .expect("a watch row")
-            .stopped_reason
-            .as_deref(),
-        Some("per_check_cap")
-    );
+    let capped = store
+        .pull_request_watch("t1")
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(capped.watch_state, WatchState::Capped);
+    assert_eq!(capped.stopped_reason.as_deref(), Some("per_check_cap"));
 
-    store.reset_pull_request_caps("t1").unwrap();
+    store.reset_pull_request_caps("t1", 4_000).unwrap();
 
     let watch = store
         .pull_request_watch("t1")
@@ -684,6 +687,8 @@ fn keeping_going_clears_the_resume_count_the_streaks_and_the_stop_reason() {
     assert_eq!(watch.resumes_total, 0);
     assert!(watch.check_streaks.is_empty());
     assert_eq!(watch.stopped_reason, None);
+    assert_eq!(watch.watch_state, WatchState::Active);
+    assert_eq!(watch.updated_ms, 4_000);
 }
 
 #[test]
@@ -704,4 +709,222 @@ fn refusing_a_claim_counts_one_resume_of_the_watch() {
         .expect("a watch row");
     assert_eq!(watch.resumes_total, 1);
     assert_eq!(watch.attempt_id, "t1-a1");
+}
+
+#[test]
+fn watch_lifecycle_migration_backfills_active_capped_and_ended() {
+    use std::borrow::Cow;
+
+    static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        let before_0147 = Migrator {
+            migrations: Cow::Owned(
+                MIGRATIONS
+                    .iter()
+                    .filter(|migration| migration.version < 147)
+                    .cloned()
+                    .collect(),
+            ),
+            ..Migrator::DEFAULT
+        };
+        before_0147.run(&mut connection).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO projects (id, root_path, settings) VALUES ('p', '/repo', '{}');
+             INSERT INTO tasks (id, project_id, state, contract_json, version) VALUES
+                ('active', 'p', '\"Waiting\"', '{}', 1),
+                ('capped', 'p', '\"Waiting\"', '{}', 1),
+                ('ended', 'p', '\"Succeeded\"', '{}', 1);
+             INSERT INTO attempts (id, task_id, attempt_number, state) VALUES
+                ('active-a1', 'active', 1, '\"Waiting\"'),
+                ('capped-a1', 'capped', 1, '\"Waiting\"'),
+                ('ended-a1', 'ended', 1, '\"Succeeded\"');
+             INSERT INTO pull_requests (task_id, project_id, number, branch, base_branch, state,
+                head_sha, mergeable, required_total, required_passed, required_failed,
+                required_unknown, checks_json, title, observed_ms, changed_ms) VALUES
+                ('active', 'p', 1, 'feat/a', 'main', 'open', '0123456789abcdef0123456789abcdef01234567', 'yes', 0, 0, 0, 0, '[]', 'A', 1000, 1000),
+                ('capped', 'p', 2, 'feat/b', 'main', 'open', '0123456789abcdef0123456789abcdef01234567', 'yes', 0, 0, 0, 0, '[]', 'B', 1000, 1000),
+                ('ended', 'p', 3, 'feat/c', 'main', 'merged', '0123456789abcdef0123456789abcdef01234567', 'yes', 0, 0, 0, 0, '[]', 'C', 1000, 4000);
+             INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason) VALUES
+                ('active', 'active-a1', NULL),
+                ('capped', 'capped-a1', 'per_check_cap'),
+                ('ended', 'ended-a1', NULL);",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        MIGRATIONS.run(&mut connection).await.unwrap();
+
+        let watches: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT task_id, watch_state, updated_ms FROM pull_request_watch ORDER BY task_id",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            watches,
+            vec![
+                ("active".to_owned(), "active".to_owned(), 0),
+                ("capped".to_owned(), "capped".to_owned(), 0),
+                ("ended".to_owned(), "ended".to_owned(), 4000),
+            ]
+        );
+    });
+}
+
+#[test]
+fn awaiting_events_includes_succeeded_non_adopted_open_prs() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    parked_for_pull_request(&store, "t1");
+    assert!(store.merge_pull_request_wait("t1").unwrap());
+    store.observe_pull_request(&observed(7), 2_000).unwrap();
+
+    let watched = store.pull_requests_awaiting_events(10).unwrap();
+    assert_eq!(watched.len(), 1);
+    assert_eq!(watched[0].task_id, "t1");
+    assert!(!watched[0].adopted);
+    assert_eq!(store.get("t1").unwrap().state, TaskState::Succeeded);
+}
+
+#[test]
+fn awaiting_events_excludes_waiting_task_blocked_on_decision() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+    assert_eq!(store.pull_requests_awaiting_events(10).unwrap().len(), 1);
+
+    resume_and_wait_on(
+        &store,
+        "t1",
+        "t1-s2",
+        WaitReason::Decision,
+        &[WorkerQuestion {
+            id: "q-1".into(),
+            question: "SQLite or Postgres?".into(),
+            key: Some("db".into()),
+        }],
+    );
+
+    assert!(store.pull_requests_awaiting_events(10).unwrap().is_empty());
+}
+
+#[test]
+fn stop_watch_by_user_is_idempotent_and_preserves_task_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+
+    assert!(
+        store
+            .stop_pull_request_watch_by_user("t1", "user_stopped", 3_000)
+            .unwrap()
+    );
+
+    let watch = store
+        .pull_request_watch("t1")
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(watch.watch_state, WatchState::Stopped);
+    assert_eq!(watch.stopped_reason.as_deref(), Some("user_stopped"));
+    assert_eq!(watch.updated_ms, 3_000);
+    assert_eq!(store.get("t1").unwrap().state, TaskState::Waiting);
+    assert!(store.pull_requests_awaiting_events(10).unwrap().is_empty());
+
+    assert!(
+        !store
+            .stop_pull_request_watch_by_user("t1", "user_stopped", 4_000)
+            .unwrap()
+    );
+    let repeated = store
+        .pull_request_watch("t1")
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(repeated.updated_ms, 3_000);
+}
+
+#[test]
+fn stop_watch_by_user_does_not_reopen_ended_watch() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+    assert!(store.end_pull_request_watch("t1", "merged", 3_000).unwrap());
+
+    assert!(
+        !store
+            .stop_pull_request_watch_by_user("t1", "user_stopped", 4_000)
+            .unwrap()
+    );
+    assert!(!store.end_pull_request_watch("t1", "closed", 5_000).unwrap());
+    let watch = store
+        .pull_request_watch("t1")
+        .unwrap()
+        .expect("a watch row");
+    assert_eq!(watch.watch_state, WatchState::Ended);
+    assert_eq!(watch.stopped_reason.as_deref(), Some("merged"));
+    assert_eq!(watch.updated_ms, 3_000);
+}
+
+#[test]
+fn open_pull_requests_page_through_every_row_in_change_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    for (task, number, changed_ms) in [("t2", 8, 1_000), ("t3", 9, 1_000), ("t4", 10, 2_000)] {
+        run_task(&store, task);
+        let seen = PullRequestSeen {
+            task_id: task.into(),
+            number,
+            ..observed(number)
+        };
+        store.observe_pull_request(&seen, changed_ms).unwrap();
+    }
+
+    let (mut after_changed_ms, mut after_task_id) = (0_i64, String::new());
+    let mut paged = Vec::new();
+    loop {
+        let page = store
+            .list_open_pull_requests_after(after_changed_ms, &after_task_id, 2)
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        after_changed_ms = last.changed_ms;
+        after_task_id = last.task_id.clone();
+        let full_page = page.len() == 2;
+        paged.extend(page.into_iter().map(|row| row.task_id));
+        if !full_page {
+            break;
+        }
+    }
+    assert_eq!(paged, ["t2", "t3", "t4"]);
+}
+
+#[test]
+fn a_user_stopped_watch_does_not_hold_a_resume_but_a_capped_one_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+    queue_failing(&store, "pr:t1:a", "ci / test");
+    assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
+
+    store
+        .stop_pull_request_watch("t1", "per_check_cap", 3_000)
+        .unwrap();
+    assert!(!store.tasks_ready_to_resume().unwrap().contains("t1"));
+
+    store.reset_pull_request_caps("t1", 4_000).unwrap();
+    assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
+
+    assert!(
+        store
+            .stop_pull_request_watch_by_user("t1", "user_stopped", 5_000)
+            .unwrap()
+    );
+    assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
 }

@@ -835,8 +835,8 @@ impl SqliteStore {
         })
     }
 
-    /// The waiting tasks that have a reply to deliver and no open question: the tasks the
-    /// scheduler may resume.
+    /// The waiting tasks that have a reply to deliver and no open question, and whose pull request watch
+    /// is not capped: the tasks the scheduler may resume.
     pub fn tasks_ready_to_resume(&self) -> Result<BTreeSet<String>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
         self.call(move |pool| async move {
@@ -848,7 +848,7 @@ impl SqliteStore {
                  WHERE q.subject_kind = 'question' AND q.state = 'active' \
                  AND q.subject_id = t.id) \
              AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
-                 WHERE w.task_id = t.id AND w.stopped_reason IS NOT NULL)",
+                 WHERE w.task_id = t.id AND w.watch_state = 'capped')",
             )
             .bind(&waiting)
             .fetch_all(&pool)
@@ -956,14 +956,14 @@ impl SqliteStore {
                     state: session.state,
                 });
             }
-            let pr_stopped: bool = sqlx::query_scalar(
+            let pr_capped: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pull_request_watch \
-                 WHERE task_id = ? AND stopped_reason IS NOT NULL)",
+                 WHERE task_id = ? AND watch_state = 'capped')",
             )
             .bind(&task_id)
             .fetch_one(&mut *transaction)
             .await?;
-            if pr_stopped {
+            if pr_capped {
                 return Err(WaitError::NotWaiting.into());
             }
             // The caller read the replies before this transaction. One queued since would be
