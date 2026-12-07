@@ -3,7 +3,7 @@
  * and one cleanup pass. A save that shortens what is kept shows what it would remove first, and saves only once the
  * person confirms. Saving removes nothing by itself.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { RetentionSettings, StoragePreview, StorageSource, StorageUsage } from "../../../sources/surfaces/types";
 import { ActionStatus, useAction, type Outcome } from "../../action";
@@ -77,15 +77,30 @@ function UsageFigures() {
   const source = surfaces.storage;
   const [pass, setPass] = useState(0);
   const usage = useSurface(() => (pass === 0 ? source.usage() : source.refresh()), `storage-usage#${pass}`, source.provenance);
-  if (usage.status === "loading") return <p className="settings-hint" role="status">Measuring storage.</p>;
-  if (usage.status !== "ok") {
-    return (
-      <Notice tone="warn" role="status">
-        {usage.status === "unsupported" ? USAGE_UNSUPPORTED : `Storage use could not be read. ${usage.reason}`}
-      </Notice>
-    );
-  }
-  const data: StorageUsage = usage.data;
+  // A refresh keeps the last answer on screen while it measures, so the figures and the button do not move.
+  const last = useRef<{ data: StorageUsage | null; failure: string | null }>({ data: null, failure: null });
+  if (usage.status === "ok") last.current = { data: usage.data, failure: null };
+  if (usage.status === "unavailable" || usage.status === "unknown") last.current = { data: null, failure: usage.reason };
+  if (usage.status === "unsupported") return <Notice tone="warn" role="status">{USAGE_UNSUPPORTED}</Notice>;
+  if (usage.status === "loading" && pass === 0) return <p className="settings-hint" role="status">Measuring storage.</p>;
+  const { data, failure } = last.current;
+  return (
+    <>
+      {usage.status === "loading" && <p className="settings-hint" role="status">Measuring storage.</p>}
+      {failure !== null && (
+        <Notice tone="warn" role="alert">
+          Storage use could not be read. {failure}
+        </Notice>
+      )}
+      {data !== null && <Figures data={data} />}
+      <Button pending={usage.status === "loading"} onClick={() => setPass((count) => count + 1)}>
+        {failure !== null ? "Retry" : "Refresh figures"}
+      </Button>
+    </>
+  );
+}
+
+function Figures({ data }: { data: StorageUsage }) {
   return (
     <>
       <ul>
@@ -109,7 +124,6 @@ function UsageFigures() {
           <li key={row.projectId}>{repoText(row)}</li>
         ))}
       </ul>
-      <Button onClick={() => setPass((count) => count + 1)}>Refresh figures</Button>
     </>
   );
 }

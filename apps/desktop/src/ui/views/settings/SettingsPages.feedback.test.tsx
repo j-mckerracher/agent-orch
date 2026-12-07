@@ -1,11 +1,15 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DecisionNotificationSettings, DecisionNotificationSnapshot, DecisionNotificationsClient } from "../../../native/decisionNotifications";
+import { DaemonError } from "../../../daemon/errors";
+import type { SurfaceSources } from "../../../sources/surfaces/types";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
 import { PAGES } from "./settingsPages";
+import { SettingsPage, usePageSave } from "./pageSave";
+import type { Outcome } from "../../action";
 
 afterEach(cleanup);
 
@@ -90,5 +94,231 @@ describe("Settings buttons give feedback", () => {
       .map((button) => button.textContent?.trim() ?? "")
       .filter((name) => !PAGES.some((page) => page.label === name));
     expect(shown.filter((name) => !known.has(name))).toEqual([]);
+  });
+});
+
+/** How a call answers in a row: it works, it fails, or it never answers, so the pending state can be seen. */
+type Mode = "works" | "fails" | "holds";
+
+function answer<T>(mode: Mode, works: () => Promise<T>): Promise<T> {
+  if (mode === "fails") return Promise.reject(new DaemonError("grant-not-found", "Fixture rejected the call."));
+  if (mode === "holds") return new Promise<T>(() => undefined);
+  return works();
+}
+
+/** A first load that fails, so the page shows its Retry; the Retry then answers as `mode` says once `recover` runs. */
+function firstLoadFails<T>(mode: Mode, works: () => Promise<T>) {
+  let failing = true;
+  return {
+    read: () => (failing ? answer("fails", works) : answer(mode, works)),
+    recover: () => {
+      failing = false;
+    },
+  };
+}
+
+interface FeedbackRow {
+  name: string;
+  page: string;
+  /** The control, by accessible name, as it reads before it is pressed. */
+  control: string | RegExp;
+  /** The section (by heading) that holds the control; a page-wide control has none. */
+  section?: RegExp;
+  /** The control sits in one list row, whose result must show in that row. */
+  inRow?: boolean;
+  /** The page's first load fails, so the control is a Retry that shows only after that failure. */
+  loadFails?: boolean;
+  /** Text the row or section shows while the call is held. */
+  pending?: string;
+  surfaces: (mode: Mode) => { surfaces: SurfaceSources; notifications?: DecisionNotificationsClient; recover: () => void };
+  works: (scope: HTMLElement) => Promise<void>;
+  failure: RegExp;
+}
+
+const FEEDBACK_ROWS: FeedbackRow[] = [
+  {
+    name: "notifications: Retry when the status load failed",
+    page: "notifications",
+    section: /^Decision notifications/,
+    control: "Retry",
+    loadFails: true,
+    surfaces: (mode) => {
+      const read = firstLoadFails(mode, async () => snapshot());
+      return { surfaces: createFixtureSurfaces(), notifications: { ...stub(false), get: vi.fn(read.read) }, recover: read.recover };
+    },
+    works: async () => {
+      expect(await screen.findByText(/Permission: granted/)).toBeInTheDocument();
+    },
+    failure: /Notification state could not be loaded\./,
+  },
+  {
+    name: "agents: Retry when the work classes did not load",
+    page: "agents",
+    section: /^Work classes/,
+    control: "Retry",
+    loadFails: true,
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      const read = firstLoadFails(mode, () => base.settings.workClasses());
+      return { surfaces: { ...base, settings: { ...base.settings, workClasses: read.read } }, recover: read.recover };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(within(scope).queryByRole("alert")).not.toBeInTheDocument());
+    },
+    failure: /The work classes could not be read/,
+  },
+  {
+    name: "limits: Retry when the machine load limits did not load",
+    page: "limits",
+    section: /^Machine load limits/,
+    control: "Retry",
+    loadFails: true,
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      const read = firstLoadFails(mode, () => base.settings.get());
+      return { surfaces: { ...base, settings: { ...base.settings, get: read.read } }, recover: read.recover };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(within(scope).queryByRole("alert")).not.toBeInTheDocument());
+    },
+    failure: /The retry did not work either\./,
+  },
+  {
+    name: "storage: Refresh figures measures again and says when it cannot",
+    page: "storage",
+    control: "Refresh figures",
+    pending: "Measuring storage.",
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      return {
+        surfaces: { ...base, storage: { ...base.storage, refresh: () => answer(mode, () => base.storage.refresh()) } },
+        recover: () => undefined,
+      };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(within(scope).getByRole("button", { name: "Refresh figures" })).not.toHaveAttribute("aria-busy"));
+      expect(within(scope).getByRole("list", { name: "Use by record kind" })).toBeInTheDocument();
+    },
+    failure: /Storage use could not be read\./,
+  },
+  {
+    name: "permissions: Revoke CLI permission",
+    page: "permissions",
+    control: "Revoke CLI permission: gh (All repositories)",
+    inRow: true,
+    pending: "Revoking…",
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      return {
+        surfaces: { ...base, cliPermissions: { ...base.cliPermissions, revoke: (id: string) => answer(mode, () => base.cliPermissions.revoke(id)) } },
+        recover: () => undefined,
+      };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(scope).toHaveTextContent("Revoked gh."));
+    },
+    failure: /no longer exists/,
+  },
+  {
+    name: "permissions: Revoke standing approval",
+    page: "permissions",
+    control: /Revoke standing approval/,
+    inRow: true,
+    pending: "Revoking…",
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      return {
+        surfaces: { ...base, grants: { ...base.grants, revoke: (id: string) => answer(mode, () => base.grants.revoke(id)) } },
+        recover: () => undefined,
+      };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(scope).toHaveTextContent("Standing approval revoked."));
+    },
+    failure: /no longer exists/,
+  },
+  {
+    name: "permissions: Delete an ended standing approval",
+    page: "permissions",
+    control: /Delete standing approval/,
+    inRow: true,
+    pending: "Deleting…",
+    surfaces: (mode) => {
+      const base = createFixtureSurfaces();
+      const endedList = async () => {
+        const listed = await base.grants.list();
+        if (listed.status !== "ok") return listed;
+        return { ...listed, data: { ...listed.data, grants: listed.data.grants.map((grant) => ({ ...grant, status: "expired" as const })) } };
+      };
+      return {
+        surfaces: { ...base, grants: { ...base.grants, list: endedList, delete: (id: string) => answer(mode, () => base.grants.delete(id)) } },
+        recover: () => undefined,
+      };
+    },
+    works: async (scope) => {
+      await waitFor(() => expect(scope).toHaveTextContent("Standing approval deleted."));
+    },
+    failure: /no longer exists/,
+  },
+];
+
+async function renderRow(row: FeedbackRow, mode: Mode) {
+  const user = userEvent.setup();
+  const made = row.surfaces(mode);
+  renderSettingsPage(createServices({ surfaces: made.surfaces, notifications: made.notifications ?? stub(false) }), row.page);
+  const scope = row.section === undefined ? document.body : (await screen.findByRole("heading", { name: row.section })).closest("section")!;
+  const control = await within(scope).findByRole("button", { name: row.control });
+  made.recover();
+  return { user, control, scope: row.inRow ? control.closest("li")! : scope };
+}
+
+describe("Settings controls changed by DPES-1170 slice S2 give feedback", () => {
+  for (const row of FEEDBACK_ROWS) {
+    it(`${row.name}: shows pending while the call is held`, async () => {
+      const { user, control, scope } = await renderRow(row, "holds");
+      await user.click(control);
+      expect(control).toHaveAttribute("aria-busy", "true");
+      if (row.pending !== undefined) await waitFor(() => expect(scope).toHaveTextContent(row.pending!));
+    });
+
+    it(`${row.name}: says what happened when it works`, async () => {
+      const { user, control, scope } = await renderRow(row, "works");
+      await user.click(control);
+      await row.works(scope);
+    });
+
+    it(`${row.name}: says why and offers Retry when it fails`, async () => {
+      const { user, control, scope } = await renderRow(row, "fails");
+      await user.click(control);
+      await waitFor(() => expect(control).not.toHaveAttribute("aria-busy", "true"));
+      await waitFor(() => expect(within(scope).getByRole("alert")).toHaveTextContent(row.failure));
+      expect(within(scope).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    });
+  }
+});
+
+function SaveSection({ run }: { run: () => Promise<Outcome> }) {
+  usePageSave(null, run);
+  return null;
+}
+
+describe("Save changes", () => {
+  it("shows a section that throws as its own alert, and still saves the sections after it", async () => {
+    const user = userEvent.setup();
+    const later = vi.fn(async (): Promise<Outcome> => ({ kind: "saved", text: "Saved. The later section kept its values." }));
+    render(
+      <SettingsPage>
+        <SaveSection
+          run={async () => {
+            throw new DaemonError("invalid-params", "bad values");
+          }}
+        />
+        <SaveSection run={later} />
+      </SettingsPage>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The daemon refused these values.");
+    expect(screen.getByText("Saved. The later section kept its values.")).toBeInTheDocument();
+    expect(later).toHaveBeenCalledTimes(1);
   });
 });

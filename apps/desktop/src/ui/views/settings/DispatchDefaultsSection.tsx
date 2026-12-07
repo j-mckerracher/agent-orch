@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import type { AgentChoice, DispatchDefaults, ModelProvider, RoleChoices } from "../../../sources/surfaces/types";
 import { useGate, useServices, useSurface } from "../../services";
-import { ActionStatus, useAction } from "../../action";
+import { ActionStatus, useAction, useKeyedActions } from "../../action";
 import { Button, Disclosure } from "../../theme";
 import { Notice } from "../../widgets";
 import { effortsFor, MAX_AUTO_RETRIES, RETRY_MS } from "../workspace/ModelPicker";
@@ -276,15 +276,18 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
         }),
     );
 
-  // Clearing edits the form only; Save changes sends it. One status line serves both Clear buttons.
-  const clear = useAction();
-  const [clearing, setClearing] = useState<string | null>(null);
-  const clearChoice = (target: string, edit: () => void) => {
-    setClearing(target);
-    void clear.run("Clearing…", async () => {
+  // Clearing edits the form only; Save changes sends it. A cleared choice's result stays where its notice was.
+  const clears = useKeyedActions<string>();
+  const [clearedAgent, setClearedAgent] = useState<string | null>(null);
+  const clearChoice = (target: string, edit: () => void) =>
+    void clears.run(target, "Clearing…", async () => {
       edit();
       return { kind: "saved", text: "Cleared. Save changes to apply." };
     });
+  const agentKey = (agent: string) => `agent:${agent}`;
+  const clearAgent = (agent: string) => {
+    setClearedAgent(agent);
+    clearChoice(agentKey(agent), () => choose(agent, {}));
   };
 
   usePageSave(reason, async (): Promise<Outcome> => {
@@ -424,11 +427,12 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
         .map((agent) => (
           <Notice key={agent} tone="warn">
             Saved provider {agent} is unavailable.{" "}
-            <Button disabled={locked} pending={clear.pending && clearing === agent} onClick={() => clearChoice(agent, () => choose(agent, {}))}>
+            <Button disabled={locked} pending={clears.actionFor(agentKey(agent)).pending} onClick={() => clearAgent(agent)}>
               Clear {agent} choice
             </Button>
           </Notice>
         ))}
+      {clearedAgent !== null && <ActionStatus action={clears.actionFor(agentKey(clearedAgent))} />}
       <div className="settings-inline-actions">
         <Button pending={refresh.pending} onClick={refreshModels}>
           Refresh models
@@ -436,12 +440,12 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
         <ActionStatus action={refresh} />
         <Button
           disabled={locked}
-          pending={clear.pending && clearing === "defaults"}
+          pending={clears.actionFor("defaults").pending}
           onClick={() => clearChoice("defaults", () => change({ ...value, defaultAgent: null, providers: {}, implementationBackup: null }))}
         >
           Clear defaults
         </Button>
-        <ActionStatus action={clear} />
+        <ActionStatus action={clears.actionFor("defaults")} />
       </div>
     </section>
   );

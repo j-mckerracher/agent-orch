@@ -55,5 +55,6 @@ These documents describe design and implementation. They are written for maintai
 - [Desktop wireframe](ui/wireframe.md): screens and data boundaries.
 - [Deferred features](future/mcao-next-version-features.md): planned work that is not started.
 - [Laptop verification plan](laptop-verification-plan.md): a recorded native macOS verification run.
+- [Button feedback plan (DPES-1170)](plans/DPES-1170-button-feedback.md): inventory, shared pattern and slices for pending, success and failure on every desktop button.
 
 Test evidence, runbooks, and screenshots are under [`evidence/`](evidence/) and [`ui/`](ui/). They are records, not guides, so they are not indexed here.

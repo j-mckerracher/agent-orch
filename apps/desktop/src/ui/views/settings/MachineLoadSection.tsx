@@ -157,6 +157,7 @@ function MachineLoad({ model }: { model: SettingsModel }) {
   const gate = useGate();
   const { load } = model;
   const [retrying, setRetrying] = useState(false);
+  const [retryFailed, setRetryFailed] = useState(false);
   // A first read that fails while the first connection is still opening is not an error yet.
   if (load.status === "loading" || (load.status === "failed" && gate.settling)) return <p role="status">Loading settings…</p>;
   if (load.status === "unsupported") {
@@ -167,12 +168,13 @@ function MachineLoad({ model }: { model: SettingsModel }) {
       <div>
         <Notice tone="bad" role="alert">
           The machine load limits could not be read. {load.reason}
+          {retryFailed && " The retry did not work either."}
         </Notice>
         <Button
           pending={retrying}
           onClick={() => {
             setRetrying(true);
-            void model.reload().finally(() => setRetrying(false));
+            void model.reload().then((ok) => setRetryFailed(!ok)).finally(() => setRetrying(false));
           }}
         >
           Retry

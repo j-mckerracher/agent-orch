@@ -1,10 +1,10 @@
 /** DPES-1105 Phase 5: the "Standing approvals" section of the Settings page. Hidden quietly for a daemon without the capability. */
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
 import { notOk, observation } from "../../../sources/surfaces/result";
 import type { GrantItem, GrantPolicy, GrantTerms, GrantsSnapshot, Workstream } from "../../../sources/surfaces/types";
-import { CLEAR_MS } from "../../action";
+import { ActionStatus, CLEAR_MS, useKeyedActions } from "../../action";
 import { useGate, useServices, useStore, useSurface } from "../../services";
 import { Badge, Button, Disclosure, Pill } from "../../theme";
 import { Dialog } from "../../Dialog";
@@ -80,6 +80,9 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<GrantItem | null>(null);
   const [announcement, setAnnouncement] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const grantActions = useKeyedActions<string>();
+  const [departed, setDeparted] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [lastKind, setLastKind] = useState<ReadonlyMap<string, "revoke" | "delete">>(() => new Map());
   const [mergeTyped, setMergeTyped] = useState<MergeDraft | null>(null);
   const [mergeTouched, setMergeTouched] = useState<ReadonlySet<MergeField>>(new Set());
   const mergeGuard = useSaveGuard();
@@ -113,6 +116,11 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
     setMergeTouched((current) => new Set(current).add(field));
   };
   const nowMs = Date.now();
+  // Deleted grants leave the list; each keeps its result where its row was until its keyed action clears.
+  const goneEntries = Array.from(departed.entries()).filter(
+    ([id]) => !grants.some((grant) => grant.id === id) && grantActions.actionFor(`delete:${id}`).state.phase !== "idle",
+  );
+  const deleting = confirmDelete !== null && grantActions.actionFor(`delete:${confirmDelete.id}`).pending;
 
   // Workstreams are read only once the person asks for that scope.
   const wantWorkstreams = draft.scopeKind === "workstream";
@@ -177,23 +185,24 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
       setMergeTouched(new Set());
     }, mergeCreateFailureText);
 
-  const revoke = async (grant: GrantItem) => {
-    if (locked || working.current) return;
-    working.current = true;
-    setBusy(`revoke:${grant.id}`);
-    setAnnouncement(null);
-    try {
-      const receipt = await source.revoke(grant.id);
-      finish("ok", receipt.simulated ? `${revokedText(0)} ${receipt.notice ?? FIXTURE_TEXT}` : revokedText(receipt.stopped));
-      reload();
-    } catch (error) {
-      finish("bad", revokeFailureText(asDaemonError(error)));
-    } finally {
-      working.current = false;
-      setBusy(null);
+  const revoke = (grant: GrantItem) => {
+    if (locked) return;
+    setLastKind((prev) => new Map(prev).set(grant.id, "revoke"));
+    void grantActions
+      .run(`revoke:${grant.id}`, "Revoking…", async () => {
+        try {
+          const receipt = await source.revoke(grant.id);
+          reload();
+          return {
+            kind: receipt.simulated ? "fixture" : "saved",
+            text: receipt.simulated ? `${revokedText(0)} ${receipt.notice ?? FIXTURE_TEXT}` : revokedText(receipt.stopped),
+          };
+        } catch (error) {
+          throw new Error(revokeFailureText(asDaemonError(error)));
+        }
+      })
       // The Revoke button is off once the grant ends: focus moves to its row so it is not lost to the page.
-      rows.current.get(grant.id)?.focus();
-    }
+      .then(() => rows.current.get(grant.id)?.focus());
   };
 
   const focusAfterDelete = (deletedId: string) => {
@@ -211,37 +220,29 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
     target?.focus();
   }, [grants, confirmDelete]);
 
-  const remove = async (grant: GrantItem) => {
-    if (locked || working.current) return;
-    working.current = true;
-    setBusy(`delete:${grant.id}`);
-    setAnnouncement(null);
-    try {
-      const receipt = await source.delete(grant.id);
-      focusAfterDelete(grant.id);
-      setConfirmDelete(null);
-      finish("ok", receipt.simulated ? `${deletedText(0)} ${receipt.notice ?? FIXTURE_TEXT}` : deletedText(receipt.stopped));
-      reload();
-    } catch (error) {
-      finish("bad", deleteFailureText(asDaemonError(error)));
-    } finally {
-      working.current = false;
-      setBusy(null);
-    }
+  const remove = (grant: GrantItem) => {
+    if (locked) return;
+    setLastKind((prev) => new Map(prev).set(grant.id, "delete"));
+    const index = grants.findIndex((item) => item.id === grant.id);
+    void grantActions.run(`delete:${grant.id}`, "Deleting…", async () => {
+      try {
+        const receipt = await source.delete(grant.id);
+        focusAfterDelete(grant.id);
+        setConfirmDelete(null);
+        setDeparted((prev) => new Map(prev).set(grant.id, index));
+        reload();
+        return {
+          kind: receipt.simulated ? "fixture" : "saved",
+          text: receipt.simulated ? `${deletedText(0)} ${receipt.notice ?? FIXTURE_TEXT}` : deletedText(receipt.stopped),
+        };
+      } catch (error) {
+        throw new Error(deleteFailureText(asDaemonError(error)));
+      }
+    });
   };
 
-  // One polite region for the whole section, so a create and a revoke never overwrite each other unheard. A failure is an
-  // alert beside it, not inside it. It sits in the dialog while that is open, so an error is seen.
-  const busyLabel =
-    busy === null
-      ? null
-      : busy === "create"
-        ? "Creating…"
-        : busy === "merge"
-          ? "Saving…"
-          : busy.startsWith("delete:")
-            ? "Deleting…"
-            : "Revoking…";
+  // One polite region for create and merge. A failure is an alert beside it, and it sits in the Add dialog while that is open.
+  const busyLabel = busy === null ? null : busy === "merge" ? "Saving…" : "Creating…";
   const announced = (
     <div className="settings-result">
       <div role="status" aria-live="polite" aria-label="Standing approvals result">
@@ -500,67 +501,96 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
           {announced}
         </Dialog>
       )}
-      {grants.length === 0 ? (
+      {grants.length === 0 && goneEntries.length === 0 ? (
         <p className="settings-hint">None yet. Nothing runs without your approval.</p>
       ) : (
         <ul className="settings-grants" aria-label="Standing approvals">
-          {grants.map((grant) => {
+          {grants.map((grant, index) => {
             const chip = statusChip(grant, nowMs);
             const name = `${scopeText(grant)}, ${shortGrantId(grant.id)}`;
+            const active = isActive(grant, nowMs);
+            const revokeAction = grantActions.actionFor(`revoke:${grant.id}`);
+            const rawDeleteAction = grantActions.actionFor(`delete:${grant.id}`);
+            // Retrying a failed delete of an active grant reopens the confirmation dialog instead of deleting directly.
+            const deleteAction = active
+              ? { ...rawDeleteAction, retry: () => setConfirmDelete(grant) }
+              : rawDeleteAction;
+            // One status per row: whichever of its two actions ran last shows its result.
+            const last = lastKind.get(grant.id);
+            const rowAction =
+              last === "revoke"
+                ? revokeAction
+                : last === "delete"
+                  ? deleteAction
+                  : deleteAction.state.phase !== "idle"
+                    ? deleteAction
+                    : revokeAction;
             return (
-              <li
-                key={grant.id}
-                className="settings-grant"
-                tabIndex={-1}
-                ref={(node) => {
-                  if (node === null) rows.current.delete(grant.id);
-                  else rows.current.set(grant.id, node);
-                }}
-              >
-                <span className="settings-grant-title">
-                  {scopeText(grant)} <span className="settings-hint">{shortGrantId(grant.id)}</span>
-                  <Pill tone={chip.tone}>{chip.text}</Pill>
-                  {isMergeGrant(grant) && <Pill tone="bad">{MERGE_BADGE}</Pill>}
-                  {fixture && <Badge tone="placeholder">Fixture data</Badge>}
-                </span>
-                <span className="settings-hint">{grant.kinds.map(kindLabel).join(", ")}</span>
-                {isMergeGrant(grant) && <span className="settings-hint">{branchPrefixText(grant)}</span>}
-                <span className="settings-hint">
-                  {usesLeftText(grant)} · {timeLeftText(grant, nowMs)} · {tokensText(grant)}
-                </span>
-                <div className="settings-grant-actions">
-                  {isActive(grant, nowMs) && (
+              <Fragment key={grant.id}>
+                {goneEntries
+                  .filter(([, at]) => at === index)
+                  .map(([id]) => (
+                    <li key={`gone:${id}`} className="settings-grant">
+                      <ActionStatus action={grantActions.actionFor(`delete:${id}`)} />
+                    </li>
+                  ))}
+                <li
+                  className="settings-grant"
+                  tabIndex={-1}
+                  ref={(node) => {
+                    if (node === null) rows.current.delete(grant.id);
+                    else rows.current.set(grant.id, node);
+                  }}
+                >
+                  <span className="settings-grant-title">
+                    {scopeText(grant)} <span className="settings-hint">{shortGrantId(grant.id)}</span>
+                    <Pill tone={chip.tone}>{chip.text}</Pill>
+                    {isMergeGrant(grant) && <Pill tone="bad">{MERGE_BADGE}</Pill>}
+                    {fixture && <Badge tone="placeholder">Fixture data</Badge>}
+                  </span>
+                  <span className="settings-hint">{grant.kinds.map(kindLabel).join(", ")}</span>
+                  {isMergeGrant(grant) && <span className="settings-hint">{branchPrefixText(grant)}</span>}
+                  <span className="settings-hint">
+                    {usesLeftText(grant)} · {timeLeftText(grant, nowMs)} · {tokensText(grant)}
+                  </span>
+                  <div className="settings-grant-actions">
+                    {isActive(grant, nowMs) && (
+                      <Button
+                        aria-label={`Revoke standing approval: ${name}`}
+                        aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
+                        disabled={locked || busy !== null}
+                        pending={revokeAction.pending}
+                        onClick={() => revoke(grant)}
+                      >
+                        Revoke
+                      </Button>
+                    )}
                     <Button
-                      aria-label={`Revoke standing approval: ${name}`}
+                      variant="danger"
+                      aria-label={`Delete standing approval: ${name}`}
                       aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
-                      disabled={locked || (busy !== null && busy !== `revoke:${grant.id}`)}
-                      pending={busy === `revoke:${grant.id}`}
-                      onClick={() => void revoke(grant)}
+                      disabled={locked || busy !== null}
+                      pending={deleteAction.pending}
+                      onClick={() => {
+                        if (isActive(grant, nowMs)) setConfirmDelete(grant);
+                        else remove(grant);
+                      }}
                     >
-                      Revoke
+                      Delete
                     </Button>
-                  )}
-                  <Button
-                    variant="danger"
-                    aria-label={`Delete standing approval: ${name}`}
-                    aria-describedby={locked ? `${ids.reason}-revoke` : undefined}
-                    disabled={locked || (busy !== null && busy !== `delete:${grant.id}`)}
-                    pending={busy === `delete:${grant.id}`}
-                    onClick={() => {
-                      if (isActive(grant, nowMs)) {
-                        setAnnouncement(null);
-                        setConfirmDelete(grant);
-                      } else {
-                        void remove(grant);
-                      }
-                    }}
-                  >
-                    Delete
-                  </Button>
-                </div>
-              </li>
+                  </div>
+                  {confirmDelete?.id !== grant.id && <ActionStatus action={rowAction} />}
+                </li>
+              </Fragment>
             );
           })}
+          {goneEntries
+            .filter(([, at]) => at >= grants.length)
+            .map(([id]) => (
+              <li key={`gone:${id}`} className="settings-grant">
+                <ActionStatus action={grantActions.actionFor(`delete:${id}`)} />
+              </li>
+            ))}
         </ul>
       )}
       {locked && (
@@ -572,26 +602,21 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
         <Dialog
           title="Delete active standing approval?"
           onClose={() => {
-            if (busy === null) setConfirmDelete(null);
+            if (busy === null && !deleting) setConfirmDelete(null);
           }}
           footer={
             <>
-              <Button onClick={() => setConfirmDelete(null)} disabled={busy !== null}>
+              <Button onClick={() => setConfirmDelete(null)} disabled={busy !== null || deleting}>
                 Cancel
               </Button>
-              <Button
-                variant="danger"
-                disabled={locked || busy !== null}
-                pending={busy === `delete:${confirmDelete.id}`}
-                onClick={() => void remove(confirmDelete)}
-              >
+              <Button variant="danger" disabled={locked || busy !== null} pending={deleting} onClick={() => void remove(confirmDelete)}>
                 Delete
               </Button>
             </>
           }
         >
           <p>{deleteActiveConfirmText(confirmDelete)}</p>
-          {announced}
+          <ActionStatus action={grantActions.actionFor(`delete:${confirmDelete.id}`)} />
         </Dialog>
       )}
       {!adding && !confirmDelete && announced}

@@ -85,6 +85,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
   const [reminder, setReminder] = useState<"acknowledge" | "defer">("acknowledge");
   const [switching, setSwitching] = useState<"enable" | "disable">("enable");
   const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false);
+  const [reading, setReading] = useState(false);
   const interval = useAction();
   const permission = useAction();
   const disabling = useAction();
@@ -112,7 +113,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
     let unlisten: (() => void) | undefined;
     lifecycle.current += 1;
     setSnapshot(null);
-    setLoadError(null);
+    setReading(true);
     setLiveUpdatesUnavailable(false);
     const onSnapshot = (next: DecisionNotificationSnapshot) => {
       if (!active) return;
@@ -155,6 +156,9 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
               setSnapshot(null);
               setLoadError("Notification state could not be loaded.");
             }
+          })
+          .finally(() => {
+            if (active) setReading(false);
           });
       });
 
@@ -321,7 +325,7 @@ export function NotificationsSection({ client = decisionNotificationsClient }: {
       {loadError && (
         <>
           <p role="alert">Notifications: unknown · Permission: unknown · Decisions needing attention: unknown. {loadError}</p>
-          <Button onClick={() => setAttempt((count) => count + 1)}>Retry</Button>
+          <Button pending={reading} onClick={() => setAttempt((count) => count + 1)}>Retry</Button>
         </>
       )}
       {!snapshot && !loadError && <p role="status">Loading notification status… Decisions needing attention: unknown.</p>}

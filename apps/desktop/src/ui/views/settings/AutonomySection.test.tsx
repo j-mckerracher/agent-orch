@@ -7,7 +7,7 @@ import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { renderSettingsPage } from "../../../test/settingsPage";
 import { createServices } from "../../createServices";
-import { AUTO_PR_LABEL, AUTONOMOUS_LABEL, CHAT_PR_LABEL, DEFAULT_PERMISSION_LABEL, MCP_LABEL, QUESTION_STANCE_LABEL, UNATTENDED_FULL_LABEL, UNATTENDED_PR_LABEL } from "./AutonomySection";
+import { AUTO_PR_LABEL, AUTONOMOUS_LABEL, AUTONOMOUS_OFF_SAVED_TEXT, CHAT_PR_LABEL, DEFAULT_PERMISSION_LABEL, MCP_LABEL, QUESTION_STANCE_LABEL, UNATTENDED_FULL_LABEL, UNATTENDED_PR_LABEL } from "./AutonomySection";
 
 const BASE: SettingsWire = {
   load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
@@ -138,7 +138,7 @@ describe("Autonomy switches", () => {
     expect(alert).toHaveTextContent("The daemon refused these values.");
     expect(screen.getByRole("switch", { name: AUTONOMOUS_LABEL })).toBeChecked();
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved."));
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent(AUTONOMOUS_OFF_SAVED_TEXT));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: AUTONOMOUS_LABEL })).not.toBeChecked();
   });
@@ -156,7 +156,7 @@ describe("Autonomy switches", () => {
     await user.click(box);
     expect(within(row).getByText("Still saving the last change. Change it again when this finishes.")).toBeInTheDocument();
     expect(fake.callsTo("settings.set")).toHaveLength(1);
-    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent("Saved."));
+    await waitFor(() => expect(within(row).getByRole("status")).toHaveTextContent(AUTONOMOUS_OFF_SAVED_TEXT));
     expect(box).not.toHaveAttribute("aria-busy");
     expect(box).not.toBeChecked();
   });
