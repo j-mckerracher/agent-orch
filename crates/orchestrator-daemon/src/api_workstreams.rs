@@ -20,7 +20,7 @@ use super::*;
 
 /// Refusal for an archive while the workstream owns open work. It names the rule and the next step and
 /// travels as `InvalidParamsDetail`, so the operator is not told to refresh a state that will not change.
-const ARCHIVE_OPEN_WORK: &str = "A workstream with open work cannot be archived. Open work is a request routed to it that its coordinator has not answered, an unfinished task started for a routed request, or a sub-workstream that is not archived. Have the coordinator answer the request and finish its tasks, or archive the sub-workstream, then archive again.";
+const ARCHIVE_OPEN_WORK: &str = "This workstream still has an unfinished task started for a routed request or a sub-workstream that is not archived. Finish or cancel the task, or archive the sub-workstream, then try again.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -625,14 +625,15 @@ impl SqliteStore {
                     since_ms: millis(row.try_get("since_ms")?),
                 });
             }
-            // A legacy request can never be answered, so it is history, not open work.
+            // Requests to archived workstreams and retired project coordinators are history.
             let requests = sqlx::query(
                 "SELECT r.id, r.target_kind, r.target_id, r.work, \
                         CAST(strftime('%s', r.created_at) AS INTEGER) * 1000 AS since_ms \
                  FROM routed_requests r \
+                 JOIN workstreams w ON w.id = r.target_id \
                  WHERE NOT EXISTS (SELECT 1 FROM coordinator_reports c \
                    WHERE c.request_id = r.id AND c.verb = 'answer') \
-                   AND r.target_kind <> 'project' \
+                   AND r.target_kind = 'workstream' AND w.state <> 'archived' \
                  ORDER BY since_ms LIMIT ?",
             )
             .bind(row_limit)

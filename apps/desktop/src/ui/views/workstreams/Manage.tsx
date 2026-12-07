@@ -376,6 +376,7 @@ export function WorkstreamActions({
           }
         >
           <p>It becomes read-only, and this cannot be undone.</p>
+          <p>Unanswered requests stay in the history, but the coordinator will no longer act on them.</p>
         </Dialog>
       )}
     </>
