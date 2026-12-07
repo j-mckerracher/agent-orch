@@ -406,7 +406,7 @@ impl DaemonApi {
 
 /// The client for one call. With no configured origin or invoker the call is refused before any
 /// credential is read, and `Client::new` checks the origin before it reads the credential file.
-fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
+pub(super) fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
     let (origin, invoker) = origin_and_invoker(cloud)?;
     let adc = auth::default_adc_path().map_err(cloud_error)?;
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
@@ -424,7 +424,7 @@ fn origin_and_invoker(cloud: &CloudConfig) -> Result<(&str, &str), RpcError> {
 /// keys on the code and never on a sentence.
 const NOT_CONFIGURED: &str = "cloud_not_configured";
 
-fn not_configured() -> RpcError {
+pub(super) fn not_configured() -> RpcError {
     RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
 }
 
@@ -510,7 +510,7 @@ fn awaits_settlement(error: &CloudError) -> bool {
 /// diagnostics. A submit whose answer was lost is `Internal` as well: retry it with the same
 /// `request_uuid`. A submit that the same `request_uuid` can never complete travels as one of
 /// [`NEW_REQUEST_ID_CODES`], whatever the service's status, flagged so a client mints a new one.
-fn cloud_error(error: CloudError) -> RpcError {
+pub(super) fn cloud_error(error: CloudError) -> RpcError {
     match &error {
         CloudError::Refused(detail) => RpcError::InvalidParamsDetail(detail.clone()),
         CloudError::Http {

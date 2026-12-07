@@ -86,6 +86,10 @@ fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
     user.cloud_review_checkout("run_1", "repo").unwrap();
     user.cloud_review_release("repo", "cloud-review/run_1-a1")
         .unwrap();
+    user.cloud_github_connect().unwrap();
+    user.cloud_github_poll("flow_abc-123").unwrap();
+    user.cloud_github_status().unwrap();
+    user.cloud_github_disconnect().unwrap();
     assert_eq!(
         daemon.calls(),
         [
@@ -120,6 +124,13 @@ fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
                 "cloud.review_release".to_owned(),
                 json!({"repo": "repo", "branch": "cloud-review/run_1-a1"}),
             ),
+            ("cloud.github.connect".to_owned(), json!({})),
+            (
+                "cloud.github.poll".to_owned(),
+                json!({"flow_id": "flow_abc-123"}),
+            ),
+            ("cloud.github.status".to_owned(), json!({})),
+            ("cloud.github.disconnect".to_owned(), json!({})),
         ]
     );
     drop(user);
@@ -148,6 +159,10 @@ fn the_cloud_methods_need_the_cloud_capability() {
         health_only
             .cloud_review_release("repo", "cloud-review/run_1-a1")
             .err(),
+        health_only.cloud_github_connect().err(),
+        health_only.cloud_github_poll("flow_abc-123").err(),
+        health_only.cloud_github_status().err(),
+        health_only.cloud_github_disconnect().err(),
     ];
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::UnsupportedCapability)));
@@ -174,6 +189,10 @@ fn a_session_without_the_approver_secret_is_refused_before_the_handler() {
         token_only
             .cloud_review_release("repo", "cloud-review/run_1-a1")
             .err(),
+        token_only.cloud_github_connect().err(),
+        token_only.cloud_github_poll("flow_abc-123").err(),
+        token_only.cloud_github_status().err(),
+        token_only.cloud_github_disconnect().err(),
     ];
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::Forbidden)));
@@ -205,11 +224,15 @@ fn a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params() {
             .err(),
         user.cloud_result_import("run_1", "repo").err(),
         user.cloud_review_checkout("run_1", "repo").err(),
+        user.cloud_github_connect().err(),
+        user.cloud_github_poll("flow_abc-123").err(),
+        user.cloud_github_status().err(),
+        user.cloud_github_disconnect().err(),
     ];
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::InvalidParams)));
     }
-    assert_eq!(daemon.calls().len(), 8);
+    assert_eq!(daemon.calls().len(), 12);
     drop(user);
     stop(dir.path(), server);
 }
