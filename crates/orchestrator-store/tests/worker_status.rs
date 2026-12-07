@@ -911,7 +911,12 @@ fn a_running_task_takes_messages_and_one_not_started_queues_it_for_the_launch() 
         .record_agent_session_id("busy_user", "busy_user-s1", "agent-busy-1")
         .unwrap();
     store
-        .interrupt_running_to_waiting("busy_user", "busy_user-a1", "busy_user-s1")
+        .interrupt_running_to_waiting(
+            "busy_user",
+            "busy_user-a1",
+            "busy_user-s1",
+            WaitReason::Blocker,
+        )
         .unwrap();
     assert_eq!(store.get("busy_user").unwrap().state, TaskState::Waiting);
     let target = store.resume_target("busy_user").unwrap().unwrap();

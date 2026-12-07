@@ -927,3 +927,87 @@ fn a_user_stopped_watch_does_not_hold_a_resume_but_a_capped_one_does() {
     );
     assert!(store.tasks_ready_to_resume().unwrap().contains("t1"));
 }
+
+/// Starts `session` on the pending replies of `id`, as a resume does, and leaves it running.
+fn start_running_session(store: &SqliteStore, id: &str, session: &str) {
+    let ids: Vec<i64> = store
+        .pending_replies(id)
+        .unwrap()
+        .into_iter()
+        .map(|reply| reply.id)
+        .collect();
+    store
+        .begin_resume(
+            id,
+            &Session {
+                id: session.into(),
+                attempt_id: format!("{id}-a1"),
+                adapter: "claude".into(),
+                state: SessionState::Spawning,
+            },
+            "agent-session-2",
+            &ids,
+        )
+        .unwrap();
+    store
+        .update_session_state(id, session, SessionState::Running)
+        .unwrap();
+}
+
+#[test]
+fn a_babysit_session_parks_as_awaiting_its_pull_request_when_that_pull_request_merges() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+    let queued = message("pr:t1:ci", "CI failed on the head.", &[]);
+    assert!(store
+        .record_pull_request_pass("t1", HEAD, &set(&[]), &set(&[]), Some(&queued))
+        .unwrap());
+    start_running_session(&store, "t1", "t1-s2");
+    assert!(store.pull_request_babysit_running("t1").unwrap());
+    assert!(!store.pull_request_babysit_ended("t1", "t1-s2").unwrap());
+
+    assert!(store.end_pull_request_watch("t1", "merged", 3_000).unwrap());
+    assert!(store.pull_request_babysit_ended("t1", "t1-s2").unwrap());
+    store
+        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", WaitReason::PullRequest)
+        .unwrap();
+
+    assert!(!store.pull_request_babysit_running("t1").unwrap());
+    assert_eq!(store.get("t1").unwrap().state, TaskState::Waiting);
+    let merged = PullRequestSeen {
+        state: PrState::Merged,
+        merged_at: Some("2026-12-07T10:00:00Z".into()),
+        ..observed(7)
+    };
+    store.observe_pull_request(&merged, 4_000).unwrap();
+    let outcomes = store.pull_requests_awaiting_outcome(10).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].task_id, "t1");
+    assert!(store.merge_pull_request_wait("t1").unwrap());
+    assert_eq!(store.get("t1").unwrap().state, TaskState::Succeeded);
+}
+
+#[test]
+fn an_interrupt_without_a_babysit_message_waits_for_help_when_its_pull_request_merges() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    waiting_on_adopted_pull_request(&store, "t1");
+    start_running_session(&store, "t1", "t1-s2");
+    assert!(!store.pull_request_babysit_running("t1").unwrap());
+    assert!(store.end_pull_request_watch("t1", "merged", 3_000).unwrap());
+    assert!(!store.pull_request_babysit_ended("t1", "t1-s2").unwrap());
+
+    store
+        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", WaitReason::Blocker)
+        .unwrap();
+
+    assert_eq!(store.get("t1").unwrap().state, TaskState::Waiting);
+    let merged = PullRequestSeen {
+        state: PrState::Merged,
+        merged_at: Some("2026-12-07T10:00:00Z".into()),
+        ..observed(7)
+    };
+    store.observe_pull_request(&merged, 4_000).unwrap();
+    assert!(store.pull_requests_awaiting_outcome(10).unwrap().is_empty());
+}
