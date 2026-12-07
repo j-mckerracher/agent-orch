@@ -82,3 +82,19 @@ Removed after the run: the built smoke app and its release artifacts in the shar
 ## Reproduce
 
 Follow steps 1–3 above. The driver is not committed because it holds an approver secret in memory. Its phase list and timings are in `native-run-log.txt`, which is enough to rebuild it.
+
+## Acceptance re-verification
+
+Re-checked on `origin/main` `9c8366c6` against the code and the tests. The native gaps stay open. Criteria are from Jira DPES-856.
+
+| Criterion | Verdict | Evidence |
+| --- | --- | --- |
+| A new approval triggers a notification | Met by the decision logic. The OS banner is not proven here. | `notifications.rs` tests `delivery_requires_known_state_enabled_setting_and_a_granted_or_unreported_permission` and `first_launch_baseline_is_silent_and_a_reconnect_announces_what_appeared_while_disconnected`. Delivery needs notifications turned on (captain call F2) and an OS grant (F1). |
+| An old pending decision re-notifies at the configured interval | Met by the schedule. The OS reminder is not proven here. | `reminder_fires_at_four_hours_then_every_four_hours_from_the_real_request_time`, `a_configured_interval_sets_each_reminder_and_a_change_applies_to_the_next_one` (new), and `decisions_waiting_on_a_dependency_are_excluded_from_reminders`. |
+| Acknowledged or decided items stop reminders | Met. | `acknowledge_and_defer_are_local_and_leave_the_decision_pending`, `acknowledged_pending_decision_is_not_counted_notified_or_reminded`, `a_decision_that_is_decided_leaves_the_pending_list_and_is_never_reminded` (new), and `NotificationsSection.test.tsx` for the invoke payloads. |
+
+Findings from the re-check:
+
+1. Fixed. The notifier kept every answer in a per-connection buffer capped at 4096 entries until the first pending list was read. The daemon replays the whole journal before it answers that read. A journal with more than 4096 terminally answered approvals therefore failed each connection with "Acknowledgement backlog exceeded its safe limit." and reconnected in a loop. Now terminal answers (`approval.approved`, `approval.rejected`, `approval.superseded`) are kept only after the list reply while `review.changes_requested` (which leaves the approval `Requested` in `approvals.list`) is still kept before the reply, and replay progress refreshes the snapshot deadline (`answer_must_be_kept` and `Outstanding::refresh_deadline_for_replay`, tested by `only_an_answer_received_after_the_pending_list_reply_is_kept_for_reconciliation`). This was reproduced by reading `crates/orchestrator-ipc/src/session.rs` and the run loop, not by a local test run.
+2. Not changed, by design. A decision raised while the app is closed is recorded silently at launch. Its first notice is its first reminder, one interval after its request. The age threshold and the repeat interval are one setting. At the default both are 4 hours (decision 72334).
+3. Not changed. When the daemon reports no queue state, reminders pause until it does. The app and the daemon come from the same tree, which defines the queue capability.
