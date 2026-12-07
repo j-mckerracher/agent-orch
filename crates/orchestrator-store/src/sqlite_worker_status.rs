@@ -1148,6 +1148,30 @@ impl SqliteStore {
             if live {
                 return Err(WaitError::NotWaiting.into());
             }
+            // A stop, a settled pull request, or a question can land after the scheduler read eligibility, so the
+            // babysit's eligibility is checked again here, in the same transaction (DPES-1295).
+            let open_pull_request: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pull_requests WHERE task_id = ? AND state = 'open')",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let watch_active: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT 1 FROM pull_request_watch WHERE task_id = ? AND watch_state <> 'active')",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let questioned: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM decision_holds WHERE subject_kind = 'question' \
+                 AND state = 'active' AND subject_id = ?)",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if !open_pull_request || !watch_active || questioned {
+                return Err(WaitError::NotWaiting.into());
+            }
             let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM task_messages WHERE task_id = ? AND author = 'pull_request' \
                  AND delivered_session_id IS NULL",
