@@ -31,7 +31,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::api::load::tests::{at, close_gate, cpu};
 use crate::api::load::LoadHandle;
-use crate::executor::tests::wait_until;
+use std::time::{Duration, Instant};
 use crate::executor::{Checkout, Executor, ExecutorConfig};
 
 const PROJECT: &str = "project-1";
@@ -1008,6 +1008,14 @@ fn a_queued_entry_that_cannot_start_keeps_its_place_and_later_entries_still_star
     assert_eq!(attempted, ["a", "b", "c", "d"]);
     let waiting: Vec<&str> = queue.iter().map(|(task, _)| task.as_str()).collect();
     assert_eq!(waiting, ["a", "c", "d"]);
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
