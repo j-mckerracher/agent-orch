@@ -2338,6 +2338,18 @@ impl DaemonApi {
             }),
             _ => Value::Null,
         };
+        let delivery = self
+            .store
+            .delivery_record(&record.contract.id)
+            .map_err(map_store_error)?;
+        value["delivery_check"] = match delivery {
+            Some(delivery) => json!({
+                "state": delivery.check.as_str(),
+                "branch": delivery.branch,
+                "pushed_sha": delivery.pushed_sha,
+            }),
+            None => Value::Null,
+        };
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)

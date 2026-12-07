@@ -48,7 +48,7 @@ pub(super) trait RunPort {
         run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
-    ) -> Result<ReviewRef, ImportError>;
+    ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError>;
 }
 
 impl RunPort for Client {
@@ -61,14 +61,16 @@ impl RunPort for Client {
         run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
-    ) -> Result<ReviewRef, ImportError> {
+    ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
+            let delivery = delivery_claim(&fetched.result);
             // Verifying and stamping write objects and records, never a ref, so they run outside the review checkout lock.
             let prepared = import::prepare_review_ref(repo, &fetched, stamp)?;
             // Only the ref writes run under the review checkout lock: their revalidation and rollback go with them.
             let _guard = crate::executor::lock(&super::REVIEW_CHECKOUTS);
-            Ok(import::commit_review_ref(repo, &prepared, stamp)?)
+            let review = import::commit_review_ref(repo, &prepared, stamp)?;
+            Ok((review, delivery))
         })
     }
 }
@@ -421,7 +423,10 @@ pub(super) fn import_candidate<P: RunPort>(
         requester,
         expected_base: &base,
     };
-    let review = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
+    let (review, delivery) = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
+    if let Some(claim) = &delivery {
+        store.record_delivery_claim(task_id, claim).map_err(fail)?;
+    }
     if review.base_sha != base {
         return Err(ImportError::Fail(format!(
             "the imported base {} is not the pinned base {base}",
@@ -763,6 +768,106 @@ pub(super) fn settle_import(
     }
 }
 
+/// The commit a finished run's result says it pushed to its branch, or `None` when the result names no push
+/// (DPES-1292). Only the return step's branch and a full commit id are taken. Anything else is left unchecked.
+fn delivery_claim(result: &Value) -> Option<orchestrator_store::DeliveryClaim> {
+    let delivery = result.get("delivery")?;
+    let pushed = matches!(
+        delivery.get("outcome")?.as_str()?,
+        "pr_opened" | "pushed_pr_failed"
+    );
+    let branch = delivery.get("branch")?.as_str()?;
+    let sha = delivery.get("pushed_sha")?.as_str()?;
+    let full_sha = sha.len() == 40
+        && sha
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    (pushed && branch.starts_with("chore/mcao-") && full_sha).then(|| {
+        orchestrator_store::DeliveryClaim {
+            branch: branch.to_owned(),
+            pushed_sha: sha.to_owned(),
+        }
+    })
+}
+
+/// Reads the head of a branch on origin for the delivery check (DPES-1292). Production reads the remote with the owner's
+/// own git sign-in. Tests answer from a fake.
+pub(crate) trait DeliveryRemote {
+    fn head(&self, root: &Path, branch: &str) -> Result<Option<String>, String>;
+}
+
+/// The owner's `origin`, read with `git ls-remote`.
+pub(crate) struct OriginRemote;
+
+impl DeliveryRemote for OriginRemote {
+    fn head(&self, root: &Path, branch: &str) -> Result<Option<String>, String> {
+        let repository =
+            orchestrator_git::Repository::new(root).map_err(|error| error.to_string())?;
+        orchestrator_git::branch_push::remote_head(&repository, "origin", branch)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Delivery checks one pass settles, and the failed reads a check takes before it settles as unreadable (DPES-1292).
+/// At the pass interval, the attempts bound is about ten minutes.
+const DELIVERY_CHECKS_PER_PASS: usize = 8;
+const DELIVERY_CHECK_ATTEMPTS: u32 = 40;
+
+/// Settles the pending delivery checks. Each reads the branch's head on origin and compares it with the commit the
+/// result named. A matching head is `verified`. A missing branch, or a head at another commit, is `not_found`. A read
+/// that fails stays pending until its attempts run out, and then the check is `unreadable`.
+pub(super) fn check_pending_deliveries(
+    store: &SqliteStore,
+    remote: &dyn DeliveryRemote,
+    diag: &Diagnostics,
+) {
+    let pending = match store.pending_delivery_checks(DELIVERY_CHECKS_PER_PASS) {
+        Ok(pending) => pending,
+        Err(error) => {
+            diag.error(
+                "cloud",
+                "cloud_delivery_unreadable",
+                &[("error", error.to_string().as_str())],
+            );
+            return;
+        }
+    };
+    for check in pending {
+        let attempts = check.attempts + 1;
+        let (outcome, attempts) = match remote.head(Path::new(&check.root_path), &check.branch) {
+            Ok(Some(head)) if head == check.pushed_sha => {
+                (orchestrator_store::DeliveryCheck::Verified, 0)
+            }
+            Ok(_) => (orchestrator_store::DeliveryCheck::NotFound, 0),
+            Err(_) if attempts >= DELIVERY_CHECK_ATTEMPTS => {
+                (orchestrator_store::DeliveryCheck::Unreadable, attempts)
+            }
+            Err(_) => (orchestrator_store::DeliveryCheck::Pending, attempts),
+        };
+        if let Err(error) = store.settle_delivery_check(&check.task_id, outcome, attempts) {
+            diag.error(
+                "cloud",
+                "cloud_delivery_unreadable",
+                &[
+                    ("task_id", check.task_id.as_str()),
+                    ("error", error.to_string().as_str()),
+                ],
+            );
+            continue;
+        }
+        if outcome != orchestrator_store::DeliveryCheck::Pending {
+            diag.info(
+                "cloud",
+                "cloud_delivery_checked",
+                &[
+                    ("task_id", check.task_id.as_str()),
+                    ("check", outcome.as_str()),
+                ],
+            );
+        }
+    }
+}
+
 impl Inner {
     /// Starts a reconcile pass when one is due and none is running (DPES-882 D3). The executor tick calls
     /// this, so it only checks the interval and claims the pass. Polls and imports run on their own
@@ -808,6 +913,7 @@ impl Inner {
     /// polls the running cloud tasks and starts an import for each succeeded run a free import slot allows. Local
     /// decisions go first, so a slow poll cannot delay them (DPES-882).
     fn run_cloud_pass(self: &Arc<Self>) {
+        check_pending_deliveries(&self.store, &OriginRemote, &self.config.diagnostics);
         let mut verifying = self
             .cloud_reconcile
             .verifying

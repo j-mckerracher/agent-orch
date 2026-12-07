@@ -130,7 +130,7 @@ impl RunPort for FakeRuns {
         _run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
-    ) -> Result<ReviewRef, ImportError> {
+    ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError> {
         self.imported.borrow_mut().push(repo.to_path_buf());
         let answer = self
             .imports
@@ -138,7 +138,7 @@ impl RunPort for FakeRuns {
             .pop_front()
             .expect("an import answer is scripted");
         match answer {
-            Imported::Review(review) => Ok(review),
+            Imported::Review(review) => Ok((review, None)),
             Imported::NoAnswer => Err(CloudError::NoAnswer.into()),
             Imported::Credentials => {
                 Err(CloudError::Credentials("token refresh failed".to_owned()).into())
@@ -152,6 +152,7 @@ impl RunPort for FakeRuns {
             .into()),
             Imported::Fetched(fetched) => {
                 orchestrator_cloud::import::create_review_ref(repo, &fetched, stamp)
+                    .map(|review| (review, None))
                     .map_err(ImportError::from)
             }
         }
@@ -1330,4 +1331,62 @@ mod placed_cancel {
         pass(&store, &fake, &mut cursor);
         assert_eq!(store.get("unasked").unwrap().state, TaskState::Failed);
     }
+}
+
+/// A remote whose branch heads are scripted: a branch the map omits has no head, and an `Err` is a read that failed.
+struct ScriptedHeads(std::collections::BTreeMap<String, Result<Option<String>, String>>);
+
+impl DeliveryRemote for ScriptedHeads {
+    fn head(&self, _root: &Path, branch: &str) -> Result<Option<String>, String> {
+        self.0.get(branch).cloned().unwrap_or(Ok(None))
+    }
+}
+
+/// Starts a cloud task whose run pushed `pushed` to `chore/mcao-<run>` and records that claim (DPES-1292).
+fn delivered(store: &SqliteStore, id: &str, run: &str, pushed: &str) {
+    start_cloud_task(store, id, run, &"b".repeat(40));
+    let claim = orchestrator_store::DeliveryClaim {
+        branch: format!("chore/mcao-{run}"),
+        pushed_sha: pushed.to_owned(),
+    };
+    assert!(store.record_delivery_claim(id, &claim).unwrap());
+}
+
+#[test]
+fn a_recorded_push_is_verified_when_origin_holds_its_commit_and_not_found_otherwise() {
+    let temp = TempDir::new().unwrap();
+    let store = store_for(&temp, &temp.path().join("repo"));
+    let pushed = "1".repeat(40);
+    delivered(&store, "landed", "run-1", &pushed);
+    delivered(&store, "missing", "run-2", &pushed);
+    let heads = ScriptedHeads(std::collections::BTreeMap::from([(
+        "chore/mcao-run-1".to_owned(),
+        Ok(Some(pushed.clone())),
+    )]));
+    check_pending_deliveries(&store, &heads, &Diagnostics::memory());
+    let check = |id: &str| store.delivery_record(id).unwrap().unwrap().check;
+    assert_eq!(check("landed"), orchestrator_store::DeliveryCheck::Verified);
+    assert_eq!(
+        check("missing"),
+        orchestrator_store::DeliveryCheck::NotFound
+    );
+}
+
+#[test]
+fn a_check_the_remote_cannot_answer_stays_pending_until_its_attempts_run_out() {
+    let temp = TempDir::new().unwrap();
+    let store = store_for(&temp, &temp.path().join("repo"));
+    delivered(&store, "offline", "run-1", &"1".repeat(40));
+    let offline = ScriptedHeads(std::collections::BTreeMap::from([(
+        "chore/mcao-run-1".to_owned(),
+        Err("offline".to_owned()),
+    )]));
+    let diagnostics = Diagnostics::memory();
+    check_pending_deliveries(&store, &offline, &diagnostics);
+    let check = || store.delivery_record("offline").unwrap().unwrap().check;
+    assert_eq!(check(), orchestrator_store::DeliveryCheck::Pending);
+    for _ in 1..DELIVERY_CHECK_ATTEMPTS {
+        check_pending_deliveries(&store, &offline, &diagnostics);
+    }
+    assert_eq!(check(), orchestrator_store::DeliveryCheck::Unreadable);
 }

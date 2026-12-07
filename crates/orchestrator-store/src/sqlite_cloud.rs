@@ -1070,6 +1070,174 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+
+    /// Records the commit a finished run's result says it pushed, and starts its check as `pending` (DPES-1292). Returns
+    /// false when no task has `task_id`.
+    pub fn record_delivery_claim(
+        &self,
+        task_id: &str,
+        claim: &DeliveryClaim,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if !is_valid_sha(&claim.pushed_sha) {
+            return Err(StoreError::InvalidPlacement {
+                field: "pushed_sha",
+                reason: "must be a 40-character lowercase hex commit id",
+            });
+        }
+        let task_id = task_id.to_owned();
+        let claim = claim.clone();
+        self.call(move |pool| async move {
+            let recorded = sqlx::query(
+                "UPDATE tasks SET delivery_branch = ?, delivery_pushed_sha = ?, delivery_check = 'pending', \
+                 delivery_check_attempts = 0 WHERE id = ?",
+            )
+            .bind(&claim.branch)
+            .bind(&claim.pushed_sha)
+            .bind(&task_id)
+            .execute(&pool)
+            .await?;
+            Ok(recorded.rows_affected() == 1)
+        })
+    }
+
+    /// The delivery checks still pending, in task-id order, at most `limit` of them (DPES-1292). Each names the project
+    /// root its branch is read from.
+    pub fn pending_delivery_checks(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PendingDelivery>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+                "SELECT tasks.id, projects.root_path, tasks.delivery_branch, tasks.delivery_pushed_sha, \
+                 tasks.delivery_check_attempts FROM tasks JOIN projects ON projects.id = tasks.project_id \
+                 WHERE tasks.delivery_check = 'pending' ORDER BY tasks.id LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(task_id, root_path, branch, pushed_sha, attempts)| PendingDelivery {
+                    task_id,
+                    root_path,
+                    branch,
+                    pushed_sha,
+                    attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                })
+                .collect())
+        })
+    }
+
+    /// Settles a pending delivery check as `check`, and records the failed reads it took (DPES-1292). Returns false when
+    /// the check is not pending.
+    pub fn settle_delivery_check(
+        &self,
+        task_id: &str,
+        check: DeliveryCheck,
+        attempts: u32,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let stored = check.as_str();
+        let attempts = i64::from(attempts);
+        self.call(move |pool| async move {
+            let settled = sqlx::query(
+                "UPDATE tasks SET delivery_check = ?, delivery_check_attempts = ? \
+                 WHERE id = ? AND delivery_check = 'pending'",
+            )
+            .bind(stored)
+            .bind(attempts)
+            .bind(&task_id)
+            .execute(&pool)
+            .await?;
+            Ok(settled.rows_affected() == 1)
+        })
+    }
+
+    /// The delivery a task's result recorded and what its check found so far (DPES-1292). `None` when none was recorded.
+    pub fn delivery_record(&self, task_id: &str) -> Result<Option<DeliveryRecord>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT delivery_branch, delivery_pushed_sha, delivery_check FROM tasks WHERE id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?;
+            Ok(match row {
+                Some((Some(branch), Some(pushed_sha), Some(check))) => {
+                    DeliveryCheck::parse(&check).map(|check| DeliveryRecord {
+                        branch,
+                        pushed_sha,
+                        check,
+                    })
+                }
+                _ => None,
+            })
+        })
+    }
+}
+
+/// The commit a finished run's result says it pushed, and the branch it went to (DPES-1292). The check compares the
+/// branch on the remote with `pushed_sha`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryClaim {
+    pub branch: String,
+    pub pushed_sha: String,
+}
+
+/// What a delivery check found (DPES-1292). `NotFound` is a branch that is missing or does not hold the commit.
+/// `Unreadable` is a check whose reads all failed. `Pending` holds until a read settles the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryCheck {
+    Pending,
+    Verified,
+    NotFound,
+    Unreadable,
+}
+
+impl DeliveryCheck {
+    /// The stored and the wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Verified => "verified",
+            Self::NotFound => "not_found",
+            Self::Unreadable => "unreadable",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "verified" => Some(Self::Verified),
+            "not_found" => Some(Self::NotFound),
+            "unreadable" => Some(Self::Unreadable),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery check still pending: the branch and commit it compares, the project root it reads, and the failed reads
+/// so far (DPES-1292).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDelivery {
+    pub task_id: String,
+    pub root_path: String,
+    pub branch: String,
+    pub pushed_sha: String,
+    pub attempts: u32,
+}
+
+/// A task's recorded delivery and what its check found (DPES-1292).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryRecord {
+    pub branch: String,
+    pub pushed_sha: String,
+    pub check: DeliveryCheck,
 }
 
 fn is_valid_sha(sha: &str) -> bool {
