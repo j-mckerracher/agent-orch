@@ -387,11 +387,37 @@ impl SqliteStore {
             sqlx::query(
                 "UPDATE project_defaults SET mode = 'local-only', base_branch = NULL, \
                  branch_prefix = NULL, checks_json = '[]', merge_method = 'squash', cloud_execution = 0, \
+                 cloud_overflow = 1, \
                  rules = NULL, updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
             )
             .bind(&project_id)
             .execute(&pool)
             .await?;
+            Ok(())
+        })
+    }
+
+    /// Sets whether a project consents to cloud overflow (DPES-1296). The cloud grant (`cloud_execution`) still decides
+    /// whether any of its tasks may be placed on the cloud; this consent is separate.
+    pub fn set_cloud_overflow(&self, project_id: &str, enabled: bool) -> Result<(), StoreError> {
+        let project_id = project_id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            require_project(&mut transaction, &project_id).await?;
+            sqlx::query(
+                "INSERT INTO project_defaults (project_id) VALUES (?) ON CONFLICT DO NOTHING",
+            )
+            .bind(&project_id)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "UPDATE project_defaults SET cloud_overflow = ?, updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
+            )
+            .bind(i64::from(enabled))
+            .bind(&project_id)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
             Ok(())
         })
     }
