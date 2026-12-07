@@ -68,7 +68,7 @@ The agent that runs a task that names none. Choose Codex, Claude Code, or GitHub
 
 ## Cloud overflow
 
-**Allow overflow to cloud** lets this repository's queued tasks run in the cloud when this machine is over its limits. The switch is on by default. It does not grant cloud execution. The repository also needs cloud execution (`cloud_execution`) on, and a pull request delivery mode (`direct-pr` or `no-mistakes`). A review-only repository (`local-only`) never overflows.
+**Allow overflow to cloud** lets this repository's queued tasks run in the cloud when this machine is over its limits. The switch is on by default. It does not grant cloud execution. Cloud execution is the repository's `cloud_execution` setting. The desktop has no control that sets it. Set it with the daemon's `projects.set_defaults` method. Until cloud execution is on, the checkbox stays disabled and says why. The repository also needs a pull request delivery mode, `direct-pr` or `no-mistakes`. A review-only repository (`local-only`) never overflows.
 
 The daemon setting **Overflow to cloud** must be on as well. See [Cloud overflow](cloud-overflow.md) for the rules and for where the operator sees overflow.
 

@@ -6,7 +6,7 @@ Cloud overflow moves a queued local task to the cloud when this machine stays ov
 
 A queued local task moves when all of these are true:
 
-- The machine is held for the wait by one of four causes. CPU, memory or disk is over its limit, or running agents are at the host limit. A closed machine load gate counts as a hold too.
+- The machine is held for the wait. The hold has one of four causes. CPU, memory or disk is over its limit, or running agents are at the limit. A closed machine load gate is a hold on CPU, memory or disk, so it counts too.
 - Both switches are on, and the task has its consent. See [Who may move a task](#who-may-move-a-task).
 - The task passes the [repository check](#repository-check).
 - The cloud has a free run slot.
@@ -24,9 +24,9 @@ Overflow has two switches, and both are on by default. No task waits for its own
 - The daemon setting **Overflow to cloud** (`cloud_overflow.enabled`). Turning it off is the kill switch.
 - The repository setting **Allow overflow to cloud**.
 
-The repository also needs cloud execution (`cloud_execution`) and a pull request delivery mode, `direct-pr` or `no-mistakes`. A review-only repository (`local-only`) never overflows. The home directory never overflows either.
+The repository also needs cloud execution on, and a pull request delivery mode, `direct-pr` or `no-mistakes`. Cloud execution is the repository's `cloud_execution` setting. The desktop has no control that sets it. Set it with the daemon's `projects.set_defaults` method. Until it is on, the **Allow overflow to cloud** switch on the repository's Defaults tab stays disabled. A review-only repository (`local-only`) never overflows. The home directory never overflows either.
 
-Each task carries its consent. The daemon records it when the task is proposed, and only while both switches are on and cloud execution is granted. Turning a switch on later does not give an earlier task its consent.
+The daemon sets a task's consent when it proposes the task. It sets that consent only while both switches are on and cloud execution is granted, so a task proposed while a switch was off cannot move later. The wiring that sets consent is not in place yet, so no task moves yet. See [Known gaps](#known-gaps).
 
 The following tasks never move:
 
@@ -49,19 +49,11 @@ If the cloud refuses a placed task before any run starts, the task returns to th
 
 ## What is sent
 
-For a moved task, the daemon sends three things:
-
-- The repository reference: the owner and name of `origin`.
-- The pushed base commit that the task starts from.
-- The task's objective text.
-
-The daemon sends no file content. A moved task is not exported as a bundle, because the cloud clones the pushed commit itself. Uncommitted work does not move. Commits that are not on `origin` stay on this machine.
-
-Before it sends, the daemon screens the task text for known secret patterns. The patterns include an AWS secret access key, a password assignment, an Azure storage account key and an Atlassian API token. A text that matches is not sent. The screen covers known patterns only, so keep secrets out of task text.
+An overflow sends the origin repository reference, the pushed base commit, and the task's objective. It sends no acceptance text, no working-tree or untracked files, no uncommitted changes, no commits that exist only on this machine, and no secrets or environment variables. Each run also sends the task's ID, the cloud agent, model and thinking level, the cloud target and toolchain profile the daemon is set to, and the runtime limit. With `AGENT_ORCH_CLOUD_ATTRIBUTION=1` it also names the home requester, the identity the imported commits are stamped with. Attribution is off by default. Placement needs a GitHub origin and a base commit that the origin contains, as far as this checkout last fetched; otherwise the task stays local. Before it sends the task text, the submit refuses text that matches a known secret pattern.
 
 ## Which agent runs a moved task
 
-A moved task runs with this cloud agent, model and thinking level:
+The cloud runs the harness `pi`, with the model `gemini-3.8-flash` and the thinking level `medium`:
 
 | Setting | Value |
 | --- | --- |
@@ -69,13 +61,9 @@ A moved task runs with this cloud agent, model and thinking level:
 | Model (`cloud_overflow.model`) | `gemini-3.8-flash` |
 | Thinking (`cloud_overflow.thinking`) | `medium` |
 
-Settings and `settings get` show these names. They are read-only. They come from the build. The sources are `CLOUD_HARNESSES[0]`, `CLOUD_MODELS[0]`, and the standing thinking level in `CloudOverflowConsent::standing` in `crates/orchestrator-core/src/contract.rs`.
+Settings shows the harness as its raw id, `pi`, beside the model, and `settings get` prints all three values. The three values are read-only. They come from the build: `CLOUD_HARNESSES[0]`, `CLOUD_MODELS[0]`, and the standing thinking level in `CloudOverflowConsent::standing` in `crates/orchestrator-core/src/contract.rs`.
 
-The queue marks each moved task with the agent, model and thinking level that run it. Settings shows this boundary line:
-
-```text
-Overflowed tasks run on pi (gemini-3.8-flash). What is sent: the repository reference and the pushed base commit. No file content and no secrets.
-```
+The queue marks each moved task with the agent, model and thinking level that run it.
 
 ## Results come home through review
 
@@ -117,13 +105,15 @@ On the desktop:
 - Settings has a section titled **When this machine is over its limits**. It holds the **Overflow to cloud** switch and the **Wait before overflow (seconds)** field.
 - The repository's Defaults tab holds **Allow overflow to cloud**.
 
+The desktop marks only the tasks that overflow placed. A task you submit directly to the cloud has no desktop badge.
+
 From the command line:
 
 - `orchestrator-cli settings get` prints `cloud_overflow.enabled`, `cloud_overflow.after_seconds`, `cloud_overflow.agent`, `cloud_overflow.model` and `cloud_overflow.thinking`.
 - `orchestrator-cli settings set cloud_overflow.enabled true|false` turns the daemon switch on or off.
 - `orchestrator-cli settings set cloud_overflow.after_seconds <seconds>` sets the wait. Use a whole number of 30 or more.
-- `orchestrator-cli tasks --placement local|cloud` lists only the tasks with that placement. Each row shows a placement column.
-- `orchestrator-cli inspect <task_id>` prints `placement: cloud` or `placement: local`. For a placed task, it also prints the reason line.
+- `orchestrator-cli tasks --placement cloud` lists the tasks that overflow placed on the cloud, and the tasks you submit to the cloud directly. `orchestrator-cli tasks --placement local` lists the rest. Each row shows a placement column.
+- `orchestrator-cli inspect <task-id>` prints `placement: cloud` for either kind of cloud task. For a task that overflow placed, it also prints the reason line.
 
 The queue fields are described in [Queue snapshot](queue-snapshot.md#cloud-placement).
 
@@ -131,14 +121,11 @@ The queue fields are described in [Queue snapshot](queue-snapshot.md#cloud-place
 
 Turn **Overflow to cloud** off, or run `orchestrator-cli settings set cloud_overflow.enabled false`. The daemon reads the switch on each scheduling pass. From the next pass on, no new placement is made. Tasks already placed on the cloud still run, because dispatch does not read the switch yet. See [Known gaps](#known-gaps) for placed tasks that have no cloud request yet.
 
-## Cost and budget
-
-Overflow does not track cost or budget. It has no cost or budget cap, and no cost is shown.
-
 ## Known gaps
 
 - Live proof on the cloud is still pending (S7).
 - The SIEM export does not map the placement records, `placement.overflowed` and `placement.reverted`, yet. The mapping waits on S8 and on the contract owner.
 - The clone path depends on the GitHub user-token work.
+- A placed run needs the cloud to clone the pushed commit from GitHub; that path is not yet proven end to end.
 - Turning a switch off does not return a task that is placed but has no cloud request yet. The daemon still sends such a task when the cloud has room, unless the machine clears its limits first.
 - The daemon does not yet record consent when a task is proposed, so no task moves yet.

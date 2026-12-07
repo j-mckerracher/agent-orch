@@ -36,7 +36,7 @@ limits.
 - `running`: tasks in state `Running`, ordered by task id.
 - `queued`: tasks in state `Queued` only (`Created` tasks are not admitted),
   ordered by `position` (nulls last) then task id. Placed entries come after every local queued entry and sort by task id among themselves.
-- Cloud-target tasks are in neither list. The exception is a local task that overflow placed on the cloud, which is listed with `placement` set to `"cloud"`. See [Cloud placement](#cloud-placement).
+- Cloud-target tasks that overflow did not place are in neither list. A local task that overflow placed on the cloud is listed, with `placement` set to `"cloud"`. See [Cloud placement](#cloud-placement).
 - The `cloud` object gives `running` and `queued` counts. Each count covers every cloud-target task in that state, placed tasks included.
 - **`Waiting` tasks appear in neither list** (DPES-1108 phase 4). Their worker
   ended its turn to wait for a reply, so no process runs and no cap counts them.
