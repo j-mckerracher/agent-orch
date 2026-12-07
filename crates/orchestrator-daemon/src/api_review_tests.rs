@@ -41,6 +41,7 @@ fn commit_file(worktree: &Path, name: &str, contents: &str) -> String {
 
 fn contract(id: &str, project_id: &str, delivery: DeliveryPolicy) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project_id.into(),
         parent_id: None,

@@ -26,6 +26,7 @@ fn register_project(api: &DaemonApi, id: &str) {
 
 fn create_task(api: &DaemonApi, project: &str, id: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,

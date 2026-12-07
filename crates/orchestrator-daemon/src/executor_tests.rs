@@ -116,6 +116,7 @@ impl Fixture {
     fn config(&self, data: &Path, program: &Path) -> ExecutorConfig {
         ExecutorConfig {
             worktrees_root: data.join("worktrees"),
+            clock: PassClock::system(),
             export_user_id: None,
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
@@ -2100,6 +2101,7 @@ fn agents_capabilities_reports_installed_state_without_paths() {
 
 fn queued_contract(fixture: &Fixture, id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -3851,6 +3853,7 @@ fn update_idle_a_closed_gate_holds_back_the_scheduler_until_it_reopens() {
     let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
     fixture.register(&store);
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "queued-task".into(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -6189,6 +6192,7 @@ fn cloud_contract(fixture: &Fixture, id: &str) -> orchestrator_core::contract::T
         VerificationPolicy,
     };
     TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: fixture.project_id(),
         parent_id: None,
@@ -6223,7 +6227,7 @@ fn cloud_config(fixture: &Fixture, data: &Path, origin: String) -> ExecutorConfi
     };
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     config
@@ -6278,6 +6282,7 @@ fn a_running_cloud_task_reads_as_created_to_the_local_scheduler() {
         })
         .unwrap();
     let contract = orchestrator_core::contract::TaskContract {
+        cloud_overflow: None,
         id: "task-cloud".into(),
         project_id: "project-1".into(),
         parent_id: None,
@@ -7917,4 +7922,18 @@ fn a_daemon_babysits_a_finished_pull_request_from_a_failed_check_to_its_merge() 
         0,
         "a babysit never opens a second pull request"
     );
+}
+
+#[test]
+fn an_unknown_metric_is_no_machine_hold_so_its_task_never_overflows() {
+    let decision = |reason_code| orchestrator_host_metrics::Decision {
+        admitted: true,
+        reason_code,
+        breaches: Vec::new(),
+        unknown: Vec::new(),
+    };
+    let unknown = orchestrator_host_metrics::ReasonCode::AdmittedMetricUnknown;
+    assert!(admission_hold(&decision(unknown)).is_none());
+    let admitted = orchestrator_host_metrics::ReasonCode::Admitted;
+    assert!(admission_hold(&decision(admitted)).is_none());
 }

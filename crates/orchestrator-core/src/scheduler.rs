@@ -882,6 +882,7 @@ mod tests {
 
     fn contract(id: &str, project_id: &str, dependencies: &[&str]) -> TaskContract {
         TaskContract {
+            cloud_overflow: None,
             id: id.to_owned(),
             project_id: project_id.to_owned(),
             parent_id: None,

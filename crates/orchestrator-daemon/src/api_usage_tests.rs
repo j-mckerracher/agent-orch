@@ -27,6 +27,7 @@ fn task_with_sessions(api: &DaemonApi, sessions: &[(&str, &str)]) {
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
 
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,

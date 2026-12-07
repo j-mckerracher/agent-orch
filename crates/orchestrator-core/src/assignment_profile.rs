@@ -880,6 +880,7 @@ mod tests {
 
     fn contract_with_objective(objective: &str) -> TaskContract {
         TaskContract {
+            cloud_overflow: None,
             id: "t-1".to_owned(),
             project_id: "/repo".to_owned(),
             parent_id: None,
@@ -1000,5 +1001,50 @@ mod tests {
         assert!(value.get("decision").is_none());
         let read_back: TaskAssignment = serde_json::from_value(value).unwrap();
         assert_eq!(read_back, assignment);
+    }
+
+    #[test]
+    fn an_existing_contract_keeps_its_bytes_and_digest_without_overflow_consent() {
+        // Pinned before `cloud_overflow` existed: a contract with no consent must still serialize
+        // and hash to these, or every pin taken before the field stops verifying.
+        const LOCAL: &str = r#"{"id":"t-1","project_id":"/repo","parent_id":null,"objective":"write the design note","kind":"Implement","agent":"codex","dependencies":[],"verification":"None","delivery":"LocalReview","autonomy":"WorkspaceWrites","max_retries":0,"max_repairs":0}"#;
+        const CLOUD: &str = r#"{"id":"t-1","project_id":"/repo","parent_id":null,"objective":"write the design note","kind":"Implement","agent":"codex","dependencies":[],"verification":"None","delivery":"LocalReview","autonomy":"WorkspaceWrites","max_retries":0,"max_repairs":0,"execution_target":"cloud"}"#;
+        let local = contract_with_objective("write the design note");
+        assert_eq!(
+            serde_json::to_string(&TaskContract {
+                execution_target: None,
+                ..local.clone()
+            })
+            .unwrap(),
+            LOCAL
+        );
+        assert_eq!(
+            contract_digest(&local),
+            "sha256:c5eb0d6f6b407fdd3e4a86d6752a2cc1351ca8a4514b377cf44148b8d099307e"
+        );
+        let cloud = TaskContract {
+            execution_target: Some(crate::contract::ExecutionTarget::Cloud),
+            ..local
+        };
+        assert_eq!(serde_json::to_string(&cloud).unwrap(), CLOUD);
+        assert_eq!(
+            contract_digest(&cloud),
+            "sha256:c79b7e26f3b560f2ba786cd9548fdd8a9d9d93fc065bfb3fad46ea3fd97b4062"
+        );
+    }
+
+    #[test]
+    fn adding_overflow_consent_breaks_an_existing_pin() {
+        let before = contract_with_objective("write the design note");
+        let assignment =
+            TaskAssignment::provisional(AssignmentProfile::Standard, &before, BASE).unwrap();
+        let consented = TaskContract {
+            cloud_overflow: Some(crate::contract::CloudOverflowConsent::standing()),
+            ..before
+        };
+        assert!(matches!(
+            assignment.validate_for(&consented),
+            Err(AssignmentError::Pinned("contract_digest"))
+        ));
     }
 }

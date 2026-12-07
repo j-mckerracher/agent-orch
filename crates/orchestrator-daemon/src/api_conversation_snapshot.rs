@@ -2740,6 +2740,7 @@ mod tests {
 
     fn make_task_in(store: &SqliteStore, project_id: &str, id: &str, objective: &str) {
         let contract = TaskContract {
+            cloud_overflow: None,
             id: id.into(),
             project_id: project_id.into(),
             parent_id: None,

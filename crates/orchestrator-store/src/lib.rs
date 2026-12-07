@@ -111,6 +111,7 @@ pub use sqlite_archive::ArchiveError;
 pub use sqlite_attachments::{AttachmentBytes, AttachmentMeta, NewAttachment};
 pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride};
 pub use sqlite_cli_permissions::CliPermissionStoreError;
+pub use sqlite_cloud::{CloudPlacement, PlacedTask, PlacementRevert};
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
     BegunTurn, ComposerSelectionRow, ConversationEntry, ConversationError, ConversationPage,
@@ -337,6 +338,15 @@ pub enum StoreError {
     /// requeue would start a second one (DPES-882).
     #[error("cloud task {task_id} has a recorded run and cannot be retried")]
     CloudRunRecorded { task_id: String },
+    /// A local start of a task that cloud overflow placed on the cloud (DPES-1296).
+    #[error("task {task_id} is placed on the cloud and cannot start locally")]
+    PlacedOnCloud { task_id: String },
+    /// A placement or revert argument failed validation (bad base commit or refusal code).
+    #[error("invalid cloud placement {field}: {reason}")]
+    InvalidPlacement {
+        field: &'static str,
+        reason: &'static str,
+    },
     /// A terminal attempt cannot be updated; the history is preserved.
     #[error("attempt {attempt_id} is terminal ({state:?}) and immutable")]
     TerminalAttempt {
@@ -909,6 +919,7 @@ mod tests {
 
     fn contract(id: &str) -> TaskContract {
         TaskContract {
+            cloud_overflow: None,
             id: id.into(),
             project_id: "p1".into(),
             parent_id: None,

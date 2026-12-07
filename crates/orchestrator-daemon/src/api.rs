@@ -1199,9 +1199,7 @@ impl DaemonApi {
             .execution_target
             .ok_or_else(target_required)?;
         if !request.contract.agent.trim().is_empty() {
-            request.contract.agent = canonical_agent_id(&request.contract.agent)
-                .ok_or(RpcError::InvalidParams)?
-                .to_owned();
+            request.contract.agent = task_agent_id(&request.contract.agent)?.to_owned();
         }
         let key = request.idempotency_key.clone();
         if let Some(reply) = idempotency::replay(&self.store, "tasks.submit", &key, &request)? {
@@ -1571,6 +1569,7 @@ impl DaemonApi {
             project.is_in_place(),
         )?;
         let contract = TaskContract {
+            cloud_overflow: None,
             id: idempotency::stable_id("task", key),
             project_id: request.contract.project_id.clone(),
             parent_id: request.contract.parent_id.clone(),
@@ -2317,6 +2316,23 @@ impl DaemonApi {
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
         value["waiting_on"] = self.waiting_on(record)?;
+        let placement = self
+            .store
+            .cloud_placement(&record.contract.id)
+            .map_err(map_store_error)?;
+        value["placement"] = json!(placement.as_ref().map(|_| "cloud"));
+        value["placement_reason"] = placement
+            .as_ref()
+            .and_then(|placed| serde_json::from_str::<Value>(&placed.reason_json).ok())
+            .unwrap_or(Value::Null);
+        value["placement_target"] = match (&placement, &record.contract.cloud_overflow) {
+            (Some(_), Some(consent)) => json!({
+                "agent": consent.agent,
+                "model": consent.model,
+                "thinking": consent.thinking,
+            }),
+            _ => Value::Null,
+        };
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)
@@ -2561,6 +2577,17 @@ fn canonical_agent_id(agent: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         _ => None,
     }
+}
+
+/// The launcher ID a task names. An unknown name is refused with the task agents, the choices a
+/// task can actually take (DPES-1128).
+fn task_agent_id(agent: &str) -> Result<&'static str, RpcError> {
+    canonical_agent_id(agent).ok_or_else(|| {
+        RpcError::InvalidParamsDetail(format!(
+            "the agent is not one this daemon runs for a task; choose one of {}",
+            orchestrator_agents::permission::TASK_AGENTS.join(", ")
+        ))
+    })
 }
 
 impl DaemonApi {
@@ -2975,7 +3002,8 @@ impl DaemonApi {
     /// A running task only has its cancellation requested; the owner confirms later. A
     /// verifying task is cancelled at once, and its verification run is interrupted. A waiting
     /// task is cancelled at once; its worktree stays as any cancelled task's does.
-    /// A running cloud task is refused: `cloud.cancel` cancels its run (DPES-882).
+    /// A running cloud task is refused unless overflow placed it: a placed run is cancelled here (DPES-1296), and any
+    /// other cloud run is cancelled with `cloud.cancel` (DPES-882).
     pub(super) fn cancel_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
         self.cancel_task_record(task_id)?;
         let record = self.store.get(task_id).map_err(map_store_error)?;
@@ -2994,6 +3022,11 @@ impl DaemonApi {
         };
         match task.state {
             TaskState::Running => {
+                // A placed task's run is cancelled in the cloud. Its cancelled answer settles the task as Cancelled
+                // (DPES-1296).
+                if self.cancel_placed_task(task_id)? {
+                    return Ok(());
+                }
                 // A cloud run has no local cancellation owner; its cancel is the remote one.
                 if task.contract.execution_target == Some(ExecutionTarget::Cloud) {
                     return Err(RpcError::InvalidParamsDetail(
@@ -3875,6 +3908,9 @@ mod cloud;
 #[cfg(test)]
 #[path = "api_cloud_execution_tests.rs"]
 mod cloud_execution_tests;
+#[cfg(test)]
+#[path = "api_cloud_profile_tests.rs"]
+mod cloud_profile_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "conversation_files.rs"]

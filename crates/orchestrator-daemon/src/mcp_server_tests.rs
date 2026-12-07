@@ -42,6 +42,7 @@ const PINNED_TOOLS: &str = r#"[
 
 fn contract(id: &str, objective: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: SECRET_ROOT.into(),
         parent_id: None,

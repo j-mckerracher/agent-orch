@@ -9,12 +9,12 @@ cargo build --release -p orchestrator-cli
 ./target/release/orchestrator-cli --help
 ```
 
-The binary is named `orchestrator-cli`, and its help text calls the command `agent-orch`. The examples below use `agent-orch` for short.
+The binary is named `orchestrator-cli`, and its help text calls the command `agent-orch`. The examples below type `orchestrator-cli`, the name the built binary has.
 
 ## Run a task
 
 ```sh
-agent-orch run --repo /path/to/repo --objective "Add a --version flag"
+orchestrator-cli run --repo /path/to/repo --objective "Add a --version flag"
 ```
 
 The task runs in a new worktree under the data directory, never in your checkout. It needs `codex` on `PATH` and a signed-in Codex CLI.
@@ -41,22 +41,42 @@ When Codex finishes, the CLI records the candidate commit and prints `candidate:
 ## Inspect and review
 
 ```sh
-agent-orch tasks                 # list task IDs and states
-agent-orch inspect <task-id>     # attempts, sessions, worktree, result
-agent-orch lookup <value>        # the task a Task or Correlation-Id trailer names
-agent-orch timeline <task-id>    # metadata-only event timeline; --json for JSON
-agent-orch diff <task-id>        # changes since the base commit
+orchestrator-cli tasks                 # list task IDs and states
+orchestrator-cli inspect <task-id>     # attempts, sessions, worktree, result
+orchestrator-cli lookup <value>        # the task a Task or Correlation-Id trailer names
+orchestrator-cli timeline <task-id>    # metadata-only event timeline; --json for JSON
+orchestrator-cli diff <task-id>        # changes since the base commit
 ```
 
 `timeline <task-id>` lists one row per journal event, in sequence order. Each row carries the sequence number, the write time, the event kind, the session id, and the allowlisted detail fields such as `state` or `tool_name`. Kinds and session ids appear as the journal holds them. A string detail value appears only when it is an ASCII identifier of letters, digits, `.`, `_`, `:` or `-`: a tool name of up to 64 characters, and any other id of up to 256, so a value that reads like prose is dropped. Numbers and booleans, such as `duration_ms` and `success`, appear as they are. Prompts, command text, and tool output are not exported. `--json` prints the same entries as a JSON array. An unknown task ID exits nonzero.
 
-A candidate MCAO makes gets three trailers on each commit it adds, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). The daemon and `agent-orch run` stamp the same way. A cloud candidate is stamped when it is imported, before its approval is requested, so the approved commit is the stamped one. A cloud result built on another base than the task's pinned base is refused before anything is written. A commit the cloud returns with no trailers of its own is stamped like any other. With `AGENT_ORCH_CLOUD_ATTRIBUTION` on (see [configuration](configuration.md)), the cloud worker writes this candidate's exact `Task`, `Requester` and `Correlation-Id` trailers on the commit it returns, and that commit is kept as written, with its id unchanged, rather than rewritten; a commit naming any other task, requester or audit id, or only some of the three, is refused. MCAO records each commit it writes or keeps with its requester and audit ID, and publication accepts only recorded commits, so trailers an agent writes on its own never name a requester. MCAO never rewrites a commit that a local ref holds (a branch, a tag or a remote-tracking ref) or that the base holds. A candidate is refused when a commit carries one of these trailer keys without MCAO's record and was not written by the cloud worker for this candidate, when its worktree has another branch checked out, when the repository is shallow or grafted, when a merge embeds a signed tag over a commit MCAO would rewrite, when another ref already holds the commits of a cloud candidate, or when a stamp would write more than 10,000 commits at once. Publication detects what is published only from the local repository's refs, so a commit a push made under a URL with no local remote-tracking ref is not seen. A candidate made before this change has no trailers and no record, so publication refuses it as unstamped: run its task again. `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task, or names two different tasks, exits nonzero.
+A candidate MCAO makes gets three trailers on each commit it adds, written when the candidate is created: `Task` (the task ID), `Requester` (the account the work is for) and `Correlation-Id` (the attempt's audit ID). The daemon and `orchestrator-cli run` stamp the same way. A cloud candidate is stamped when it is imported, before its approval is requested, so the approved commit is the stamped one. A cloud result built on another base than the task's pinned base is refused before anything is written. A commit the cloud returns with no trailers of its own is stamped like any other. With `AGENT_ORCH_CLOUD_ATTRIBUTION` on (see [configuration](configuration.md)), the cloud worker writes this candidate's exact `Task`, `Requester` and `Correlation-Id` trailers on the commit it returns, and that commit is kept as written, with its id unchanged, rather than rewritten; a commit naming any other task, requester or audit id, or only some of the three, is refused. MCAO records each commit it writes or keeps with its requester and audit ID, and publication accepts only recorded commits, so trailers an agent writes on its own never name a requester. MCAO never rewrites a commit that a local ref holds (a branch, a tag or a remote-tracking ref) or that the base holds. A candidate is refused when a commit carries one of these trailer keys without MCAO's record and was not written by the cloud worker for this candidate, when its worktree has another branch checked out, when the repository is shallow or grafted, when a merge embeds a signed tag over a commit MCAO would rewrite, when another ref already holds the commits of a cloud candidate, or when a stamp would write more than 10,000 commits at once. Publication detects what is published only from the local repository's refs, so a commit a push made under a URL with no local remote-tracking ref is not seen. A candidate made before this change has no trailers and no record, so publication refuses it as unstamped: run its task again. `lookup <value>` takes a task ID, or a `Correlation-Id` copied from a commit, and prints the task it belongs to. A value that names no task, or names two different tasks, exits nonzero.
+
+## Cloud overflow
+
+```sh
+orchestrator-cli settings get                                   # overflow settings, and the agent that runs moved tasks
+orchestrator-cli settings set cloud_overflow.enabled false      # true or false
+orchestrator-cli settings set cloud_overflow.after_seconds 120  # whole seconds, 30 or more
+orchestrator-cli tasks --placement cloud                        # list the tasks that run in the cloud
+orchestrator-cli inspect <task-id>                              # placement line, then the reason line when placed
+```
+
+`settings get` prints `cloud_overflow.enabled`, `cloud_overflow.after_seconds`, `cloud_overflow.agent`, `cloud_overflow.model` and `cloud_overflow.thinking`. The agent, model and thinking level are read-only.
+
+`settings set` writes the settings row directly, and the daemon reads that row on each scheduling pass. `enabled` takes `true` or `false`. `after_seconds` takes whole seconds, 30 or more. Any other value is refused.
+
+`tasks --placement cloud` lists the tasks that overflow placed on the cloud, and the tasks you submit to the cloud directly. `tasks --placement local` lists the rest. Each row prints the task ID, the state and the placement, separated by tabs.
+
+`inspect` prints `placement: cloud` for either kind of cloud task. For a task that overflow placed, the next line is its reason, for example `Running in the cloud because CPU 97% is over the 90% limit. Held 2m 10s.`
+
+See [Cloud overflow](cloud-overflow.md) for the rules.
 
 ## Count pull request outcomes
 
 ```sh
-agent-orch pr-outcomes                       # Markdown table, every repository
-agent-orch pr-outcomes --project <id> --json # one repository, as JSON
+orchestrator-cli pr-outcomes                       # Markdown table, every repository
+orchestrator-cli pr-outcomes --project <id> --json # one repository, as JSON
 ```
 
 The command reads the stored pull requests and writes nothing. It counts `merged`, `closed_unmerged` and `reverted` pull requests per UTC day and per UTC week. A week is Monday to Sunday and is named by its Monday. Open pull requests are not counted, and no rate is computed. The JSON adds `revert_coverage`, one entry for each project and base branch, so that a zero `reverted` count is not read as a complete result.
@@ -108,8 +128,8 @@ Open items, for a person to decide:
 ## Daily activity rollups
 
 ```sh
-agent-orch daily-rollups         # Markdown table, one row per UTC day with activity
-agent-orch daily-rollups --json  # the same rows as a JSON array
+orchestrator-cli daily-rollups         # Markdown table, one row per UTC day with activity
+orchestrator-cli daily-rollups --json  # the same rows as a JSON array
 ```
 
 The command reads this home's journal and writes nothing to it. Each row covers one UTC day that has journal events: `event_count`, `task_count`, the count of each event kind in `kinds`, and `pr_event_count` for pull request events. A day with activity but no pull request still has a row. A day with no events has none.
@@ -119,13 +139,13 @@ Each row names its home (`home_id`, one per data directory) and its human (`huma
 ## Cancel a task
 
 ```sh
-agent-orch cancel <task-id>
+orchestrator-cli cancel <task-id>
 ```
 
 ## Clean up
 
 ```sh
-agent-orch cleanup <task-id>
+orchestrator-cli cleanup <task-id>
 ```
 
 Cleanup removes a worktree only when it is clean and its commit is reachable from the base. Otherwise it exits nonzero and keeps the worktree.
@@ -133,7 +153,7 @@ Cleanup removes a worktree only when it is clean and its commit is reachable fro
 ## Disarm SIEM export
 
 ```sh
-agent-orch siem-disarm
+orchestrator-cli siem-disarm
 ```
 
 Clears the SIEM spool's armed flag so audit rotation may drop journal rows again. It refuses while journal rows are not yet projected, with no override, and is a no-op if the spool is already disarmed. See [SIEM export](siem-export.md#disarm-export) for details.
@@ -143,7 +163,7 @@ Clears the SIEM spool's armed flag so audit rotation may drop journal rows again
 If a run died and `inspect` still shows an unresolved owner, release it by hand once you have confirmed its processes exited. Copy the attempt ID, session ID, and generation from `inspect`.
 
 ```sh
-agent-orch recover-owner <task-id> --attempt-id <id> --session-id <id> \
+orchestrator-cli recover-owner <task-id> --attempt-id <id> --session-id <id> \
   --generation <hex> --confirm-processes-exited --reason "checked: no agent processes remain"
 ```
 

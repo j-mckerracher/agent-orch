@@ -150,6 +150,7 @@ fn assignment_for(contract: &TaskContract, base: &str) -> TaskAssignment {
 
 fn seed_task(store: &SqliteStore, project: &str, task: &str) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task.to_owned(),
         project_id: project.to_owned(),
         parent_id: None,

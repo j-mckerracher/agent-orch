@@ -22,6 +22,7 @@ const NOTE: &str = "execution policy changed";
 
 fn contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p1".into(),
         parent_id: None,

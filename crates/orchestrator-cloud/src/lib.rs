@@ -7,11 +7,13 @@
 
 pub mod api;
 pub mod auth;
+pub mod dependencies;
 pub mod error;
 pub mod import;
 pub mod limits;
 pub mod source;
 pub mod submit;
+pub mod toolchain;
 pub mod transport;
 
 #[cfg(test)]

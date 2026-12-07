@@ -275,6 +275,7 @@ fn service(api: &DaemonApi, clock: &Arc<ManualClock>, pulse: &Arc<ActivityBoard>
 
 fn contract(id: &str, objective: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: "p".into(),
         parent_id: None,

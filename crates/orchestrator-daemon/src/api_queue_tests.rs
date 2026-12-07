@@ -32,6 +32,7 @@ fn create_with_target(
     target: ExecutionTarget,
 ) {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.into(),
         project_id: project_id.into(),
         parent_id: None,
@@ -749,6 +750,7 @@ fn validate_scheduler_uses_latest_workspace_for_retried_running_dependency() {
         .unwrap();
 
     let candidate = TaskContract {
+        cloud_overflow: None,
         id: "child".into(),
         project_id: "p".into(),
         parent_id: None,

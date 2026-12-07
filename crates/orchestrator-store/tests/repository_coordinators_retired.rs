@@ -489,6 +489,7 @@ fn a_store_with_no_coordinators_is_left_as_it_was() {
 /// A valid contract, so the store can read the wake facts of a task seeded in this file.
 fn contract(id: &str, project_id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project_id.into(),
         parent_id: None,

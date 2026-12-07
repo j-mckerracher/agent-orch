@@ -24,6 +24,7 @@ const NOW: i64 = 1_794_901_798_000;
 
 fn task_contract(id: &str, project: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,

@@ -85,6 +85,7 @@ fn set_base(api: &DaemonApi, project: &str) {
 /// made for `url` on `branch`.
 fn waiting_task(api: &DaemonApi, project: &str, id: &str, branch: &str, url: &str) -> String {
     let contract = TaskContract {
+        cloud_overflow: None,
         id: id.to_owned(),
         project_id: project.to_owned(),
         parent_id: None,

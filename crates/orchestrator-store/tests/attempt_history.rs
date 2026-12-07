@@ -17,6 +17,7 @@ fn assignment_for(contract: &TaskContract) -> TaskAssignment {
 
 fn contract() -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project".into(),
         parent_id: None,

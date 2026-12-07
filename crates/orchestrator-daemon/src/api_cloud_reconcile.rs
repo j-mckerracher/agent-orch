@@ -25,6 +25,7 @@ use orchestrator_core::approval::{
 };
 use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
+use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::candidate_stamp::{review_chain_held, stamp_review_chain, StampError};
@@ -130,6 +131,8 @@ enum Verdict {
     Import(String),
     /// The run cannot yield a candidate: the task fails with this reason.
     Fail(String),
+    /// The user cancelled the run: the task settles as Cancelled, not Failed (DPES-1296).
+    Cancel,
 }
 
 fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id: &str) -> Verdict {
@@ -148,7 +151,19 @@ fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id:
     match port.status(&run_id) {
         Ok(status) => match status["state"].as_str() {
             Some("succeeded") => Verdict::Import(run_id),
-            Some(state @ ("failed" | "timed_out" | "cancelled")) => {
+            Some("cancelled") => match store.cloud_cancel_requested(task_id) {
+                Ok(true) => Verdict::Cancel,
+                Ok(false) => Verdict::Fail(run_failure(&run_id, "cancelled", &status)),
+                Err(error) => {
+                    diag.error(
+                        "cloud",
+                        "cloud_run_unreadable",
+                        &[("task_id", task_id), ("error", &error.to_string())],
+                    );
+                    Verdict::Keep
+                }
+            },
+            Some(state @ ("failed" | "timed_out")) => {
                 Verdict::Fail(run_failure(&run_id, state, &status))
             }
             _ => Verdict::Keep,
@@ -261,11 +276,23 @@ pub(super) fn reconcile_cloud_runs<P: RunPort>(
             match judge(store, diag, &port, &task_id) {
                 Verdict::Keep => {}
                 Verdict::Import(run_id) => ready.push((task_id, run_id)),
+                Verdict::Cancel => cancel_task(store, diag, &task_id),
                 Verdict::Fail(reason) => fail_task(store, diag, &task_id, &reason),
             }
         }
     }
     ready
+}
+
+/// Settles a running cloud task whose user-requested cancel the cloud confirmed: `Running -> Cancelled` (DPES-1296).
+fn cancel_task(store: &SqliteStore, diag: &Diagnostics, task_id: &str) {
+    if let Err(error) = store.cancel_placed_run(task_id, "cancelled by the user") {
+        diag.error(
+            "cloud",
+            "cloud_cancel_unrecorded",
+            &[("task_id", task_id), ("error", &error.to_string())],
+        );
+    }
 }
 
 /// Fails a running cloud task with `reason`, which frees its run slot (DPES-882 D3). The request
@@ -910,7 +937,12 @@ impl Inner {
     /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The worker
     /// prepares the candidate under its approval, then runs the checks. Returns whether it started: a candidate
     /// not started stays queued, and `Verifying` with its approval granted, until a later pass starts it.
+    /// A closed load gate (DPES-1105) holds the check until it opens, and the candidate stays queued meanwhile.
     fn start_candidate_check(self: &Arc<Self>, task_id: String, approval_id: String) -> bool {
+        // Like a local start, a check waits while the machine is over its load limits.
+        if self.config.load.start_gate(Instant::now()) != StartGate::Open {
+            return false;
+        }
         let checks = &self.cloud_reconcile.checks;
         if checks.lock().unwrap_or_else(PoisonError::into_inner).len() >= CLOUD_CHECK_CONCURRENCY {
             return false;

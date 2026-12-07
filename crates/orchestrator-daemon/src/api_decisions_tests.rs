@@ -709,6 +709,7 @@ fn cutover_09_close_auxiliary_firstmate_delivery_and_decision_gaps() {
 
         let scout = "scout-inv-09";
         let scout_contract = TaskContract {
+            cloud_overflow: None,
             id: scout.into(),
             project_id: ALPHA.into(),
             parent_id: None,

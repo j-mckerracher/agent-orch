@@ -374,6 +374,7 @@ fn create_admitted_task(fixture: &Fixture, task_id: &str, project_id: &str, proj
             .unwrap();
     }
     let contract = TaskContract {
+        cloud_overflow: None,
         id: task_id.to_owned(),
         project_id,
         parent_id: None,
@@ -969,6 +970,7 @@ fn planned_and_admitted_tasks_without_attempts_do_not_block_scheduling() {
     create_admitted_task(&fixture, "queued-admitted", &project, &project);
     // A task that was created but never admitted is just as harmless.
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "queued-planned".to_owned(),
         project_id: project.clone(),
         parent_id: None,

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use orchestrator_cloud::import::{FetchedResult, ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::CLOUD_RECONCILE_POLLS_PER_TICK;
@@ -29,7 +29,10 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use super::*;
-use crate::executor::Checkout;
+use crate::api::load::tests::{at, close_gate, cpu};
+use crate::api::load::LoadHandle;
+use std::time::{Duration, Instant};
+use crate::executor::{Checkout, Executor, ExecutorConfig};
 
 const PROJECT: &str = "project-1";
 /// A full commit id for tasks that never import: no git step reads it.
@@ -195,6 +198,7 @@ fn store_for_repository(temp: &TempDir, root: &Path) -> SqliteStore {
 
 fn cloud_contract(id: &str) -> TaskContract {
     TaskContract {
+        cloud_overflow: None,
         id: id.into(),
         project_id: PROJECT.into(),
         parent_id: None,
@@ -1007,6 +1011,62 @@ fn a_queued_entry_that_cannot_start_keeps_its_place_and_later_entries_still_star
     assert_eq!(waiting, ["a", "c", "d"]);
 }
 
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_closed_load_gate_holds_a_granted_candidate_check_until_the_gate_opens() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    c.grant();
+    let Candidate { store, _temp, .. } = c;
+    let store = Arc::new(store);
+    let load = Arc::new(LoadHandle::default());
+    let last = close_gate(&load);
+    let mut config = ExecutorConfig::for_data_dir(_temp.path());
+    config.load = Arc::clone(&load);
+    let executor = Executor::start(Arc::clone(&store), config).unwrap();
+    let inner = Arc::clone(executor.inner());
+    // The executor's startup pass is the only pass until this test drives one.
+    wait_until("the executor's startup cloud pass", || {
+        inner.cloud_reconcile.last_started.lock().unwrap().is_some()
+            && !inner.cloud_reconcile.polling.load(Ordering::Acquire)
+    });
+    let queued = || -> Vec<String> {
+        inner
+            .cloud_reconcile
+            .check_queue
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect()
+    };
+
+    inner.run_cloud_pass();
+    assert_eq!(queued(), ["task-1"]);
+    assert!(inner.cloud_reconcile.checks.lock().unwrap().is_empty());
+    assert!(store.workspaces_for_task("task-1").unwrap().is_empty());
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Verifying);
+
+    for n in 1..=8 {
+        load.record(cpu(0.0), at(last, n));
+    }
+    inner.run_cloud_pass();
+    assert!(queued().is_empty(), "the open gate starts the held check");
+    wait_until("the started check to end", || {
+        inner.cloud_reconcile.checks.lock().unwrap().is_empty()
+    });
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Succeeded);
+    executor.shutdown();
+}
+
 #[test]
 fn import_retry_budget_fails_at_the_limit_clears_on_settle_and_isolates_tasks() {
     let mut retries = BTreeMap::new();
@@ -1191,4 +1251,83 @@ fn a_result_built_on_another_base_is_refused_before_any_record_ref_or_approval()
     );
     assert!(c.check_approvals().is_empty());
     assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Running);
+}
+
+/// A user's cancel of a placed run settles the task as Cancelled, and a run the cloud cancelled unasked still fails
+/// the task (DPES-1296).
+mod placed_cancel {
+    use super::*;
+    use orchestrator_core::contract::CloudOverflowConsent;
+    use orchestrator_store::{CloudPlacement, ProjectDefaultsRow};
+
+    /// Creates a local task of `PROJECT` that consents to overflow, places it on the cloud at `BASE`, and starts its run
+    /// `run_id`.
+    fn placed_run(store: &SqliteStore, id: &str, run_id: &str) {
+        store
+            .set_project_defaults(&ProjectDefaultsRow {
+                project_id: PROJECT.to_owned(),
+                mode: "direct-pr".to_owned(),
+                base_branch: None,
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".to_owned(),
+                agent: None,
+                rules: None,
+                updated_at: String::new(),
+                cloud_execution: true,
+            })
+            .unwrap();
+        store.set_cloud_overflow(PROJECT, true).unwrap();
+        let contract = TaskContract {
+            cloud_overflow: Some(CloudOverflowConsent {
+                agent: "pi".to_owned(),
+                model: "gemini-3.8-flash".to_owned(),
+                thinking: "low".to_owned(),
+            }),
+            execution_target: Some(ExecutionTarget::Local),
+            ..cloud_contract(id)
+        };
+        let assignment = TaskAssignment::provisional(AssignmentProfile::Standard, &contract, BASE)
+            .expect("a provisional assignment");
+        store.create(&contract, &assignment).unwrap();
+        store.transition(id, TaskEvent::Admit).unwrap();
+        let placement = CloudPlacement {
+            base_commit: BASE.to_owned(),
+            reason_json: "{}".to_owned(),
+        };
+        assert!(store.place_on_cloud(id, &placement).unwrap());
+        store
+            .ensure_cloud_request(id, &format!("request-{id}"))
+            .unwrap();
+        store.start_cloud_run(id, run_id).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_the_user_asked_for_settles_the_placed_run_as_cancelled() {
+        let temp = TempDir::new().unwrap();
+        let store = store_for(&temp, temp.path());
+        placed_run(&store, "cancelled", RUN_ID);
+        store
+            .request_placed_run_cancel("cancelled")
+            .unwrap()
+            .expect("the placed run has a cancel to request");
+        let fake = FakeRuns::default();
+        fake.reply(RUN_ID, Reply::State("cancelled"));
+        let mut cursor = 0;
+        pass(&store, &fake, &mut cursor);
+        assert_eq!(store.get("cancelled").unwrap().state, TaskState::Cancelled);
+    }
+
+    #[test]
+    fn a_placed_run_the_cloud_cancelled_unasked_fails_the_task() {
+        let temp = TempDir::new().unwrap();
+        let store = store_for(&temp, temp.path());
+        placed_run(&store, "unasked", RUN_ID);
+        let fake = FakeRuns::default();
+        fake.reply(RUN_ID, Reply::Ended("cancelled"));
+        let mut cursor = 0;
+        pass(&store, &fake, &mut cursor);
+        assert_eq!(store.get("unasked").unwrap().state, TaskState::Failed);
+    }
 }

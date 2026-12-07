@@ -42,6 +42,7 @@ fn new_store() -> (TempDir, SqliteStore) {
         })
         .expect("register project");
     let contract = TaskContract {
+        cloud_overflow: None,
         id: "task-1".into(),
         project_id: "project-1".into(),
         parent_id: None,

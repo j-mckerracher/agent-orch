@@ -10,8 +10,8 @@ test.use({ baseURL: `http://127.0.0.1:${vitePort}` });
 const viewport = { width: 960, height: 900 };
 const resourceLabels = ["CPU", "Memory", "GPU", "Disk"] as const;
 
-async function openFixture(page: Page, width: number) {
-  await page.setViewportSize({ width, height: viewport.height });
+async function openFixture(page: Page, width: number, height = viewport.height) {
+  await page.setViewportSize({ width, height });
   await page.goto("/?fixture=1#/workspace");
   await expect(page.getByTestId("fixture-banner")).toBeVisible();
 }
@@ -47,16 +47,24 @@ for (const { width, area } of [{ width: 960, area: "text" }, { width: 1280, area
   });
 }
 
+// Rendered bounds must not overlap, and each toggle must be the element a pointer hits along its centre line,
+// inset 2 px from both ends. The expand button is round, so the sampled points stay inside its circle.
 async function expectSidebarAndConnectionControlsSeparate(page: Page): Promise<void> {
   const geometry = await page.evaluate(() => {
-    const bounds = (selector: string) => {
+    const control = (selector: string) => {
       const element = document.querySelector<HTMLElement>(selector);
       if (!element) throw new Error(`Missing control: ${selector}`);
-      const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
-      return { left, right, top, bottom, width, height };
+      const box = element.getBoundingClientRect();
+      const hitsSelf = (x: number) => {
+        const hit = document.elementFromPoint(x, box.top + box.height / 2);
+        return hit !== null && (hit === element || element.contains(hit));
+      };
+      const { left, right, top, bottom, width, height } = box;
+      const hitTarget = [left + 2, left + width / 2, right - 2].every(hitsSelf);
+      return { left, right, top, bottom, width, height, hitTarget };
     };
-    const sidebar = bounds(".shell-splitter-toggle");
-    const connection = bounds(".conn-toggle");
+    const sidebar = control(".shell-splitter-toggle");
+    const connection = control(".conn-toggle");
     return {
       sidebar,
       connection,
@@ -71,12 +79,28 @@ async function expectSidebarAndConnectionControlsSeparate(page: Page): Promise<v
   expect(geometry.sidebar.width).toBeGreaterThan(0);
   expect(geometry.connection.width).toBeGreaterThan(0);
   expect(geometry.overlap, JSON.stringify(geometry)).toBe(false);
+  expect(geometry.sidebar.hitTarget, JSON.stringify(geometry)).toBe(true);
+  expect(geometry.connection.hitTarget, JSON.stringify(geometry)).toBe(true);
 }
 
-test("sidebar and connection controls stay separate and independent", async ({ page }) => {
-  for (const width of [761, 960, 961, 1150, 1151, 1280]) {
-    await openFixture(page, width);
+// The toggles stay separate wherever the sidebar can collapse (above 760 px), including the minimum window height.
+// Each toggle changes only its own state, by pointer and by keyboard.
+const separationSizes = [
+  { width: 761, height: 600 },
+  { width: 960, height: 900 },
+  { width: 961, height: 900 },
+  { width: 1150, height: 900 },
+  { width: 1151, height: 900 },
+  { width: 1280, height: 900 },
+  { width: 1800, height: 900 },
+  { width: 2560, height: 900 },
+] as const;
+
+for (const { width, height } of separationSizes) {
+  test(`sidebar and connection controls stay separate and independent at ${width}x${height} CSS px`, async ({ page }) => {
+    await openFixture(page, width, height);
     const body = page.locator(".shell-body");
+    const sidebar = page.getByTestId("shell-sidebar");
     const sidebarToggle = page.getByTestId("shell-sidebar-toggle");
     const connectionToggle = page.getByTestId("connection-toggle");
 
@@ -86,10 +110,17 @@ test("sidebar and connection controls stay separate and independent", async ({ p
     await expect(connectionToggle).toHaveAttribute("aria-expanded", "true");
     await expectSidebarAndConnectionControlsSeparate(page);
 
+    // The narrowest expanded sidebar leaves the least room between the two toggles.
+    await page.getByRole("separator", { name: "Resize sidebar" }).focus();
+    await page.keyboard.press("Home");
+    await expectSidebarAndConnectionControlsSeparate(page);
+
+    const expandedSidebar = await sidebar.boundingBox();
     await connectionToggle.click();
     await expect(connectionToggle).toHaveAttribute("aria-expanded", "false");
     await expect(sidebarToggle).toHaveAttribute("aria-expanded", "true");
     await expect(body).not.toHaveAttribute("data-sidebar-collapsed");
+    expect(await sidebar.boundingBox(), "sidebar box while connection details fold").toEqual(expandedSidebar);
 
     await sidebarToggle.click();
     await expect(body).toHaveAttribute("data-sidebar-collapsed");
@@ -113,11 +144,11 @@ test("sidebar and connection controls stay separate and independent", async ({ p
       .getByRole("link", { name: /^Agents/ })
       .click();
     await expect(page).toHaveURL(/#\/agents$/);
-    await expect(page.getByTestId("shell-sidebar")).toBeVisible();
+    await expect(sidebar).toBeVisible();
     await connectionToggle.click();
     await expect(connectionToggle).toHaveAttribute("aria-expanded", "true");
-  }
-});
+  });
+}
 
 test("System Usage and agent slots stay reachable and unclipped on the Settings page at 960 CSS px", async ({ page }) => {
   await page.setViewportSize(viewport);
