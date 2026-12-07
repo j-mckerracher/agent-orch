@@ -25,6 +25,7 @@ use orchestrator_core::approval::{
 };
 use orchestrator_core::authorization::{self, Destination};
 use orchestrator_core::records::Workspace;
+use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::task::{Attempt, AttemptState, TaskState};
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::candidate_stamp::{review_chain_held, stamp_review_chain, StampError};
@@ -910,7 +911,12 @@ impl Inner {
     /// Starts the checks of the granted candidate `task_id`, if a check slot is free (DPES-882). The worker
     /// prepares the candidate under its approval, then runs the checks. Returns whether it started: a candidate
     /// not started stays queued, and `Verifying` with its approval granted, until a later pass starts it.
+    /// A closed load gate (DPES-1105) holds the check until it opens, and the candidate stays queued meanwhile.
     fn start_candidate_check(self: &Arc<Self>, task_id: String, approval_id: String) -> bool {
+        // Like a local start, a check waits while the machine is over its load limits.
+        if self.config.load.start_gate(Instant::now()) != StartGate::Open {
+            return false;
+        }
         let checks = &self.cloud_reconcile.checks;
         if checks.lock().unwrap_or_else(PoisonError::into_inner).len() >= CLOUD_CHECK_CONCURRENCY {
             return false;

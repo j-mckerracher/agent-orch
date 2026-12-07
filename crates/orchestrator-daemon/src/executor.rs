@@ -937,6 +937,12 @@ impl Executor {
         self.inner.board.clone()
     }
 
+    /// The executor's shared state, for the daemon's own tests.
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+
     /// Asks the scheduler to run a pass now (task admitted, retried, finished).
     pub(crate) fn wake(&self) {
         self.inner.request_pass();
