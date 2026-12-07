@@ -1257,6 +1257,12 @@ fn run(inner: Arc<Inner>) {
                         {
                             continue;
                         }
+                        // Refresh the snapshot deadline on replay progress while awaiting
+                        // `approvals.list`, so a long journal replay does not time out while
+                        // events are still arriving; a stalled stream still hits the 10s limit.
+                        if let Some(pending) = outstanding.as_mut() {
+                            pending.refresh_deadline_for_replay(Instant::now());
+                        }
                         let event = &params["event"];
                         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
                         let Some(id) = event.get("payload").and_then(approval_id) else {
@@ -1277,7 +1283,7 @@ fn run(inner: Arc<Inner>) {
                             }
                         } else if is_acknowledgement_event(kind) {
                             requested_ts.remove(&id);
-                            if answer_must_be_kept(outstanding.as_ref())
+                            if answer_must_be_kept(outstanding.as_ref(), kind)
                                 && !insert_acknowledgement_id(&mut pending_ack, &id)
                             {
                                 mark_unknown(
@@ -1367,13 +1373,17 @@ fn insert_acknowledgement_id(ids: &mut BTreeSet<String>, id: &str) -> bool {
     ids.insert(id.to_owned())
 }
 
-/// Whether an answer must be kept until the pending list in flight is reconciled. The daemon sends an answer
-/// only after handling the requests before it, and it answers a request before it sends the events that follow.
-/// So an answer received before the list reply was journaled before the list was read, and the list leaves it out.
-/// A journal replay is all such answers. Keeping them would let a long history fail the connection, so only an
-/// answer received after the reply, which may postdate the read, is kept.
-fn answer_must_be_kept(outstanding: Option<&Outstanding>) -> bool {
-    outstanding.is_some_and(|pending| pending.rows.is_some())
+/// Whether an acknowledgement event must be kept until the pending list in flight is reconciled.
+/// Terminal answers (`approval.approved`, `approval.rejected`, `approval.superseded`) received
+/// before the `approvals.list` reply were journaled before the list was read, so the list leaves
+/// them out; keeping them during a long journal replay would overflow the backlog cap.
+/// `review.changes_requested` leaves the approval `Requested`, so `approvals.list` still returns
+/// it and its acknowledgement must be kept even when replayed before the list reply.
+fn answer_must_be_kept(outstanding: Option<&Outstanding>, kind: &str) -> bool {
+    let Some(pending) = outstanding else {
+        return false;
+    };
+    pending.rows.is_some() || kind == "review.changes_requested"
 }
 
 fn apply_answered_event(inner: &Inner, id: &str) {
@@ -1473,6 +1483,8 @@ struct Outstanding {
 }
 
 impl Outstanding {
+    const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+
     fn owns(&self, id: Option<u64>) -> bool {
         id == Some(self.approvals_id) || (id.is_some() && id == self.queue_id)
     }
@@ -1483,6 +1495,14 @@ impl Outstanding {
 
     fn finish(self) -> Option<(Vec<PendingRow>, Option<BTreeSet<String>>)> {
         Some((self.rows?, self.waiting_tasks?))
+    }
+
+    /// Extends the snapshot deadline while journal replay events arrive before `approvals.list`
+    /// is answered, keeping the 10-second idle timeout for stalled connections.
+    fn refresh_deadline_for_replay(&mut self, now: Instant) {
+        if self.rows.is_none() {
+            self.deadline = now + Self::RESPONSE_TIMEOUT;
+        }
     }
 }
 
@@ -1517,7 +1537,7 @@ fn request_snapshot(
     Ok(Outstanding {
         approvals_id,
         queue_id,
-        deadline: Instant::now() + Duration::from_secs(10),
+        deadline: Instant::now() + Outstanding::RESPONSE_TIMEOUT,
         rows: None,
         waiting_tasks: if queue_available { None } else { Some(None) },
     })
@@ -3151,19 +3171,41 @@ mod tests {
 
     #[test]
     fn only_an_answer_received_after_the_pending_list_reply_is_kept_for_reconciliation() {
-        let unread = Outstanding {
+        let start = Instant::now();
+        let mut unread = Outstanding {
             approvals_id: 2,
             queue_id: Some(3),
-            deadline: Instant::now(),
+            deadline: start + Outstanding::RESPONSE_TIMEOUT,
             rows: None,
             waiting_tasks: None,
         };
-        assert!(!answer_must_be_kept(None));
-        assert!(!answer_must_be_kept(Some(&unread)));
-        let read = Outstanding {
+        assert!(!answer_must_be_kept(None, "approval.approved"));
+        assert!(!answer_must_be_kept(None, "review.changes_requested"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.approved"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.rejected"));
+        assert!(!answer_must_be_kept(Some(&unread), "approval.superseded"));
+        // `review.changes_requested` leaves the approval `Requested` so `approvals.list` still
+        // includes it; keeping it before the list reply preserves suppression on reconciliation.
+        assert!(answer_must_be_kept(Some(&unread), "review.changes_requested"));
+
+        // A replay lasting longer than 10 seconds refreshes the deadline on each event before
+        // `approvals.list` arrives, while a stall past the refreshed deadline still times out.
+        let after_six = start + Duration::from_secs(6);
+        unread.refresh_deadline_for_replay(after_six);
+        let after_twelve = start + Duration::from_secs(12);
+        assert!(after_twelve < unread.deadline);
+        unread.refresh_deadline_for_replay(after_twelve);
+        assert!(start + Duration::from_secs(21) < unread.deadline);
+        assert!(start + Duration::from_secs(23) >= unread.deadline);
+
+        let mut read = Outstanding {
             rows: Some(Vec::new()),
             ..unread
         };
-        assert!(answer_must_be_kept(Some(&read)));
+        let before_refresh = read.deadline;
+        read.refresh_deadline_for_replay(start + Duration::from_secs(30));
+        assert_eq!(read.deadline, before_refresh);
+        assert!(answer_must_be_kept(Some(&read), "approval.approved"));
+        assert!(answer_must_be_kept(Some(&read), "review.changes_requested"));
     }
 }
