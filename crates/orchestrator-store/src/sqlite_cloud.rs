@@ -69,6 +69,9 @@ pub enum PlacementRevert {
     PressureCleared,
     /// The cloud refused the task before any run existed. The task stays local and is never offered overflow again.
     Refused { refusal: String },
+    /// The owner's GitHub connection is missing or expired, so the cloud refused the run before any run existed. The
+    /// task returns to the local queue, stays eligible for overflow, and waits for the connection (DPES-1292).
+    GithubWait { reason: String },
 }
 
 impl SqliteStore {
@@ -654,6 +657,92 @@ impl SqliteStore {
         })
     }
 
+    /// Records the GitHub connection a queued local task waits for before overflow can place it, or clears it with
+    /// `None` (DPES-1292). Returns false when nothing changed.
+    pub fn set_placement_wait(
+        &self,
+        task_id: &str,
+        reason: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if let Some(reason) = reason {
+            if !is_valid_wait_code(reason) {
+                return Err(StoreError::InvalidPlacement {
+                    field: "reason",
+                    reason: "must be a GitHub wait code",
+                });
+            }
+        }
+        let task_id = task_id.to_owned();
+        let reason = reason.map(str::to_owned);
+        let queued = encode(&TaskState::Queued)?;
+        self.call(move |pool| async move {
+            let changed = sqlx::query(
+                "UPDATE tasks SET placement_wait = ? WHERE id = ? AND state = ? AND placement IS NULL \
+                 AND placement_wait IS NOT ?",
+            )
+            .bind(reason.as_deref())
+            .bind(&task_id)
+            .bind(queued)
+            .bind(reason.as_deref())
+            .execute(&pool)
+            .await?;
+            Ok(changed.rows_affected() == 1)
+        })
+    }
+    /// Clears every queued placement wait (for example when cloud overflow is disabled).
+    pub fn clear_placement_waits(&self) -> Result<u64, StoreError> {
+        self.call(move |pool| async move {
+            let cleared = sqlx::query(
+                "UPDATE tasks SET placement_wait = NULL WHERE placement_wait IS NOT NULL",
+            )
+            .execute(&pool)
+            .await?;
+            Ok(cleared.rows_affected())
+        })
+    }
+
+    /// The GitHub connection each queued local task waits for, keyed by task id (DPES-1292). One query reads them all.
+    pub fn placement_waits(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.call(move |pool| async move {
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id, placement_wait FROM tasks WHERE placement_wait IS NOT NULL ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows.into_iter().collect())
+        })
+    }
+
+    /// Reverts a placement the owner's GitHub connection refused before any run existed (DPES-1292). The task returns
+    /// to the local queue, stays eligible for overflow, and waits for `reason`. The request row goes in the same
+    /// transaction, and only when it holds no run and no unknown outcome.
+    pub fn revert_placement_waiting_for_github(
+        &self,
+        task_id: &str,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let revert = PlacementRevert::GithubWait {
+            reason: reason.to_owned(),
+        };
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query(
+                "DELETE FROM cloud_requests WHERE task_id = ? AND run_id IS NULL AND outcome_unknown = 0",
+            )
+            .bind(&task_id)
+            .execute(&mut *transaction)
+            .await?;
+            let reverted = Self::unplace_in(&mut transaction, &task_id, &revert).await?;
+            if reverted {
+                transaction.commit().await?;
+            }
+            Ok(reverted)
+        })
+    }
+
     /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
     /// commit together. It returns `false` and writes nothing unless the task is still local, unplaced, queued with
     /// no pending or running attempt, and carries the overflow consent, and its project holds both the cloud grant and
@@ -678,7 +767,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let placed = sqlx::query(
-                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ? \
+                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND json_type(contract_json, '$.cloud_overflow') = 'object' \
@@ -786,7 +875,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let marked = sqlx::query(
-                "UPDATE tasks SET overflow_ineligible = 1 \
+                "UPDATE tasks SET overflow_ineligible = 1, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0",
             )
             .bind(&task_id)
@@ -925,8 +1014,8 @@ impl SqliteStore {
         task_id: &str,
         revert: &PlacementRevert,
     ) -> Result<bool, StoreError> {
-        let (cause, refusal, ineligible) = match revert {
-            PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64),
+        let (cause, refusal, ineligible, wait) = match revert {
+            PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64, None),
             PlacementRevert::Refused { refusal } => {
                 if !is_valid_refusal_code(refusal) {
                     return Err(StoreError::InvalidPlacement {
@@ -934,16 +1023,26 @@ impl SqliteStore {
                         reason: "must be a bounded lowercase identifier (1..=64 of [a-z0-9_])",
                     });
                 }
-                ("refused", Some(refusal.clone()), 1_i64)
+                ("refused", Some(refusal.clone()), 1_i64, None)
+            }
+            PlacementRevert::GithubWait { reason } => {
+                if !is_valid_wait_code(reason) {
+                    return Err(StoreError::InvalidPlacement {
+                        field: "reason",
+                        reason: "must be a GitHub wait code",
+                    });
+                }
+                ("github", None, 0_i64, Some(reason.clone()))
             }
         };
         let queued = encode(&TaskState::Queued)?;
         let reverted = sqlx::query(
             "UPDATE tasks SET placement = NULL, placement_base = NULL, placement_reason_json = NULL, \
-             overflow_ineligible = MAX(overflow_ineligible, ?) \
+             placement_wait = ?, overflow_ineligible = MAX(overflow_ineligible, ?) \
              WHERE id = ? AND state = ? AND placement IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id)",
         )
+        .bind(wait)
         .bind(ineligible)
         .bind(task_id)
         .bind(queued)
@@ -982,6 +1081,174 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+
+    /// Records the commit a finished run's result says it pushed, and starts its check as `pending` (DPES-1292). Returns
+    /// false when no task has `task_id`.
+    pub fn record_delivery_claim(
+        &self,
+        task_id: &str,
+        claim: &DeliveryClaim,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if !is_valid_sha(&claim.pushed_sha) {
+            return Err(StoreError::InvalidPlacement {
+                field: "pushed_sha",
+                reason: "must be a 40-character lowercase hex commit id",
+            });
+        }
+        let task_id = task_id.to_owned();
+        let claim = claim.clone();
+        self.call(move |pool| async move {
+            let recorded = sqlx::query(
+                "UPDATE tasks SET delivery_branch = ?, delivery_pushed_sha = ?, delivery_check = 'pending', \
+                 delivery_check_attempts = 0 WHERE id = ?",
+            )
+            .bind(&claim.branch)
+            .bind(&claim.pushed_sha)
+            .bind(&task_id)
+            .execute(&pool)
+            .await?;
+            Ok(recorded.rows_affected() == 1)
+        })
+    }
+
+    /// The delivery checks still pending, in task-id order, at most `limit` of them (DPES-1292). Each names the project
+    /// root its branch is read from.
+    pub fn pending_delivery_checks(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PendingDelivery>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+                "SELECT tasks.id, projects.root_path, tasks.delivery_branch, tasks.delivery_pushed_sha, \
+                 tasks.delivery_check_attempts FROM tasks JOIN projects ON projects.id = tasks.project_id \
+                 WHERE tasks.delivery_check = 'pending' ORDER BY tasks.delivery_check_attempts ASC, tasks.id LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            Ok(rows
+                .into_iter()
+                .map(|(task_id, root_path, branch, pushed_sha, attempts)| PendingDelivery {
+                    task_id,
+                    root_path,
+                    branch,
+                    pushed_sha,
+                    attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                })
+                .collect())
+        })
+    }
+
+    /// Settles a pending delivery check as `check`, and records the failed reads it took (DPES-1292). Returns false when
+    /// the check is not pending.
+    pub fn settle_delivery_check(
+        &self,
+        task_id: &str,
+        check: DeliveryCheck,
+        attempts: u32,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let stored = check.as_str();
+        let attempts = i64::from(attempts);
+        self.call(move |pool| async move {
+            let settled = sqlx::query(
+                "UPDATE tasks SET delivery_check = ?, delivery_check_attempts = ? \
+                 WHERE id = ? AND delivery_check = 'pending'",
+            )
+            .bind(stored)
+            .bind(attempts)
+            .bind(&task_id)
+            .execute(&pool)
+            .await?;
+            Ok(settled.rows_affected() == 1)
+        })
+    }
+
+    /// The delivery a task's result recorded and what its check found so far (DPES-1292). `None` when none was recorded.
+    pub fn delivery_record(&self, task_id: &str) -> Result<Option<DeliveryRecord>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT delivery_branch, delivery_pushed_sha, delivery_check FROM tasks WHERE id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?;
+            Ok(match row {
+                Some((Some(branch), Some(pushed_sha), Some(check))) => {
+                    DeliveryCheck::parse(&check).map(|check| DeliveryRecord {
+                        branch,
+                        pushed_sha,
+                        check,
+                    })
+                }
+                _ => None,
+            })
+        })
+    }
+}
+
+/// The commit a finished run's result says it pushed, and the branch it went to (DPES-1292). The check compares the
+/// branch on the remote with `pushed_sha`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryClaim {
+    pub branch: String,
+    pub pushed_sha: String,
+}
+
+/// What a delivery check found (DPES-1292). `NotFound` is a branch that is missing or does not hold the commit.
+/// `Unreadable` is a check whose reads all failed. `Pending` holds until a read settles the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryCheck {
+    Pending,
+    Verified,
+    NotFound,
+    Unreadable,
+}
+
+impl DeliveryCheck {
+    /// The stored and the wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Verified => "verified",
+            Self::NotFound => "not_found",
+            Self::Unreadable => "unreadable",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "verified" => Some(Self::Verified),
+            "not_found" => Some(Self::NotFound),
+            "unreadable" => Some(Self::Unreadable),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery check still pending: the branch and commit it compares, the project root it reads, and the failed reads
+/// so far (DPES-1292).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDelivery {
+    pub task_id: String,
+    pub root_path: String,
+    pub branch: String,
+    pub pushed_sha: String,
+    pub attempts: u32,
+}
+
+/// A task's recorded delivery and what its check found (DPES-1292).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryRecord {
+    pub branch: String,
+    pub pushed_sha: String,
+    pub check: DeliveryCheck,
 }
 
 fn is_valid_sha(sha: &str) -> bool {
@@ -993,6 +1260,13 @@ fn is_valid_refusal_code(code: &str) -> bool {
         && code
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_valid_wait_code(code: &str) -> bool {
+    matches!(
+        code,
+        "github_not_connected" | "github_authorization_expired"
+    )
 }
 
 /// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it

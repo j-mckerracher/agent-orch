@@ -646,6 +646,8 @@ struct Recorder {
     answer: fn() -> Result<Value, CloudError>,
     /// Refuses the next upload as an expired request id, once.
     expire_next: Rc<RefCell<bool>>,
+    /// The owner's GitHub grant state the recorder reports. Off by default, so a run is uploaded as before.
+    github_connected: bool,
 }
 
 impl Recorder {
@@ -654,6 +656,7 @@ impl Recorder {
             sent: Rc::default(),
             answer,
             expire_next: Rc::default(),
+            github_connected: false,
         }
     }
 
@@ -664,6 +667,12 @@ impl Recorder {
             ..Self::answering(answer)
         }
     }
+
+    /// The owner has a GitHub grant, so an explicit run is submitted by reference (DPES-1292).
+    fn connected(mut self) -> Self {
+        self.github_connected = true;
+        self
+    }
 }
 
 impl Uploader for Recorder {
@@ -673,6 +682,18 @@ impl Uploader for Recorder {
             return Err(http(submit::IDEMPOTENCY_EXPIRED));
         }
         (self.answer)()
+    }
+
+    fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+        Ok(if self.github_connected {
+            orchestrator_cloud::github::GrantStatus::Connected(orchestrator_cloud::github::Grant {
+                login: "octocat".to_owned(),
+                github_user_id: 1,
+                refresh_expires_at: "2027-01-01T00:00:00Z".to_owned(),
+            })
+        } else {
+            orchestrator_cloud::github::GrantStatus::Disconnected
+        })
     }
 
     fn pause(&self, _: Duration) {}
@@ -708,7 +729,7 @@ fn submit_request() -> submit::SubmitRequest {
 fn bundle(request: &submit::SubmitRequest) -> &SourceExport {
     match &request.source {
         submit::SubmitSource::Bundle(export) => export,
-        submit::SubmitSource::Reference(_) => panic!("expected a bundled source"),
+        submit::SubmitSource::Reference { .. } => panic!("expected a bundled source"),
     }
 }
 
@@ -2869,6 +2890,22 @@ mod overflow_placement {
         /// rejects every queued task with its hold. `admission` and `others` are the admission holds and the other
         /// rejections the scheduler reports.
         fn pass(&self, at: Instant, admission: &[(String, MachineHold)], others: &[TaskRejection]) {
+            self.pass_as(
+                at,
+                admission,
+                others,
+                crate::api::cloud_source::GithubSource::Connected,
+            );
+        }
+
+        /// [`Self::pass`] with the owner's GitHub source as `github` reports it.
+        fn pass_as(
+            &self,
+            at: Instant,
+            admission: &[(String, MachineHold)],
+            others: &[TaskRejection],
+            github: crate::api::cloud_source::GithubSource,
+        ) {
             *self.clock.lock().unwrap() = at;
             let now = self.config.clock.now();
             let gate = self.load.start_gate(now);
@@ -2896,6 +2933,7 @@ mod overflow_placement {
                 &rejections,
                 &BTreeSet::new(),
                 matches!(gate, StartGate::Open),
+                &|| Ok(github),
             );
         }
 
@@ -2934,7 +2972,7 @@ mod overflow_placement {
 
         /// Submits `id` to the fake cloud, which answers every send with `answer`, and returns the sends it received.
         fn submit(&self, id: &str, answer: fn() -> Result<Value, CloudError>) -> Recorder {
-            let uploader = Recorder::answering(answer);
+            let uploader = Recorder::answering(answer).connected();
             submit_cloud_run_with(&self.api.store, &self.config, id, || Ok(uploader.clone()));
             uploader
         }
@@ -2989,6 +3027,31 @@ mod overflow_placement {
         assert_eq!(reason["reason_code"], "cpu_over_threshold");
         assert_eq!(reason["held_ms"], 120_000);
         assert_eq!(overflow.count(&id, "placement.overflowed"), 1);
+    }
+
+    #[test]
+    fn a_placement_waits_for_the_owner_to_connect_and_is_not_uploaded() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("waits");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        let disconnected = crate::api::cloud_source::GithubSource::Disconnected;
+        overflow.pass_as(overflow.start, &[], &[], disconnected);
+        overflow.pass_as(
+            overflow.start + Duration::from_secs(120),
+            &[],
+            &[],
+            disconnected,
+        );
+        assert!(
+            overflow.placement(&id).is_none(),
+            "a task whose owner is not connected is not placed"
+        );
+        let waits = overflow.api.store.placement_waits().unwrap();
+        assert_eq!(
+            waits.get(&id).map(String::as_str),
+            Some("github_not_connected")
+        );
     }
 
     #[test]

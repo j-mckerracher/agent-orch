@@ -234,6 +234,10 @@ export interface TaskRecord {
   placement_reason?: PlacementReasonWire | null;
   /** DPES-1296. The cloud agent, model and thinking the placed task runs with; `null` when none is named. Absent from older daemons. */
   placement_target?: PlacementTargetWire | null;
+  /** DPES-1292. The GitHub connection a queued task waits for before overflow can place it; absent or null otherwise. */
+  placement_wait?: string | null;
+  /** DPES-1292. The pushed commit a GitHub-sourced run's result named, and what the check against origin found. */
+  delivery_check?: { state: string; branch: string; pushed_sha: string } | null;
 }
 
 /** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */

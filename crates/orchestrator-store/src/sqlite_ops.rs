@@ -2505,11 +2505,16 @@ pub(crate) async fn apply_task_event_with_fields_in(
         return Err(crate::sqlite_questions::QuestionError::WorkerQuestionOpen.into());
     }
     let state = encode(&next)?;
-    let updated = sqlx::query("UPDATE tasks SET state = ?, version = version + 1 WHERE id = ?")
-        .bind(state)
-        .bind(task_id)
-        .execute(&mut **transaction)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE tasks SET state = ?, version = version + 1, \
+         placement_wait = CASE WHEN ? = 'Queued' THEN placement_wait ELSE NULL END \
+         WHERE id = ?",
+    )
+    .bind(&state)
+    .bind(&state)
+    .bind(task_id)
+    .execute(&mut **transaction)
+    .await?;
     if updated.rows_affected() != 1 {
         return Err(StoreError::NotFound(task_id.to_owned()));
     }
