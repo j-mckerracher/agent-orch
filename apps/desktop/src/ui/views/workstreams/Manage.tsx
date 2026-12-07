@@ -699,11 +699,11 @@ export function RepositoryListNotice({ projects }: { projects: Loadable<ProjectR
   // Retry shows its own pending while the list is read again; the notice goes once the list has loaded.
   const reread = useAction();
   const state = repositoryListState(projects);
-  if (state !== "failed" && state !== "stale") return null;
+  if (state !== "failed" && state !== "stale" && !reread.pending) return null;
+  const failed = state === "failed" || (state === "loading" && projects.data === null);
   return (
-    <Notice tone={state === "failed" ? "bad" : "warn"} role="alert">
-      {state === "failed" ? LIST_FAILED : LIST_STALE}{" "}
-      <Button
+    <Notice tone={failed ? "bad" : "warn"} role="alert">
+      {failed ? LIST_FAILED : LIST_STALE}{" "}
         disabled={!connected}
         pending={reread.pending}
         onClick={() =>
