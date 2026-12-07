@@ -16,6 +16,7 @@
 //! the remote: this layer strips control characters and caps them before they are written.
 //! Time is passed in by the caller.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 
@@ -604,6 +605,45 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             rows.iter().map(pull_request_from_row).collect()
+        })
+    }
+
+    /// Paginated open pull requests, oldest change first, starting strictly after
+    /// `(after_changed_ms, after_task_id)`. Writes nothing.
+    pub fn list_open_pull_requests_after(
+        &self,
+        after_changed_ms: i64,
+        after_task_id: &str,
+        limit: i64,
+    ) -> Result<Vec<PullRequestRow>, StoreError> {
+        let after_task_id = after_task_id.to_owned();
+        self.call(move |pool| async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
+                "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests \
+                 WHERE state = 'open' AND (changed_ms > ? OR (changed_ms = ? AND task_id > ?)) \
+                 ORDER BY changed_ms, task_id LIMIT ?"
+            )))
+            .bind(after_changed_ms)
+            .bind(after_changed_ms)
+            .bind(&after_task_id)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.iter().map(pull_request_from_row).collect()
+        })
+    }
+
+    /// The tasks that are archived or discarded. The watch reads no pull request of them. Writes nothing.
+    pub fn archived_or_discarded_task_ids(&self) -> Result<BTreeSet<String>, StoreError> {
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM tasks WHERE archived_at IS NOT NULL \
+                 UNION SELECT task_id FROM task_discards",
+            )
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
         })
     }
 

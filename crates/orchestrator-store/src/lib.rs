@@ -81,7 +81,9 @@ mod sqlite_project_defaults;
 mod sqlite_pull_request_claims;
 pub use sqlite_pull_request_claims::PullRequestClaim;
 mod sqlite_pull_request_watch;
-pub use sqlite_pull_request_watch::{PullRequestMessage, PullRequestWatch, SessionWindow};
+pub use sqlite_pull_request_watch::{
+    PullRequestMessage, PullRequestWatch, SessionWindow, WatchState,
+};
 mod sqlite_pull_requests;
 mod sqlite_questions;
 mod sqlite_replace;
