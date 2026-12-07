@@ -18,6 +18,7 @@ use sqlx::sqlite::{Sqlite, SqliteRow};
 use sqlx::{Row, Transaction};
 
 use crate::sqlite_attempts::attempt_from_row;
+use crate::sqlite_cloud::refuse_placed_task;
 use crate::sqlite_events::append_durable_event;
 use crate::{SqliteStore, Store, StoreError, TaskRecord};
 
@@ -1985,6 +1986,10 @@ impl Store for SqliteStore {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if event == TaskEvent::ExecutionStarted {
+                // A task the cloud overflow placed starts in the cloud, never here (DPES-1296).
+                refuse_placed_task(&mut transaction, &task_id).await?;
+            }
             let audit = apply_task_event_in(&mut transaction, &task_id, event).await?;
             transaction.commit().await?;
             Ok(audit)
@@ -1997,6 +2002,7 @@ impl Store for SqliteStore {
         let attempt = attempt.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            refuse_placed_task(&mut transaction, &task_id).await?;
             let task_state = current_task_state(&mut transaction, &task_id).await?;
             let duplicate = sqlx::query_scalar::<_, i64>(
                 "SELECT EXISTS (SELECT 1 FROM attempts WHERE task_id = ? AND id = ?)",
@@ -2312,11 +2318,11 @@ impl Store for SqliteStore {
 }
 
 impl SqliteStore {
-    /// Every task whose contract names the local target, in task-id order. The local scheduler reads
-    /// these and no other cloud-target record (DPES-882).
+    /// Every task whose effective target is local, in task-id order. The local scheduler reads
+    /// these and no other cloud-target record (DPES-882, DPES-1296).
     pub fn list_local_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {
         self.list_records(
-            "SELECT id FROM tasks WHERE json_extract(contract_json, '$.execution_target') = 'local' \
+            "SELECT id FROM tasks WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'local' \
              ORDER BY id",
         )
     }
@@ -2493,7 +2499,7 @@ pub(crate) async fn apply_task_event_with_fields_in(
     let mut payload = serde_json::json!({"audit": &audit, "state": &next});
     if matches!(event, TaskEvent::Admit | TaskEvent::ExecutionStarted) {
         let target: Option<String> = sqlx::query_scalar(
-            "SELECT json_extract(contract_json, '$.execution_target') FROM tasks WHERE id = ?",
+            "SELECT COALESCE(placement, json_extract(contract_json, '$.execution_target')) FROM tasks WHERE id = ?",
         )
         .bind(task_id)
         .fetch_one(&mut **transaction)

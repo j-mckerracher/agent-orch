@@ -50,7 +50,7 @@ pub(crate) const PULL_REQUEST_COLUMNS: &str =
 const LOCAL_PR_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
      WHERE state = ? AND rowid > ? \
        AND json_extract(contract_json, '$.delivery') = 'PullRequest' \
-       AND json_extract(contract_json, '$.execution_target') IS NOT 'cloud' \
+       AND COALESCE(placement, json_extract(contract_json, '$.execution_target')) IS NOT 'cloud' \
        AND archived_at IS NULL \
        AND id NOT IN (SELECT task_id FROM pull_requests) \
        AND id NOT IN (SELECT task_id FROM task_discards) \

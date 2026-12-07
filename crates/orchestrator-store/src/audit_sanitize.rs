@@ -19,8 +19,10 @@ const KEPT_KEYS: &[&str] = &[
     "attempt_id",
     "attempt_number",
     "audit",
+    "base_commit",
     "by",
     "candidate_commit",
+    "cause",
     "change_request_id",
     "command_summary",
     "dedupe_key",
@@ -40,6 +42,7 @@ const KEPT_KEYS: &[&str] = &[
     "previous_value",
     "process_exit_confirmed_by_operator",
     "reason",
+    "refusal",
     "replacement_task_id",
     "request_status",
     "request_uuid",
@@ -263,5 +266,19 @@ mod tests {
                 .is_some_and(|value| value.is_null()),
             "{cleared}"
         );
+    }
+
+    #[test]
+    fn placement_audit_fields_are_kept_verbatim() {
+        let base = "0123456789abcdef0123456789abcdef01234567";
+        let kept = durable_payload(&json!({
+            "execution_target": "local",
+            "base_commit": base,
+            "cause": "refused",
+            "refusal": "origin_repository",
+        }));
+        assert_eq!(kept["base_commit"], base);
+        assert_eq!(kept["cause"], "refused");
+        assert_eq!(kept["refusal"], "origin_repository");
     }
 }

@@ -1,26 +1,28 @@
-//! Cloud-target tasks (DPES-882): bounded counts and windowed reads over the rows whose contract
-//! names `cloud`, the start that records the cloud run id, the end of a cloud attempt that never
+//! Cloud-target tasks (DPES-882, DPES-1296): bounded counts and windowed reads over the rows whose effective
+//! target is `cloud`, the start that records the cloud run id, the end of a cloud attempt that never
 //! started, and the request uuid each submit replays. Each count and page is an index-backed
-//! query (`tasks_by_execution_target_state`) that stops at its limit, so its work does not grow with
+//! query (`tasks_by_effective_target_state`) that stops at its limit, so its work does not grow with
 //! the number of tasks.
 
 use std::sync::atomic::Ordering;
 
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
+use serde_json::json;
 
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{
     apply_task_event_with_fields_in, bump_task_version, decode, encode, update_attempt_state_in,
+    validate_task_id,
 };
 use crate::{SqliteStore, StoreError};
 
 /// Cloud-target tasks in one state, stopped at `cap + 1`: the `LIMIT` bounds the index visits.
 const COUNT_CLOUD_TASKS_SQL: &str = "SELECT COUNT(*) FROM (SELECT 1 FROM tasks \
-     WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? \
+     WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' AND state = ? \
      LIMIT ?)";
 /// One keyset page of cloud-target tasks in one state, oldest rowid first.
 const CLOUD_TASK_PAGE_SQL: &str = "SELECT rowid, id FROM tasks \
-     WHERE json_extract(contract_json, '$.execution_target') = 'cloud' AND state = ? AND rowid > ? \
+     WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' AND state = ? AND rowid > ? \
      ORDER BY rowid LIMIT ?";
 /// The task's state with the request uuid and run id its request row holds, read in one statement so they agree.
 const CLOUD_SUBMIT_SNAPSHOT_SQL: &str =
@@ -39,6 +41,25 @@ const CLOUD_REQUEST_PAGE_END_SQL: &str = "SELECT MAX(rowid) FROM \
 const RELEASE_FINISHED_CLOUD_REQUESTS_SQL: &str = "DELETE FROM cloud_requests \
      WHERE rowid > ? AND rowid <= ? AND run_id IS NOT NULL \
      AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = cloud_requests.task_id AND tasks.state IN (?, ?))";
+
+/// The overflow decision a placement records (DPES-1296): the commit the cloud clones and the reason this machine was
+/// over its limits, as the JSON text the task keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudPlacement {
+    /// The commit the cloud runs, resolved on this machine before the placement.
+    pub base_commit: String,
+    /// The reason as JSON text, the same text the task row keeps.
+    pub reason_json: String,
+}
+
+/// Why a placement is taken back. Once a cloud request row exists the store refuses either, because a run may exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementRevert {
+    /// The machine stopped being over its limits before any cloud request was made.
+    PressureCleared,
+    /// The cloud refused the task before any run existed. The task stays local and is never offered overflow again.
+    Refused { refusal: String },
+}
 
 impl SqliteStore {
     /// How many tasks in `state` target the cloud, stopped at `cap + 1`. The count is exact up to
@@ -175,13 +196,7 @@ impl SqliteStore {
         let candidate_uuid = candidate_uuid.to_owned();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM tasks WHERE id = ?")
-                .bind(task_id.clone())
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(task_id));
-            }
+            require_cloud_task(&mut transaction, &task_id).await?;
             if let Some(existing) = sqlx::query_scalar::<_, String>(
                 "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
             )
@@ -557,6 +572,146 @@ impl SqliteStore {
         })
     }
 
+    /// Reads the recorded cloud placement for `task_id`, or `None` when the task is not placed on the cloud.
+    pub fn cloud_placement(&self, task_id: &str) -> Result<Option<CloudPlacement>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT placement, placement_base, placement_reason_json FROM tasks WHERE id = ?",
+            )
+            .bind(&task_id)
+            .fetch_optional(&pool)
+            .await?;
+            match row {
+                Some((Some(p), Some(base_commit), Some(reason_json))) if p == "cloud" => {
+                    Ok(Some(CloudPlacement {
+                        base_commit,
+                        reason_json,
+                    }))
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
+    /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
+    /// commit together. It returns `false` and writes nothing unless the task is still local, unplaced, queued with
+    /// no pending or running attempt, and carries the overflow consent, and its project holds both the cloud grant and
+    /// the overflow consent.
+    pub fn place_on_cloud(
+        &self,
+        task_id: &str,
+        placement: &CloudPlacement,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        if !is_valid_sha(&placement.base_commit) {
+            return Err(StoreError::InvalidPlacement {
+                field: "base_commit",
+                reason: "must be a 40-character lowercase hex commit id",
+            });
+        }
+        let task_id = task_id.to_owned();
+        let placement = placement.clone();
+        let queued = encode(&TaskState::Queued)?;
+        let pending = encode(&AttemptState::Pending)?;
+        let running = encode(&AttemptState::Running)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let placed = sqlx::query(
+                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ? \
+                 WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
+                 AND json_extract(contract_json, '$.execution_target') = 'local' \
+                 AND json_type(contract_json, '$.cloud_overflow') = 'object' \
+                 AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state IN (?, ?)) \
+                 AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
+                     AND project_defaults.cloud_execution = 1 AND project_defaults.cloud_overflow = 1)",
+            )
+            .bind(&placement.base_commit)
+            .bind(&placement.reason_json)
+            .bind(&task_id)
+            .bind(queued)
+            .bind(pending)
+            .bind(running)
+            .execute(&mut *transaction)
+            .await?;
+            if placed.rows_affected() != 1 {
+                return Ok(false);
+            }
+            let payload = json!({
+                "execution_target": "cloud",
+                "base_commit": placement.base_commit,
+                "reason": placement.reason_json,
+            });
+            append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "placement.overflowed",
+                &payload,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+
+    /// Takes a placed task back to the local queue (DPES-1296), in one transaction with its `placement.reverted` row.
+    /// It returns `false` and writes nothing once the task has a cloud request row, because a run may exist, and for a
+    /// task that is not placed or is no longer queued. A refusal by the cloud also makes the task ineligible.
+    pub fn unplace_from_cloud(
+        &self,
+        task_id: &str,
+        revert: &PlacementRevert,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        let (cause, refusal, ineligible) = match revert {
+            PlacementRevert::PressureCleared => ("pressure_cleared", None, 0_i64),
+            PlacementRevert::Refused { refusal } => {
+                if !is_valid_refusal_code(refusal) {
+                    return Err(StoreError::InvalidPlacement {
+                        field: "refusal",
+                        reason: "must be a bounded lowercase identifier (1..=64 of [a-z0-9_])",
+                    });
+                }
+                ("refused", Some(refusal.clone()), 1_i64)
+            }
+        };
+        let queued = encode(&TaskState::Queued)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let reverted = sqlx::query(
+                "UPDATE tasks SET placement = NULL, placement_base = NULL, placement_reason_json = NULL, \
+                 overflow_ineligible = MAX(overflow_ineligible, ?) \
+                 WHERE id = ? AND state = ? AND placement IS NOT NULL \
+                 AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id)",
+            )
+            .bind(ineligible)
+            .bind(&task_id)
+            .bind(queued)
+            .execute(&mut *transaction)
+            .await?;
+            if reverted.rows_affected() != 1 {
+                return Ok(false);
+            }
+            let mut payload = json!({"execution_target": "local", "cause": cause});
+            if let Some(refusal) = refusal {
+                payload["refusal"] = json!(refusal);
+            }
+            append_durable_event(
+                &mut transaction,
+                &task_id,
+                None,
+                "placement.reverted",
+                &payload,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(true)
+        })
+    }
+
     /// One transition with its journal fields, in one transaction with the state change.
     fn transition_cloud(
         &self,
@@ -579,6 +734,17 @@ impl SqliteStore {
             Ok(audit)
         })
     }
+}
+
+fn is_valid_sha(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_valid_refusal_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// [`SqliteStore::count_cloud_tasks`] on a connection the caller holds, so a transaction counts the rows it
@@ -613,14 +779,33 @@ async fn running_attempt_id(
     .await?)
 }
 
-/// Refuses `task_id` unless its contract names the cloud: a cloud writer never touches a local task (DPES-882).
+/// Refuses a local start of a task the cloud overflow placed (DPES-1296). It runs first in the local start's
+/// `BEGIN IMMEDIATE` transaction, so a placement and a local start cannot both win.
+pub(crate) async fn refuse_placed_task(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let placement =
+        sqlx::query_scalar::<_, Option<String>>("SELECT placement FROM tasks WHERE id = ?")
+            .bind(task_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+    match placement {
+        Some(Some(_)) => Err(StoreError::PlacedOnCloud {
+            task_id: task_id.to_owned(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `task_id` unless its effective target is the cloud: a cloud writer never touches a local task (DPES-882).
 /// It runs first in the writer's `BEGIN IMMEDIATE` transaction, so it checks the target the write lands on.
 async fn require_cloud_task(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     task_id: &str,
 ) -> Result<(), StoreError> {
     let target = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT json_extract(contract_json, '$.execution_target') FROM tasks WHERE id = ?",
+        "SELECT COALESCE(placement, json_extract(contract_json, '$.execution_target')) FROM tasks WHERE id = ?",
     )
     .bind(task_id)
     .fetch_optional(&mut **transaction)
@@ -726,7 +911,7 @@ mod tests {
         for (name, plan) in [("count", &count), ("page", &page)] {
             assert!(
                 plan.iter()
-                    .any(|step| step.contains("tasks_by_execution_target_state")),
+                    .any(|step| step.contains("tasks_by_effective_target_state")),
                 "the {name} plan does not use the target-state index: {plan:?}"
             );
             assert!(
