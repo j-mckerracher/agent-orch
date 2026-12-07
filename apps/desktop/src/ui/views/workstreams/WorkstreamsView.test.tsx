@@ -715,6 +715,88 @@ describe("live mutations", () => {
     expect(await screen.findByText(/Archive task a1: recorded by the daemon/)).toBeInTheDocument();
   });
 
+  it("holds an unlink's own button busy, and disables every other row's Unlink and Archive until the daemon answers", async () => {
+    const fake = daemon((f, state) => {
+      f.tasks.push(mkTask("c1", A, { contract: { objective: "Orphan" } }));
+      state.links.push({ task_id: "c1", workstream_id: "ws-a", objective_id: null });
+    });
+    const { user } = await mountOpen(fake);
+    await openTab(user, "Tasks");
+    await screen.findAllByTestId("task-row");
+    expect(screen.getByRole("button", { name: "Unlink Orphan" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Archive Ship the parser" })).toBeEnabled();
+    fake.delayNext("workstreams.unlink_task", 200);
+    await user.click(screen.getByRole("button", { name: "Unlink Wire the CLI" }));
+    expect(screen.getByRole("button", { name: "Unlink Wire the CLI" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Unlink Orphan" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Archive Ship the parser" })).toBeDisabled();
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2));
+    expect(paramsOf(fake, "workstreams.unlink_task")).toMatchObject([{ workstream_id: "ws-a", task_id: "a2" }]);
+    const notice = await screen.findByText("Unlink task a2: recorded by the daemon.");
+    expect(notice.closest('[data-testid="task-row"]')).toBeNull();
+  });
+
+  it("keeps a refused unlink in its task row, and Retry unlinks it there", async () => {
+    const fake = daemon();
+    const { user } = await mountOpen(fake);
+    await openTab(user, "Tasks");
+    await screen.findAllByTestId("task-row");
+    fake.failNext("workstreams.unlink_task", { code: -32011, message: "task is not linked" });
+    await user.click(screen.getByRole("button", { name: "Unlink Wire the CLI" }));
+    const wireRow = () =>
+      screen.getByRole("button", { name: "Unlink Wire the CLI" }).closest<HTMLElement>('[data-testid="task-row"]')!;
+    await waitFor(() => expect(within(wireRow()).getByRole("alert")).toHaveTextContent(/Unlink task a2 failed/));
+    await user.click(within(wireRow()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(1));
+    const notice = await screen.findByText("Unlink task a2: recorded by the daemon.");
+    expect(notice.closest('[data-testid="task-row"]')).toBeNull();
+    expect(paramsOf(fake, "workstreams.unlink_task")).toMatchObject([
+      { workstream_id: "ws-a", task_id: "a2" },
+      { workstream_id: "ws-a", task_id: "a2" },
+    ]);
+  });
+
+  it("holds an archive's own button busy, and disables every other row's Archive and Unlink until the daemon answers", async () => {
+    const fake = daemon((f, state) => {
+      f.tasks.push(mkTask("a3", A, { state: "Failed", contract: { objective: "Fix the lint" } }));
+      state.links.push({ task_id: "a3", workstream_id: "ws-a", objective_id: null });
+    });
+    const { user } = await mountOpen(fake);
+    await openTab(user, "Tasks");
+    await screen.findAllByTestId("task-row");
+    expect(screen.getByRole("button", { name: "Archive Fix the lint" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Unlink Wire the CLI" })).toBeEnabled();
+    fake.delayNext("tasks.archive", 200);
+    await user.click(screen.getByRole("button", { name: "Archive Ship the parser" }));
+    expect(screen.getByRole("button", { name: "Archive Ship the parser" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Archive Fix the lint" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Unlink Wire the CLI" })).toBeDisabled();
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2));
+    expect(paramsOf(fake, "tasks.archive")).toEqual([{ task_ids: ["a1"], idempotency_key: expect.any(String) }]);
+    const notice = await screen.findByText("Archive task a1: recorded by the daemon.");
+    expect(notice.closest('[data-testid="task-row"]')).toBeNull();
+  });
+
+  it("keeps a refused archive in its task row, and Retry archives it there", async () => {
+    const fake = daemon();
+    const { user } = await mountOpen(fake);
+    await openTab(user, "Tasks");
+    await screen.findAllByTestId("task-row");
+    fake.failNext("tasks.archive", { code: -32011, message: "task is not finished" });
+    await user.click(screen.getByRole("button", { name: "Archive Ship the parser" }));
+    const shipRow = () =>
+      screen.getByRole("button", { name: "Archive Ship the parser" }).closest<HTMLElement>('[data-testid="task-row"]')!;
+    await waitFor(() => expect(within(shipRow()).getByRole("alert")).toHaveTextContent(/Archive task a1 failed/));
+    await user.click(within(shipRow()).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(1));
+    const notice = await screen.findByText("Archive task a1: recorded by the daemon.");
+    expect(notice.closest('[data-testid="task-row"]')).toBeNull();
+    expect(paramsOf(fake, "tasks.archive")).toEqual([
+      { task_ids: ["a1"], idempotency_key: expect.any(String) },
+      { task_ids: ["a1"], idempotency_key: expect.any(String) },
+    ]);
+  });
+
   it("disables archive on a running task row and says why", async () => {
     const fake = daemon();
     const { user } = await mountOpen(fake);
