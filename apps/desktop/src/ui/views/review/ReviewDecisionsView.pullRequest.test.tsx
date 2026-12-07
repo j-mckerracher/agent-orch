@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Approval } from "../../../daemon/types";
@@ -134,5 +134,31 @@ describe("pull request approval on the review route (DPES-880 S6)", () => {
     });
 
     expect(screen.getByRole("region", { name: "Pull request approval" })).toBeTruthy();
+  });
+
+  it("Check again is pending while the approvals are read, and a refused check says why with Retry", async () => {
+    let refusing = true;
+    let hold: Promise<void> = Promise.resolve();
+    const { openTask } = setup(async () => {
+      await hold;
+      if (refusing) throw new Error("list unavailable");
+      return [];
+    });
+    await openTask();
+
+    const check = await screen.findByRole("button", { name: "Check again" });
+    let release: () => void = () => undefined;
+    hold = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    await userEvent.click(check);
+    expect(check).toHaveAttribute("aria-busy", "true");
+    release();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("list unavailable");
+    refusing = false;
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Checked the pull request approvals for this task.")).toBeTruthy();
   });
 });

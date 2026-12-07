@@ -406,6 +406,36 @@ describe("Review queue against a daemon", () => {
     expect(screen.getByRole("button", { name: "Release: task task-1" })).toBeTruthy();
   });
 
+  it("declare_repository_is_pending_in_its_row_and_says_what_it_declared", async () => {
+    const undeclared = { workstream_id: "ws-1", workstream_title: "Post-MVP work", workstream_revision: 1, project_code: "alpha", project_name: "alpha" };
+    const { fake } = await connected((f) => {
+      f.stub("actions.pending", pendingIn(createProposal({ undeclared_repository: undeclared })));
+      f.stub("projects.list", [{ id: "/work/alpha", code: "alpha" }]);
+      f.stub("workstreams.add_repository", { id: "ws-1", revision: 2 });
+    });
+    const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
+    const declare = within(row).getByRole("button", { name: /^Declare repository alpha/ });
+    fake.delayNext("workstreams.add_repository", 300);
+    await userEvent.click(declare);
+    expect(declare).toHaveAttribute("aria-busy", "true");
+    expect(await within(row).findByText("Repository alpha is declared on Post-MVP work.")).toBeTruthy();
+  });
+
+  it("a_refused_declaration_keeps_its_reason_in_the_row_and_retry_declares_again", async () => {
+    const undeclared = { workstream_id: "ws-1", workstream_title: "Post-MVP work", workstream_revision: 1, project_code: "alpha", project_name: "alpha" };
+    const { fake } = await connected((f) => {
+      f.stub("actions.pending", pendingIn(createProposal({ undeclared_repository: undeclared })));
+      f.stub("projects.list", [{ id: "/work/alpha", code: "alpha" }]);
+      f.stub("workstreams.add_repository", { id: "ws-1", revision: 2 });
+    });
+    fake.failNext("workstreams.add_repository", { code: -32010, message: "revision conflict" });
+    const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
+    await userEvent.click(within(row).getByRole("button", { name: /^Declare repository alpha/ }));
+    const alert = await within(row).findByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Repository alpha is declared on Post-MVP work.")).toBeTruthy();
+  });
+
   it("has_no_held_tab_and_never_reads_holds_when_the_daemon_has_no_holds_capability", async () => {
     const { fake } = await connected((f) => {
       holds(f);
