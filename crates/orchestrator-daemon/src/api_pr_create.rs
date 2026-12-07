@@ -8,7 +8,7 @@
 //! 1. The request is made only when its deterministic requirements hold: a Jira key, a usable head
 //!    branch, and a passing verifier record for the candidate commit that the delivery rule admits. The
 //!    task must be a succeeded cloud task that was not discarded, whose envelope grants the pull request
-//!    delivery, in a pull request mode. The project's repository must not be MCAO's own upstream.
+//!    delivery, in a pull request mode.
 //! 2. The grant is checked against the candidate, task, run, attempt, base, branch and repository as
 //!    they are now. A handoff receipt already `pr_pending`, `pr_opened` or `failed` is settled from the
 //!    store alone, before any remote read. A required audit sink is checked next, before any remote read
@@ -67,7 +67,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::landing::{lock, Watched};
-use super::landing_api::is_own_upstream;
 use super::pr_hold;
 use super::pr_settle::{issued_target, opened_facts, Issued};
 use super::projects_defaults::envelope_for;
@@ -418,9 +417,6 @@ impl DaemonApi {
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
-        if is_own_upstream(&remote) {
-            return Ok(());
-        }
         RepoSlug::parse(remote.owner(), remote.name()).map_err(|_| "bad_repository")?;
         let action = bind_repository(
             authorization::pull_request_create(
@@ -684,9 +680,6 @@ impl DaemonApi {
         let remote = self
             .repo_for_project(&task.contract.project_id)
             .map_err(|_| "no_remote")?;
-        if is_own_upstream(&remote) {
-            return Err("own_upstream");
-        }
         let expected = bind_repository(
             authorization::pull_request_create(
                 task_id,

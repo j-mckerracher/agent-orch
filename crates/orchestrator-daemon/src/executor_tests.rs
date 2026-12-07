@@ -7396,3 +7396,22 @@ fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
     assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
     assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
 }
+
+#[test]
+fn a_babysit_pushes_only_a_branch_that_is_its_pull_requests_own_head() {
+    assert!(check_pull_request_head(7, "feature", "aaa", Some("aaa")).is_ok());
+}
+
+#[test]
+fn a_babysit_refuses_a_foreign_or_renamed_head() {
+    // A fork's head, or a branch another pull request now holds, differs from the pull request's head.
+    assert!(matches!(
+        check_pull_request_head(7, "feature", "aaa", Some("bbb")),
+        Err(CheckoutError::Refused(_))
+    ));
+    // Without `refs/pull/7/head` the pull request's head cannot be proven, so the babysit is refused too.
+    assert!(matches!(
+        check_pull_request_head(7, "feature", "aaa", None),
+        Err(CheckoutError::Refused(_))
+    ));
+}

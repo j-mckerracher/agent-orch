@@ -5350,12 +5350,12 @@ fn sync_babysit_checkout(
         &format!("refs/pull/{}/head", pull_request.number),
     )
     .map_err(|error| unreadable(&error))?;
-    if pull_request_head.as_deref() != Some(head.as_str()) {
-        return Err(CheckoutError::Refused(format!(
-            "{} is not the head of pull request #{} in this repository: it comes from a fork, or its branch was renamed",
-            pull_request.branch, pull_request.number
-        )));
-    }
+    check_pull_request_head(
+        pull_request.number,
+        &pull_request.branch,
+        &head,
+        pull_request_head.as_deref(),
+    )?;
     let worktree = Path::new(&workspace.path);
     let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
         .map_err(|error| unreadable(&error))?;
@@ -5369,6 +5369,23 @@ fn sync_babysit_checkout(
             "the worktree cannot move to the pull request head: {error}"
         ))
     })
+}
+
+/// Refuses a babysit whose branch is not the head of its pull request in this repository (DPES-1295). The branch must
+/// hold the commit `refs/pull/N/head` names, so a fork's head, a renamed branch, or a branch that another pull request
+/// holds is refused before the worktree moves.
+fn check_pull_request_head(
+    number: u64,
+    branch: &str,
+    branch_tip: &str,
+    pull_request_head: Option<&str>,
+) -> Result<(), CheckoutError> {
+    if pull_request_head == Some(branch_tip) {
+        return Ok(());
+    }
+    Err(CheckoutError::Refused(format!(
+        "{branch} is not the head of pull request #{number} in this repository: it comes from a fork, or its branch was renamed"
+    )))
 }
 
 /// Settles a babysit session that never reached its finish, so it stops counting as running (DPES-1295). Its

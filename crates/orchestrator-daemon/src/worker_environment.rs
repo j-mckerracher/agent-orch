@@ -28,7 +28,7 @@ use orchestrator_git::{slot_attached_to, Repository, SlotDirs};
 use orchestrator_store::SqliteStore;
 
 use super::{Checkout, Job};
-use crate::api::landing_api::{is_own_upstream, landing_of};
+use crate::api::landing_api::landing_of;
 /// The copied plugin, under the attempt's status directory.
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
@@ -128,10 +128,11 @@ pub(crate) fn owns_pull_request(
 }
 
 /// Returns `true` only when `project_id`'s `origin` is positively identified as a single,
-/// non-rewritten HTTPS GitHub repository that is NOT MCAO's own upstream (`motif-mcao`).
+/// non-rewritten HTTPS GitHub repository. MCAO's own repository qualifies too: a pull request in it is
+/// published and babysat like any other (DPES-1295).
 ///
 /// Failing closed here prevents:
-/// - ambiguous, multi-URL, or rewritten origins from bypassing the `motif-mcao` upstream exclusion,
+/// - ambiguous, multi-URL, or rewritten origins from receiving pushes meant for another repository,
 /// - SSH origins from receiving push instructions that fail without `SSH_AUTH_SOCK`.
 fn project_has_permitted_https_origin(project_id: &str) -> bool {
     let Ok(repo) = Repository::new(Path::new(project_id)) else {
@@ -143,10 +144,7 @@ fn project_has_permitted_https_origin(project_id: &str) -> bool {
     if !endpoint.starts_with("https://") {
         return false;
     }
-    let Some(remote) = RepoRef::from_remote_url(&endpoint) else {
-        return false;
-    };
-    !is_own_upstream(&remote)
+    RepoRef::from_remote_url(&endpoint).is_some()
 }
 
 /// Resolves the PR base branch for an owning worker's brief strictly from local state (no network
@@ -181,15 +179,32 @@ fn local_origin_default_branch(project_id: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_owned())
 }
 
-/// The endpoint a babysit of `task_id`'s pull request may publish to (DPES-1295). The pull request's recorded
-/// repository is the authority: the project's one origin must be that repository, reached over plain HTTPS. The
-/// project's publishing switches do not gate it, because a babysit changes a pull request that already exists.
-/// Refusals name no URL, so a credential in an origin never reaches a log.
+/// Whether MCAO may publish to `project_id` at all: the project is not local-only, auto-create is on, its origin is
+/// a permitted HTTPS repository, and its base branch is validated. A babysit publishes fixes to a pull request that
+/// already exists, so it needs the checks a new pull request needs, without the task's own kind and delivery.
+pub(crate) fn publication_allowed(store: &SqliteStore, project_id: &str) -> bool {
+    let project_local_only =
+        landing_of(store, project_id).map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    let auto_create_pull_requests = store
+        .orchestrator_settings()
+        .is_ok_and(|settings| settings.auto_create_pull_requests);
+    !project_local_only
+        && auto_create_pull_requests
+        && project_has_permitted_https_origin(project_id)
+        && pull_request_base_for(store, project_id).is_some()
+}
+
+/// The endpoint a babysit of `task_id`'s pull request may publish to (DPES-1295). The checks of [`publication_allowed`]
+/// must hold, and the project's one origin must be the repository the pull request is recorded in. Refusals name no
+/// URL, so a credential in an origin never reaches a log.
 pub(crate) fn babysit_endpoint(
     store: &SqliteStore,
     task_id: &str,
     project_id: &str,
 ) -> Result<String, &'static str> {
+    if !publication_allowed(store, project_id) {
+        return Err("publication is not allowed for this project");
+    }
     let (owner, name) = store
         .pull_request_repo(task_id)
         .ok()
@@ -207,12 +222,9 @@ pub(crate) fn babysit_endpoint(
     Ok(endpoint)
 }
 
-/// Whether `endpoint` is a plain HTTPS GitHub URL of `bound`, the repository the pull request belongs to, and
-/// `bound` is not MCAO's own upstream.
+/// Whether `endpoint` is a plain HTTPS GitHub URL of `bound`, the repository the pull request is recorded in.
+/// The repository may be MCAO's own: the pull request names it (DPES-1295).
 fn check_babysit_endpoint(bound: &RepoRef, endpoint: &str) -> Result<(), &'static str> {
-    if is_own_upstream(bound) {
-        return Err("a babysit never publishes to MCAO's own upstream repository");
-    }
     if !endpoint.starts_with("https://") || endpoint.contains('@') {
         return Err("the origin is not a plain HTTPS URL without credentials");
     }
@@ -228,7 +240,7 @@ fn check_babysit_endpoint(bound: &RepoRef, endpoint: &str) -> Result<(), &'stati
 
 /// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
 /// permitted HTTPS origin, and validated base branch read now. Any unreadable setting,
-/// ambiguous/SSH/own-upstream origin, or unresolved base fails closed (no ownership). A failover
+/// ambiguous or SSH origin, or unresolved base fails closed (no ownership). A failover
 /// launch passes the backup's agent: ownership follows the agent that actually runs.
 pub(crate) fn owns_pull_request_for(
     store: &SqliteStore,
@@ -686,12 +698,16 @@ mod tests {
     }
 
     #[test]
-    fn a_babysit_refuses_mcaos_own_upstream_ssh_and_a_credential_in_the_origin() {
+    fn a_babysit_publishes_to_mcaos_own_upstream_when_its_pull_request_is_there() {
         let upstream = RepoRef::parse("mc-innersource", "motif-mcao").unwrap();
-        assert!(
-            check_babysit_endpoint(&upstream, "https://github.com/mc-innersource/motif-mcao")
-                .is_err()
+        assert_eq!(
+            check_babysit_endpoint(&upstream, "https://github.com/mc-innersource/motif-mcao"),
+            Ok(())
         );
+    }
+
+    #[test]
+    fn a_babysit_refuses_ssh_and_a_credential_in_the_origin_without_naming_it() {
         let bound = RepoRef::parse("acme", "widgets").unwrap();
         assert!(check_babysit_endpoint(&bound, "git@github.com:acme/widgets.git").is_err());
         // Built at run time so the source holds no credential-shaped literal for the secret scanner.

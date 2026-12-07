@@ -30,7 +30,6 @@ use orchestrator_store::{DecisionQuestion, PullRequestClaim, PullRequestRow, Sto
 use super::DaemonApi;
 use super::idempotency;
 use super::landing::{Watched, lock, seen_of, trim};
-use super::landing_api::is_own_upstream;
 use super::pr_create::head_branch_ok;
 use super::pr_watch::{CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, STOP_WATCHING, plain};
 use super::wake_events::wait_note_digest;
@@ -150,9 +149,6 @@ impl DaemonApi {
             Err(GitHubError::NotFound) => return Ok(Check::Refused("no_remote")),
             Err(error) => return Err(error),
         };
-        if is_own_upstream(&remote) {
-            return Ok(Check::Refused("own_upstream"));
-        }
         let repository = match Repository::new(Path::new(&project)) {
             Ok(repository) => repository,
             Err(_) => return Ok(Check::Refused("no_repository")),
@@ -716,7 +712,6 @@ fn explain(reason: &str) -> &'static str {
         }
         "url_mismatch" => "its URL is not the pull request's own page in this repository",
         "remote_mismatch" => "the origin remote is not this project's repository",
-        "own_upstream" => "this project is MCAO's own upstream repository",
         "no_remote" => "the project has no GitHub repository",
         "no_repository" => "the project is not a Git work tree",
         "no_workspace" => "the task has no workspace",

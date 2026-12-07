@@ -631,7 +631,7 @@ fn a_project_that_is_local_only_is_never_offered_a_pull_request() {
 }
 
 #[test]
-fn the_pull_request_never_targets_motif_mcao_itself() {
+fn the_pull_request_may_target_motif_mcao_itself() {
     let local = local();
     local
         .github
@@ -640,9 +640,9 @@ fn the_pull_request_never_targets_motif_mcao_itself() {
 
     local.api.local_pr_create_pending(NOW);
 
-    assert_eq!(refusal(&local.api), Some("own_upstream"));
-    assert_eq!(origin_head(&local.origin), None);
-    assert!(local.github.created_pull_requests().is_empty());
+    assert_eq!(refusal(&local.api), None);
+    assert!(origin_head(&local.origin).is_some());
+    assert_eq!(local.github.created_pull_requests().len(), 1);
 }
 
 #[test]

@@ -39,7 +39,7 @@ Set `AGENT_ORCH_COPILOT_CREDIT_CAP=1` to pass `--max-ai-credits 30` to every Cop
 
 ## Workers that own their pull request (DPES-1108)
 
-A task that delivers by pull request, in a repository that is not local-only and not MCAO's own upstream (`motif-mcao`), with `auto_create_pull_requests` enabled, opens its own pull request when its agent can both resume at its level and enforce pre-execution merge denials: Claude and Copilot at Auto and Full. Codex and OMP keep the old lifecycle because neither enforces per-command merge denials. The worker pushes its branch, opens the pull request against the repository's resolved base branch (`gh pr create --base <target>`) and ends its turn. MCAO watches the pull request and resumes the worker with its events. A worker never merges and never force-pushes.
+A task that delivers by pull request, in a repository that is not local-only, with `auto_create_pull_requests` enabled, opens its own pull request when its agent can both resume at its level and enforce pre-execution merge denials: Claude and Copilot at Auto and Full. Codex and OMP keep the old lifecycle because neither enforces per-command merge denials. The worker pushes its branch, opens the pull request against the repository's resolved base branch (`gh pr create --base <target>`) and ends its turn. MCAO watches the pull request and resumes the worker with its events. A worker never merges and never force-pushes.
 
 Which guards change:
 
