@@ -570,7 +570,8 @@ function Conversation({
         }
       })
       .catch((thrown: unknown) => {
-        if (!cancelled) setComposerFailure({ key: option.key, error: asDaemonError(thrown) });
+        const error = asDaemonError(thrown);
+        if (!cancelled && error.kind !== "method-unavailable") setComposerFailure({ key: option.key, error });
       });
     return () => {
       cancelled = true;
