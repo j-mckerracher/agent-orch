@@ -3861,6 +3861,9 @@ mod cloud;
 #[cfg(test)]
 #[path = "api_cloud_execution_tests.rs"]
 mod cloud_execution_tests;
+#[cfg(test)]
+#[path = "api_cloud_profile_tests.rs"]
+mod cloud_profile_tests;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "conversation_files.rs"]
