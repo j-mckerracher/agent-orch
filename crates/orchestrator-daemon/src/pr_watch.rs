@@ -546,7 +546,8 @@ impl DaemonApi {
     /// The id carries the time, so a question closed without an answer is followed by a new one at the
     /// next pass that still meets the cap; the watch never waits with nothing to answer.
     pub(super) fn stop_at_cap(&self, task_id: &str, cap: &Cap, now_ms: u64) {
-        match self.store.stop_pull_request_watch(task_id, cap.reason) {
+        let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        match self.store.stop_pull_request_watch(task_id, cap.reason, now) {
             Ok(true) => {}
             Ok(false) => return,
             Err(_) => {
@@ -646,9 +647,12 @@ impl DaemonApi {
     }
 
     /// The waiting pull requests of projects on GitHub whose wait has passed, longest-unread first,
-    /// at most [`PR_WATCH_READS_PER_TICK`]. Pages through all waiting pull requests so more than
-    /// 100 stable waiting PRs (or archived/local-only projects) never starve later tasks.
+    /// at most [`PR_WATCH_READS_PER_TICK`]. Pages through all of the watch set so more than 100 stable
+    /// waiting PRs (or archived/local-only projects) never starve later tasks. The set also holds the
+    /// pull requests of succeeded tasks, which are tracked and not read: only a task that waits for its
+    /// pull request is babysat.
     fn pr_watch_due(&self, now_ms: u64) -> Result<Vec<PullRequestRow>, ()> {
+        let waiting = self.store.tasks_awaiting_pull_requests().map_err(|_| ())?;
         let mut due: Vec<(u64, PullRequestRow)> = Vec::new();
         let mut after_changed_ms = 0_i64;
         let mut after_task_id = String::new();
@@ -667,7 +671,7 @@ impl DaemonApi {
                 after_task_id = last.task_id.clone();
             }
             for row in page {
-                if !self.on_github(&row.project_id) {
+                if !waiting.contains(&row.task_id) || !self.on_github(&row.project_id) {
                     continue;
                 }
                 let next = lock(&self.landing.schedule)
