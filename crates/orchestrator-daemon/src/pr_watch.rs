@@ -628,11 +628,20 @@ pub(crate) fn watch_view(store: &SqliteStore, task_id: &str) -> Result<WatchView
             stopped_reason: watch.stopped_reason,
             resumes_total: watch.resumes_total,
         },
-        None => WatchView {
-            state: WatchState::Active,
-            stopped_reason: None,
-            resumes_total: 0,
-        },
+        None => {
+            let settled = store
+                .pull_request(task_id)?
+                .is_some_and(|pr| pr.state != orchestrator_core::landing::PrState::Open);
+            WatchView {
+                state: if settled {
+                    WatchState::Ended
+                } else {
+                    WatchState::Active
+                },
+                stopped_reason: None,
+                resumes_total: 0,
+            }
+        }
     })
 }
 
@@ -672,7 +681,9 @@ impl DaemonApi {
         // The watch is stopped before its session is asked to stop, so the session's exit cannot queue
         // a resume. The session is asked even when the watch was stopped before, so a session that
         // outlived an earlier stop still ends.
-        if self.stop_active_babysit_session(task_id) {
+        if matches!(self.store.pull_request_babysit_running(task_id), Ok(true))
+            && self.stop_active_babysit_session(task_id)
+        {
             self.config
                 .diagnostics
                 .info(LOG, "pull_request_session_stopped", &[("task", task_id)]);

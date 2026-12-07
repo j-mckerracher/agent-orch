@@ -1165,7 +1165,7 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
     );
 
     // Core knows exactly these thirty kinds, and the database takes each of them.
-    const KINDS: [&str; 30] = [
+    const KINDS: [&str; 31] = [
         "workstream.create",
         "workstream.update",
         "objective.add",
@@ -1196,12 +1196,13 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         "workstream.add_repository",
         "workstream.remove_repository",
         "workstream.transfer_work",
+        "pr.stop_watch",
     ];
     const RAW_KIND: &str = "INSERT INTO action_proposals \
         (id, scope, turn_id, idx, kind, params_json, digest, subject) \
         VALUES (?, 'conversation:global', ?, CAST(? AS INTEGER), ?, '{}', ?, 'x')";
     assert_eq!(ActionKind::ALL.len(), KINDS.len());
-    let turns = ["t2", "t3", "t4"];
+    let turns = ["t2", "t3", "t4", "t5"];
     begin(&store, &ConversationTarget::Global, turns[0]);
     for (position, kind) in KINDS.into_iter().enumerate() {
         assert!(ActionKind::parse(kind).is_some(), "{kind}");

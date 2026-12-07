@@ -2298,6 +2298,7 @@ impl Action {
             Self::DecisionHold(hold) => Some(hold.task_id.as_str()),
             Self::DecisionAsk(ask) => ask.task_id.as_deref(),
             Self::TaskMessage(message) => Some(message.task_id.as_str()),
+            Self::PullRequestStopWatch(stop) => Some(stop.task_id.as_str()),
             _ => None,
         }
     }

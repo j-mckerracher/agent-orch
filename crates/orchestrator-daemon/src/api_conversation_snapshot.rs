@@ -1872,7 +1872,7 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
                 },
                 watch,
                 resumes,
-                field(&row.branch, TEXT_BYTES),
+                redacted_field(&row.branch, TEXT_BYTES),
             )
         })
         .collect();
@@ -2346,6 +2346,8 @@ mod tests {
     #[test]
     fn a_pull_request_line_names_its_watch_and_branch_after_its_fields() {
         let (_directory, store) = store();
+        make_project(&store, "p-1", "/tmp/p-1", serde_json::json!({}));
+        make_task_in(&store, "p-1", "t-1", "Add the retry budget");
         store
             .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
                 project_id: "p-1".into(),
@@ -2495,7 +2497,7 @@ mod tests {
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
                 "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, knowledge.set, knowledge.remove, coordinator.route, ",
-                "workstream.add_repository, workstream.remove_repository\n"
+                "workstream.add_repository, workstream.remove_repository, pr.stop_watch\n"
             )),
             "{actions}"
         );

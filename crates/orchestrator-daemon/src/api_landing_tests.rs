@@ -1046,7 +1046,8 @@ fn landing_the_snapshot_lists_the_full_head_and_counts_and_nothing_remote() {
         "{snapshot}"
     );
     assert!(snapshot.contains(&format!("task {}", l.task)), "{snapshot}");
-    for remote in ["A remote title", "remote-base", BRANCH, "ci / build"] {
+    assert!(snapshot.contains(&format!("branch {BRANCH}")), "{snapshot}");
+    for remote in ["A remote title", "remote-base", "ci / build"] {
         assert!(!snapshot.contains(remote), "{remote}: {snapshot}");
     }
     // The plain (no actions) snapshot lists none, and a local-only project is left out.
