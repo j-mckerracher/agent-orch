@@ -3072,4 +3072,98 @@ mod tests {
         assert!(error.is_none());
         assert!(!loaded.enable_notice_owed);
     }
+
+    #[test]
+    fn a_configured_interval_sets_each_reminder_and_a_change_applies_to_the_next_one() {
+        let requested: u64 = 10_000;
+        let mut durable = DurableState::default();
+        durable.settings.reminder_interval_minutes = Some(30);
+        durable.markers.insert(
+            "approval-1".to_owned(),
+            Marker {
+                requested_at: Some(requested),
+                new_notification_attempted: true,
+                ..marker()
+            },
+        );
+        let pending = BTreeSet::from(["approval-1".to_owned()]);
+        let none_held = BTreeSet::new();
+        let due = |durable: &DurableState, now: u64| {
+            due_reminders(durable, &pending, Some(&none_held), now)
+        };
+        // The first reminder comes one configured interval after the request, and not before.
+        assert!(due(&durable, requested + 30 * 60 - 1).is_empty());
+        assert_eq!(due(&durable, requested + 30 * 60), ["approval-1"]);
+        // Each later reminder comes one configured interval after the last.
+        let reminded_at = requested + 30 * 60;
+        let reminded = durable.markers.get_mut("approval-1").unwrap();
+        reminded.last_reminded_at = Some(reminded_at);
+        assert!(due(&durable, reminded_at + 30 * 60 - 1).is_empty());
+        assert_eq!(due(&durable, reminded_at + 30 * 60), ["approval-1"]);
+        // A changed interval applies from the next reminder. Reminders off means none at all.
+        durable.settings.reminder_interval_minutes = Some(60);
+        assert!(due(&durable, reminded_at + 30 * 60).is_empty());
+        assert_eq!(due(&durable, reminded_at + 60 * 60), ["approval-1"]);
+        durable.settings.reminder_interval_minutes = None;
+        assert!(due(&durable, reminded_at + 100 * 60 * 60).is_empty());
+    }
+
+    #[test]
+    fn a_decision_that_is_decided_leaves_the_pending_list_and_is_never_reminded() {
+        let requested = BTreeMap::from([
+            ("approval-1".to_owned(), 400),
+            ("approval-2".to_owned(), 400),
+        ]);
+        let both = BTreeSet::from(["approval-1".to_owned(), "approval-2".to_owned()]);
+        let mut markers = BTreeMap::new();
+        reconcile_markers(
+            &mut markers,
+            &both,
+            true,
+            &requested,
+            &BTreeSet::new(),
+            1_000,
+        );
+        // approval-1 is answered, so the next pending list no longer has it.
+        let still_pending = BTreeSet::from(["approval-2".to_owned()]);
+        reconcile_markers(
+            &mut markers,
+            &still_pending,
+            false,
+            &requested,
+            &BTreeSet::new(),
+            1_000,
+        );
+        let durable = DurableState {
+            markers,
+            ..DurableState::default()
+        };
+        assert_eq!(
+            due_reminders(
+                &durable,
+                &still_pending,
+                Some(&BTreeSet::new()),
+                400 + FOUR_HOURS
+            ),
+            ["approval-2"]
+        );
+    }
+
+    #[test]
+    fn only_an_answer_received_after_the_pending_list_reply_is_kept_for_reconciliation() {
+        let unread = Outstanding {
+            approvals_id: 2,
+            queue_id: Some(3),
+            deadline: Instant::now(),
+            rows: None,
+            waiting_tasks: None,
+        };
+        assert!(!answer_must_be_kept(None));
+        assert!(!answer_must_be_kept(Some(&unread)));
+        let read = Outstanding {
+            rows: Some(Vec::new()),
+            ..unread
+        };
+        assert!(answer_must_be_kept(Some(&read)));
+    }
 }
