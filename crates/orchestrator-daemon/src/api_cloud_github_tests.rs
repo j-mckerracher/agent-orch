@@ -43,11 +43,12 @@ fn each_github_code_on_the_owner_routes_reaches_the_desktop_unchanged() {
 
 #[test]
 fn an_unmounted_github_route_is_the_source_off_detail() {
-    assert!(is_source_off(&http(404, "http_404")));
+    assert!(is_source_off(&http(404, "github_source_off")));
     assert_eq!(
-        github_error(http(404, "http_404")),
+        github_error(http(404, "github_source_off")),
         RpcError::InvalidParamsDetail("github_source_off".to_owned())
     );
+    assert!(!is_source_off(&http(404, "http_404")));
 }
 
 #[test]

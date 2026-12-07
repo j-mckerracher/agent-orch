@@ -3,8 +3,8 @@
  * available, the connected login, and the code to enter on GitHub while the owner approves. It never shows a token: the
  * daemon sends none. Connect and Disconnect use the one action pattern (ui/action.tsx), so pending and failure read alike.
  */
-import { useEffect, useRef, useState } from "react";
-import { asDaemonError, presentError, type DaemonError } from "../../../daemon/errors";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { asDaemonError, presentError } from "../../../daemon/errors";
 import type { CloudGithubAuthorizationWire } from "../../../daemon/types";
 import { ActionStatus, useAction, type Outcome } from "../../action";
 import {
@@ -36,35 +36,73 @@ import {
   WAITING_TEXT,
 } from "../../githubAccountCopy";
 import { Button } from "../../theme";
-import { ErrorNotice } from "../../widgets";
+import { Notice } from "../../widgets";
 import { Section } from "./SupervisionSection";
-
-export function GitHubAccountSection({ client }: { client: GithubAccountClient }) {
+export function GitHubAccountSection({ client, reconnectKey }: { client: GithubAccountClient; reconnectKey?: number }) {
   const [availability, setAvailability] = useState<Availability | null>(null);
-  const [loadError, setLoadError] = useState<DaemonError | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<CloudGithubAuthorizationWire | null>(null);
+  const [statusNonce, setStatusNonce] = useState(0);
   const connect = useAction();
   const disconnect = useAction();
   /** Set when the owner stops waiting or the card leaves the screen. The poll loop checks it between polls. */
   const stopped = useRef(false);
   /** Ends the loop's current wait at once, so stopping does not wait out the interval. */
   const wakeWait = useRef<(() => void) | null>(null);
+  /** True if a previous disconnect failed with an indeterminate outcome, so a retry returning null keeps the warning. */
+  const disconnectUncertain = useRef(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const promptRef = useRef<HTMLDivElement>(null);
+  const hadPrompt = useRef(false);
+  const actionTriggered = useRef(false);
+
+  const describeError = useCallback((error: unknown): string => {
+    const code = refusalCode(error);
+    if (code !== null) return refusalText(code);
+    const { reason, nextStep } = presentError(asDaemonError(error));
+    return `${reason} ${nextStep}`;
+  }, []);
 
   useEffect(() => {
     let current = true;
+    setLoadError(null);
     void client.status().then(
       (status) => {
-        if (current) setAvailability(availabilityOf(status));
+        if (!current) return;
+        setLoadError(null);
+        setAvailability(availabilityOf(status));
       },
       (error: unknown) => {
-        if (current) setLoadError(asDaemonError(error));
+        if (!current) return;
+        const code = refusalCode(error);
+        if (code === SOURCE_OFF_CODE) {
+          setLoadError(null);
+          setAvailability({ kind: "unavailable", reason: "source_off" });
+        } else {
+          setLoadError(describeError(error));
+        }
       },
     );
     return () => {
       current = false;
     };
-  }, [client]);
+  }, [client, statusNonce, reconnectKey, describeError]);
 
+  useEffect(() => {
+    const promptOpened = prompt !== null && !hadPrompt.current;
+    const promptClosed = prompt === null && hadPrompt.current;
+    hadPrompt.current = prompt !== null;
+    const focus = document.activeElement;
+    const focusLost = !focus || focus === document.body || !focus.isConnected;
+    if (promptOpened) {
+      if (focusLost || cardRef.current?.contains(focus)) promptRef.current?.focus();
+      return;
+    }
+    if ((promptClosed || actionTriggered.current) && focusLost) {
+      actionTriggered.current = false;
+      cardRef.current?.querySelector<HTMLButtonElement>("button[data-account-action]")?.focus();
+    }
+  }, [prompt, availability]);
   useEffect(() => {
     stopped.current = false;
     return () => {
@@ -115,6 +153,7 @@ export function GitHubAccountSection({ client }: { client: GithubAccountClient }
   }
 
   function connectAccount() {
+    actionTriggered.current = true;
     void connect.run(WAITING_TEXT, async () => {
       stopped.current = false;
       let authorization: CloudGithubAuthorizationWire;
@@ -127,6 +166,21 @@ export function GitHubAccountSection({ client }: { client: GithubAccountClient }
       try {
         return resultOutcome(await awaitApproval(client, authorization, flowControl));
       } catch (error) {
+        const code = refusalCode(error);
+        if (code === null) {
+          // An indeterminate poll failure may have saved the grant at the controller; reconcile with status().
+          try {
+            const reconciled = availabilityOf(await client.status());
+            setAvailability(reconciled);
+            if (reconciled.kind === "connected") {
+              return { kind: "saved", text: CONNECTED_OUTCOME_TEXT };
+            }
+          } catch {
+            setAvailability(null);
+            setLoadError(describeError(error));
+            return failureOutcome(error);
+          }
+        }
         return failureOutcome(error);
       } finally {
         setPrompt(null);
@@ -135,14 +189,22 @@ export function GitHubAccountSection({ client }: { client: GithubAccountClient }
   }
 
   function disconnectAccount() {
+    actionTriggered.current = true;
     void disconnect.run("Disconnecting…", async () => {
       try {
         const revocation = await client.disconnect();
         setAvailability({ kind: "disconnected" });
-        return revocation.revoked_at_github === false
-          ? { kind: "committed", text: REVOKE_NOT_CONFIRMED_TEXT }
-          : { kind: "saved", text: DISCONNECTED_TEXT };
+        const uncertain = disconnectUncertain.current;
+        disconnectUncertain.current = false;
+        if (revocation.revoked_at_github === true) {
+          return { kind: "saved", text: DISCONNECTED_TEXT };
+        }
+        if (revocation.revoked_at_github === false || uncertain) {
+          return { kind: "committed", text: REVOKE_NOT_CONFIRMED_TEXT };
+        }
+        return { kind: "saved", text: DISCONNECTED_TEXT };
       } catch (error) {
+        if (refusalCode(error) === null) disconnectUncertain.current = true;
         return failureOutcome(error);
       }
     });
@@ -150,49 +212,58 @@ export function GitHubAccountSection({ client }: { client: GithubAccountClient }
 
   return (
     <Section title={GITHUB_SECTION_TITLE} intro={GITHUB_SECTION_INTRO}>
-      {loadError && <ErrorNotice action="read the GitHub account" error={loadError} />}
-      {availability === null && !loadError && <p className="muted">{CHECKING_TEXT}</p>}
-      {availability?.kind === "unavailable" && (
-        <p className="muted" role="status">
-          {unavailableText(availability.reason)}
-        </p>
-      )}
-      {availability?.kind === "connected" && <p role="status">{connectedText(availability.login)}</p>}
-      {availability?.kind === "disconnected" && !prompt && <p>{NOT_CONNECTED_TEXT}</p>}
-      {prompt && (
-        <div role="group" aria-label="GitHub sign-in code">
-          <p>{ENTER_CODE_TEXT}</p>
-          <p>
-            Code: <code>{prompt.user_code}</code>
+      <div ref={cardRef}>
+        {loadError && (
+          <Notice tone="bad" role="alert">
+            {loadError}{" "}
+            <Button variant="quiet" onClick={() => setStatusNonce((value) => value + 1)}>
+              Retry
+            </Button>
+          </Notice>
+        )}
+        {availability === null && !loadError && <p className="muted">{CHECKING_TEXT}</p>}
+        {availability?.kind === "unavailable" && (
+          <p className="muted" role="status">
+            {unavailableText(availability.reason)}
           </p>
-          <p>
-            Address:{" "}
-            <a href={prompt.verification_uri} target="_blank" rel="noreferrer">
-              {prompt.verification_uri}
-            </a>
-          </p>
-          <Button variant="quiet" onClick={stopWaiting}>
-            {STOP_WAITING_LABEL}
+        )}
+        {availability?.kind === "connected" && <p role="status">{connectedText(availability.login)}</p>}
+        {availability?.kind === "disconnected" && !prompt && <p>{NOT_CONNECTED_TEXT}</p>}
+        {prompt && (
+          <div ref={promptRef} tabIndex={-1} role="group" aria-label="GitHub sign-in code">
+            <p>{ENTER_CODE_TEXT}</p>
+            <p>
+              Code: <code>{prompt.user_code}</code>
+            </p>
+            <p>
+              Address:{" "}
+              <a href={prompt.verification_uri} target="_blank" rel="noreferrer">
+                {prompt.verification_uri}
+              </a>
+            </p>
+            <Button variant="quiet" onClick={stopWaiting}>
+              {STOP_WAITING_LABEL}
+            </Button>
+          </div>
+        )}
+        {availability?.kind === "disconnected" && !prompt && (
+          <Button data-account-action="connect" variant="primary" pending={connect.pending} onClick={connectAccount}>
+            {CONNECT_LABEL}
           </Button>
-        </div>
-      )}
-      {availability?.kind === "disconnected" && !prompt && (
-        <Button variant="primary" pending={connect.pending} onClick={connectAccount}>
-          {CONNECT_LABEL}
-        </Button>
-      )}
-      {availability?.kind === "connected" && (
-        <Button variant="secondary" pending={disconnect.pending} onClick={disconnectAccount}>
-          {DISCONNECT_LABEL}
-        </Button>
-      )}
-      {/* Outside the branches above, so a disconnect's warning stays on screen after the card turns disconnected. */}
-      {availability !== null && availability.kind !== "unavailable" && (
-        <>
-          <ActionStatus action={connect} />
-          <ActionStatus action={disconnect} />
-        </>
-      )}
+        )}
+        {availability?.kind === "connected" && (
+          <Button data-account-action="disconnect" variant="secondary" pending={disconnect.pending} onClick={disconnectAccount}>
+            {DISCONNECT_LABEL}
+          </Button>
+        )}
+        {/* Outside the branches above, so a disconnect's warning stays on screen after the card turns disconnected. */}
+        {availability !== null && availability.kind !== "unavailable" && (
+          <>
+            <ActionStatus action={connect} />
+            <ActionStatus action={disconnect} />
+          </>
+        )}
+      </div>
     </Section>
   );
 }

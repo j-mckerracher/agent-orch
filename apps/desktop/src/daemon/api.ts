@@ -200,6 +200,8 @@ const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 
 /** Bounds `cloud.fetch` and `cloud.result_import`: the daemon downloads and verifies the result bundle before it answers. */
 const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
+/** A GitHub control call refreshes credentials, mints an ID token, and calls the controller (60 s recv bound each). */
+const CLOUD_GITHUB_TIMEOUT_MS = 180_000;
 
 /**
  * Bounds `skills.stage`: the daemon fetches a git source (120 s at most), then runs four git steps (30 s each), before
@@ -1166,22 +1168,22 @@ export class DaemonApi {
 
   /** `cloud.github.status`: whether GitHub sign-in is available here, and the connected login. A read; needs `cloud`. */
   async cloudGithubStatus(): Promise<CloudGithubStatusWire> {
-    return this.session.request("cloud.github.status", {});
+    return this.session.request("cloud.github.status", {}, CLOUD_GITHUB_TIMEOUT_MS);
   }
 
   /** Starts GitHub sign-in for cloud agents. User-only; needs `cloud`. Send it on a connection of its own. */
   async cloudGithubConnect(): Promise<CloudGithubAuthorizationWire> {
-    return this.session.request("cloud.github.connect", {});
+    return this.session.request("cloud.github.connect", {}, CLOUD_GITHUB_TIMEOUT_MS);
   }
 
   /** One poll of a pending GitHub sign-in. User-only; needs `cloud`. Send it on a connection of its own. */
   async cloudGithubPoll(flowId: string): Promise<CloudGithubPollWire> {
-    return this.session.request("cloud.github.poll", { flow_id: flowId });
+    return this.session.request("cloud.github.poll", { flow_id: realId(flowId) }, CLOUD_GITHUB_TIMEOUT_MS);
   }
 
   /** Revokes the GitHub grant at GitHub and deletes it. User-only; needs `cloud`. Send it on a connection of its own. */
   async cloudGithubDisconnect(): Promise<CloudGithubRevocationWire> {
-    return this.session.request("cloud.github.disconnect", {});
+    return this.session.request("cloud.github.disconnect", {}, CLOUD_GITHUB_TIMEOUT_MS);
   }
 
   /** Skills on this machine: every skill root, the skills in each, and the install history. A read; needs `skills`. */

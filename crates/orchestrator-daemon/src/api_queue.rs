@@ -566,7 +566,7 @@ mod placement_view_tests {
         let value = serde_json::to_value(PlacementView::default()).unwrap();
         assert_eq!(
             value,
-            json!({"placement": null, "placement_reason": null, "placement_target": null})
+            json!({"placement": null, "placement_reason": null, "placement_target": null, "placement_wait": null})
         );
     }
 

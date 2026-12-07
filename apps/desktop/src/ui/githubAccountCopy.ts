@@ -39,9 +39,9 @@ const REFUSAL_TEXT: Partial<Record<string, string>> = {
   github_not_connected: "No GitHub account is connected. Connect one first.",
   github_authorization_expired: "The GitHub authorization has expired. Connect again to renew it.",
   github_account_mismatch:
-    "GitHub signed in with a different account from the one set up for this owner. Sign in to GitHub as that account, then connect again.",
+    "GitHub signed in with a different account from the one set up for this owner. If you want to revoke that authorization, remove this app at github.com/settings/applications. Sign in to GitHub as the owner's account, then connect again.",
   github_app_not_installed:
-    "The GitHub App is not installed for the account that authorized it. Install it for that account, then connect again.",
+    "The GitHub App is not installed for the account that authorized it. Install it for that account and connect again, or remove this app at github.com/settings/applications to revoke the authorization.",
   github_rate_limited: "GitHub is limiting requests right now. Wait a few minutes, then try again.",
   github_unreachable: "GitHub could not be reached, so nothing changed. Try again in a moment.",
   github_unexpected_response: "GitHub answered in a way the controller does not recognise. Try again later.",
