@@ -73,7 +73,7 @@ describe("Overflow to cloud section", () => {
     expect(within(region).getByText("Cloud agent: omp, model gpt-5, thinking high.")).toBeInTheDocument();
     expect(
       within(region).getByText(
-        "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.",
+        "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
       ),
     ).toBeInTheDocument();
   });

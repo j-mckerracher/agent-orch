@@ -62,7 +62,7 @@ export function cloudAgentLine(names: { agent: string | null; model: string | nu
   return `${parts.join(", ")}.`;
 }
 
-const BOUNDARY_TAIL = "What is sent: the repository reference, the pushed base commit, and the task's objective. No file content and no secrets.";
+const BOUNDARY_TAIL = "What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.";
 
 /** The data boundary the settings and the project card show beside the cloud agent. */
 export function dataBoundarySentence(agent: string | null, model: string | null): string {
