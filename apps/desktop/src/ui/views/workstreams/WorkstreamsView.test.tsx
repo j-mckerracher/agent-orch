@@ -1233,9 +1233,13 @@ describe("dependency graph", () => {
     const graph = await screen.findByTestId("dependency-graph");
     const station = await within(graph).findByRole("button", { name: /Wire the CLI/ });
     await user.hover(station);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Waits on: Ship the parser");
-    await user.unhover(station);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Waits on: Ship the parser");
+    // Crossing the gap from station to tooltip keeps the tooltip open.
+    await user.hover(tooltip);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Waits on: Ship the parser");
+    await user.unhover(tooltip);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("a focused station shows its tooltip, and Enter opens its task", async () => {

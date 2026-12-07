@@ -269,21 +269,24 @@ export function DependencyGraph({
     }
     setActiveId(id);
   };
-  const handleTaskLeave = (related: EventTarget | null) => {
-    if (related instanceof Element && related.closest(".ws-subway-tooltip")) return;
-    cancelClose();
-    setActiveId(null);
-  };
   const scheduleClose = () => {
     cancelClose();
-    setActiveId(null);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setActiveId(null);
+    }, 150);
+  };
+  const handleTaskLeave = (related: EventTarget | null) => {
+    if (related instanceof Element && related.closest(".ws-subway-tooltip")) return;
+    scheduleClose();
   };
   const switchView = (next: ViewMode) => {
+    cancelClose();
     setViewMode(next);
     setActiveId(null);
   };
 
-  if (laneList.every((lane) => lane.unreadReason === null) && readable.length === 0) {
+  if (!hasChildLane && laneList.every((lane) => lane.unreadReason === null) && readable.length === 0) {
     return (
       <div className="ws-graph" data-testid="dependency-graph">
         <p className="ws-graph-summary">No tasks in this workstream yet.</p>
@@ -645,7 +648,7 @@ export function DependencyGraph({
         ) : (
           <ul className="ws-deps">
             {(narrow ? rows : withEdges).map(({ task, predecessors, external }) => {
-              const visual = nodeById.get(task.id)?.visualState;
+              const visual = tileById.get(task.id)?.visualState;
               const stateText = visual === "stalled" || visual === "ready" ? STATE_NAME[visual] : statusWords(task);
               const hasDeps = predecessors.length > 0 || external.length > 0;
               return (
@@ -654,7 +657,7 @@ export function DependencyGraph({
                   {hasDeps
                     ? ` waits on: ${[
                         ...predecessors.map((predecessor) => {
-                          const pv = nodeById.get(predecessor.id)?.visualState;
+                          const pv = tileById.get(predecessor.id)?.visualState;
                           return `${taskLabelOf(predecessor)} (${
                             pv === "stalled" || pv === "ready" ? STATE_NAME[pv] : statusWords(predecessor)
                           })`;
