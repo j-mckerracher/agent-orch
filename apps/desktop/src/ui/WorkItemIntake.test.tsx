@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WorkItemWire } from "../daemon/types";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, mount } from "../test/render";
@@ -119,5 +119,35 @@ describe("work item intake on the new task form", () => {
     const review = await screen.findByRole("region", { name: REVIEW });
     expect(within(review).getByText("Source: Jira DPES-673")).toBeInTheDocument();
     expect(within(review).getByText("DPES-673")).toBeInTheDocument();
+  });
+
+  it("shows the read as pending until it answers, and a second click makes no second call", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("intake.normalize", { work_item: PASTED });
+    const { services, user } = await openProject(fake);
+
+    const answer = services.data.normalizeWorkItem.bind(services.data);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const normalize = vi.spyOn(services.data, "normalizeWorkItem").mockImplementation(async (input) => {
+      await held;
+      return answer(input);
+    });
+
+    await user.type(screen.getByLabelText(INTAKE), "Add a login page");
+    await user.click(screen.getByRole("button", { name: READ }));
+    await user.click(screen.getByRole("button", { name: READ }));
+
+    expect(screen.getByRole("button", { name: READ })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: READ })).toBeEnabled();
+    expect(screen.getByText("Reading the work item…")).toHaveAttribute("role", "status");
+    expect(normalize).toHaveBeenCalledTimes(1);
+
+    release();
+    await screen.findByRole("region", { name: REVIEW });
+    expect(screen.getByRole("button", { name: READ })).not.toHaveAttribute("aria-busy");
+    expect(screen.queryByText("Reading the work item…")).not.toBeInTheDocument();
   });
 });
