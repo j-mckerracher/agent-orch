@@ -34,7 +34,7 @@ New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as wh
 
 A queued task can run in the cloud instead of waiting here when this machine stays over its limits. [Cloud overflow](cloud-overflow.md) explains when a task moves. The section titled **When this machine is over its limits** holds the settings below.
 
-- **Overflow to cloud** (`cloud_overflow.enabled`) is on by default. Turning it off is the kill switch. New placements stop on the next scheduling pass. Tasks already placed on the cloud still run, because dispatch does not read the switch yet.
+- **Overflow to cloud** (`cloud_overflow.enabled`) is on by default. Turning it off is the kill switch. New placements stop on the next scheduling pass, and a placed task with no cloud request row yet waits too. A placed task that already has a cloud request row keeps running.
 - **Wait before overflow (seconds)** (`cloud_overflow.after_seconds`) is how long a held task waits on this machine before it may move. Enter a whole number of seconds, at least 30. The default is 120.
 - The agent, model and thinking level are read-only. They are `pi`, `gemini-3.8-flash` and `medium`, the names moved tasks run with. They come from the build.
 
