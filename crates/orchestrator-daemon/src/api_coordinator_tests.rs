@@ -66,7 +66,7 @@ fn route_block(workstream: &str) -> String {
 }
 
 #[test]
-fn an_archive_is_refused_while_the_workstream_owns_open_work() {
+fn archiving_an_idle_workstream_keeps_its_unanswered_request_as_history() {
     let (_directory, api) = new_api();
     register_project(&api);
     let workstream = create_workstream(&api, "Alpha", "alpha");
@@ -86,25 +86,47 @@ fn an_archive_is_refused_while_the_workstream_owns_open_work() {
     );
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
 
-    // The routed request is unanswered, so the workstream owns open work and cannot be archived.
-    let revision = api.store.get_workstream(&workstream).unwrap().revision;
-    let archive_err = api
+    let target = orchestrator_store::CoordinatorTarget::Workstream(workstream.clone());
+    let requests = api.store.routed_requests_for_target(&target, 10).unwrap();
+    let [request] = requests.as_slice() else {
+        panic!("expected one routed request, got {requests:?}");
+    };
+    assert_eq!(api.store.open_routed_request_count(&target).unwrap(), 1);
+    assert_eq!(
+        api.store.unwoken_routed_requests(10).unwrap()[0].id,
+        request.id
+    );
+    let now = crate::executor::unix_now_ms();
+    assert!(api
         .store
-        .update_workstream(
-            &workstream,
-            revision,
-            None,
-            None,
-            Some(orchestrator_core::workstream::WorkstreamState::Archived),
-            "user",
-        )
-        .unwrap_err();
-    assert!(matches!(
-        &archive_err,
-        orchestrator_store::WorkstreamStoreError::Store(e)
-            if orchestrator_store::CoordinatorError::of(e)
-                == Some(orchestrator_store::CoordinatorError::OpenWork)
-    ));
+        .global_open_items(now, 10)
+        .unwrap()
+        .iter()
+        .any(|item| item.id == request.id));
+
+    let archived = call(
+        &api,
+        "workstreams.update",
+        json!({
+            "workstream_id": workstream,
+            "expected_revision": 2,
+            "state": "archived",
+            "idempotency_key": "archive-alpha",
+        }),
+    )
+    .unwrap();
+    assert_eq!(archived["state"], "archived");
+    assert_eq!(api.store.open_routed_request_count(&target).unwrap(), 0);
+    assert!(api.store.unwoken_routed_requests(10).unwrap().is_empty());
+    assert!(!api
+        .store
+        .global_open_items(now, 10)
+        .unwrap()
+        .iter()
+        .any(|item| item.id == request.id));
+    let historical = api.store.routed_request(&request.id).unwrap().unwrap();
+    assert_eq!(historical.work, "Fix the nightly export.");
+    assert!(!historical.answered);
 }
 
 #[test]
@@ -451,18 +473,6 @@ fn cutover_01_workstream_coordinator_under_global() {
         ProposalState::Failed
     );
 
-    // Unfinished workstream A cannot be archived while it owns open work or unanswered request.
-    let archive_err = api
-        .store
-        .update_workstream(ws_a, 2, None, None, Some(WorkstreamState::Archived), "user")
-        .unwrap_err();
-    assert!(matches!(
-        &archive_err,
-        orchestrator_store::WorkstreamStoreError::Store(e)
-            if orchestrator_store::CoordinatorError::of(e)
-                == Some(orchestrator_store::CoordinatorError::OpenWork)
-    ),);
-
     // Workstream A answers its routed request once; a second answer is refused.
     let ans_ids = propose(
         &api,
@@ -482,6 +492,18 @@ fn cutover_01_workstream_coordinator_under_global() {
             .unwrap()
             .answered
     );
+
+    // Answering the request does not make its unfinished task safe to archive.
+    let archive_err = api
+        .store
+        .update_workstream(ws_a, 2, None, None, Some(WorkstreamState::Archived), "user")
+        .unwrap_err();
+    assert!(matches!(
+        &archive_err,
+        orchestrator_store::WorkstreamStoreError::Store(e)
+            if orchestrator_store::CoordinatorError::of(e)
+                == Some(orchestrator_store::CoordinatorError::OpenWork)
+    ));
 
     let ans2_ids = propose(
         &api,
@@ -754,7 +776,7 @@ fn a_stored_repository_route_is_refused_at_execution_and_runs_nothing() {
         .is_empty());
 }
 
-/// Archives an empty workstream, as the user does. The store refuses an archive while work is open.
+/// Archives an idle workstream as the user does.
 fn archive(api: &DaemonApi, workstream: &str) {
     let revision = api.store.get_workstream(workstream).unwrap().revision;
     api.store
