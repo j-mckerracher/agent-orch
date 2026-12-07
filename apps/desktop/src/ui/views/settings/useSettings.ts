@@ -24,8 +24,8 @@ export interface SettingsModel {
   load: SettingsLoad;
   /** The sentence for the polite live region; empty until the gate changes state after the first read. */
   gateAnnouncement: string;
-  /** Reads again; resolves once the answer is on screen, so a Retry can show pending until then. */
-  reload: () => Promise<void>;
+  /** Reads again; resolves true when that read succeeded, once the answer is on screen, so a Retry can show pending and say whether it worked. */
+  reload: () => Promise<boolean>;
   /** Resolves with what happened; `saved` means the daemon accepted the change, so the caller can drop the typed text. */
   save: (patch: Partial<LoadLimits>) => Promise<SaveResult>;
 }
@@ -52,6 +52,7 @@ export function useSettings(): SettingsModel {
     const seq = ++latest.current;
     const apply = (next: SurfaceResult<SettingsSnapshot>) => {
       if (seq === latest.current) setLoad((previous) => settle(previous, next));
+      return next.status === "ok";
     };
     return source
       .get()

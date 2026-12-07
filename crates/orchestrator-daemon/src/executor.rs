@@ -437,18 +437,30 @@ pub(crate) fn local_scheduler_state(task: &TaskRecord) -> TaskState {
     }
 }
 
-/// The records the local scheduler reads (DPES-882): every local task, and each cloud task a local task
-/// depends on, looked up by id, so the cloud backlog is never loaded. A dependency with no record cannot
-/// satisfy its task, so it is left out.
+/// The tasks the scheduler may continue this pass: each waiting task with a reply to deliver
+/// (DPES-1108 phase 4), and each finished task whose pull request a babysit session keeps (DPES-1295).
+fn continuable_tasks(store: &SqliteStore) -> Result<BTreeSet<String>, StoreError> {
+    let mut ids = store.tasks_ready_to_resume()?;
+    ids.extend(store.tasks_ready_to_babysit()?);
+    Ok(ids)
+}
+
+/// The records the local scheduler reads (DPES-882): every local task, each cloud task a local task depends on,
+/// and each cloud task whose babysit is ready or live (DPES-1295), looked up by id, so the cloud backlog is never
+/// loaded. A dependency with no record cannot satisfy its task, so it is left out.
 pub(crate) fn local_scheduler_records(store: &SqliteStore) -> Result<Vec<TaskRecord>, StoreError> {
     let mut records = store.list_local_tasks()?;
     let local: BTreeSet<String> = records
         .iter()
         .map(|task| task.contract.id.clone())
         .collect();
+    // A finished cloud task has no local dependent, yet its babysit needs its record (DPES-1295).
+    let mut babysits = store.tasks_ready_to_babysit()?;
+    babysits.extend(store.finished_tasks_with_live_session()?);
     let cloud_dependencies: BTreeSet<String> = records
         .iter()
         .flat_map(|task| task.contract.dependencies.iter())
+        .chain(babysits.iter())
         .filter(|id| !local.contains(id.as_str()))
         .cloned()
         .collect();
@@ -891,6 +903,9 @@ pub(crate) struct Inner {
     turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
+    /// Babysits whose preparation runs on a worker thread and has not ended (DPES-1295). The scheduler counts each
+    /// as holding a slot, and a babysit already here is not prepared again.
+    babysit_claims: Mutex<BTreeSet<String>>,
     stop_gate: StopGate,
     /// Held while a slot is leased, and while the retention pass removes one (see `SlotGate`).
     slot_gate: SlotGate,
@@ -968,6 +983,7 @@ impl Executor {
             verifying: Mutex::default(),
             turn_commands: Mutex::default(),
             workers: AtomicUsize::new(0),
+            babysit_claims: Mutex::default(),
             stop_gate,
             slot_gate,
         });
@@ -1016,37 +1032,7 @@ impl Executor {
     /// holds no slot and is skipped. A dirty slot stays leased for inspection. Every
     /// outcome is logged; none reaches the caller.
     pub(crate) fn release_workspaces(&self, workspaces: &[Workspace]) {
-        let inner = &*self.inner;
-        let diagnostics = &inner.config.diagnostics;
-        for workspace in workspaces
-            .iter()
-            .filter(|workspace| !workspace.is_in_place())
-        {
-            let (task_id, workspace_id) = (workspace.task_id.as_str(), workspace.id.as_str());
-            let released = release_task_worktree(
-                &inner.treehouse,
-                &inner.config.worktrees_root,
-                Path::new(&workspace.path),
-                &workspace.id,
-            );
-            match released {
-                Ok(Released::Returned) => inner.note_slot_return(workspace),
-                Ok(Released::Dirty) => diagnostics.warn(
-                    LOG,
-                    "worktree_kept_leased",
-                    &[("task_id", task_id), ("workspace_id", workspace_id)],
-                ),
-                Err(error) => diagnostics.error(
-                    LOG,
-                    "worktree_release_failed",
-                    &[
-                        ("task_id", task_id),
-                        ("workspace_id", workspace_id),
-                        ("error", &error.to_string()),
-                    ],
-                ),
-            }
-        }
+        self.inner.release_workspaces(workspaces);
     }
 
     /// Interrupts the verification run of `task_id`, if one is in flight. The
@@ -1581,7 +1567,11 @@ impl Inner {
         };
         let sessions: Vec<(&str, &str)> = tasks
             .iter()
-            .filter(|task| task.state == TaskState::Running && !foreign.contains(&task.contract.id))
+            // A finished task keeps its babysit session, which a shutdown stops too (DPES-1295).
+            .filter(|task| {
+                matches!(task.state, TaskState::Running | TaskState::Succeeded)
+                    && !foreign.contains(&task.contract.id)
+            })
             .flat_map(|task| {
                 task.sessions
                     .iter()
@@ -1779,7 +1769,10 @@ impl Inner {
         let workspaces = self.store.list_workspaces()?;
         let projects = self.store.list_projects()?;
         let open_questions = self.store.tasks_with_open_questions()?;
-        let resumable = self.store.tasks_ready_to_resume()?;
+        let resumable = continuable_tasks(&self.store)?;
+        let mut babysitting = self.store.finished_tasks_with_live_session()?;
+        // A babysit being prepared holds its slot before its session exists (DPES-1295).
+        babysitting.extend(lock(&self.babysit_claims).iter().cloned());
         let suspended = self.store.tasks_in_suspended_workstreams()?;
         let registered: BTreeSet<&str> =
             projects.iter().map(|project| project.id.as_str()).collect();
@@ -1810,6 +1803,7 @@ impl Inner {
                     .with_open_questions(&open_questions)
                     .with_suspended(&suspended)
                     .with_resumable(&resumable)
+                    .with_babysitting(&babysitting)
                     .with_forced(&no_forced);
                 !scheduler.schedule(Some(&authorization)).started.is_empty()
             }
@@ -1821,7 +1815,7 @@ impl Inner {
     /// The count a held pass's record is checked against: queued tasks plus tasks ready to resume.
     fn battery_pending(&self) -> Result<usize, StoreError> {
         Ok(self.store.count_tasks_in_states(&[TaskState::Queued])?
-            + self.store.tasks_ready_to_resume()?.len())
+            + continuable_tasks(&self.store)?.len())
     }
 
     /// Records what a held pass would start, with the journal sequence and the pending count read before the plan, so a
@@ -1909,11 +1903,26 @@ impl Inner {
         let holds = match self.store.tasks_with_open_questions().and_then(|open| {
             Ok((
                 open,
-                self.store.tasks_ready_to_resume()?,
+                continuable_tasks(&self.store)?,
                 self.store.tasks_in_suspended_workstreams()?,
             ))
         }) {
             Ok(holds) => holds,
+            Err(error) => {
+                diag.error(
+                    LOG,
+                    "scheduler_state_unreadable",
+                    &[("error", &error.to_string())],
+                );
+                return;
+            }
+        };
+        let babysitting = match self.store.finished_tasks_with_live_session() {
+            Ok(mut ids) => {
+                // A babysit being prepared holds its slot before its session exists (DPES-1295).
+                ids.extend(lock(&self.babysit_claims).iter().cloned());
+                ids
+            }
             Err(error) => {
                 diag.error(
                     LOG,
@@ -1955,6 +1964,7 @@ impl Inner {
                 return;
             }
         };
+        let scheduler = scheduler.with_babysitting(&babysitting);
         // Authorization: the authenticated IPC session already authorized the
         // submission; a task may start only while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
@@ -2039,10 +2049,10 @@ impl Inner {
                 launched_project = Some(task.contract.project_id.clone());
             }
             running += 1;
-            if task.state == TaskState::Waiting {
-                self.resume(task);
-            } else {
-                self.launch(task);
+            match task.state {
+                TaskState::Waiting => self.resume(task),
+                TaskState::Succeeded => self.babysit(task),
+                _ => self.launch(task),
             }
             drop(pause_guard);
         }
@@ -2105,6 +2115,7 @@ impl Inner {
             slot: None,
             in_place: false,
             owns_pull_request,
+            babysit: None,
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -2561,6 +2572,41 @@ impl Inner {
         }
     }
 
+    /// Returns the slots of `workspaces` to the pool, recording each one that went back. A slot that
+    /// cannot be released is logged and kept.
+    pub(crate) fn release_workspaces(&self, workspaces: &[Workspace]) {
+        let diagnostics = &self.config.diagnostics;
+        for workspace in workspaces
+            .iter()
+            .filter(|workspace| !workspace.is_in_place())
+        {
+            let (task_id, workspace_id) = (workspace.task_id.as_str(), workspace.id.as_str());
+            let released = release_task_worktree(
+                &self.treehouse,
+                &self.config.worktrees_root,
+                Path::new(&workspace.path),
+                &workspace.id,
+            );
+            match released {
+                Ok(Released::Returned) => self.note_slot_return(workspace),
+                Ok(Released::Dirty) => diagnostics.warn(
+                    LOG,
+                    "worktree_kept_leased",
+                    &[("task_id", task_id), ("workspace_id", workspace_id)],
+                ),
+                Err(error) => diagnostics.error(
+                    LOG,
+                    "worktree_release_failed",
+                    &[
+                        ("task_id", task_id),
+                        ("workspace_id", workspace_id),
+                        ("error", &error.to_string()),
+                    ],
+                ),
+            }
+        }
+    }
+
     fn prepare_resume(self: &Arc<Self>, task: &TaskRecord) -> Result<(), String> {
         let store = &*self.store;
         let contract = &task.contract;
@@ -2596,9 +2642,17 @@ impl Inner {
         let Some(agent_session_id) = target.agent_session_id else {
             return fail("its CLI session id is not known");
         };
-        let replies = store
+        let mut replies = store
             .pending_replies(&task_id)
             .map_err(|error| format!("cannot read the replies: {error}"))?;
+        // A stopped watch holds its pull request events. Delivering them would reactivate the work it stopped.
+        let watch_active = store
+            .pull_request_watch(&task_id)
+            .map_err(|error| format!("cannot read the watch: {error}"))?
+            .is_none_or(|watch| watch.watch_state == orchestrator_store::WatchState::Active);
+        if !watch_active {
+            replies.retain(|reply| reply.kind != orchestrator_store::ReplyKind::PullRequestEvents);
+        }
         // A resume reports to the status folder its first launch made, so the copies go there.
         let status = worker_status::status_dir(
             &self.config.data_dir,
@@ -2697,6 +2751,7 @@ impl Inner {
             slot: None,
             in_place: workspace.is_in_place(),
             owns_pull_request,
+            babysit: None,
             // A follow-up reports to the status file it was first told about.
             status_dir: worker_status::status_dir(
                 &self.config.data_dir,
@@ -2745,6 +2800,305 @@ impl Inner {
             &job.event_fields(&[("replies", &reply_ids.len().to_string())]),
         );
         self.start_supervisor(job)
+    }
+
+    /// Starts a babysit session of a finished task whose pull request has events to act on (DPES-1295).
+    /// Prepares a babysit on its own worker thread, so its fetch never holds the scheduling pass (DPES-1295). A babysit
+    /// already being prepared is not prepared again. It runs in the task's worktree when the task still holds one, else
+    /// in a slot leased for the session. The task keeps its state: nothing here verifies, publishes, or fails it.
+    fn babysit(self: &Arc<Self>, task: &TaskRecord) {
+        let task_id = task.contract.id.clone();
+        if !lock(&self.babysit_claims).insert(task_id.clone()) {
+            return;
+        }
+        let slot = WorkerSlot::new(self);
+        let task = task.clone();
+        let claimed = task_id.clone();
+        let spawned = thread::Builder::new()
+            .name(format!("babysit-{task_id}"))
+            .spawn(move || {
+                let prepared = {
+                    let _claim = BabysitClaim {
+                        inner: slot.0.clone(),
+                        task_id: claimed.clone(),
+                    };
+                    match slot.0.prepare_babysit(&task) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            slot.0.config.diagnostics.error(
+                                LOG,
+                                "babysit_not_started",
+                                &[("task_id", &claimed), ("error", &error)],
+                            );
+                            false
+                        }
+                    }
+                };
+                if prepared {
+                    slot.0.request_pass();
+                }
+            });
+        if let Err(error) = spawned {
+            lock(&self.babysit_claims).remove(&task_id);
+            self.config.diagnostics.error(
+                LOG,
+                "babysit_not_started",
+                &[
+                    ("task_id", &task_id),
+                    (
+                        "error",
+                        &format!("cannot start the babysit thread: {error}"),
+                    ),
+                ],
+            );
+        }
+    }
+
+    /// Leases the worktree of a babysit and starts its agent. A lease that the babysit does not start with is
+    /// returned, so a refused babysit holds no slot.
+    fn prepare_babysit(self: &Arc<Self>, task: &TaskRecord) -> Result<(), String> {
+        let store = &*self.store;
+        let contract = &task.contract;
+        let task_id = contract.id.clone();
+        let Some(pull_request) = store
+            .pull_request(&task_id)
+            .map_err(|error| format!("cannot read the pull request: {error}"))?
+            .filter(|row| row.state == orchestrator_core::landing::PrState::Open)
+        else {
+            // The pull request settled after the scheduler read it. Its watch ends that, so nothing is left to act on.
+            return Ok(());
+        };
+        let replies: Vec<orchestrator_store::PendingReply> = store
+            .pending_replies(&task_id)
+            .map_err(|error| format!("cannot read the replies: {error}"))?
+            .into_iter()
+            .filter(|reply| reply.kind == orchestrator_store::ReplyKind::PullRequestEvents)
+            .collect();
+        if replies.is_empty() {
+            return Ok(());
+        }
+        let endpoint =
+            match worker_environment::babysit_endpoint(store, &task_id, &contract.project_id) {
+                Ok(endpoint) => endpoint,
+                Err(reason) => return self.refuse_babysit(&task_id, reason),
+            };
+        let Some(agent) = babysit_agent(contract, |agent| agent_installed(self, agent)) else {
+            return self.refuse_babysit(
+                &task_id,
+                "no agent that enforces merge denials can run this task's permission level",
+            );
+        };
+        let Some(previous) = store
+            .list_workspaces()
+            .map_err(|error| format!("cannot read the worktree: {error}"))?
+            .into_iter()
+            .rev()
+            .find(|workspace| workspace.task_id == task_id)
+        else {
+            return self.refuse_babysit(&task_id, "its worktree is no longer recorded");
+        };
+        if previous.is_in_place() {
+            return self.refuse_babysit(
+                &task_id,
+                "the task ran in its project directory, which has no branch to babysit",
+            );
+        }
+        let lease = if self.slot_leased(&contract.project_id, &previous)?
+            && self.slot_held_by(contract, &previous)?
+        {
+            None
+        } else {
+            let lease_id = format!("{task_id}-babysit-{}", uuid::Uuid::new_v4().hyphenated());
+            Some(self.reopen_workspace(&previous, &lease_id, contract)?)
+        };
+        let workspace = lease.clone().unwrap_or(previous);
+        if let Err(error) =
+            sync_babysit_checkout(&workspace, &pull_request, &endpoint, &contract.project_id)
+        {
+            if let Some(leased) = &lease {
+                self.release_workspaces(std::slice::from_ref(leased));
+            }
+            return match error {
+                CheckoutError::Refused(reason) => self.refuse_babysit(&task_id, &reason),
+                CheckoutError::Failed(error) => Err(error),
+            };
+        }
+        if self.stop.load(Ordering::SeqCst) {
+            if let Some(leased) = &lease {
+                self.release_workspaces(std::slice::from_ref(leased));
+            }
+            return Err("the daemon is stopping before the babysit starts".to_owned());
+        }
+        if let Err(error) = self.start_babysit(
+            task,
+            &pull_request,
+            &replies,
+            &agent,
+            &workspace,
+            lease.clone(),
+        ) {
+            if let Some(leased) = &lease {
+                self.release_workspaces(std::slice::from_ref(leased));
+            }
+            if error.starts_with(BABYSIT_LAUNCH_REFUSED) {
+                return self.refuse_babysit(&task_id, &error);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Records and starts a babysit session in `workspace`, whose prompt is the pull request's events. `lease`
+    /// is the workspace this session leased, which it returns when it ends.
+    fn start_babysit(
+        self: &Arc<Self>,
+        task: &TaskRecord,
+        pull_request: &orchestrator_store::PullRequestRow,
+        replies: &[orchestrator_store::PendingReply],
+        agent: &str,
+        workspace: &Workspace,
+        lease: Option<Workspace>,
+    ) -> Result<(), String> {
+        let store = &*self.store;
+        let contract = &task.contract;
+        let task_id = contract.id.clone();
+        let attempt = task.attempts.last().ok_or("the task has no attempt")?;
+        let status_dir =
+            worker_status::status_dir(&self.config.data_dir, &task_id, attempt.attempt_number);
+        worker_status::prepare(&status_dir)
+            .map_err(|error| format!("cannot prepare the status file: {error}"))?;
+        let rendered = replies_for_worker(replies, &contract.project_id, &status_dir);
+        let Some((prompt, count)) = orchestrator_core::brief::render_babysit_batch(
+            &rendered,
+            pull_request.number,
+            &pull_request.branch,
+            &pull_request.base_branch,
+        ) else {
+            return Err("the pull request events are too long to send in one turn".into());
+        };
+        let delivered: Vec<i64> = replies.iter().take(count).map(|reply| reply.id).collect();
+        let uuid = uuid::Uuid::new_v4().hyphenated().to_string();
+        let session_id = format!("{task_id}-babysit-{uuid}");
+        let mut job = Job {
+            images: Arc::from(Vec::new()),
+            task_id: task_id.clone(),
+            project_id: contract.project_id.clone(),
+            attempt_id: attempt.id.clone(),
+            session_id: session_id.clone(),
+            agent: agent.to_owned(),
+            objective: prompt,
+            model_selection: if agent == contract.agent {
+                contract.model_selection.clone()
+            } else {
+                None
+            },
+            permission: contract.permission,
+            worktree: PathBuf::from(&workspace.path),
+            base_commit: workspace.base_commit.clone(),
+            slot: None,
+            in_place: false,
+            // A babysit never pushes: the daemon publishes its commits (DPES-1295).
+            owns_pull_request: false,
+            status_dir: status_dir.clone(),
+            session: JobSession::New(uuid),
+            diag: self.config.diagnostics.clone(),
+            output: self.output.clone(),
+            babysit: Some(Babysit { leased: lease }),
+        };
+        let checkout = Checkout {
+            path: PathBuf::from(&workspace.path),
+            branch: workspace.branch.clone(),
+            base_commit: workspace.base_commit.clone(),
+        };
+        let launch = worker_environment::prepare_launch(
+            &job,
+            &checkout,
+            contract.kind,
+            (self.config.locate_workflow_agent)(),
+            contract.work_item.as_ref(),
+        )
+        .map_err(|reason| format!("{BABYSIT_LAUNCH_REFUSED}: {reason}"))?;
+        job.slot = launch.slot;
+        store
+            .begin_babysit(
+                &task_id,
+                &Session {
+                    id: session_id.clone(),
+                    attempt_id: attempt.id.clone(),
+                    adapter: agent.to_owned(),
+                    state: SessionState::Spawning,
+                },
+                &delivered,
+            )
+            .map_err(|error| format!("cannot start the babysit: {error}"))?;
+        job.diag.info(
+            LOG,
+            "babysit_started",
+            &job.event_fields(&[
+                ("pull_request", &pull_request.number.to_string()),
+                ("replies", &delivered.len().to_string()),
+            ]),
+        );
+        if let Err(error) = self.start_supervisor(job) {
+            if let Err(settle) =
+                store.update_session_state(&task_id, &session_id, SessionState::Aborted)
+            {
+                self.config.diagnostics.error(
+                    LOG,
+                    "babysit_session_not_settled",
+                    &[("task_id", &task_id), ("error", &settle.to_string())],
+                );
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Whether the slot of `workspace` is still leased to its task, not back in the pool.
+    fn slot_leased(&self, project_id: &str, workspace: &Workspace) -> Result<bool, String> {
+        let slots = self
+            .store
+            .worktree_slots(project_id)
+            .map_err(|error| format!("cannot read the worktree slots: {error}"))?;
+        Ok(slots
+            .iter()
+            .any(|slot| slot.slot_path == workspace.path && slot.released_at_ms.is_none()))
+    }
+
+    /// Whether treehouse still leases the slot of `workspace` to that workspace. The store alone cannot say so,
+    /// since a slot returned to the pool can be leased again to another task.
+    fn slot_held_by(
+        &self,
+        contract: &orchestrator_core::contract::TaskContract,
+        workspace: &Workspace,
+    ) -> Result<bool, String> {
+        let repository = Repository::new(Path::new(&contract.project_id))
+            .map_err(|error| format!("its repository cannot be opened: {error}"))?;
+        let root = std::fs::canonicalize(&self.config.worktrees_root)
+            .map_err(|error| format!("the worktree folder cannot be read: {error}"))?;
+        let slots = self
+            .treehouse
+            .status(&root, repository.path())
+            .map_err(|error| format!("the worktree slots cannot be read: {error}"))?;
+        Ok(slots.iter().any(|slot| {
+            slot.path == Path::new(&workspace.path)
+                && slot.lease_holder.as_deref() == Some(workspace.id.as_str())
+        }))
+    }
+
+    /// Stops the watch of a finished task whose babysit cannot be prepared (DPES-1295). The scheduler plans no
+    /// babysit for it until the watch is restarted, and the stop records why. The refusal is not an error to retry.
+    fn refuse_babysit(&self, task_id: &str, detail: &str) -> Result<(), String> {
+        let now = unix_now_ms() as i64;
+        self.store
+            .stop_pull_request_watch_on_failure(task_id, BABYSIT_PREPARATION_FAILED, now)
+            .map_err(|error| format!("cannot stop the watch: {error}"))?;
+        self.config.diagnostics.warn(
+            LOG,
+            "babysit_refused",
+            &[("task_id", task_id), ("detail", detail)],
+        );
+        Ok(())
     }
 }
 
@@ -2943,6 +3297,13 @@ impl JobSession {
     }
 }
 
+/// What a babysit session holds beyond its job: the workspace it leased for itself, which goes back to the
+/// pool when the session ends. `None` when the session reused a slot its task still held.
+#[derive(Clone)]
+struct Babysit {
+    leased: Option<Workspace>,
+}
+
 #[derive(Clone)]
 struct Job {
     task_id: String,
@@ -2970,6 +3331,8 @@ struct Job {
     /// The pictures the run's first prompt carries, in the order sent: those of the replies a resume delivers. A
     /// launch carries none.
     images: Arc<[orchestrator_agents::ImageInput]>,
+    /// A babysit session of a finished task (DPES-1295). It changes no task state.
+    babysit: Option<Babysit>,
 }
 
 impl Job {
@@ -3068,6 +3431,7 @@ fn supervise(inner: &Inner, job: Job) {
                 ),
             ]),
         );
+        // A panic may leave the agent running, so a babysit keeps its session and lease for reconciliation.
     }
 }
 
@@ -3096,6 +3460,8 @@ fn supervise_inner(inner: &Inner, job: &Job) {
     match runtime.block_on(run_agent(inner, job)) {
         // The cancellation owner is closed by now, so verification never races
         // the agent's own settlement.
+        // A babysit never verifies a candidate: its task is finished, and the candidate path would publish again.
+        Ok(()) if job.babysit.is_some() => {}
         Ok(()) => inner.verify_candidate(&job.task_id, &job.attempt_id),
         Err(error) => {
             let (worktree, uncommitted) = preserved_work(job);
@@ -3108,6 +3474,7 @@ fn supervise_inner(inner: &Inner, job: &Job) {
                     ("uncommitted_paths", &uncommitted),
                 ]),
             );
+            // The agent may still run, so a babysit keeps its session and lease for reconciliation.
         }
     }
 }
@@ -3247,14 +3614,14 @@ fn cli_guard_for_task_launch(store: &SqliteStore, job: &Job) -> CliGuardProjecti
         job.permission,
         Some(&crate::api::project_code(&job.project_id)),
     );
-    if job.owns_pull_request {
+    if job.owns_pull_request || job.babysit.is_some() {
         allow_gh_to_owner(guard)
     } else {
         guard
     }
 }
 
-/// An owner needs `gh` for its pull request, so `gh` is removed from `denied_clis`. We do not add
+/// An owner or a babysit needs `gh` for its pull request, so `gh` is removed from `denied_clis`. We do not add
 /// a blanket `gh` entry to `allowed_clis` (preserving any explicit user grant), so ungranted `gh`
 /// subcommands remain subject to the level's approval checks (DPES-1108).
 fn allow_gh_to_owner(mut guard: CliGuardProjection) -> CliGuardProjection {
@@ -3393,10 +3760,14 @@ fn extend_copilot_channel(
 }
 
 impl Job {
-    /// The Git guard the child runs under. An owner pushes through `gh`. A task below Full gets
-    /// the local guard. Full is unrestricted by definition, and chat never comes through here.
+    /// The Git guard the child runs under. A babysit gets the local guard at every level, so it has no push
+    /// credential. An owner pushes through `gh`. A task below Full gets the local guard. Full is unrestricted by
+    /// definition, and chat never comes through here.
     fn git_guard(&self) -> orchestrator_git::GitGuard {
-        if self.owns_pull_request {
+        if self.babysit.is_some() {
+            // A babysit gets no push credential at any level: the daemon publishes its commits (DPES-1295).
+            orchestrator_git::GitGuard::Local
+        } else if self.owns_pull_request {
             orchestrator_git::GitGuard::Push
         } else if self.permission != PermissionLevel::Full {
             orchestrator_git::GitGuard::Local
@@ -3409,6 +3780,7 @@ impl Job {
     fn task_flags(&self) -> task_session::TaskFlags {
         task_session::TaskFlags {
             owns_pull_request: self.owns_pull_request,
+            babysit: self.babysit.is_some(),
         }
     }
 
@@ -3685,6 +4057,7 @@ pub(crate) async fn launch_harness_check(
         owns_pull_request: false,
         status_dir: scratch.status_dir.clone(),
         session: JobSession::New(session_id),
+        babysit: None,
         diag: config.diagnostics.clone(),
         output: Arc::new(OutputStore::default()),
     };
@@ -3814,7 +4187,7 @@ async fn spawn_omp(
 async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     let store = &*inner.store;
     let Some(workflow) = launch_workflow_agent(job) else {
-        fail_before_agent_exit(store, job, Some(worker_environment::STAGED_PLUGIN_MISSING));
+        fail_launch(inner, job, worker_environment::STAGED_PLUGIN_MISSING);
         return Ok(());
     };
     let cli_guard = cli_guard_for_task_launch(store, job);
@@ -3826,7 +4199,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                 "mcp_servers_unreadable",
                 &job.event_fields(&[("error", &error.to_string())]),
             );
-            fail_before_agent_exit(store, job, Some(MCP_SERVERS_UNREADABLE));
+            fail_launch(inner, job, MCP_SERVERS_UNREADABLE);
             return Ok(());
         }
     };
@@ -3884,7 +4257,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     (reason.to_owned(), detail)
                 }
             };
-            fail_before_agent_exit(store, job, Some(&reason));
+            fail_launch(inner, job, &reason);
             let (worktree, uncommitted) = preserved_work(job);
             job.diag.error(
                 LOG,
@@ -3948,12 +4321,10 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
     };
     if let Err(message) = identity {
         reap(&mut *handle, job).await;
-        fail_before_agent_exit(
-            store,
+        fail_launch(
+            inner,
             job,
-            Some(
-                "The daemon could not verify the agent process and stopped the run. Check the daemon log for details.",
-            ),
+            "The daemon could not verify the agent process and stopped the run. Check the daemon log for details.",
         );
         return Err(message);
     }
@@ -4002,9 +4373,14 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         .last_status_line(&job.task_id, &job.attempt_id)
         .unwrap_or(0);
     // Claude and Copilot took the id the daemon chose, when the CLI offers the flag; Codex
-    // reports its own when it starts. A resume continues the id it named.
+    // reports its own when it starts. A resume continues the id it named. A babysit records none: its
+    // session is PR-only, so a user's follow-up must not continue it (DPES-1295).
     let known_session = match &job.session {
-        JobSession::New(_) if job.agent == CODEX_AGENT || !support.session => None,
+        JobSession::New(_)
+            if job.babysit.is_some() || job.agent == CODEX_AGENT || !support.session =>
+        {
+            None
+        }
         JobSession::New(id) => {
             match store.record_agent_session_id(&job.task_id, &job.session_id, id) {
                 Ok(()) => Some(id.clone()),
@@ -4027,7 +4403,12 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         known_session,
     );
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
-    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx);
+    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx.clone());
+    // A stop that settled the watch before this channel existed found no session to interrupt. Checking once the
+    // channel is registered closes that window, since a stop that comes later finds the channel.
+    if job.babysit.is_some() && babysit_watch_settled(store, &job.task_id) {
+        let _ = cmd_tx.try_send(TurnCommand::Interrupt);
+    }
     let board = Some(inner.board.as_ref());
     let steers = inner
         .config
@@ -4621,9 +5002,22 @@ fn finish(
             .finish_cancellation_owner(owner, status)
             .map_err(|error| format!("cannot close cancellation owner: {error}"))
     };
+    if job.babysit.is_some() {
+        settle_babysit(inner, store, job, &monitored);
+        return close(resolution);
+    }
     if monitored.user_interrupted {
+        let awaits_pull_request = store
+            .pull_request_babysit_ended(&job.task_id, &job.session_id)
+            .unwrap_or(false);
+        // A settled pull request's babysit parks as awaiting it, so its wait ends.
+        let reason = if awaits_pull_request {
+            WaitReason::PullRequest
+        } else {
+            WaitReason::Blocker
+        };
         store
-            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+            .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id, reason)
             .map_err(|error| format!("cannot park interrupted task: {error}"))?;
         if store
             .has_undelivered_task_messages(&job.task_id)
@@ -4692,7 +5086,12 @@ fn finish(
                     .unwrap_or(false)
             {
                 store
-                    .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id)
+                    .interrupt_running_to_waiting(
+                        &job.task_id,
+                        &job.attempt_id,
+                        &job.session_id,
+                        WaitReason::Blocker,
+                    )
                     .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
                 inner.request_pass();
                 return close(resolution);
@@ -4813,6 +5212,279 @@ fn finish(
             }
             Ok(())
         }
+    }
+}
+
+/// The constants of a babysit session (DPES-1295): the agents it may run on, and the question it raises when
+/// none can.
+const BABYSIT_AGENTS: [&str; 2] = ["claude-code", COPILOT_AGENT];
+/// The stop reason a finished task's watch records when its babysit cannot be prepared (DPES-1295).
+const BABYSIT_PREPARATION_FAILED: &str = "preparation_failed";
+/// The start of the error for a babysit launch the agent refused. A refused launch is permanent, so the watch stops.
+const BABYSIT_LAUNCH_REFUSED: &str = "the babysit launch was refused";
+
+/// The agent that babysits a finished task's pull request (DPES-1295): the task's own agent when it can, else
+/// the first of Claude Code and GitHub Copilot that can. A babysit never runs on an agent without
+/// pre-execution merge denials, nor above the task's permission level, nor on an agent whose CLI is not installed.
+fn babysit_agent(
+    contract: &orchestrator_core::contract::TaskContract,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    std::iter::once(contract.agent.as_str())
+        .chain(BABYSIT_AGENTS)
+        .find(|agent| installed(agent) && can_babysit(agent, contract.kind, contract.permission))
+        .map(str::to_owned)
+}
+
+/// Whether the CLI that `agent` launches is installed, so a babysit does not consume events for a launch that
+/// cannot start (DPES-1295). Only installation is checked: no sign-in signal exists for Claude Code, so none is used.
+fn agent_installed(inner: &Inner, agent: &str) -> bool {
+    let (configured, default) = match agent {
+        CLAUDE_AGENT => (&inner.config.claude_program, "claude"),
+        COPILOT_AGENT => (&inner.config.copilot_program, "copilot"),
+        _ => return false,
+    };
+    let program = configured.clone().unwrap_or_else(|| PathBuf::from(default));
+    program_on_path(&program)
+}
+
+/// Whether `program` names an existing file: a path as given, or a bare name found on `PATH`.
+fn program_on_path(program: &Path) -> bool {
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Whether `agent` can babysit a task of `kind` at `level`: it enforces merge denials, it launches at that
+/// level, and the launch shell rule allows the task's work.
+fn can_babysit(agent: &str, kind: TaskKind, level: PermissionLevel) -> bool {
+    worker_environment::agent_enforces_merge_denial(agent)
+        && launches_at(agent, level)
+        && worker_environment::shell_refusal(kind, agent, level).is_none()
+}
+
+/// Ends a babysit session (DPES-1295). It never verifies a candidate, publishes a pull request, or fails its
+/// task: the task keeps `Succeeded`, the session records how it ended, and a workspace the babysit leased goes
+/// back to the pool.
+fn settle_babysit(inner: &Inner, store: &SqliteStore, job: &Job, monitored: &MonitorOutcome) {
+    let (outcome, code, reason) = describe_exit(&monitored.exit);
+    let ended_alone = matches!(
+        monitored.exit,
+        AgentExit::Completed { .. } | AgentExit::Failed { .. }
+    ) && !monitored.user_interrupted
+        && monitored.supervision_error.is_none();
+    // Commits that do not publish leave the session aborted, so it never counts as a clean exit (DPES-1295).
+    let published = if ended_alone && matches!(monitored.exit, AgentExit::Completed { .. }) {
+        publish_babysit(store, job)
+    } else {
+        Ok(())
+    };
+    if let Err(error) = &published {
+        job.diag.error(
+            LOG,
+            "babysit_publish_failed",
+            &job.event_fields(&[("error", error.as_str())]),
+        );
+    }
+    let state = if ended_alone && published.is_ok() {
+        SessionState::Exited
+    } else {
+        SessionState::Aborted
+    };
+    job.diag.info(
+        LOG,
+        "babysit_ended",
+        &job.event_fields(&[
+            ("outcome", outcome),
+            ("exit_code", &code),
+            ("reason", &reason),
+        ]),
+    );
+    if let Err(error) = store.update_session_state(&job.task_id, &job.session_id, state) {
+        job.diag.error(
+            LOG,
+            "babysit_session_not_settled",
+            &job.event_fields(&[("error", &error.to_string())]),
+        );
+    }
+    if let Some(Babysit {
+        leased: Some(workspace),
+    }) = &job.babysit
+    {
+        inner.release_workspaces(std::slice::from_ref(workspace));
+    }
+    reopen_after_babysit(inner, store, job);
+}
+
+/// Publishes the commits a babysit made to its pull request's branch (DPES-1295). The endpoint and the branch come
+/// from the stored pull request, never from the agent, and only a fast-forward of that one branch is pushed. A pull
+/// request that settled meanwhile has nothing to publish.
+fn publish_babysit(store: &SqliteStore, job: &Job) -> Result<(), String> {
+    let Some(pull_request) = store
+        .pull_request(&job.task_id)
+        .map_err(|error| format!("cannot read the pull request: {error}"))?
+        .filter(|row| row.state == orchestrator_core::landing::PrState::Open)
+    else {
+        return Ok(());
+    };
+    let endpoint = worker_environment::babysit_endpoint(store, &job.task_id, &job.project_id)
+        .map_err(str::to_owned)?;
+    let repository = Repository::new(Path::new(&job.project_id))
+        .map_err(|error| format!("its repository cannot be opened: {error}"))?;
+    match orchestrator_git::branch_push::publish_branch(
+        &repository,
+        &job.worktree,
+        &endpoint,
+        &pull_request.branch,
+    ) {
+        Ok(orchestrator_git::branch_push::Publication::Published) => {
+            job.diag.info(
+                LOG,
+                "babysit_published",
+                &job.event_fields(&[("pull_request", &pull_request.number.to_string())]),
+            );
+            Ok(())
+        }
+        Ok(orchestrator_git::branch_push::Publication::Unchanged) => Ok(()),
+        Err(error) => Err(format!("cannot publish the fixes: {error}")),
+    }
+}
+
+/// Reopens a finished task whose user messages queued behind this babysit (DPES-1295). It runs once the session has
+/// settled and its slot is back, so the resumed run never shares a worktree with the babysit.
+fn reopen_after_babysit(inner: &Inner, store: &SqliteStore, job: &Job) {
+    let merged = store
+        .latest_pull_request_merge(&job.task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|merge| merge.state == orchestrator_store::MergeState::Merged);
+    let archived = store.task_archived(&job.task_id).unwrap_or(false);
+    match store.reopen_for_queued_messages(&job.task_id, merged || archived) {
+        Ok(true) => inner.request_pass(),
+        Ok(false) => {}
+        Err(error) => job.diag.error(
+            LOG,
+            "queued_messages_not_resumed",
+            &job.event_fields(&[("error", &error.to_string())]),
+        ),
+    }
+}
+
+/// Holds a babysit's claim until its preparation ends, including by panic (DPES-1295).
+struct BabysitClaim {
+    inner: Arc<Inner>,
+    task_id: String,
+}
+
+impl Drop for BabysitClaim {
+    fn drop(&mut self) {
+        lock(&self.inner.babysit_claims).remove(&self.task_id);
+    }
+}
+
+/// Why a babysit's worktree cannot be brought to its pull request head.
+enum CheckoutError {
+    /// Permanent: the worktree holds work the babysit must not overwrite, its branch cannot fast-forward to the
+    /// head, or the pull request branch was renamed.
+    Refused(String),
+    /// Possibly transient: the remote could not be read.
+    Failed(String),
+}
+
+/// Brings the babysit's worktree to the remote head of its pull request branch (DPES-1295). The head is fetched by
+/// id, so no shared ref moves. A clean worktree on that branch moves forward by fast-forward only, so no local commit
+/// or uncommitted change is lost. The branch must also be the pull request's own head, `refs/pull/N/head`, so a
+/// fork's branch or a renamed one is refused.
+fn sync_babysit_checkout(
+    workspace: &Workspace,
+    pull_request: &orchestrator_store::PullRequestRow,
+    endpoint: &str,
+    project_id: &str,
+) -> Result<(), CheckoutError> {
+    if workspace.branch != pull_request.branch {
+        return Err(CheckoutError::Refused(format!(
+            "the pull request branch is {} but the worktree is on {}; a babysit does not change branches",
+            pull_request.branch, workspace.branch
+        )));
+    }
+    let unreadable = |error: &dyn std::fmt::Display| {
+        CheckoutError::Failed(format!("the pull request branch cannot be read: {error}"))
+    };
+    let repository = Repository::new(Path::new(project_id)).map_err(|error| unreadable(&error))?;
+    let fetched =
+        orchestrator_git::branch_push::fetch_branch(&repository, endpoint, &pull_request.branch);
+    let head = fetched.map_err(|error| match error {
+        orchestrator_git::Error::RemoteBranchMissing { branch } => CheckoutError::Refused(format!(
+            "the repository has no branch {branch}, so the pull request's head is not in it"
+        )),
+        other => unreadable(&other),
+    })?;
+    let pull_request_head = orchestrator_git::branch_push::remote_ref(
+        &repository,
+        endpoint,
+        &format!("refs/pull/{}/head", pull_request.number),
+    )
+    .map_err(|error| unreadable(&error))?;
+    check_pull_request_head(
+        pull_request.number,
+        &pull_request.branch,
+        &head,
+        pull_request_head.as_deref(),
+    )?;
+    let worktree = Path::new(&workspace.path);
+    let clean = orchestrator_git::branch_push::worktree_is_clean(worktree)
+        .map_err(|error| unreadable(&error))?;
+    if !clean {
+        return Err(CheckoutError::Refused(
+            "the worktree has uncommitted changes, which the babysit does not overwrite".to_owned(),
+        ));
+    }
+    orchestrator_git::branch_push::fast_forward_worktree(worktree, &head).map_err(|error| {
+        CheckoutError::Refused(format!(
+            "the worktree cannot move to the pull request head: {error}"
+        ))
+    })
+}
+
+/// Refuses a babysit whose branch is not the head of its pull request in this repository (DPES-1295). The branch must
+/// hold the commit `refs/pull/N/head` names, so a fork's head, a renamed branch, or a branch that another pull request
+/// holds is refused before the worktree moves.
+fn check_pull_request_head(
+    number: u64,
+    branch: &str,
+    branch_tip: &str,
+    pull_request_head: Option<&str>,
+) -> Result<(), CheckoutError> {
+    if pull_request_head == Some(branch_tip) {
+        return Ok(());
+    }
+    Err(CheckoutError::Refused(format!(
+        "{branch} is not the head of pull request #{number} in this repository: it comes from a fork, or its branch was renamed"
+    )))
+}
+
+/// Settles a babysit session that never reached its finish, so it stops counting as running (DPES-1295). Its
+/// lease goes back only once the session is settled, so a lease is never returned twice.
+fn abandon_babysit(inner: &Inner, job: &Job) {
+    let Some(Babysit { leased }) = &job.babysit else {
+        return;
+    };
+    match inner
+        .store
+        .update_session_state(&job.task_id, &job.session_id, SessionState::Aborted)
+    {
+        Ok(()) => {
+            if let Some(workspace) = leased {
+                inner.release_workspaces(std::slice::from_ref(workspace));
+            }
+        }
+        Err(error) => job.diag.warn(
+            LOG,
+            "babysit_session_not_settled",
+            &job.event_fields(&[("error", &error.to_string())]),
+        ),
     }
 }
 
@@ -5031,6 +5703,35 @@ pub(crate) fn record_report(
 
 fn fail_before_agent_exit(store: &SqliteStore, job: &Job, failure_reason: Option<&str>) {
     fail_records(store, job, SessionState::Aborted, failure_reason);
+}
+
+/// Whether the watch of a babysit's task ended or was stopped, so its session must stop (DPES-1295).
+fn babysit_watch_settled(store: &SqliteStore, task_id: &str) -> bool {
+    store
+        .pull_request_watch(task_id)
+        .ok()
+        .flatten()
+        .is_some_and(|watch| {
+            matches!(
+                watch.watch_state,
+                orchestrator_store::WatchState::Ended | orchestrator_store::WatchState::Stopped
+            )
+        })
+}
+
+/// Records that a run never started. A babysit settles only its own session and lease, because its task is
+/// finished and keeps its state. Any other run fails its attempt.
+fn fail_launch(inner: &Inner, job: &Job, reason: &str) {
+    if job.babysit.is_some() {
+        job.diag.warn(
+            LOG,
+            "babysit_launch_refused",
+            &job.event_fields(&[("reason", reason)]),
+        );
+        abandon_babysit(inner, job);
+    } else {
+        fail_before_agent_exit(&inner.store, job, Some(reason));
+    }
 }
 
 /// Records a run that ended without a candidate: why its attempt failed, and the agent's last
@@ -5498,10 +6199,10 @@ fn terminate_orphaned_agents(store: &SqliteStore, diag: &Diagnostics) {
         })
         .map(|owner| owner.task_id)
         .collect();
-    for task in tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Running && !owned.contains(&task.contract.id))
-    {
+    for task in tasks.iter().filter(|task| {
+        matches!(task.state, TaskState::Running | TaskState::Succeeded)
+            && !owned.contains(&task.contract.id)
+    }) {
         for session in task
             .sessions
             .iter()

@@ -30,7 +30,6 @@ use orchestrator_store::{DecisionQuestion, PullRequestClaim, PullRequestRow, Sto
 use super::DaemonApi;
 use super::idempotency;
 use super::landing::{Watched, lock, seen_of, trim};
-use super::landing_api::is_own_upstream;
 use super::pr_create::head_branch_ok;
 use super::pr_watch::{CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, STOP_WATCHING, plain};
 use super::wake_events::wait_note_digest;
@@ -150,9 +149,6 @@ impl DaemonApi {
             Err(GitHubError::NotFound) => return Ok(Check::Refused("no_remote")),
             Err(error) => return Err(error),
         };
-        if is_own_upstream(&remote) {
-            return Ok(Check::Refused("own_upstream"));
-        }
         let repository = match Repository::new(Path::new(&project)) {
             Ok(repository) => repository,
             Err(_) => return Ok(Check::Refused("no_repository")),
@@ -240,7 +236,8 @@ impl DaemonApi {
 
     /// Acts on the outcome of an adopted pull request. A task that runs again is left to its park: a
     /// merge that lands while its worker runs is recorded as `pr_merged_by_worker`, and the wait ends
-    /// once the worker parks. A merge ends the wait in success; a close ends it in failure.
+    /// once the worker parks. A babysit session of the pull request stops at once. A merge ends the
+    /// wait in success; a close ends it in failure.
     pub(super) fn end_adopted_pull_request(&self, row: &PullRequestRow) {
         if row.state == PrState::Open {
             return;
@@ -257,6 +254,7 @@ impl DaemonApi {
                     &[("task", &row.task_id), ("number", &row.number.to_string())],
                 );
             }
+            self.stop_babysit_when_settled(&row.task_id);
             return;
         }
         match row.state {
@@ -563,6 +561,19 @@ impl DaemonApi {
                     .to_owned()
             }
         };
+        let finished = self
+            .store
+            .get(task_id)
+            .is_ok_and(|task| task.state == orchestrator_core::task::TaskState::Succeeded);
+        if finished {
+            // A finished task keeps its state, so stopping its watch only ends the watch.
+            let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
+            return matches!(
+                self.store
+                    .stop_pull_request_watch_by_user(task_id, "user_stopped", now),
+                Ok(true)
+            );
+        }
         matches!(
             self.store.fail_pull_request_wait(task_id, &reason),
             Ok(true)
@@ -701,7 +712,6 @@ fn explain(reason: &str) -> &'static str {
         }
         "url_mismatch" => "its URL is not the pull request's own page in this repository",
         "remote_mismatch" => "the origin remote is not this project's repository",
-        "own_upstream" => "this project is MCAO's own upstream repository",
         "no_remote" => "the project has no GitHub repository",
         "no_repository" => "the project is not a Git work tree",
         "no_workspace" => "the task has no workspace",

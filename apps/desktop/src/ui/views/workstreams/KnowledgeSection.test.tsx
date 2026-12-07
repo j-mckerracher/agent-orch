@@ -112,6 +112,29 @@ describe("knowledge section", () => {
     expect(fake.callsTo("knowledge.get").map((call) => call.params)).toEqual([{ workstream_id: "ws-1", key: "api-notes" }]);
   });
 
+  it("marks View busy while the body is read, then opens it with the result inside its row", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes", { body: "Pages are cursor based." })) });
+    fake.delayNext("knowledge.get", 200);
+    const row = rowOf("api-notes");
+    const view = within(row).getByRole("button", { name: "View document api-notes" });
+    await user.click(view);
+    expect(view).toHaveAttribute("aria-busy", "true");
+    expect(await within(row).findByText("Opened api-notes.")).toBeInTheDocument();
+    expect(within(row).getByText("Pages are cursor based.")).toBeInTheDocument();
+  });
+
+  it("shows a failed View inside its row with Retry, and Retry opens the body", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes", { body: "Pages are cursor based." })) });
+    fake.failNext("knowledge.get", { code: -32603, message: "boom" });
+    const row = rowOf("api-notes");
+    await user.click(within(row).getByRole("button", { name: "View document api-notes" }));
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("api-notes could not be read. The daemon reported an internal error.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Pages are cursor based.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.get")).toHaveLength(2);
+  });
+
   it("adds a reference document with the typed fields and shows what the daemon saved", async () => {
     const { fake, user } = await section();
     await openAdd(user);
@@ -183,6 +206,26 @@ describe("knowledge section", () => {
     expect(await screen.findByText("Changed api-notes. The old text is under Removed documents.")).toBeInTheDocument();
   });
 
+  it("marks Edit busy while the document is read, then opens the form", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    fake.delayNext("knowledge.get", 200);
+    const edit = within(rowOf("api-notes")).getByRole("button", { name: "Edit document api-notes" });
+    await user.click(edit);
+    expect(edit).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByLabelText("Body for api-notes")).toHaveValue("Body of API notes.");
+  });
+
+  it("shows a failed Edit read inside its row with Retry, and Retry opens the form", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    fake.failNext("knowledge.get", { code: -32603, message: "boom" });
+    const row = rowOf("api-notes");
+    await user.click(within(row).getByRole("button", { name: "Edit document api-notes" }));
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("api-notes could not be read. The daemon reported an internal error.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByLabelText("Body for api-notes")).toHaveValue("Body of API notes.");
+  });
+
   it("confirms a document, removes it, and restores it from the removed documents", async () => {
     const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes")) });
     await user.click(screen.getByRole("button", { name: "Confirm document api-notes" }));
@@ -201,6 +244,28 @@ describe("knowledge section", () => {
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 1, idempotency_key: expect.any(String) });
   });
 
+  it("shows a confirmed document's result inside its row, and nowhere else", async () => {
+    const { user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    const row = rowOf("api-notes");
+    await user.click(within(row).getByRole("button", { name: "Confirm document api-notes" }));
+    expect(await within(row).findByText("Confirmed api-notes.")).toBeInTheDocument();
+    expect(screen.getAllByText("Confirmed api-notes.")).toHaveLength(1);
+  });
+
+  it("shows a failed Confirm inside its row with Retry, and Retry sends the same request", async () => {
+    const { fake, user } = await section({ seed: docs(doc("api-notes", "API notes")) });
+    fake.failNext("knowledge.confirm", { code: -32603, message: "boom" });
+    const row = rowOf("api-notes");
+    await user.click(within(row).getByRole("button", { name: "Confirm document api-notes" }));
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("The daemon reported an internal error. The outcome may be unknown. Refresh before retrying.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Confirmed api-notes.")).toBeInTheDocument();
+    const sent = fake.callsTo("knowledge.confirm").map((call) => call.params);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("refuses a restore whose key a live document has taken, and leaves the removed row to restore later", async () => {
     const archive: FakeKnowledgeArchived[] = [
       {
@@ -216,11 +281,54 @@ describe("knowledge section", () => {
     const { fake, user } = await section({ seed: { documents: { "ws-1": [doc("api-notes", "API notes v2")] }, archive } });
     await user.click(screen.getByText("Removed documents (1)"));
     await user.click(screen.getByRole("button", { name: "Restore document api-notes" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveAttribute("data-refusal", "key_in_use");
+    const row = document.querySelector('[data-archive-id="4"]') as HTMLElement;
+    const alert = await within(row).findByRole("alert");
     expect(alert).toHaveTextContent("A live document already has this key, so nothing was changed. To save under this key, pick another key or remove the existing document first. To restore an archived document, remove the live document with this key first.");
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 4, idempotency_key: expect.any(String) });
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore document api-notes" })).toBeEnabled());
+  });
+
+  it("shows a restored document's result inside its removed row", async () => {
+    const archive: FakeKnowledgeArchived[] = [
+      {
+        ...doc("api-notes", "API notes"),
+        id: 1,
+        workstream_id: "ws-1",
+        reason: "removed",
+        archived_at_ms: NOW - DAY,
+        archived_by: "user",
+        restored: false,
+      },
+    ];
+    const { user } = await section({ seed: { archive } });
+    await user.click(screen.getByText("Removed documents (1)"));
+    await user.click(screen.getByRole("button", { name: "Restore document api-notes" }));
+    const row = document.querySelector('[data-archive-id="1"]') as HTMLElement;
+    expect(await within(row).findByText("Restored api-notes.")).toBeInTheDocument();
+  });
+
+  it("shows a failed Restore inside its removed row with Retry, and Retry restores the document", async () => {
+    const archive: FakeKnowledgeArchived[] = [
+      {
+        ...doc("api-notes", "API notes"),
+        id: 1,
+        workstream_id: "ws-1",
+        reason: "removed",
+        archived_at_ms: NOW - DAY,
+        archived_by: "user",
+        restored: false,
+      },
+    ];
+    const { fake, user } = await section({ seed: { archive } });
+    await user.click(screen.getByText("Removed documents (1)"));
+    fake.failNext("knowledge.restore", { code: -32603, message: "boom" });
+    await user.click(screen.getByRole("button", { name: "Restore document api-notes" }));
+    const row = document.querySelector('[data-archive-id="1"]') as HTMLElement;
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("The daemon reported an internal error. The outcome may be unknown. Refresh before retrying.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Restored api-notes.")).toBeInTheDocument();
+    expect(fake.callsTo("knowledge.restore")).toHaveLength(2);
   });
 
   it("refuses a save that would change the kind of a live key before it is sent, and names how to fix it", async () => {
@@ -331,6 +439,41 @@ describe("knowledge section", () => {
     expect(await screen.findByText("Restored old-1.")).toBeInTheDocument();
     expect(fake.callsTo("knowledge.restore")[0]!.params).toEqual({ archive_id: 1, idempotency_key: expect.any(String) });
     await waitFor(() => expect(document.querySelector('[data-archive-id="1"]')).toHaveTextContent("Restored"));
+  });
+
+  /** Sixty removed documents of ws-1, newest first: the first page shows 50, so the other ten load on request. */
+  const removedSixty = (): FakeKnowledgeArchived[] =>
+    Array.from({ length: 60 }, (_, index) => ({
+      ...doc(`old-${index + 1}`, `Old ${index + 1}`),
+      id: index + 1,
+      workstream_id: "ws-1",
+      reason: "removed",
+      archived_at_ms: NOW - DAY,
+      archived_by: "user",
+      restored: false,
+    }));
+
+  it("marks Show older busy while the next page of removed documents loads", async () => {
+    const { fake, user } = await section({ seed: { archive: removedSixty() } });
+    await user.click(screen.getByText("Removed documents (50)"));
+    fake.delayNext("knowledge.list", 200);
+    await user.click(screen.getByRole("button", { name: "Show older removed documents" }));
+    expect(screen.getByRole("button", { name: "Show older removed documents" })).toHaveAttribute("aria-busy", "true");
+    expect(await screen.findByText("Removed documents (60)")).toBeInTheDocument();
+  });
+
+  it("keeps the 50 removed rows when an older page fails, and Retry shows all 60", async () => {
+    const { fake, user } = await section({ seed: { archive: removedSixty() } });
+    await user.click(screen.getByText("Removed documents (50)"));
+    fake.failNext("knowledge.list", { code: -32603, message: "boom" });
+    await user.click(screen.getByRole("button", { name: "Show older removed documents" }));
+    const details = screen.getByText("Removed documents (50)").closest("details") as HTMLElement;
+    const alert = await within(details).findByRole("alert");
+    expect(alert).toHaveTextContent("Older removed documents could not be read. The daemon reported an internal error.");
+    expect(within(screen.getByRole("list", { name: "Removed documents" })).getAllByRole("listitem")).toHaveLength(50);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Removed documents (60)")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Removed documents" })).getAllByRole("listitem")).toHaveLength(60);
   });
 
   // Each refusal the daemon can name shows its own sentence, on the field the core named, and nothing is saved.
@@ -487,6 +630,35 @@ describe("repository knowledge (DPES-1108)", () => {
     await user.click(await within(inherited).findByRole("button", { name: "View document api-notes of api" }));
     expect(await within(inherited).findByText("Pages are cursor based.")).toBeInTheDocument();
     expect(fake.callsTo("knowledge.get").map((call) => call.params)).toContainEqual({ project_id: REPO, key: "api-notes" });
+  });
+
+  it("marks an inherited document's View busy while its body is read", async () => {
+    const { fake, user } = await section({
+      seed: { repositories: { [REPO]: [doc("api-notes", "API notes", { body: "Pages are cursor based." })] } },
+      declared: [REPO],
+    });
+    const inherited = screen.getByRole("region", { name: "Inherited from declared repositories" });
+    const view = await within(inherited).findByRole("button", { name: "View document api-notes of api" });
+    fake.delayNext("knowledge.get", 200);
+    await user.click(view);
+    expect(view).toHaveAttribute("aria-busy", "true");
+    expect(await within(inherited).findByText("Pages are cursor based.")).toBeInTheDocument();
+  });
+
+  it("shows an inherited document's failed View inside its row with Retry, and Retry opens the body", async () => {
+    const { fake, user } = await section({
+      seed: { repositories: { [REPO]: [doc("api-notes", "API notes", { body: "Pages are cursor based." })] } },
+      declared: [REPO],
+    });
+    const inherited = screen.getByRole("region", { name: "Inherited from declared repositories" });
+    const view = await within(inherited).findByRole("button", { name: "View document api-notes of api" });
+    const row = view.closest("li") as HTMLElement;
+    fake.failNext("knowledge.get", { code: -32603, message: "boom" });
+    await user.click(view);
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("api-notes could not be read. The daemon reported an internal error.");
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(row).findByText("Pages are cursor based.")).toBeInTheDocument();
   });
 
   it("shows no inherited section for a workstream that declares no repository", async () => {

@@ -231,6 +231,63 @@ describe("S6 states", () => {
     expect(client.callsOf("workspaces.diff").at(-1)).toEqual({ task_id: "task-1", path: "s" });
   });
 
+  it("a file diff is pending on its button while it loads", async () => {
+    const { client } = setup();
+    await ready();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    client.setHandler("workspaces.diff", async (p) => {
+      if (p.path) await gate;
+      return { task_id: p.task_id, workspace_id: "ws-1", diff: p.path ? `diff for ${String(p.path)}\n+x` : DIFF };
+    });
+    const file = screen.getByRole("button", { name: "old.txt" });
+    await userEvent.click(file);
+    expect(file).toHaveAttribute("aria-busy", "true");
+    release();
+    expect(await screen.findByText(/diff for old.txt/)).toBeTruthy();
+    expect(file).not.toHaveAttribute("aria-busy");
+  });
+
+  it("a file diff that fails says so and offers Retry, which loads it again", async () => {
+    const { client } = setup();
+    await ready();
+    let failures = 1;
+    client.setHandler("workspaces.diff", (p) => {
+      if (p.path && failures > 0) {
+        failures -= 1;
+        fail("timeout");
+      }
+      return { task_id: p.task_id, workspace_id: "ws-1", diff: p.path ? `diff for ${String(p.path)}\n+x` : DIFF };
+    });
+    await userEvent.click(screen.getByRole("button", { name: "old.txt" }));
+    expect(await screen.findByText(/File diff unavailable/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/diff for old.txt/)).toBeTruthy();
+  });
+
+  it("Show file diff is pending while its path loads", async () => {
+    const { client } = setup();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    client.setHandler("workspaces.diff", async (p) => {
+      if (!p.path) fail("result-too-large");
+      await gate;
+      return { task_id: "task-1", workspace_id: "ws-1", diff: "diff --git a/s b/s\n+one" };
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    await screen.findByText(/too large for the daemon/);
+    await userEvent.type(screen.getByLabelText("Relative path"), "s");
+    const show = screen.getByRole("button", { name: "Show file diff" });
+    await userEvent.click(show);
+    expect(show).toHaveAttribute("aria-busy", "true");
+    release();
+    await waitFor(() => expect(screen.getByLabelText("Diff content").textContent).toContain("+one"));
+  });
+
   it("shows an empty diff", async () => {
     const { client } = setup();
     await ready();

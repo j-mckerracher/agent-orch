@@ -35,7 +35,7 @@ use orchestrator_core::policy_layers::{resolve_agent, Layer, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState, WaitReason};
 use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
@@ -2186,6 +2186,7 @@ impl DaemonApi {
                     contract,
                     &contract.agent,
                 ),
+                babysit: false,
             },
             &external,
         ) else {
@@ -2873,7 +2874,12 @@ impl DaemonApi {
                         .map(|s| s.id.clone())
                         .ok_or(RpcError::Conflict)?;
                     self.store
-                        .interrupt_running_to_waiting(&request.task_id, &attempt_id, &session_id)
+                        .interrupt_running_to_waiting(
+                            &request.task_id,
+                            &attempt_id,
+                            &session_id,
+                            WaitReason::Blocker,
+                        )
                         .map_err(map_store_error)?;
                     parked = true;
                 }

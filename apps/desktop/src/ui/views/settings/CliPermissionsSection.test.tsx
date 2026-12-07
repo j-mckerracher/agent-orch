@@ -174,9 +174,7 @@ describe("CliPermissionsSection", () => {
     const { fake, user } = await renderSection();
     const revokeBtn = await screen.findByRole("button", { name: /Revoke CLI permission: gh/ });
     await user.click(revokeBtn);
-    await waitFor(() =>
-      expect(screen.getByRole("status", { name: "CLI permissions result" })).toHaveTextContent("Revoked gh."),
-    );
+    await waitFor(() => expect(screen.getByRole("list", { name: "CLI permissions" })).toHaveTextContent("Revoked gh."));
     const revokeCall = fake.calls.find((c) => c.method === "cli_permissions.revoke");
     expect(revokeCall?.params).toMatchObject({ grant_id: "cli-grant-1" });
   });

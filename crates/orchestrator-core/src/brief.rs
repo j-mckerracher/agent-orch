@@ -960,6 +960,38 @@ pub fn render_follow_up_batch(
     )
 }
 
+/// The prompt of a fresh babysit session of a finished task (DPES-1295): the events of its pull
+/// request, with the request's number and branches. Returns `(prompt, count)` as
+/// [`render_resume_batch`] does.
+pub fn render_babysit_batch(
+    replies: &[Reply],
+    pull_request: u64,
+    head_branch: &str,
+    base_branch: &str,
+) -> Option<(String, usize)> {
+    let intro = format!(
+        "MCAO is babysitting pull request #{pull_request} for this finished task. Its branch is \
+         {} and it merges into {}. You start in a fresh working copy of that branch, so the \
+         events below are your whole brief. Commit your fixes and end your turn. Do not write \
+         to the status file.",
+        data(head_branch, QUOTED_FIELD_BYTES),
+        data(base_branch, QUOTED_FIELD_BYTES),
+    );
+    render_replies_batch(&intro, &babysit_delivery_rules(), replies)
+}
+
+/// The publication rules of a babysit (DPES-1295). The pull request already exists, so a babysit only changes its
+/// head branch: it commits there, MCAO publishes those commits, and it never opens another pull request, writes a
+/// status line, or merges.
+fn babysit_delivery_rules() -> String {
+    "## Babysit publication rules\n\
+     This turn only fixes the pull request named above. Commit your fixes on its head branch and do not push: when \
+     your turn ends, MCAO publishes your commits to that branch and to no other. Never run `gh pr create`, never \
+     open another pull request, never merge, never force-push or rewrite pushed history, and never poll, sleep or \
+     run pr-watch. Do not write to the status file. End your turn once the fixes are committed.\n"
+        .to_owned()
+}
+
 /// What the user wrote to a task before it started, for the end of its first brief. Empty when
 /// there is nothing. Their words go exactly as typed.
 pub fn render_launch_messages(replies: &[Reply]) -> String {

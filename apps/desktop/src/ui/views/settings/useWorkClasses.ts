@@ -20,7 +20,7 @@ export interface WorkClassesModel {
   live: boolean;
   load: WorkClassesLoad;
   saving: boolean;
-  reload: () => void;
+  reload: () => Promise<void>;
   /** Resolves null when a save is already running. A saved set replaces `load` with the daemon's snapshot. */
   save: (classes: WorkClass[]) => Promise<SaveResult | null>;
 }
@@ -48,7 +48,7 @@ export function useWorkClasses(): WorkClassesModel {
     const apply = (next: SurfaceResult<WorkClassesSnapshot>) => {
       if (seq === latest.current) setLoad((previous) => settle(previous, next));
     };
-    source.workClasses().then(apply, (error: unknown) =>
+    return source.workClasses().then(apply, (error: unknown) =>
       apply(notOk(source.provenance, "unavailable", error instanceof Error ? error.message : "work classes read failed")),
     );
   }, [source]);

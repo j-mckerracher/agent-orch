@@ -2380,6 +2380,7 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         slot: None,
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
+        babysit: None,
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -2443,6 +2444,7 @@ fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
         slot: None,
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
+        babysit: None,
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -3747,6 +3749,22 @@ fn an_unresolvable_base_ref_reports_the_base_branch_missing_reason() {
 }
 
 #[test]
+fn a_repository_without_a_head_commit_reports_the_no_commit_reason() {
+    let error = GitError::InvalidBaseRef {
+        refspec: "HEAD".to_owned(),
+        detail: "ref did not resolve to a commit".to_owned(),
+    };
+    let no_commit = "The repository has no commit at HEAD. Create an initial commit in the registered repository, then retry.";
+    assert_eq!(worktree_failure_reason(&error), no_commit);
+    let wrapped = GitError::CreationFailed {
+        path: PathBuf::from("/tmp/worktrees/task-one"),
+        branch: "team/task-one".to_owned(),
+        source: Box::new(error),
+    };
+    assert_eq!(worktree_failure_reason(&wrapped), no_commit);
+}
+
+#[test]
 fn rpc_failures_are_reported_by_method_and_class_but_never_with_parameters() {
     let fixture = Fixture::new();
     let diag = Diagnostics::memory();
@@ -4396,6 +4414,7 @@ mod usage_paths {
             slot: None,
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
+            babysit: None,
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -4626,6 +4645,7 @@ mod usage_paths {
             slot: None,
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
+            babysit: None,
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -5847,6 +5867,7 @@ mod steer_paths {
                     slot: None,
                     status_dir: PathBuf::new(),
                     session: JobSession::New(String::new()),
+                    babysit: None,
                     diag: orchestrator_diagnostics::Diagnostics::memory(),
                     output: Default::default(),
                 };
@@ -7395,6 +7416,25 @@ fn prompt_fits_frame_leaves_room_for_send_command_correlation_id() {
         - orchestrator_agents::omp::COMMAND_ID_OVERHEAD;
     assert!(prompt_fits_frame(&"a".repeat(max_body), &[]));
     assert!(!prompt_fits_frame(&"a".repeat(max_body + 1), &[]));
+}
+
+#[test]
+fn a_babysit_pushes_only_a_branch_that_is_its_pull_requests_own_head() {
+    assert!(check_pull_request_head(7, "feature", "aaa", Some("aaa")).is_ok());
+}
+
+#[test]
+fn a_babysit_refuses_a_foreign_or_renamed_head() {
+    // A fork's head, or a branch another pull request now holds, differs from the pull request's head.
+    assert!(matches!(
+        check_pull_request_head(7, "feature", "aaa", Some("bbb")),
+        Err(CheckoutError::Refused(_))
+    ));
+    // Without `refs/pull/7/head` the pull request's head cannot be proven, so the babysit is refused too.
+    assert!(matches!(
+        check_pull_request_head(7, "feature", "aaa", None),
+        Err(CheckoutError::Refused(_))
+    ));
 }
 
 #[test]

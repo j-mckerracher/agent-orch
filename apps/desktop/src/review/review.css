@@ -98,6 +98,13 @@
   list-style: none;
 }
 
+/* The file chips are shared buttons for their pending state, kept at the compact size of the list they replace. */
+.review-screen .diff-region aside .rv-file {
+  min-height: 0;
+  padding: 1px 6px;
+  font-weight: 400;
+}
+
 .review-screen .diff-text {
   overflow: auto;
   max-height: 480px;

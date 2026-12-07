@@ -470,6 +470,7 @@ fn copilot_conversation_argv_per_level_is_exact() {
 fn an_owner_of_its_pull_request_may_push_but_never_merges_or_force_pushes() {
     let owner = orchestrator_agents::task_session::TaskFlags {
         owns_pull_request: true,
+        babysit: false,
     };
     let guard = CliGuardProjection::default();
     let owner_rules = [
@@ -510,6 +511,37 @@ fn an_owner_of_its_pull_request_may_push_but_never_merges_or_force_pushes() {
     assert!(full.iter().any(|v| v == "--allow-all"));
     for rule in owner_rules {
         assert!(full_denies.iter().any(|v| v == rule), "{rule}");
+    }
+}
+
+/// A babysit never pushes, at Auto or Full, and keeps the owner's merge and force-push denials (DPES-1295).
+#[test]
+fn a_babysit_never_pushes_and_never_merges() {
+    let babysit = orchestrator_agents::task_session::TaskFlags {
+        owns_pull_request: false,
+        babysit: true,
+    };
+    let guard = CliGuardProjection::default();
+    for level in [PermissionLevel::Auto, PermissionLevel::Full] {
+        let args = CopilotAdapter::task_args(
+            "do the work",
+            &usage_path(),
+            &worktree_path(),
+            level,
+            false,
+            None,
+            &guard,
+            babysit,
+            &[],
+        );
+        let denies = values_of(&args, "--deny-tool");
+        for rule in [
+            "shell(git push)",
+            "shell(gh pr merge)",
+            "shell(git push --force)",
+        ] {
+            assert!(denies.iter().any(|v| v == rule), "{rule}");
+        }
     }
 }
 

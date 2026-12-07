@@ -721,7 +721,7 @@ impl SqliteStore {
             .transpose()?;
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            require_running_owner_records(&mut transaction, &owner).await?;
+            require_registrable_owner_records(&mut transaction, &owner).await?;
             if !read_open_cancellation_owners(&mut transaction, Some(&owner.task_id))
                 .await?
                 .is_empty()
@@ -1554,6 +1554,32 @@ async fn require_running_owner_records(
         return Err(StoreError::CancellationConflict {
             task_id: owner.task_id.clone(),
             detail: "attempt or session is not running",
+        });
+    }
+    Ok(())
+}
+
+/// Whether `owner` may register: its task's running attempt, or a babysit (DPES-1295) of a finished task. A babysit
+/// keeps its task and attempt state, so its live session and the pull request events that session consumed identify it.
+async fn require_registrable_owner_records(
+    transaction: &mut Transaction<'_, Sqlite>,
+    owner: &CancellationOwner,
+) -> Result<(), StoreError> {
+    if current_task_state(transaction, &owner.task_id).await? != TaskState::Succeeded {
+        return require_running_owner_records(transaction, owner).await;
+    }
+    let consumed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM task_messages WHERE task_id = ? AND author = 'pull_request' \
+         AND delivered_session_id = ?)",
+    )
+    .bind(&owner.task_id)
+    .bind(&owner.session_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if !consumed || session_state_in(transaction, owner).await? != SessionState::Running {
+        return Err(StoreError::CancellationConflict {
+            task_id: owner.task_id.clone(),
+            detail: "babysit session is not running",
         });
     }
     Ok(())

@@ -28,7 +28,7 @@ use orchestrator_git::{slot_attached_to, Repository, SlotDirs};
 use orchestrator_store::SqliteStore;
 
 use super::{Checkout, Job};
-use crate::api::landing_api::{is_own_upstream, landing_of};
+use crate::api::landing_api::landing_of;
 /// The copied plugin, under the attempt's status directory.
 pub(crate) const PLUGIN_DIR: &str = "plugin";
 /// The copied input files, under the attempt's status directory.
@@ -95,7 +95,7 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
 /// Whether an agent has pre-execution merge denial rules. Only agents that enforce pre-execution
 /// merge denials may own pull requests, because the brief and post-hoc detection cannot undo an
 /// irreversible merge.
-fn agent_enforces_merge_denial(agent: &str) -> bool {
+pub(crate) fn agent_enforces_merge_denial(agent: &str) -> bool {
     matches!(agent, "claude-code" | "github-copilot")
 }
 
@@ -128,10 +128,11 @@ pub(crate) fn owns_pull_request(
 }
 
 /// Returns `true` only when `project_id`'s `origin` is positively identified as a single,
-/// non-rewritten HTTPS GitHub repository that is NOT MCAO's own upstream (`motif-mcao`).
+/// non-rewritten HTTPS GitHub repository. MCAO's own repository qualifies too: a pull request in it is
+/// published and babysat like any other (DPES-1295).
 ///
 /// Failing closed here prevents:
-/// - ambiguous, multi-URL, or rewritten origins from bypassing the `motif-mcao` upstream exclusion,
+/// - ambiguous, multi-URL, or rewritten origins from receiving pushes meant for another repository,
 /// - SSH origins from receiving push instructions that fail without `SSH_AUTH_SOCK`.
 fn project_has_permitted_https_origin(project_id: &str) -> bool {
     let Ok(repo) = Repository::new(Path::new(project_id)) else {
@@ -143,10 +144,7 @@ fn project_has_permitted_https_origin(project_id: &str) -> bool {
     if !endpoint.starts_with("https://") {
         return false;
     }
-    let Some(remote) = RepoRef::from_remote_url(&endpoint) else {
-        return false;
-    };
-    !is_own_upstream(&remote)
+    RepoRef::from_remote_url(&endpoint).is_some()
 }
 
 /// Resolves the PR base branch for an owning worker's brief strictly from local state (no network
@@ -181,9 +179,68 @@ fn local_origin_default_branch(project_id: &str) -> Option<String> {
     (!target.is_empty()).then(|| target.to_owned())
 }
 
+/// Whether MCAO may publish to `project_id` at all: the project is not local-only, auto-create is on, its origin is
+/// a permitted HTTPS repository, and its base branch is validated. A babysit publishes fixes to a pull request that
+/// already exists, so it needs the checks a new pull request needs, without the task's own kind and delivery.
+pub(crate) fn publication_allowed(store: &SqliteStore, project_id: &str) -> bool {
+    let project_local_only =
+        landing_of(store, project_id).map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
+    let auto_create_pull_requests = store
+        .orchestrator_settings()
+        .is_ok_and(|settings| settings.auto_create_pull_requests);
+    !project_local_only
+        && auto_create_pull_requests
+        && project_has_permitted_https_origin(project_id)
+        && pull_request_base_for(store, project_id).is_some()
+}
+
+/// The endpoint a babysit of `task_id`'s pull request may publish to (DPES-1295). The checks of [`publication_allowed`]
+/// must hold, and the project's one origin must be the repository the pull request is recorded in. Refusals name no
+/// URL, so a credential in an origin never reaches a log.
+pub(crate) fn babysit_endpoint(
+    store: &SqliteStore,
+    task_id: &str,
+    project_id: &str,
+) -> Result<String, &'static str> {
+    if !publication_allowed(store, project_id) {
+        return Err("publication is not allowed for this project");
+    }
+    let (owner, name) = store
+        .pull_request_repo(task_id)
+        .ok()
+        .flatten()
+        .ok_or("the pull request's repository is not recorded")?;
+    let bound =
+        RepoRef::parse(&owner, &name).ok_or("the pull request's repository is not valid")?;
+    let repository = Repository::new(Path::new(project_id))
+        .map_err(|_| "the project repository cannot be opened")?;
+    let endpoint = branch_push::single_endpoint(&repository, "origin")
+        .ok()
+        .flatten()
+        .ok_or("the project does not have exactly one origin")?;
+    check_babysit_endpoint(&bound, &endpoint)?;
+    Ok(endpoint)
+}
+
+/// Whether `endpoint` is a plain HTTPS GitHub URL of `bound`, the repository the pull request is recorded in.
+/// The repository may be MCAO's own: the pull request names it (DPES-1295).
+fn check_babysit_endpoint(bound: &RepoRef, endpoint: &str) -> Result<(), &'static str> {
+    if !endpoint.starts_with("https://") || endpoint.contains('@') {
+        return Err("the origin is not a plain HTTPS URL without credentials");
+    }
+    let origin =
+        RepoRef::from_remote_url(endpoint).ok_or("the origin is not a GitHub repository")?;
+    if !origin.owner().eq_ignore_ascii_case(bound.owner())
+        || !origin.name().eq_ignore_ascii_case(bound.name())
+    {
+        return Err("the origin is not the repository the pull request belongs to");
+    }
+    Ok(())
+}
+
 /// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
 /// permitted HTTPS origin, and validated base branch read now. Any unreadable setting,
-/// ambiguous/SSH/own-upstream origin, or unresolved base fails closed (no ownership). A failover
+/// ambiguous or SSH origin, or unresolved base fails closed (no ownership). A failover
 /// launch passes the backup's agent: ownership follows the agent that actually runs.
 pub(crate) fn owns_pull_request_for(
     store: &SqliteStore,
@@ -210,7 +267,11 @@ pub(crate) fn owns_pull_request_for(
 }
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
 /// Read-only tasks are never refused here.
-fn shell_refusal(kind: TaskKind, agent: &str, level: PermissionLevel) -> Option<&'static str> {
+pub(crate) fn shell_refusal(
+    kind: TaskKind,
+    agent: &str,
+    level: PermissionLevel,
+) -> Option<&'static str> {
     if kind != TaskKind::Implement {
         return None;
     }
@@ -621,6 +682,38 @@ mod tests {
             "claude-code",
             Auto,
         ));
+    }
+
+    #[test]
+    fn a_babysit_publishes_only_to_the_repository_its_pull_request_belongs_to() {
+        let bound = RepoRef::parse("acme", "widgets").unwrap();
+        assert_eq!(
+            check_babysit_endpoint(&bound, "https://github.com/acme/widgets"),
+            Ok(())
+        );
+        assert_eq!(
+            check_babysit_endpoint(&bound, "https://github.com/acme/gadgets"),
+            Err("the origin is not the repository the pull request belongs to")
+        );
+    }
+
+    #[test]
+    fn a_babysit_publishes_to_mcaos_own_upstream_when_its_pull_request_is_there() {
+        let upstream = RepoRef::parse("mc-innersource", "motif-mcao").unwrap();
+        assert_eq!(
+            check_babysit_endpoint(&upstream, "https://github.com/mc-innersource/motif-mcao"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_babysit_refuses_ssh_and_a_credential_in_the_origin_without_naming_it() {
+        let bound = RepoRef::parse("acme", "widgets").unwrap();
+        assert!(check_babysit_endpoint(&bound, "git@github.com:acme/widgets.git").is_err());
+        // Built at run time so the source holds no credential-shaped literal for the secret scanner.
+        let credentialed = ["https://user:", "TOKENVALUE", "@github.com/acme/widgets"].concat();
+        let refused = check_babysit_endpoint(&bound, &credentialed).unwrap_err();
+        assert!(!refused.contains("TOKENVALUE"));
     }
 
     #[test]

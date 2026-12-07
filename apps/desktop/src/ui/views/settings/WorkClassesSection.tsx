@@ -25,6 +25,7 @@ export function WorkClassesSection() {
   const model = useWorkClasses();
   const gate = useGate();
   const headingId = useId();
+  const [retrying, setRetrying] = useState(false);
   const { load } = model;
   return (
     <section aria-labelledby={headingId} className="settings-section">
@@ -39,7 +40,15 @@ export function WorkClassesSection() {
           <Notice tone="bad" role="alert">
             The work classes could not be read. {load.reason}
           </Notice>
-          <Button onClick={model.reload}>Retry</Button>
+          <Button
+            pending={retrying}
+            onClick={() => {
+              setRetrying(true);
+              void model.reload().finally(() => setRetrying(false));
+            }}
+          >
+            Retry
+          </Button>
         </div>
       ) : (
         <WorkClassForm model={model} load={load} />

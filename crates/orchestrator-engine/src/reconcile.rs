@@ -260,9 +260,13 @@ pub fn reconcile_before_scheduling_with(
             continue;
         };
         match decision.action {
+            // A babysit session of a finished task (DPES-1295) is alive under (Succeeded, Succeeded).
             ProcessAction::LeaveRunning
-                if *task_state == TaskState::Running && *attempt_state == AttemptState::Running => {
-            }
+                if matches!(
+                    (*task_state, *attempt_state),
+                    (TaskState::Running, AttemptState::Running)
+                        | (TaskState::Succeeded, AttemptState::Succeeded)
+                ) => {}
             ProcessAction::LeaveRunning => {
                 other_records.push(ReconciliationResolution::Ambiguous);
                 blockers.push(format!(
@@ -370,6 +374,8 @@ pub fn reconcile_before_scheduling_with(
                         }
                     }
                     (TaskState::Failed, AttemptState::Failed) => {}
+                    // A babysit session of a finished task (DPES-1295) ends while its task stays Succeeded.
+                    (TaskState::Succeeded, AttemptState::Succeeded) => {}
                     _ => {
                         other_records.push(ReconciliationResolution::Ambiguous);
                         blockers.push(format!(

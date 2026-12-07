@@ -18,8 +18,9 @@ import {
 } from "react";
 import { Button } from "../../theme";
 import type { Outcome } from "../../action";
+import { asDaemonError } from "../../../daemon/errors";
 import { Notice } from "../../widgets";
-import { FIXTURE_SAVE_TEXT } from "./settingsModel";
+import { FIXTURE_SAVE_TEXT, saveFailureText } from "./settingsModel";
 import type { SaveResult } from "./useSettings";
 
 export type { Outcome };
@@ -90,7 +91,14 @@ export function SettingsPage({ children }: { children: ReactNode }) {
     try {
       // One after another: each answer is a whole snapshot, so two saves in flight could show the older one.
       const done: Outcome[] = [];
-      for (const run of [...runs.current.values()]) done.push(await run.current());
+      for (const run of [...runs.current.values()]) {
+        // A section that throws is its own failure; the sections after it still save.
+        try {
+          done.push(await run.current());
+        } catch (error) {
+          done.push({ kind: "failed", text: saveFailureText(asDaemonError(error)) });
+        }
+      }
       setOutcomes(done);
     } finally {
       busy.current = false;
