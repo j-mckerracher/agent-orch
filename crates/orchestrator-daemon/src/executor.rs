@@ -2747,7 +2747,7 @@ impl Inner {
         if !worker_environment::publication_allowed(store, &contract.project_id) {
             return self.refuse_babysit(&task_id, "publication is not allowed for this project");
         }
-        let Some(agent) = babysit_agent(contract) else {
+        let Some(agent) = babysit_agent(contract, |agent| agent_installed(self, agent)) else {
             return self.raise_babysit_question(&task_id, pull_request.number);
         };
         let Some(previous) = store
@@ -5091,12 +5091,36 @@ const BABYSIT_KEEP_GOING: &str = "Keep going";
 
 /// The agent that babysits a finished task's pull request (DPES-1295): the task's own agent when it can, else
 /// the first of Claude Code and GitHub Copilot that can. A babysit never runs on an agent without
-/// pre-execution merge denials, nor above the task's permission level.
-fn babysit_agent(contract: &orchestrator_core::contract::TaskContract) -> Option<String> {
+/// pre-execution merge denials, nor above the task's permission level, nor on an agent whose CLI is not installed.
+fn babysit_agent(
+    contract: &orchestrator_core::contract::TaskContract,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
     std::iter::once(contract.agent.as_str())
         .chain(BABYSIT_AGENTS)
-        .find(|agent| can_babysit(agent, contract.kind, contract.permission))
+        .find(|agent| installed(agent) && can_babysit(agent, contract.kind, contract.permission))
         .map(str::to_owned)
+}
+
+/// Whether the CLI that `agent` launches is installed, so a babysit does not consume events for a launch that
+/// cannot start (DPES-1295). Only installation is checked: no sign-in signal exists for Claude Code, so none is used.
+fn agent_installed(inner: &Inner, agent: &str) -> bool {
+    let (configured, default) = match agent {
+        CLAUDE_AGENT => (&inner.config.claude_program, "claude"),
+        COPILOT_AGENT => (&inner.config.copilot_program, "copilot"),
+        _ => return false,
+    };
+    let program = configured.clone().unwrap_or_else(|| PathBuf::from(default));
+    program_on_path(&program)
+}
+
+/// Whether `program` names an existing file: a path as given, or a bare name found on `PATH`.
+fn program_on_path(program: &Path) -> bool {
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 /// Whether `agent` can babysit a task of `kind` at `level`: it enforces merge denials, it launches at that
