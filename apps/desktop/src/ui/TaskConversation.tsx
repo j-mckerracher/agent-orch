@@ -180,6 +180,7 @@ function SessionThread({
             }}
             onDone={() => grantHold.releaseSoon(cli)}
             onRetry={onRetry}
+            onDismiss={() =>
               setDismissed((current) => {
                 const next = new Set(current);
                 next.add(cli);
