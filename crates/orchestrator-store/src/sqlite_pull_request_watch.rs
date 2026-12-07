@@ -43,6 +43,33 @@ pub struct PullRequestWatch {
     pub check_streaks: BTreeMap<String, u32>,
     /// Why the watch stopped queueing resumes, until the user answers its question.
     pub stopped_reason: Option<String>,
+    /// Where the watch stands. It is independent of the task's state and of `pull_requests.adopted`.
+    pub watch_state: WatchState,
+    /// When the watch state last changed, in Unix milliseconds. Zero when no change was recorded.
+    pub updated_ms: i64,
+}
+
+/// Where the watch of one pull request stands. A watch that is not `Active` queues no resume: a
+/// `Capped` one waits for the user's answer to its cap question, a `Stopped` one was stopped by the
+/// user, and an `Ended` one follows a pull request that merged or closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchState {
+    Active,
+    Capped,
+    Stopped,
+    Ended,
+}
+
+impl WatchState {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "capped" => Some(Self::Capped),
+            "stopped" => Some(Self::Stopped),
+            "ended" => Some(Self::Ended),
+            _ => None,
+        }
+    }
 }
 
 /// A span in which an agent session ran, as RFC 3339 UTC text, padded by two minutes at each end
@@ -81,30 +108,45 @@ impl SqliteStore {
         self.pull_requests_awaiting_events_after(0, "", limit)
     }
 
-    /// Paginated `pull_requests_awaiting_events` starting strictly after
-    /// `(after_changed_ms, after_task_id)`, excluding archived projects so archived or unchanged
-    /// older rows cannot hide later waiting pull requests.
+    /// Paginated watch set, starting strictly after `(after_changed_ms, after_task_id)`. It holds the
+    /// open pull requests whose watch is neither stopped nor ended, and whose task either succeeded or
+    /// waits on the pull request its worker opened. A waiting task counts only while its latest wait is
+    /// that pull request, so a task blocked on a question or a blocker is left out. Archived tasks and
+    /// projects, and discarded tasks, are left out. A capped watch stays, so its cap question is raised
+    /// again when it closes unanswered.
     pub fn pull_requests_awaiting_events_after(
         &self,
         after_changed_ms: i64,
         after_task_id: &str,
         limit: i64,
     ) -> Result<Vec<PullRequestRow>, StoreError> {
-        let waiting = encode(&TaskState::Waiting)?;
+        let (succeeded, waiting) = (encode(&TaskState::Succeeded)?, encode(&TaskState::Waiting)?);
         let after_task_id = after_task_id.to_owned();
         self.call(move |pool| async move {
+            let qualified_columns = PULL_REQUEST_COLUMNS
+                .split(',')
+                .map(|column| format!("p.{}", column.trim()))
+                .collect::<Vec<_>>()
+                .join(", ");
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `PULL_REQUEST_COLUMNS` is a fixed list of column names; every value is bound.
-                "SELECT {PULL_REQUEST_COLUMNS} FROM pull_requests p \
-                 WHERE p.adopted = 1 AND p.state = 'open' \
-                   AND (SELECT t.state FROM tasks t WHERE t.id = p.task_id) = ? \
+                "SELECT {qualified_columns} FROM pull_requests p \
+                 JOIN tasks t ON t.id = p.task_id \
+                 LEFT JOIN pull_request_watch w ON w.task_id = p.task_id \
+                 WHERE p.state = 'open' \
+                   AND t.archived_at IS NULL \
+                   AND t.id NOT IN (SELECT task_id FROM task_discards) \
                    AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.id = p.project_id AND pr.archived_at IS NOT NULL) \
-                   AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
-                        AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
-                        ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
+                   AND COALESCE(w.watch_state, 'active') NOT IN ('stopped', 'ended') \
+                   AND (t.state = ? \
+                        OR (t.state = ? AND p.adopted = 1 \
+                            AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
+                                 AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+                                 ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest')) \
                    AND (p.changed_ms > ? OR (p.changed_ms = ? AND p.task_id > ?)) \
                  ORDER BY p.changed_ms, p.task_id LIMIT ?"
             )))
+            .bind(&succeeded)
             .bind(&waiting)
             .bind(after_changed_ms)
             .bind(after_changed_ms)
@@ -126,7 +168,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let row = sqlx::query(
                 "SELECT attempt_id, last_head_sha, ci_reported_sha, conflict_reported_sha, \
-                        resumes_total, check_streaks_json, stopped_reason \
+                        resumes_total, check_streaks_json, stopped_reason, watch_state, updated_ms \
                  FROM pull_request_watch WHERE task_id = ?",
             )
             .bind(&task_id)
@@ -135,6 +177,7 @@ impl SqliteStore {
             row.map(|row| -> Result<PullRequestWatch, StoreError> {
                 let resumes_total: i64 = row.try_get("resumes_total")?;
                 let streaks: String = row.try_get("check_streaks_json")?;
+                let state: String = row.try_get("watch_state")?;
                 Ok(PullRequestWatch {
                     attempt_id: row.try_get("attempt_id")?,
                     last_head_sha: row.try_get("last_head_sha")?,
@@ -143,6 +186,9 @@ impl SqliteStore {
                     resumes_total: u32::try_from(resumes_total).unwrap_or(u32::MAX),
                     check_streaks: parse_streaks(&streaks)?,
                     stopped_reason: row.try_get("stopped_reason")?,
+                    watch_state: WatchState::parse(&state)
+                        .ok_or_else(|| corrupt("the watch state is not known".to_owned()))?,
+                    updated_ms: row.try_get("updated_ms")?,
                 })
             })
             .transpose()
@@ -271,16 +317,21 @@ impl SqliteStore {
         })
     }
 
-    /// Starts the resume caps over: the resume count and the check streaks go to zero, and the stop
-    /// reason clears. The user's Keep going answer calls it.
-    pub fn reset_pull_request_caps(&self, task_id: &str) -> Result<(), StoreError> {
+    /// Starts the resume caps over: the resume count and the check streaks go to zero. A capped watch
+    /// becomes active again and its stop reason clears. The user's Keep going answer calls it. A stopped
+    /// or ended watch keeps its state.
+    pub fn reset_pull_request_caps(&self, task_id: &str, now_ms: i64) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             sqlx::query(
                 "UPDATE pull_request_watch SET resumes_total = 0, check_streaks_json = '{}', \
-                 stopped_reason = NULL WHERE task_id = ?",
+                 watch_state = CASE WHEN watch_state = 'capped' THEN 'active' ELSE watch_state END, \
+                 stopped_reason = CASE WHEN watch_state = 'capped' THEN NULL ELSE stopped_reason END, \
+                 updated_ms = CASE WHEN watch_state = 'capped' THEN ? ELSE updated_ms END \
+                 WHERE task_id = ?",
             )
+            .bind(now_ms)
             .bind(&task_id)
             .execute(&pool)
             .await?;
@@ -290,8 +341,13 @@ impl SqliteStore {
 
     /// Records the cap that stopped the watch from queueing resumes, for the question that asks the
     /// user. The reason is a short stable word, such as `per_check_cap`. Returns `false`, and writes
-    /// nothing, when the task no longer waits for its pull request.
-    pub fn stop_pull_request_watch(&self, task_id: &str, reason: &str) -> Result<bool, StoreError> {
+    /// nothing, when the task no longer waits for its pull request, or its watch is stopped or ended.
+    pub fn stop_pull_request_watch(
+        &self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
         validate_task_id(task_id)?;
         let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
         self.call(move |pool| async move {
@@ -300,18 +356,125 @@ impl SqliteStore {
                 transaction.commit().await?;
                 return Ok(false);
             };
-            sqlx::query(
-                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason) \
-                 VALUES (?, ?, ?) \
-                 ON CONFLICT (task_id) DO UPDATE SET stopped_reason = excluded.stopped_reason",
+            let written = sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason, watch_state, updated_ms) \
+                 VALUES (?, ?, ?, 'capped', ?) \
+                 ON CONFLICT (task_id) DO UPDATE SET stopped_reason = excluded.stopped_reason, \
+                 watch_state = 'capped', updated_ms = excluded.updated_ms \
+                 WHERE pull_request_watch.watch_state IN ('active', 'capped')",
             )
             .bind(&task_id)
             .bind(&attempt_id)
             .bind(&reason)
+            .bind(now_ms)
             .execute(&mut *transaction)
-            .await?;
+            .await?
+            .rows_affected();
             transaction.commit().await?;
-            Ok(true)
+            Ok(written > 0)
+        })
+    }
+
+    /// Stops the watch of the task's open pull request at the user's request. The task keeps its state,
+    /// so nothing fails or cancels it. Returns `false`, and writes nothing, when the task has no open
+    /// pull request or no attempt, or its watch is already stopped or ended. An ended watch never reopens.
+    pub fn stop_pull_request_watch_by_user(
+        &self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let open: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pull_requests WHERE task_id = ? AND state = 'open')",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let attempt_id = if open {
+                latest_attempt_id(&mut transaction, &task_id).await?
+            } else {
+                None
+            };
+            let Some(attempt_id) = attempt_id else {
+                transaction.commit().await?;
+                return Ok(false);
+            };
+            let written = sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason, watch_state, updated_ms) \
+                 VALUES (?, ?, ?, 'stopped', ?) \
+                 ON CONFLICT (task_id) DO UPDATE SET attempt_id = excluded.attempt_id, \
+                 stopped_reason = excluded.stopped_reason, watch_state = 'stopped', \
+                 updated_ms = excluded.updated_ms \
+                 WHERE pull_request_watch.watch_state IN ('active', 'capped')",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .bind(&reason)
+            .bind(now_ms)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            transaction.commit().await?;
+            Ok(written > 0)
+        })
+    }
+
+    /// Ends the watch of the task's pull request, which merged or closed. `reason` is `merged` or
+    /// `closed`. Returns `false`, and writes nothing, when the task has no attempt or its watch has
+    /// already ended.
+    pub fn end_pull_request_watch(
+        &self,
+        task_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, reason) = (task_id.to_owned(), reason.to_owned());
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let Some(attempt_id) = latest_attempt_id(&mut transaction, &task_id).await? else {
+                transaction.commit().await?;
+                return Ok(false);
+            };
+            let written = sqlx::query(
+                "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason, watch_state, updated_ms) \
+                 VALUES (?, ?, ?, 'ended', ?) \
+                 ON CONFLICT (task_id) DO UPDATE SET attempt_id = excluded.attempt_id, \
+                 stopped_reason = excluded.stopped_reason, watch_state = 'ended', \
+                 updated_ms = excluded.updated_ms \
+                 WHERE pull_request_watch.watch_state <> 'ended'",
+            )
+            .bind(&task_id)
+            .bind(&attempt_id)
+            .bind(&reason)
+            .bind(now_ms)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            transaction.commit().await?;
+            Ok(written > 0)
+        })
+    }
+
+    /// The tasks that wait for their pull request now. The watch reads and resumes only these. The
+    /// other tasks of the watch set have a pull request that is tracked and not read.
+    pub fn tasks_awaiting_pull_requests(&self) -> Result<BTreeSet<String>, StoreError> {
+        let waiting = encode(&TaskState::Waiting)?;
+        self.call(move |pool| async move {
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT t.id FROM tasks t WHERE t.state = ? \
+                 AND (SELECT e.kind FROM events e WHERE e.task_id = t.id \
+                      AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+                      ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest'",
+            )
+            .bind(&waiting)
+            .fetch_all(&pool)
+            .await?;
+            Ok(ids.into_iter().collect())
         })
     }
 }
@@ -365,13 +528,36 @@ async fn awaiting_attempt(
     waiting_attempt(transaction, task_id).await
 }
 
-/// Whether a message may be queued now: the same key is not queued twice, no question holds the
-/// task, and no earlier pull request message waits for the worker.
+/// The task's latest attempt, whatever its state.
+async fn latest_attempt_id(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<Option<String>, StoreError> {
+    let attempt: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_number DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    Ok(attempt)
+}
+
+/// Whether a message may be queued now: the watch is active, the same key is not queued twice,
+/// no question holds the task, and no earlier pull request message waits for the worker.
 async fn may_queue(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     key: &str,
 ) -> Result<bool, StoreError> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT watch_state FROM pull_request_watch WHERE task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    if state.as_deref().is_some_and(|s| s != "active") {
+        return Ok(false);
+    }
     if message_queued(transaction, key).await? {
         return Ok(false);
     }

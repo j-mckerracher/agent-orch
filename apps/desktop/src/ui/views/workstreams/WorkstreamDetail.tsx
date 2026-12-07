@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Loadable } from "../../../daemon/appData";
 import type { TaskRecord } from "../../../daemon/types";
@@ -11,6 +11,7 @@ import { NavLink } from "../../shell/NavLink";
 import { formatAge } from "../../shell/ResourceStrip";
 import { Button, Disclosure, EmptyState, Panel, Pill } from "../../theme";
 import { DependencyGraph } from "./DependencyGraph";
+import { progressLanesOf } from "./graph";
 import { useReviewEvidence } from "./evidence";
 import {
   AddObjectiveForm,
@@ -380,6 +381,7 @@ export function WorkstreamDetail({
   const known = group.unreadReason === null;
   const status = workstreamStatus(group);
   const stateCount = (state: WsTask["state"]) => (known ? group.tasks.filter((task) => task.state === state).length : null);
+  const progressLanes = useMemo(() => progressLanesOf(group, subWorkstreams), [group, subWorkstreams]);
 
   const tasksTab = (
     <>
@@ -521,6 +523,13 @@ export function WorkstreamDetail({
                   <Stat label="Succeeded" value={stateCount("Succeeded")} />
                   <Stat label="Running" value={stateCount("Running")} />
                 </dl>
+                {known ? (
+                  <Panel title="Progress map" headingLevel={2} className="ws-overview-map">
+                    <DependencyGraph title={group.title} tasks={group.tasks} lanes={progressLanes} onOpenLane={onOpenWorkstream} />
+                  </Panel>
+                ) : (
+                  <p role="status">Progress map unknown: {group.unreadReason}</p>
+                )}
                 <ParentReporting group={group} parent={parent} />
                 <SubWorkstreamsPanel group={group} subWorkstreams={subWorkstreams} onOpen={onOpenWorkstream} />
                 <CapHitNote group={group} />
@@ -550,10 +559,7 @@ export function WorkstreamDetail({
             content: !known ? (
               <p role="status">Dependencies unknown: tasks could not be read.</p>
             ) : (
-              <>
-                <DependencyGraph tasks={group.tasks} />
-                <DependencyDetail group={group} reasonId={`${reasonId}-dependency`} />
-              </>
+              <DependencyDetail group={group} reasonId={`${reasonId}-dependency`} />
             ),
           },
           { id: "activity", label: "Activity", content: <ActivityPane group={group} waits={waits} /> },

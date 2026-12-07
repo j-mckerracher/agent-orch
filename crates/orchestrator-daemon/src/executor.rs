@@ -908,12 +908,6 @@ impl Drop for WorkerSlot {
 }
 
 impl Executor {
-    /// The scheduler's shared state, for a test that drives a pass itself (DPES-1296).
-    #[cfg(test)]
-    pub(crate) fn inner(&self) -> &Arc<Inner> {
-        &self.inner
-    }
-
     /// [`Self::start_gated`] with a gate nothing closes.
     #[cfg(test)]
     pub(crate) fn start(store: Arc<SqliteStore>, config: ExecutorConfig) -> Result<Self, String> {
@@ -992,6 +986,12 @@ impl Executor {
     /// The registry the wake scheduler's stall check reads.
     pub(crate) fn board(&self) -> Arc<ActivityBoard> {
         self.inner.board.clone()
+    }
+
+    /// The executor's shared state, for the daemon's own tests.
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// Asks the scheduler to run a pass now (task admitted, retried, finished).

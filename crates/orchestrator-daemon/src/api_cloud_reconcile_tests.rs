@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use orchestrator_cloud::import::{FetchedResult, ReviewRef, ReviewStamp};
 use orchestrator_cloud::limits::CLOUD_RECONCILE_POLLS_PER_TICK;
@@ -29,7 +29,10 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use super::*;
-use crate::executor::Checkout;
+use crate::api::load::tests::{at, close_gate, cpu};
+use crate::api::load::LoadHandle;
+use std::time::{Duration, Instant};
+use crate::executor::{Checkout, Executor, ExecutorConfig};
 
 const PROJECT: &str = "project-1";
 /// A full commit id for tasks that never import: no git step reads it.
@@ -1006,6 +1009,62 @@ fn a_queued_entry_that_cannot_start_keeps_its_place_and_later_entries_still_star
     assert_eq!(attempted, ["a", "b", "c", "d"]);
     let waiting: Vec<&str> = queue.iter().map(|(task, _)| task.as_str()).collect();
     assert_eq!(waiting, ["a", "c", "d"]);
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_closed_load_gate_holds_a_granted_candidate_check_until_the_gate_opens() {
+    let c = candidate();
+    c.fake.import_answers([Imported::Review(c.review_ref())]);
+    c.import();
+    c.grant();
+    let Candidate { store, _temp, .. } = c;
+    let store = Arc::new(store);
+    let load = Arc::new(LoadHandle::default());
+    let last = close_gate(&load);
+    let mut config = ExecutorConfig::for_data_dir(_temp.path());
+    config.load = Arc::clone(&load);
+    let executor = Executor::start(Arc::clone(&store), config).unwrap();
+    let inner = Arc::clone(executor.inner());
+    // The executor's startup pass is the only pass until this test drives one.
+    wait_until("the executor's startup cloud pass", || {
+        inner.cloud_reconcile.last_started.lock().unwrap().is_some()
+            && !inner.cloud_reconcile.polling.load(Ordering::Acquire)
+    });
+    let queued = || -> Vec<String> {
+        inner
+            .cloud_reconcile
+            .check_queue
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect()
+    };
+
+    inner.run_cloud_pass();
+    assert_eq!(queued(), ["task-1"]);
+    assert!(inner.cloud_reconcile.checks.lock().unwrap().is_empty());
+    assert!(store.workspaces_for_task("task-1").unwrap().is_empty());
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Verifying);
+
+    for n in 1..=8 {
+        load.record(cpu(0.0), at(last, n));
+    }
+    inner.run_cloud_pass();
+    assert!(queued().is_empty(), "the open gate starts the held check");
+    wait_until("the started check to end", || {
+        inner.cloud_reconcile.checks.lock().unwrap().is_empty()
+    });
+    assert_eq!(store.get("task-1").unwrap().state, TaskState::Succeeded);
+    executor.shutdown();
 }
 
 #[test]
