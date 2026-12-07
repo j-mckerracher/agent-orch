@@ -30,6 +30,14 @@ Under **Agents**, an installed Codex, Claude Code, or Copilot adapter has a **Te
 
 New tasks wait while the machine is busy. Set CPU, Memory, and Disk limits as whole percents from 50 to 100. The defaults are CPU 80, Memory 85, and Disk 90. Each limit is compared with the average of the last 60 seconds, and 100 turns that check off. Running tasks are never stopped.
 
+## Cloud: GitHub account
+
+**Settings > Cloud** shows the GitHub account that cloud agents act as. Click **Connect GitHub account**, open the address shown on the card, enter the code there, and approve MCAO's access. When GitHub approves, the card shows **Connected as** your GitHub login. **Disconnect** revokes the grant at GitHub and deletes it here.
+
+The token stays on the cloud controller and never reaches this machine. The card shows only the login. If GitHub does not confirm the revoke, the card says so; remove the app at github.com/settings/applications to revoke it yourself.
+
+The card says that GitHub sign-in is not available when the cloud controller has it turned off, which is the default, or when this daemon has no cloud configuration. **Stop waiting** ends a sign-in on this machine. Connect again to start over.
+
 ## Cloud overflow
 
 A queued task can run in the cloud instead of waiting here when this machine stays over its limits. [Cloud overflow](cloud-overflow.md) explains when a task moves. The section titled **When this machine is over its limits** holds the settings below.
