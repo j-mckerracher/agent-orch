@@ -88,6 +88,7 @@ export async function awaitApproval(
   const deadline = control.now() + authorization.expires_in * 1000;
   let intervalSeconds = authorization.interval;
   for (;;) {
+    if (control.stopped()) return { kind: "cancelled" };
     await control.wait(intervalSeconds * 1000);
     if (control.stopped()) return { kind: "cancelled" };
     if (control.now() >= deadline) return { kind: "expired" };

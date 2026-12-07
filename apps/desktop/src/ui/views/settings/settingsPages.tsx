@@ -6,7 +6,7 @@
  * A section hides itself when the daemon cannot do what it controls; a page with no section says so in one line.
  */
 import type { ComponentType } from "react";
-import { useServices } from "../../services";
+import { useGate, useServices } from "../../services";
 import { NotificationsSection } from "./NotificationsSection";
 import { InstalledAdapters } from "./AgentsInventorySection";
 import { AppearanceSection } from "./AppearanceSection";
@@ -39,7 +39,11 @@ export interface SettingsPageDef {
 
 // Takes no settings model: its controls talk to the desktop host (`services.notifications`) and apply on click.
 const Notifications = () => <NotificationsSection client={useServices().notifications} />;
-const GitHubAccount = () => <GitHubAccountSection client={useServices().githubAccount} />;
+const GitHubAccount = () => {
+  const { githubAccount } = useServices();
+  const gate = useGate();
+  return <GitHubAccountSection client={githubAccount} reconnectKey={gate.connected ? 1 : 0} />;
+};
 
 export const PAGES: readonly SettingsPageDef[] = [
   { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },

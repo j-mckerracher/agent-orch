@@ -21,7 +21,8 @@ const AUTHORIZATION: &str = "/v1/github/authorization";
 /// The controller's code and status for a 2xx answer whose shape this client does not know.
 const UNEXPECTED_CODE: &str = "github_unexpected_response";
 const UNEXPECTED_STATUS: u16 = 502;
-
+/// Dedicated code for an unmounted GitHub route on the controller (distinguished from an IAM 404).
+pub const SOURCE_OFF_CODE: &str = "github_source_off";
 /// What the owner types at GitHub. The device code stays on the controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authorization {
@@ -97,36 +98,47 @@ impl GrantStatus {
 }
 
 impl Client {
+    /// Calls a controller GitHub route, tagging an untyped 404 from the controller itself as
+    /// `github_source_off` so an IAM 404 from `Client::control` is never misclassified as source-off.
+    fn github_control(&self, method: Method, path: &str) -> Result<Value> {
+        let reply = self.control(method, path, &[], None)?;
+        match reply.into_body() {
+            Ok(body) => Ok(body),
+            Err(Error::Http {
+                status: 404,
+                ref code,
+                ..
+            }) if code == "http_404" => Err(Error::Http {
+                status: 404,
+                code: SOURCE_OFF_CODE.to_owned(),
+                message: "the controller's GitHub routes are not mounted".to_owned(),
+                retryable: false,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
     /// Starts a device authorization for the owner: `POST /v1/github/authorizations`.
     pub fn github_start(&self) -> Result<Authorization> {
-        decode(
-            self.control(Method::Post, AUTHORIZATIONS, &[], None)?
-                .into_body()?,
-        )
+        decode(self.github_control(Method::Post, AUTHORIZATIONS)?)
     }
 
     /// Polls a pending flow: `POST /v1/github/authorizations/{flow_id}:poll`. The controller answers
     /// `pending` without calling GitHub when the poll comes sooner than the interval.
     pub fn github_poll(&self, flow_id: &str) -> Result<Poll> {
         let path = format!("{AUTHORIZATIONS}/{}:poll", encode(flow_id));
-        decode(self.control(Method::Post, &path, &[], None)?.into_body()?)
+        decode(self.github_control(Method::Post, &path)?)
     }
 
     /// The owner's grant: `GET /v1/github/authorization`.
     pub fn github_status(&self) -> Result<GrantStatus> {
-        let wire: StatusWire = decode(
-            self.control(Method::Get, AUTHORIZATION, &[], None)?
-                .into_body()?,
-        )?;
+        let wire: StatusWire = decode(self.github_control(Method::Get, AUTHORIZATION)?)?;
         GrantStatus::from_wire(wire)
     }
 
     /// Revokes the grant's live tokens at GitHub, then deletes the grant: `DELETE /v1/github/authorization`.
     pub fn github_disconnect(&self) -> Result<Revocation> {
-        decode(
-            self.control(Method::Delete, AUTHORIZATION, &[], None)?
-                .into_body()?,
-        )
+        decode(self.github_control(Method::Delete, AUTHORIZATION)?)
     }
 }
 

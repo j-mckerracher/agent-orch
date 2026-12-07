@@ -33,8 +33,6 @@ pub(super) const SOURCE_OFF: &str = "github_source_off";
 /// Why a status answer is unavailable.
 const REASON_SOURCE_OFF: &str = "source_off";
 const REASON_NOT_CONFIGURED: &str = "cloud_not_configured";
-/// The code of an unmounted route: HTTP 404 with no typed envelope.
-const HTTP_NOT_FOUND: &str = "http_404";
 /// The longest flow id the daemon forwards. The controller's ids are 22 URL-safe characters.
 const MAX_FLOW_ID_LEN: usize = 64;
 
@@ -118,10 +116,11 @@ pub(super) fn github_error(error: CloudError) -> RpcError {
     cloud_error(error)
 }
 
-/// Whether the controller answered a GitHub route as unmounted, which is its GitHub source switched off.
-/// A typed 404, such as `github_flow_unknown`, is a different answer.
+/// Whether the controller answered a GitHub route as unmounted (`github_source_off`), as tagged by
+/// `orchestrator_cloud::Client::github_control`. An IAM 404 (`http_404`) or a typed 404 such as
+/// `github_flow_unknown` is a different answer.
 pub(super) fn is_source_off(error: &CloudError) -> bool {
-    matches!(error, CloudError::Http { status: 404, code, .. } if code.as_str() == HTTP_NOT_FOUND)
+    matches!(error, CloudError::Http { status: 404, code, .. } if code.as_str() == SOURCE_OFF)
 }
 
 /// The status answer for a grant. It holds the login and expiry only, never a token or an account id.

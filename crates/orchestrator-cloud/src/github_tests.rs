@@ -201,7 +201,7 @@ fn an_unmounted_github_route_is_an_untyped_404() {
         .github_status()
         .expect_err("the route is not mounted");
 
-    assert_eq!(refusal(error), (404, "http_404".to_owned()));
+    assert_eq!(refusal(error), (404, "github_source_off".to_owned()));
 }
 
 #[test]
