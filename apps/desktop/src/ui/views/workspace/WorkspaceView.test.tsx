@@ -484,7 +484,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     expect(params.text).toBe("hello global");
     expect(await screen.findByText("hello global")).toBeInTheDocument();
     await waitFor(() => expect(screen.getAllByText(/Orchestrator runtime unavailable/)).toHaveLength(1));
-    expect(screen.getByText("Recorded by the daemon.")).toBeInTheDocument();
+    expect(await screen.findByText("Recorded by the daemon.")).toBeInTheDocument();
     expect(screen.queryByText(/SIMULATED/)).toBeNull();
     expect(screen.queryByText(/Hello from the runtime/)).toBeNull();
     await waitFor(() => expect(box).toHaveValue(""));
@@ -616,7 +616,7 @@ describe("workspace view, live (daemon-derived) mode", () => {
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
     await user.type(screen.getByRole("textbox", { name: "Message Global orchestrator" }), "more");
-    expect(screen.getByRole("button", { name: "Queue message to Global orchestrator" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Queue message to Global orchestrator" })).toBeEnabled());
     expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
     const reads = fake.callsTo("conversations.get").length;
     await waitFor(() => expect(fake.callsTo("conversations.get").length).toBeGreaterThan(reads), { timeout: 3000 });
@@ -711,7 +711,9 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const effort = screen.getByRole("combobox", { name: "Effort" });
     await waitFor(() => expect(effort).toBeEnabled());
     await user.selectOptions(effort, "high");
+    await waitFor(() => expect(send).toBeDisabled());
     await user.type(box, "second");
+    await waitFor(() => expect(send).toBeEnabled());
     await user.click(send);
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
     expect(fake.callsTo("conversations.send")[1]!.params).toMatchObject({
@@ -1374,6 +1376,7 @@ describe("composer keys", () => {
     await user.type(box, "slow{Enter}");
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
+    await waitFor(() => expect(screen.queryByText("Sending…")).toBeNull());
     await user.type(box, "more{Enter}");
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
     expect(fake.callsTo("conversations.send")[1]!.params).toMatchObject({ text: "more", delivery: "queue" });
@@ -1833,6 +1836,7 @@ describe("pictures in the composer", () => {
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove dot.png" })).toBeNull());
     await user.type(composer, "text only");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message to Global orchestrator" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
     await waitFor(() => expect(fake.callsTo("conversations.send")).toHaveLength(2));
     expect(fake.callsTo("conversations.send")[1]!.params).toMatchObject({ text: "text only" });
