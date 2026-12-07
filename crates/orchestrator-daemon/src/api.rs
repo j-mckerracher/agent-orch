@@ -2302,6 +2302,23 @@ impl DaemonApi {
             .and_then(|origin| origin.request_text);
         value["request_text"] = json!(request);
         value["waiting_on"] = self.waiting_on(record)?;
+        let placement = self
+            .store
+            .cloud_placement(&record.contract.id)
+            .map_err(map_store_error)?;
+        value["placement"] = json!(placement.as_ref().map(|_| "cloud"));
+        value["placement_reason"] = placement
+            .as_ref()
+            .and_then(|placed| serde_json::from_str::<Value>(&placed.reason_json).ok())
+            .unwrap_or(Value::Null);
+        value["placement_target"] = match (&placement, &record.contract.cloud_overflow) {
+            (Some(_), Some(consent)) => json!({
+                "agent": consent.agent,
+                "model": consent.model,
+                "thinking": consent.thinking,
+            }),
+            _ => Value::Null,
+        };
         let workstream_bytes = self
             .store
             .workstream_bytes_by_attempt(&record.contract.id)

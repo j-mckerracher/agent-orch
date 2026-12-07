@@ -9,8 +9,8 @@
 //! * Result:
 //!   `{ as_of_sequence, epoch, limits{max_concurrent_workers,
 //!   max_workers_per_project}, dispatch_blocked, running[{task_id, project_id,
-//!   agent}], queued[{task_id, project_id, position|null, waiting_reason,
-//!   waiting_on|null, waiting_detail|null, load?}] }`.
+//!   agent, placement, placement_reason, placement_target}], queued[{task_id, project_id, position|null,
+//!   waiting_reason, waiting_on|null, waiting_detail|null, load?, placement, placement_reason, placement_target}] }`.
 //! * `waiting_reason` is `dependency`, `decision`, `global_cap`, `project_cap`,
 //!   `approval`, `load` or `other`. `decision` means the task has a question open for the
 //!   user (`waiting_detail` `open_question`). `load` means the machine load gate is closed; the entry
@@ -20,14 +20,17 @@
 //!   decides. Only `Queued` tasks appear; `Created` tasks are not admitted. A `Waiting` task
 //!   (its worker ended its turn to wait for a reply) is in neither list; one with a reply to
 //!   deliver resumes under the same caps, so it can take a slot a queued task would get.
-//! * Cloud-target tasks are in neither list. `cloud{running, queued}` counts them. They hold no local
-//!   slot and have no local position (DPES-882).
+//! * Cloud-target tasks that overflow did not place are in neither list. `cloud{running, queued}` counts every
+//!   cloud-target task. A task overflow placed on the cloud (DPES-1296) is listed in `running` or `queued` with
+//!   `placement: "cloud"`, its stored `placement_reason`, and the `placement_target` agent, model and thinking
+//!   level that runs it. A placed queued entry has no local position and waits as `cloud_pending`.
 //! * `position` is the 1-based "up next" order: tasks the scheduler starts on
 //!   the next pass come first, then capacity-blocked tasks in the fair
 //!   (round-robin over projects, continuing from the executor's fairness
 //!   cursor) order a pass without capacity limits would start them. Tasks that
 //!   cannot start for a reason other than capacity have `position: null`.
-//!   `queued` is sorted by position (nulls last), then task id.
+//!   `queued` is sorted by position (nulls last), then task id. Placed entries come after every
+//!   local entry.
 //! * `as_of_sequence` is the latest event sequence the snapshot reflects. The
 //!   task list is read between two reads of that sequence and retried when it
 //!   moved, so `tasks.list` read at the same sequence agrees with it. If the
@@ -45,7 +48,7 @@ use orchestrator_core::load_gate::LoadHold;
 use orchestrator_core::scheduler::{
     RejectionReason, SchedulerLimits, SchedulerSnapshot, StartGate, WaitingReason,
 };
-use orchestrator_store::TaskRecord;
+use orchestrator_store::{PlacedTask, TaskRecord};
 
 use super::*;
 
@@ -64,6 +67,8 @@ struct RunningEntry {
     agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     stalled: Option<super::wake::TaskStall>,
+    #[serde(flatten)]
+    placement: PlacementView,
 }
 
 #[derive(Serialize)]
@@ -76,6 +81,49 @@ struct QueuedEntry {
     waiting_detail: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     load: Option<LoadWait>,
+    #[serde(flatten)]
+    placement: PlacementView,
+}
+
+/// What a placed task adds to its queue entry (DPES-1296). A local task carries the default: every field is `null`.
+#[derive(Serialize, Default)]
+struct PlacementView {
+    /// `"cloud"` for a task overflow placed on the cloud, `null` for a local one.
+    placement: Option<&'static str>,
+    /// The reason the task was placed with, as the daemon recorded it. `null` when the row holds none.
+    placement_reason: Option<Value>,
+    /// The cloud agent, model and thinking level that run the task.
+    placement_target: Option<PlacementTarget>,
+}
+
+#[derive(Serialize)]
+struct PlacementTarget {
+    agent: String,
+    model: String,
+    thinking: String,
+}
+
+impl PlacementView {
+    fn of(placed: &PlacedTask) -> Self {
+        Self::cloud(
+            placed.record.contract.cloud_overflow.as_ref(),
+            placed.reason_json.as_deref(),
+        )
+    }
+
+    /// The view of a task placed on the cloud: the stored reason as JSON, which is `null` when it does not parse,
+    /// and the cloud agent, model and thinking level its consent names.
+    fn cloud(consent: Option<&CloudOverflowConsent>, reason_json: Option<&str>) -> Self {
+        Self {
+            placement: Some("cloud"),
+            placement_reason: reason_json.and_then(|json| serde_json::from_str(json).ok()),
+            placement_target: consent.map(|consent| PlacementTarget {
+                agent: consent.agent.clone(),
+                model: consent.model.clone(),
+                thinking: consent.thinking.clone(),
+            }),
+        }
+    }
 }
 
 /// The meter that holds new starts back, in whole percents.
@@ -120,6 +168,8 @@ pub(super) struct Reading {
     pub(super) sequence: i64,
     /// Local tasks, and the cloud tasks a local task depends on (`local_scheduler_records`).
     pub(super) tasks: Vec<TaskRecord>,
+    /// Placed tasks (DPES-1296) that are queued or running. The local scheduler never reads them.
+    pub(super) placed: Vec<PlacedTask>,
     pub(super) workspaces: Vec<Workspace>,
     projects: Vec<Project>,
     /// Tasks with a question open for the user; the scheduler holds them back.
@@ -181,6 +231,10 @@ impl DaemonApi {
                 Ok(Reading {
                     sequence,
                     tasks: local_scheduler_records(&self.store).map_err(map_store_error)?,
+                    placed: self
+                        .store
+                        .placed_tasks_in(&[TaskState::Queued, TaskState::Running])
+                        .map_err(map_store_error)?,
                     workspaces: self.store.list_workspaces().map_err(map_store_error)?,
                     projects: self.store.list_projects().map_err(map_store_error)?,
                     open_questions: self
@@ -347,7 +401,24 @@ pub(super) fn build_snapshot(
                 |session| session.adapter.clone(),
             ),
             stalled: None,
+            placement: PlacementView::default(),
         })
+        .chain(
+            reading
+                .placed
+                .iter()
+                .filter(|placed| placed.record.state == TaskState::Running)
+                .map(|placed| RunningEntry {
+                    task_id: placed.record.contract.id.clone(),
+                    project_id: placed.record.contract.project_id.clone(),
+                    agent: placed.record.contract.cloud_overflow.as_ref().map_or_else(
+                        || placed.record.contract.agent.clone(),
+                        |consent| consent.agent.clone(),
+                    ),
+                    stalled: None,
+                    placement: PlacementView::of(placed),
+                }),
+        )
         .collect();
     running.sort_by(|left, right| left.task_id.cmp(&right.task_id));
 
@@ -387,12 +458,35 @@ pub(super) fn build_snapshot(
                 waiting_on,
                 waiting_detail: detail,
                 load,
+                placement: PlacementView::default(),
             }
         })
+        .chain(
+            reading
+                .placed
+                .iter()
+                .filter(|placed| placed.record.state == TaskState::Queued)
+                .map(|placed| QueuedEntry {
+                    task_id: placed.record.contract.id.clone(),
+                    project_id: placed.record.contract.project_id.clone(),
+                    position: None,
+                    waiting_reason: WaitingReason::Other.as_str(),
+                    waiting_on: None,
+                    waiting_detail: Some("cloud_pending"),
+                    load: None,
+                    placement: PlacementView::of(placed),
+                }),
+        )
         .collect();
     queued.sort_by(|left, right| {
-        let key =
-            |entry: &QueuedEntry| (entry.position.unwrap_or(usize::MAX), entry.task_id.clone());
+        // A task overflow placed on the cloud sorts after every local queued task (DPES-1296).
+        let key = |entry: &QueuedEntry| {
+            (
+                entry.placement.placement.is_some(),
+                entry.position.unwrap_or(usize::MAX),
+                entry.task_id.clone(),
+            )
+        };
         key(left).cmp(&key(right))
     });
 
