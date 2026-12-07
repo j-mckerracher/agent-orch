@@ -531,17 +531,18 @@ impl DaemonApi {
     /// message, or directly when no adopted row exists, so the executor cannot resume the task
     /// while GitHub is being read.
     fn keep_watching(&self, task_id: &str) -> bool {
+        let now_ms = self.holds_now_ms();
         let row = match self.store.pull_request(task_id) {
             Ok(row) => row,
             Err(_) => return false,
         };
-        if self.store.reset_pull_request_caps(task_id).is_err() {
+        if self.store.reset_pull_request_caps(task_id, now_ms).is_err() {
             return false;
         }
         let Some(row) = row else {
             return true;
         };
-        let now_ms = u64::try_from(self.holds_now_ms()).unwrap_or(0);
+        let now_ms = u64::try_from(now_ms).unwrap_or(0);
         self.pr_watch_one(&row, now_ms).is_ok()
     }
 

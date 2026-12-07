@@ -183,6 +183,11 @@ lock, a file, the network or another thread. A sample that finishes after the
 service is dropped is not delivered, but a delivery already under way is not
 recalled.
 
+The machine load gate also holds a cloud candidate's local check (DPES-1296).
+While the gate is closed, the check claims no check slot and provisions no
+workspace, and the candidate waits queued until the gate opens. Checks already
+running are not affected.
+
 ## Library choice: sysinfo 0.40.1
 
 - License MIT. MSRV 1.95 (workspace toolchain 1.95+).

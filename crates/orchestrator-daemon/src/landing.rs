@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::health_audit::HealthBeat;
 
-use orchestrator_core::contract::DeliveryPolicy;
+use orchestrator_core::contract::{DeliveryPolicy, TaskKind};
 use orchestrator_core::landing::PrState;
 use orchestrator_core::orchestrator_action::{Action, ActionKind as ProposalKind};
 use orchestrator_core::project_mode::ProjectMode;
@@ -61,6 +61,8 @@ pub(super) const SETTLE_READS: u8 = 3;
 const SCHEDULE_CAP: usize = 1_000;
 /// Pending merge proposals read when a pull request moves.
 const SUPERSEDE_PAGE: usize = 200;
+/// Open pull requests per store page, when the poller lists every one it watches.
+const PULL_REQUEST_PAGE: i64 = 500;
 
 #[derive(Default)]
 struct Signal {
@@ -368,12 +370,12 @@ impl DaemonApi {
         report
     }
 
-    /// The tasks to read this tick: delivery by pull request, in a project that is not archived and
-    /// not `local-only`, whose pull request is not yet merged or closed, and whose backoff has passed,
-    /// the longest-unread first so no task starves behind others. A succeeded task is watched while its
-    /// pull request is open. So is a waiting or running task whose adopted pull request is open
-    /// (`pr_adopt`): its worker opened that pull request and MCAO follows it through the wait.
-    /// At most 20 of them. The flag says whether any task is watched at all, due or not.
+    /// The tasks to read this tick: delivery by pull request, in a project that is not archived and not
+    /// `local-only`, whose backoff has passed, the longest-unread first so no task starves behind others.
+    /// An implement task that is succeeded, waiting, or running is read while its stored pull request is
+    /// open. One with no stored pull request is read by its pushed branch until a pull request is found,
+    /// unless its pull request already settled. Archived and discarded tasks are not read. At most 20 of
+    /// them. The flag says whether any task is watched at all, due or not.
     fn watched_tasks(&self, now_ms: u64) -> Result<(Vec<Watched>, bool), ()> {
         let tasks = self.store.list().map_err(|_| ())?;
         let archived: BTreeSet<String> = self
@@ -382,32 +384,35 @@ impl DaemonApi {
             .map_err(|_| ())?
             .into_iter()
             .collect();
-        let rows: BTreeMap<String, PullRequestRow> = self
+        let inactive = self
             .store
-            .list_pull_requests(None, 1_000)
-            .map_err(|_| ())?
-            .into_iter()
-            .map(|row| (row.task_id.clone(), row))
-            .collect();
+            .archived_or_discarded_task_ids()
+            .map_err(|_| ())?;
+        let settled = self
+            .store
+            .settled_pull_request_task_ids()
+            .map_err(|_| ())?;
+        let open = self.open_pull_requests()?;
         let mut modes: HashMap<String, bool> = HashMap::new();
         let mut watched: Vec<(u64, Watched)> = Vec::new();
         let mut any_open = false;
         for task in tasks {
             let project_id = &task.contract.project_id;
-            if task.contract.delivery != DeliveryPolicy::PullRequest
+            let watchable = matches!(
+                task.state,
+                TaskState::Succeeded | TaskState::Waiting | TaskState::Running
+            );
+            if !watchable
+                || task.contract.kind != TaskKind::Implement
+                || task.contract.delivery != DeliveryPolicy::PullRequest
                 || archived.contains(project_id)
+                || inactive.contains(&task.contract.id)
             {
                 continue;
             }
-            let row = rows.get(&task.contract.id);
-            // A pull request the worker opened is watched through its wait, and while the worker runs again.
-            let adopted = row.is_some_and(|row| row.adopted && row.state == PrState::Open);
-            let watched_state = task.state == TaskState::Succeeded
-                || (adopted && matches!(task.state, TaskState::Waiting | TaskState::Running));
-            if !watched_state {
-                continue;
-            }
-            if row.is_some_and(|row| row.state != PrState::Open) {
+            let row = open.get(&task.contract.id);
+            if row.is_none() && settled.contains(&task.contract.id) {
+                // The task's pull request settled (merged or closed), so there is nothing to read.
                 continue;
             }
             let aims_at_a_pull_request = match modes.get(project_id) {
@@ -436,8 +441,8 @@ impl DaemonApi {
                 Some(row) => row.branch.clone(),
                 None => match self.store.workspaces_for_task(&task.contract.id) {
                     Ok(spaces) => match spaces.last() {
-                        Some(space) => space.branch.clone(),
-                        None => continue,
+                        Some(space) if !space.is_in_place() => space.branch.clone(),
+                        _ => continue,
                     },
                     Err(_) => continue,
                 },
@@ -458,6 +463,26 @@ impl DaemonApi {
             watched.into_iter().map(|(_, task)| task).collect(),
             any_open,
         ))
+    }
+
+    /// Every open pull request, by task. Paged through the store, so no count caps what is watched.
+    fn open_pull_requests(&self) -> Result<BTreeMap<String, PullRequestRow>, ()> {
+        let mut rows: BTreeMap<String, PullRequestRow> = BTreeMap::new();
+        let mut after = (0_i64, String::new());
+        loop {
+            let page = self
+                .store
+                .list_open_pull_requests_after(after.0, &after.1, PULL_REQUEST_PAGE)
+                .map_err(|_| ())?;
+            let full = i64::try_from(page.len()).is_ok_and(|len| len == PULL_REQUEST_PAGE);
+            if let Some(last) = page.last() {
+                after = (last.changed_ms, last.task_id.clone());
+            }
+            rows.extend(page.into_iter().map(|row| (row.task_id.clone(), row)));
+            if !full {
+                return Ok(rows);
+            }
+        }
     }
 
     /// The GitHub repository a project's `origin` names. A project whose root is not a Git work
@@ -506,7 +531,8 @@ impl DaemonApi {
         Ok(Some((number, self.github.view(repo, number)?)))
     }
 
-    /// Stores what a read found and supersedes the merge cards it outdates.
+    /// Stores what a read found, ends the watch of a pull request that merged or closed, and supersedes
+    /// the merge cards it outdates.
     pub(super) fn store_one(
         &self,
         task: &Watched,
@@ -518,7 +544,8 @@ impl DaemonApi {
         let seen = seen_of(task, number, view);
         let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
         let previous = self.store.pull_request(&task.task_id).ok().flatten();
-        if previous.as_ref().is_some_and(|row| row.adopted) {
+        // A pull request stays in the repository it was first read from, whoever opened it.
+        if previous.is_some() {
             let bound = self
                 .store
                 .pull_request_repo(&task.task_id)
@@ -538,11 +565,21 @@ impl DaemonApi {
                 .record_pull_request_merge_sha(&task.project_id, number, merge_sha)
                 .map_err(|_| GitHubError::Failed("store"))?;
         }
+
         let change = self
             .store
             .observe_pull_request(&seen, now)
             .map_err(|_| GitHubError::Failed("store"))?;
-        // The first repository a pull request is read from stays its repository: a merge grant
+        let ended = match view.state {
+            PrState::Merged => Some("merged"),
+            PrState::Closed => Some("closed"),
+            _ => None,
+        };
+        if let Some(reason) = ended {
+            self.store
+                .end_pull_request_watch(&task.task_id, reason, now)
+                .map_err(|_| GitHubError::Failed("store"))?;
+        }
         // merges nowhere else.
         self.store
             .bind_pull_request_repo(&task.task_id, repo.owner(), repo.name())

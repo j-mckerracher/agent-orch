@@ -596,6 +596,52 @@ fn landing_poller_records_a_merge_made_by_anyone_and_stops_watching() {
 }
 
 #[test]
+fn landing_tick_discovers_unclaimed_branch_pr_and_binds_repo() {
+    let l = landing();
+    assert!(l.api.store.pull_request(&l.task).unwrap().is_none());
+
+    l.tick(now());
+
+    let row = l.row();
+    assert_eq!(row.number, NUMBER);
+    assert!(
+        !row.adopted,
+        "a pull request found by its branch is not adopted"
+    );
+    assert_eq!(
+        l.api.store.pull_request_repo(&l.task).unwrap(),
+        Some(("acme".to_owned(), "widgets".to_owned()))
+    );
+}
+
+#[test]
+fn landing_tick_ends_watch_when_pr_merges_or_closes() {
+    for (state, reason) in [
+        (orchestrator_core::landing::PrState::Merged, "merged"),
+        (orchestrator_core::landing::PrState::Closed, "closed"),
+    ] {
+        let l = landing();
+        let t = now();
+        l.tick(t);
+        let mut settled = view(NUMBER, BRANCH);
+        settled.merge_sha = (reason == "merged").then(|| "e".repeat(40));
+        settled.state = state;
+        l.github.set_pull_request(&l.repo, settled);
+
+        l.tick(t + BUSY_INTERVAL_MS);
+
+        let watch = l
+            .api
+            .store
+            .pull_request_watch(&l.task)
+            .unwrap()
+            .expect("a watch row");
+        assert_eq!(watch.watch_state, orchestrator_store::WatchState::Ended);
+        assert_eq!(watch.stopped_reason.as_deref(), Some(reason));
+    }
+}
+
+#[test]
 fn landing_poller_backs_off_by_doubling_and_caps_at_fifteen_minutes() {
     let l = landing();
     let mut at = now();
