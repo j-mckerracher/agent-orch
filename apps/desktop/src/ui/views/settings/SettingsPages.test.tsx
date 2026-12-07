@@ -20,8 +20,8 @@ describe("Settings pages", () => {
       "Agent Permissions",
       "Orchestrator",
       "Repositories",
+      "Cloud",
       "Storage",
-      "Notifications",
       "Appearance",
     ]);
     expect(PAGES.map((page) => page.id)).toEqual(["agents", "limits", "permissions", "orchestrator", "repositories", "cloud", "storage", "notifications", "appearance"]);
