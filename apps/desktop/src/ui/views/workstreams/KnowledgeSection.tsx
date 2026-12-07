@@ -23,7 +23,7 @@ import type {
   KnowledgeSource,
   SurfaceResult,
 } from "../../../sources/surfaces/types";
-import { useAction } from "../../action";
+import { ActionStatus, useAction, useKeyedActions, type Outcome } from "../../action";
 import { basename } from "../../format";
 import { useGate, useServices, useSurface, type SurfaceState } from "../../services";
 import { Badge, Button, Disclosure, Markdown, Pill } from "../../theme";
@@ -87,7 +87,8 @@ async function readIndex(source: KnowledgeSource, owner: KnowledgeOwner, pages: 
 
 /**
  * The index, read again on `reload`, on the poll and on focus, so an orchestrator's write shows without a reload. The last
- * answer for the same owner stays on screen while a refresh loads.
+ * good index for the same owner stays on screen while a refresh loads, and while a further page of removed documents fails;
+ * `olderFailure` says why that page did not load.
  */
 function useKnowledgeIndex(source: KnowledgeSource, owner: KnowledgeOwner, enabled: boolean, pages: number) {
   const [nonce, setNonce] = useState(0);
@@ -100,11 +101,23 @@ function useKnowledgeIndex(source: KnowledgeSource, owner: KnowledgeOwner, enabl
     source.provenance,
     enabled ? { pollMs: KNOWLEDGE_POLL_MS, onFocus: true } : undefined,
   );
-  const last = useRef<SurfaceState<KnowledgeSnapshot> | null>(null);
-  if (loaded.status !== "loading") last.current = loaded;
-  const kept = last.current;
-  const result = loaded.status === "loading" && kept?.status === "ok" && kept.data.owner.kind === owner.kind && kept.data.owner.id === owner.id ? kept : loaded;
-  return { result, reload: () => setNonce((value) => value + 1) };
+  const lastGood = useRef<SurfaceState<KnowledgeSnapshot> | null>(null);
+  if (loaded.status === "ok") lastGood.current = loaded;
+  const good = lastGood.current;
+  const kept = good?.status === "ok" && sameOwner(good.data, owner) ? good : null;
+  let result: SurfaceState<KnowledgeSnapshot> = loaded;
+  let olderFailure: string | null = null;
+  if (loaded.status === "loading" && kept !== null) {
+    result = kept;
+  } else if (loaded.status !== "loading" && loaded.status !== "ok" && pages > 1 && kept !== null) {
+    result = kept;
+    olderFailure = loaded.reason;
+  }
+  return { result, olderFailure, loading: loaded.status === "loading", reload: () => setNonce((value) => value + 1) };
+}
+
+function sameOwner(snapshot: KnowledgeSnapshot, owner: KnowledgeOwner): boolean {
+  return snapshot.owner.kind === owner.kind && snapshot.owner.id === owner.id;
 }
 
 /** One declared repository's documents on a workstream's Knowledge tab: read only, as the workers of that workstream see them. */
@@ -115,20 +128,19 @@ function InheritedRepository({ projectId, onOpen }: { projectId: string; onOpen?
   const name = basename(projectId);
   const loaded = useSurface(() => source.list(owner), `inherited-knowledge:${projectId}`, source.provenance);
   const [shown, setShown] = useState<KnowledgeDocument | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const rows = useKeyedActions<string>();
 
-  const view = async (key: string) => {
+  const view = (key: string) => {
     if (shown?.key === key) {
       setShown(null);
       return;
     }
-    const result = await source.get(owner, key);
-    if (result.status === "ok") {
-      setFailure(null);
+    void rows.run(key, "Opening…", async (): Promise<Outcome> => {
+      const result = await source.get(owner, key);
+      if (result.status !== "ok") throw new Error(`${key} could not be read. ${result.reason}`);
       setShown(result.data);
-    } else {
-      setFailure(`${key} could not be read. ${result.reason}`);
-    }
+      return { kind: "saved", text: `Opened ${key}.` };
+    });
   };
 
   return (
@@ -161,9 +173,15 @@ function InheritedRepository({ projectId, onOpen }: { projectId: string; onOpen?
               </div>
               <p className="ws-doc-summary">{doc.summary}</p>
               <div className="ws-row">
-                <Button aria-label={`View document ${doc.key} of ${name}`} aria-expanded={shown?.key === doc.key} onClick={() => void view(doc.key)}>
+                <Button
+                  aria-label={`View document ${doc.key} of ${name}`}
+                  aria-expanded={shown?.key === doc.key}
+                  pending={rows.actionFor(doc.key).pending}
+                  onClick={() => view(doc.key)}
+                >
                   View
                 </Button>
+                {rows.actionFor(doc.key).state.phase === "idle" ? null : <ActionStatus action={rows.actionFor(doc.key)} />}
               </div>
               {shown?.key === doc.key && (
                 <div className="ws-doc-body">
@@ -173,11 +191,6 @@ function InheritedRepository({ projectId, onOpen }: { projectId: string; onOpen?
             </li>
           ))}
         </ul>
-      )}
-      {failure !== null && (
-        <p className="ws-reason" role="status">
-          {failure}
-        </p>
       )}
     </div>
   );
@@ -190,6 +203,8 @@ function KnowledgeBody({
   live,
   reload,
   showOlder,
+  olderLoading,
+  olderFailure,
   declaredRepositories,
   onOpenRepositoryKnowledge,
 }: {
@@ -201,12 +216,19 @@ function KnowledgeBody({
   reload: () => void;
   /** Shows the next page of removed documents. */
   showOlder: () => void;
+  /** A further page of removed documents is loading. */
+  olderLoading: boolean;
+  /** Why a further page of removed documents did not load; the rows on screen are the last that did. */
+  olderFailure: string | null;
   declaredRepositories: readonly string[];
   onOpenRepositoryKnowledge?: (projectId: string) => void;
 }) {
   const { surfaces } = useServices();
   const source = surfaces.knowledge;
+  // Save, Add and Remove share one result under the index, and one runs at a time.
   const action = useAction();
+  // View, Edit, Confirm and Restore keep their own result beside their row.
+  const rows = useKeyedActions<string>();
   const [target, setTarget] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [shown, setShown] = useState<KnowledgeDocument | null>(null);
@@ -215,10 +237,13 @@ function KnowledgeBody({
   const { documents, archived, limits, budget, archiveHasMore } = snapshot;
   const workstream = owner.kind === "workstream";
   const blocked = access ?? (snapshot.ownerArchived ? (workstream ? ARCHIVED_REASON : ARCHIVED_REPOSITORY_REASON) : null);
-  const busy = action.pending;
+  // A row's Confirm or Restore is a write too: while one runs, the other writes wait for it.
+  const rowWriting =
+    documents.some((doc) => rows.actionFor(`confirm:${doc.key}`).pending) || archived.some((row) => rows.actionFor(`restore:${row.id}`).pending);
+  const busy = action.pending || rowWriting;
   const writeOff = blocked !== null || busy;
-  const mine = (control: string) => busy && target === control;
-  const waiting = (control: string) => busy && target !== control;
+  const mine = (control: string) => action.pending && target === control;
+  const waiting = (control: string) => busy && !mine(control);
   const instructions = documents.find((doc) => doc.kind === "instructions") ?? null;
   const references = documents.filter((doc) => doc.kind === "reference");
   // The form checks a draft before it is sent, and names the refusal the core would give it. Nothing is sent meanwhile.
@@ -240,6 +265,15 @@ function KnowledgeBody({
   const forgetDocument = (key: string) => {
     setShown((doc) => (doc?.key === key ? null : doc));
     setEditing((edit) => (edit?.key === key ? null : edit));
+  };
+
+  /** The result of one row's control, beside that row. Nothing shows while the control is idle. */
+  const rowStatus = (key: string) => {
+    const rowAction = rows.actionFor(key);
+    if (rowAction.state.phase === "idle") return null;
+    const isWrite = key.startsWith("confirm:") || key.startsWith("restore:");
+    const guarded = isWrite ? { ...rowAction, retry: () => { if (!writeOff) rowAction.retry(); } } : rowAction;
+    return <ActionStatus action={guarded} />;
   };
 
   /** A refusal in the core's words: the sentence, and the code and field a test or a support person can read. */
@@ -277,31 +311,61 @@ function KnowledgeBody({
     });
   };
 
+  /**
+   * Sends one row's write under that row's own result: pending on its button, the answer beside the row, and Retry on a
+   * refusal or a failure. `done` runs once the write is saved.
+   */
+  const performRow = <T,>(
+    key: string,
+    label: string,
+    send: () => Promise<KnowledgeReceipt<T>>,
+    answer: (result: T) => Status,
+    done?: () => void,
+  ): Promise<void> => {
+    const run = async (): Promise<Outcome> => {
+      try {
+        const receipt = await send();
+        const next: Status = receipt.simulated ? { tone: "info", text: receipt.notice } : answer(receipt.result);
+        if (!receipt.simulated) reload();
+        if (next.tone === "ok") done?.();
+        return { kind: next.tone === "bad" ? "failed" : "saved", text: next.text };
+      } catch (error) {
+        return { kind: "failed", text: changeFailedText(asDaemonError(error), owner.kind) };
+      }
+    };
+    return rows.run(key, label, run);
+  };
+
   const setAnswer = (result: KnowledgeSetResult): Status =>
     result.outcome === "refused"
       ? refused(result.refusal, result.field, result.bytes, result.budget)
       : { tone: "ok", text: savedText(result.outcome, result.key) };
 
-  /** Reads one document with its body, or says why it could not be read. */
-  const read = async (key: string): Promise<KnowledgeDocument | null> => {
+  /** Reads one document with its body; a read that fails throws the sentence its row shows. */
+  const read = async (key: string): Promise<KnowledgeDocument> => {
     const result = await source.get(owner, key);
     if (result.status === "ok") return result.data;
-    setStatus({ tone: "bad", text: `${key} could not be read. ${result.reason}` });
-    return null;
+    throw new Error(`${key} could not be read. ${result.reason}`);
   };
 
-  const view = async (key: string) => {
+  const view = (key: string) => {
     if (shown?.key === key) {
       setShown(null);
       return;
     }
-    const doc = await read(key);
-    if (doc) setShown(doc);
+    void rows.run(`view:${key}`, "Opening…", async (): Promise<Outcome> => {
+      setShown(await read(key));
+      return { kind: "saved", text: `Opened ${key}.` };
+    });
   };
 
-  const openEdit = async (key: string) => {
-    const doc = await read(key);
-    if (doc) setEditing({ key, kind: doc.kind, title: doc.title, summary: doc.summary, body: doc.body, confirmedAtMs: doc.confirmedAtMs });
+  const openEdit = (key: string) => {
+    const open = async (): Promise<Outcome> => {
+      const doc = await read(key);
+      setEditing({ key, kind: doc.kind, title: doc.title, summary: doc.summary, body: doc.body, confirmedAtMs: doc.confirmedAtMs });
+      return { kind: "saved", text: `Editing ${key}.` };
+    };
+    void rows.run(`open:${key}`, "Opening…", open);
   };
 
   const saveEdit = () => {
@@ -335,7 +399,7 @@ function KnowledgeBody({
   };
 
   const confirm = (key: string) =>
-    perform(
+    void performRow(
       `confirm:${key}`,
       "Confirming…",
       () => source.confirm(owner, key),
@@ -353,7 +417,7 @@ function KnowledgeBody({
     );
 
   const restore = (row: KnowledgeArchived) =>
-    perform(
+    void performRow(
       `restore:${row.id}`,
       "Restoring…",
       () => source.restore(owner, row.id),
@@ -425,31 +489,46 @@ function KnowledgeBody({
             </div>
           </form>
         ) : (
-          <div className="ws-row">
-            <Button aria-label={`View document ${doc.key}`} aria-expanded={shown?.key === doc.key} onClick={() => void view(doc.key)}>
-              View
-            </Button>
-            <Button aria-label={`Edit document ${doc.key}`} disabled={writeOff} onClick={() => void openEdit(doc.key)}>
-              Edit
-            </Button>
-            <Button
-              aria-label={`Confirm document ${doc.key}`}
-              pending={mine(`confirm:${doc.key}`)}
-              disabled={blocked !== null || waiting(`confirm:${doc.key}`)}
-              onClick={() => void confirm(doc.key)}
-            >
-              Confirm
-            </Button>
-            <Button
-              aria-label={`Remove document ${doc.key}`}
-              pending={mine(`remove:${doc.key}`)}
-              disabled={blocked !== null || waiting(`remove:${doc.key}`)}
-              onClick={() => void remove(doc.key)}
-            >
-              Remove
-            </Button>
-          </div>
+          <>
+            <div className="ws-row">
+              <Button
+                aria-label={`View document ${doc.key}`}
+                aria-expanded={shown?.key === doc.key}
+                pending={rows.actionFor(`view:${doc.key}`).pending}
+                onClick={() => view(doc.key)}
+              >
+                View
+              </Button>
+              <Button
+                aria-label={`Edit document ${doc.key}`}
+                pending={rows.actionFor(`open:${doc.key}`).pending}
+                disabled={writeOff}
+                onClick={() => openEdit(doc.key)}
+              >
+                Edit
+              </Button>
+              <Button
+                aria-label={`Confirm document ${doc.key}`}
+                pending={rows.actionFor(`confirm:${doc.key}`).pending}
+                disabled={blocked !== null || (busy && !rows.actionFor(`confirm:${doc.key}`).pending)}
+                onClick={() => void confirm(doc.key)}
+              >
+                Confirm
+              </Button>
+              <Button
+                aria-label={`Remove document ${doc.key}`}
+                pending={mine(`remove:${doc.key}`)}
+                disabled={blocked !== null || waiting(`remove:${doc.key}`)}
+                onClick={() => void remove(doc.key)}
+              >
+                Remove
+              </Button>
+            </div>
+            {rowStatus(`view:${doc.key}`)}
+            {rowStatus(`confirm:${doc.key}`)}
+          </>
         )}
+        {rowStatus(`open:${doc.key}`)}
         {shown?.key === doc.key && (
           <div className="ws-doc-body">
             <Markdown text={shown.body} />
@@ -568,20 +647,33 @@ function KnowledgeBody({
                   <div className="ws-row">
                     <Button
                       aria-label={`Restore document ${row.key}`}
-                      pending={mine(`restore:${row.id}`)}
-                      disabled={blocked !== null || waiting(`restore:${row.id}`)}
+                      pending={rows.actionFor(`restore:${row.id}`).pending}
+                      disabled={blocked !== null || (busy && !rows.actionFor(`restore:${row.id}`).pending)}
                       onClick={() => void restore(row)}
                     >
                       Restore
                     </Button>
                   </div>
                 )}
+                {rowStatus(`restore:${row.id}`)}
               </li>
             ))}
           </ul>
-          {archiveHasMore && (
+          {(archiveHasMore || olderFailure !== null) && (
             <div className="ws-row">
-              <Button onClick={showOlder}>Show older removed documents</Button>
+              {archiveHasMore && (
+                <Button pending={olderLoading} onClick={showOlder}>
+                  Show older removed documents
+                </Button>
+              )}
+              {olderFailure !== null && (
+                <Notice tone="bad" role="alert">
+                  Older removed documents could not be read. {olderFailure}{" "}
+                  <Button variant="quiet" onClick={reload}>
+                    Retry
+                  </Button>
+                </Notice>
+              )}
             </div>
           )}
         </details>
@@ -659,6 +751,8 @@ export function KnowledgeSection({
       live={live}
       reload={index.reload}
       showOlder={() => setPaging({ key, pages: pages + 1 })}
+      olderLoading={index.loading && pages > 1}
+      olderFailure={index.olderFailure}
       declaredRepositories={declaredRepositories}
       onOpenRepositoryKnowledge={onOpenRepositoryKnowledge}
     />

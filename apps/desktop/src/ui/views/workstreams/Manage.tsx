@@ -87,6 +87,16 @@ interface Controls {
   locked: string | null;
 }
 
+/** A list row's own action: its result sits beside the row, and the rows wait for one another while a write runs. */
+export interface RowControls {
+  /** The action of one row, keyed by the row's id and operation kind. */
+  action: (id: string, op?: "unlink" | "archive") => Action;
+  /** True while a row's write runs. */
+  busy: boolean;
+  /** Disabled with this reason when set (archived workstream). */
+  locked: string | null;
+}
+
 function GateRow({
   objective,
   gate,
@@ -447,9 +457,11 @@ export function LinkTaskForm({
   );
 }
 
-export function UnlinkButton({ group, task, controls }: { group: WsGroup; task: WsTask; controls: Controls }) {
+export function UnlinkButton({ group, task, controls }: { group: WsGroup; task: WsTask; controls: RowControls }) {
   const { surfaces } = useServices();
   const reasonId = useId();
+  const row = controls.action(task.id, "unlink");
+  const run = useGroupRunner(row);
   // The daemon refuses to unlink a task that a gate cites as evidence, so say so up front.
   const cited =
     group.objectives.status === "ok" &&
@@ -457,10 +469,11 @@ export function UnlinkButton({ group, task, controls }: { group: WsGroup; task: 
   return (
     <>
       <Button
-        disabled={controls.busy || controls.locked !== null || cited}
+        pending={row.pending}
+        disabled={(controls.busy && !row.pending) || controls.locked !== null || cited}
         aria-label={`Unlink ${taskLabelOf(task)}`}
         aria-describedby={cited ? reasonId : undefined}
-        onClick={() => void controls.run(`Unlink task ${task.id}`, () => surfaces.workstreams.unlinkTask(group.id, task.id))}
+        onClick={() => void run(`Unlink task ${task.id}`, () => surfaces.workstreams.unlinkTask(group.id, task.id))}
       >
         Unlink
       </Button>
@@ -481,19 +494,22 @@ export async function archiveSend(data: AppData, ids: string[]): Promise<string[
 }
 
 /** Hidden once the daemon answers method-unavailable (DPES-1106); otherwise disabled with a reason when not finished. */
-export function ArchiveTaskButton({ task, controls }: { task: WsTask; controls: Controls }) {
+export function ArchiveTaskButton({ task, controls }: { task: WsTask; controls: RowControls }) {
   const { data } = useServices();
   const { archiveUnsupported } = useStore(data);
   const reasonId = useId();
+  const row = controls.action(task.id, "archive");
+  const run = useGroupRunner(row);
   const finished = canArchive(task.state);
   if (archiveUnsupported) return null;
   return (
     <>
       <Button
-        disabled={controls.busy || controls.locked !== null || !finished}
+        pending={row.pending}
+        disabled={(controls.busy && !row.pending) || controls.locked !== null || !finished}
         aria-label={`Archive ${taskLabelOf(task)}`}
         aria-describedby={finished ? undefined : reasonId}
-        onClick={() => void controls.run(`Archive task ${task.id}`, () => archiveSend(data, [task.id]))}
+        onClick={() => void run(`Archive task ${task.id}`, () => archiveSend(data, [task.id]))}
       >
         Archive
       </Button>
@@ -680,12 +696,24 @@ const LIST_STALE = "The repository list could not be refreshed, so it may be out
 export function RepositoryListNotice({ projects }: { projects: Loadable<ProjectRow[]> }) {
   const { data } = useServices();
   const { connected } = useGate();
+  // Retry shows its own pending while the list is read again; the notice goes once the list has loaded.
+  const reread = useAction();
   const state = repositoryListState(projects);
-  if (state !== "failed" && state !== "stale") return null;
+  if (state !== "failed" && state !== "stale" && !reread.pending) return null;
+  const failed = state === "failed" || (state === "loading" && projects.data === null);
   return (
-    <Notice tone={state === "failed" ? "bad" : "warn"} role="alert">
-      {state === "failed" ? LIST_FAILED : LIST_STALE}{" "}
-      <Button disabled={!connected} onClick={() => void data.refreshAll()}>
+    <Notice tone={failed ? "bad" : "warn"} role="alert">
+      {failed ? LIST_FAILED : LIST_STALE}{" "}
+      <Button
+        disabled={!connected}
+        pending={reread.pending}
+        onClick={() =>
+          void reread.run("Reading the repositories again…", async (): Promise<Outcome> => {
+            await data.refreshAll();
+            return { kind: "saved", text: "" };
+          })
+        }
+      >
         Retry
       </Button>
     </Notice>
