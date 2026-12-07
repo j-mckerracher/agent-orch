@@ -4,7 +4,7 @@ import { timelineKey } from "../daemon/appData";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, attemptFailureText } from "../daemon/errors";
 import type { TaskRecord } from "../daemon/types";
 import type { SimulatedReceipt, TaskRef } from "../sources/types";
-import { ActionStatus, useAction } from "./action";
+import { ActionStatus, type Outcome, useAction } from "./action";
 import { Crumbs } from "./ConnectionStrip";
 import { Dialog } from "./Dialog";
 import { useLastingAction } from "./lastingAction";
@@ -32,7 +32,14 @@ export function PlaceholderPanels({ taskRef, previewId, withRetry = false }: { t
   const recovery = useSource(() => sources.recovery.recoveryFor(taskRef), `recovery:${refKey}`, sources.recovery.provenance);
   const retry = useSource(() => sources.retry.retryFor(taskRef), `retry:${refKey}`, sources.retry.provenance);
   const [receipts, setReceipts] = useState<SimulatedReceipt[]>([]);
-  const note = (receipt: SimulatedReceipt) => setReceipts((list) => [...list, receipt]);
+  /** Logs a simulated receipt. Its notice is also the control's result, shown beside the control. */
+  const note = (receipt: SimulatedReceipt): Outcome => {
+    setReceipts((list) => [...list, receipt]);
+    return { kind: "fixture", text: receipt.notice };
+  };
+  const retryAction = useAction();
+  const launchAction = useAction();
+  const cancelAction = useLastingAction();
   const ownId = taskRef.origin === "real" ? taskRef.taskId : taskRef.id;
 
   return (
@@ -50,15 +57,20 @@ export function PlaceholderPanels({ taskRef, previewId, withRetry = false }: { t
                 Retry {info.available ? "would be available" : "is not available"}: {info.reason}
               </p>
               {info.available && (
-                <Button
-                  onClick={() =>
-                    void sources.retry
-                      .simulateRetry(taskRef)
-                      .then((r) => note({ ...r, notice: `${r.notice} (new attempt ${r.newAttemptId})` }))
-                  }
-                >
-                  Preview retry
-                </Button>
+                <div className="ps-actions">
+                  <Button
+                    pending={retryAction.pending}
+                    onClick={() =>
+                      void retryAction.run("Simulating retry…", async () => {
+                        const r = await sources.retry.simulateRetry(taskRef);
+                        return note({ ...r, notice: `${r.notice} (new attempt ${r.newAttemptId})` });
+                      })
+                    }
+                  >
+                    Preview retry
+                  </Button>
+                  <ActionStatus action={retryAction} />
+                </div>
               )}
             </div>
           )}
@@ -77,14 +89,30 @@ export function PlaceholderPanels({ taskRef, previewId, withRetry = false }: { t
               {info.cancelOutcome ? ` Cancel: ${info.cancelOutcome}.` : ""}
             </p>
             {previewId && (
-              <div className="ps-actions">
-                <Button onClick={() => void sources.execution.simulateLaunch(previewId).then(note)}>
-                  Simulate launch
-                </Button>
-                <Button onClick={() => void sources.execution.simulateCancel(previewId).then(note)}>
-                  Simulate cancel
-                </Button>
-              </div>
+              <>
+                <div className="ps-actions">
+                  <Button
+                    pending={launchAction.pending}
+                    onClick={() =>
+                      void launchAction.run("Simulating launch…", async () => note(await sources.execution.simulateLaunch(previewId)))
+                    }
+                  >
+                    Simulate launch
+                  </Button>
+                  <ActionStatus action={launchAction} />
+                </div>
+                <div className="ps-actions">
+                  <Button
+                    pending={cancelAction.pending}
+                    onClick={() =>
+                      void cancelAction.run("Simulating cancel…", async () => note(await sources.execution.simulateCancel(previewId)))
+                    }
+                  >
+                    Simulate cancel
+                  </Button>
+                  <ActionStatus action={cancelAction} />
+                </div>
+              </>
             )}
           </div>
         )}
@@ -415,7 +443,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
                   <p role="status">Loading session events…</p>
                 ) : (
                   <div>
-                    {timeline.error && <ErrorNotice error={timeline.error} action="Loading session events" />}
+                    {timeline.error && timeline.status === "error" && <ErrorNotice error={timeline.error} action="Loading session events" />}
                     {timeline.events.length === 0 ? (
                       <p>No session events recorded.</p>
                     ) : (
@@ -444,13 +472,21 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
                         </table>
                       </TableWrap>
                     )}
-                    {timeline.more && (
-                      <Button
-                        disabled={timeline.loadingMore || !gate.connected}
-                        onClick={() => void data.loadTimeline(taskId, sessionId, "more")}
-                      >
-                        Load more session events
-                      </Button>
+                    {(timeline.more || (timeline.error && timeline.status === "ready")) && (
+                      <div className="ps-actions">
+                        {timeline.more && (
+                          <Button
+                            pending={timeline.loadingMore}
+                            disabled={!gate.connected}
+                            onClick={() => void data.loadTimeline(taskId, sessionId, "more")}
+                          >
+                            Load more session events
+                          </Button>
+                        )}
+                        {timeline.error && timeline.status === "ready" && (
+                          <ErrorNotice error={timeline.error} action="Loading more session events" />
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
