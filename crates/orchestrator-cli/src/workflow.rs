@@ -1108,6 +1108,12 @@ async fn monitor_agent(
     })
 }
 
+/// Whether a task was submitted with the cloud as its execution target. Overflow placements are a
+/// separate record and are not checked here.
+fn submitted_to_cloud(task: &orchestrator_store::TaskRecord) -> bool {
+    task.contract.execution_target == Some(orchestrator_core::contract::ExecutionTarget::Cloud)
+}
+
 pub fn list_tasks(data_dir: &Path, placement: Option<Placement>) -> Result<(), String> {
     let store = open_store(data_dir)?;
     let tasks = store
@@ -1118,7 +1124,10 @@ pub fn list_tasks(data_dir: &Path, placement: Option<Placement>) -> Result<(), S
         .map_err(|error| format!("cannot read placement in {}: {error}", data_dir.display()))?;
     let rows: Vec<_> = tasks
         .iter()
-        .map(|task| (task, Placement::of(placed.contains_key(&task.contract.id))))
+        .map(|task| {
+            let overflowed = placed.contains_key(&task.contract.id);
+            (task, Placement::of(overflowed || submitted_to_cloud(task)))
+        })
         .filter(|(_, where_it_runs)| placement_view::listed(placement, *where_it_runs))
         .collect();
     if rows.is_empty() {
@@ -1364,6 +1373,8 @@ pub fn inspect_task(data_dir: &Path, task_id: &str) -> Result<(), String> {
             "{}",
             placement_view::reason_line(task.state, reason_json.as_deref())
         );
+    } else if submitted_to_cloud(&task) {
+        println!("placement: cloud");
     } else {
         println!("placement: local");
     }
