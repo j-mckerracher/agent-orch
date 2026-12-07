@@ -32,7 +32,7 @@ const resultBeside = (name: string) => within(screen.getByRole("button", { name 
 describe("task page feedback (DPES-1170, S5b)", () => {
   it("holds Load more session events with aria-busy while the next page is read, then shows its rows", async () => {
     const fake = pagedTask();
-    const { user } = await mount(fake, { route: taskRoute("t-r") });
+    const { user } = await mount(fake, { route: taskRoute("t-r"), connection: { requestTimeoutMs: SLOW_REPLY_MS * 4 } });
     await user.click(await screen.findByRole("tab", { name: "Timeline" }));
     await screen.findByRole("table", { name: "Session events" });
     fake.delayNext("sessions.events", SLOW_REPLY_MS);
