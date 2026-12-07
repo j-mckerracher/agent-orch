@@ -41,6 +41,7 @@ export function CliPermissionCard({
   onDone,
   onDismiss,
 }: CliPermissionCardProps) {
+  const headingId = useId();
   const durationId = useId();
   const scopeId = useId();
 
