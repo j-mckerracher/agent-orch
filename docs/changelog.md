@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.116](https://github.com/mc-innersource/motif-mcao/compare/v0.1.115...v0.1.116) (2026-12-07)
+
+
+### Bug Fixes
+
+* **workstreams:** DPES-1105 - Close archive races and show history ([67412c8](https://github.com/mc-innersource/motif-mcao/commit/67412c8436ed01b002db27d13e13d76c14aceab6))
+* **workstreams:** DPES-1105 - Label archived requests as history ([65ae17a](https://github.com/mc-innersource/motif-mcao/commit/65ae17a674bde4cf63c3fdc220a38604d57fa750))
+* **workstreams:** DPES-1105 - Let idle workstreams archive ([6e3372e](https://github.com/mc-innersource/motif-mcao/commit/6e3372e8b5e340109496809ccacba70937f5652c))
+* **workstreams:** DPES-1105 - Let idle workstreams archive ([174a7c7](https://github.com/mc-innersource/motif-mcao/commit/174a7c7817473ebc407e873c88e3e3e30d8ad813))
+
+
+### Tests
+
+* **workstreams:** DPES-1105 - Check archive refusal guidance ([f2e2082](https://github.com/mc-innersource/motif-mcao/commit/f2e2082464032c26f1b65bca4e063e57d7859ba4))
+* **workstreams:** DPES-1105 - Cover archiving idle workstreams ([c3c8a0c](https://github.com/mc-innersource/motif-mcao/commit/c3c8a0c35321319b780db580d2685cee8b2b4641))
+* **workstreams:** DPES-1105 - Return archived coordinator data ([f1219c2](https://github.com/mc-innersource/motif-mcao/commit/f1219c27b8b74bd3d33ad4416fd688cc7ae3a6ef))
+
 ## [0.1.115](https://github.com/mc-innersource/motif-mcao/compare/v0.1.114...v0.1.115) (2026-12-07)
 
 
