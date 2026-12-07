@@ -595,6 +595,10 @@ impl Turn<'_> {
                 only_keys(arguments, &["workstream_id"])?;
                 self.reports_list(arguments)?
             }
+            "pulls_list" => {
+                only_keys(arguments, &["state", "project", "limit"])?;
+                self.pulls_list(arguments)?
+            }
             "conversation_messages" => {
                 only_keys(
                     arguments,
@@ -797,6 +801,101 @@ impl Turn<'_> {
             })
             .collect();
         Ok(cut_list("projects", rows))
+    }
+
+    /// Pull requests of the tasks this conversation sees, most recently changed first, filtered by
+    /// `state` and repository code. Each row carries its watch, so an orchestrator can tell which pull
+    /// requests are still babysat. A local-only repository has none here. Read-only.
+    fn pulls_list(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        const PULLS_LIST_DEFAULT: usize = 50;
+        const PULLS_LIST_MAX: usize = 200;
+        const PULL_STATE_TAGS: [&str; 3] = ["open", "merged", "closed"];
+        const PULL_TEXT_BYTES: usize = 200;
+        let state = match arguments.get("state") {
+            None => None,
+            Some(value) => {
+                let wanted = value.as_str().ok_or(Fail::Invalid)?;
+                if !PULL_STATE_TAGS.contains(&wanted) {
+                    return Err(Fail::Invalid);
+                }
+                Some(wanted)
+            }
+        };
+        let project = match arguments.get("project") {
+            None => None,
+            Some(value) => Some(value.as_str().ok_or(Fail::Invalid)?.to_owned()),
+        };
+        let limit = match arguments.get("limit") {
+            None => PULLS_LIST_DEFAULT,
+            Some(value) => value
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok())
+                .filter(|limit| (1..=PULLS_LIST_MAX).contains(limit))
+                .ok_or(Fail::Invalid)?,
+        };
+        // Archived tasks are left out, as `tasks_list` leaves them out.
+        let archived = self
+            .view
+            .store
+            .archived_task_ids()
+            .map_err(Fail::from_store)?;
+        // Every row, most recently changed first: the filters apply to all of them, and `limit` cuts after.
+        let pulls = self
+            .view
+            .store
+            .list_pull_requests(None, usize::MAX)
+            .map_err(Fail::from_store)?;
+        let mut rows = Vec::new();
+        for pr in pulls {
+            if rows.len() == limit {
+                break;
+            }
+            if state.is_some_and(|wanted| pr.state.as_str() != wanted)
+                || project
+                    .as_deref()
+                    .is_some_and(|code| !project_matches(&pr.project_id, code))
+                || archived.contains(&pr.task_id)
+            {
+                continue;
+            }
+            match self.scope(&pr.task_id) {
+                Ok(_) => {}
+                Err(Fail::NotFound) => continue,
+                Err(other) => return Err(other),
+            }
+            let local_only = crate::api::landing_api::landing_of(&self.view.store, &pr.project_id)
+                .is_ok_and(|(mode, _)| {
+                    mode == orchestrator_core::project_mode::ProjectMode::LocalOnly
+                });
+            if local_only {
+                continue;
+            }
+            let watch = crate::api::pr_watch::watch_view(&self.view.store, &pr.task_id)
+                .map_err(Fail::from_store)?;
+            let url = self
+                .view
+                .store
+                .pull_request_repo(&pr.task_id)
+                .map_err(Fail::from_store)?
+                .map(|(owner, name)| {
+                    format!("https://github.com/{owner}/{name}/pull/{}", pr.number)
+                });
+            rows.push(json!({
+                "task_id": pr.task_id,
+                "project": project_label(&pr.project_id),
+                "number": pr.number,
+                "branch": field(&redact_text(&pr.branch), PULL_TEXT_BYTES),
+                "base_branch": field(&redact_text(&pr.base_branch), PULL_TEXT_BYTES),
+                "state": pr.state.as_str(),
+                "head_sha": pr.head_sha,
+                "mergeable": pr.mergeable,
+                "watch_state": watch.state.as_str(),
+                "stopped_reason": watch.stopped_reason,
+                "resumes_total": watch.resumes_total,
+                "url": url,
+            }));
+        }
+        Ok(cut_list("pulls", rows))
     }
 
     /// Workstreams, global conversation only. A workstream conversation does not see others.
@@ -1688,6 +1787,19 @@ fn tools() -> Value {
             "name": "reports_list",
             "description": "List stored task reports: task ids and times, not text. In a workstream, that workstream's tasks; in the global conversation, every repository's. A workstream may name its own or a direct sub-workstream by workstream_id. Read-only.",
             "inputSchema": {"type": "object", "properties": {"workstream_id": {"type": "string", "minLength": 1, "maxLength": 128}}, "additionalProperties": false}
+        },
+        {
+            "name": "pulls_list",
+            "description": "List the pull requests of the tasks this conversation sees, most recently changed first: branch, base branch, state, head commit, mergeable, watch state (active, capped, stopped or ended), stopped reason, resume count and URL. Filter by state or repository code. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {"type": "string", "enum": ["open", "merged", "closed"]},
+                    "project": {"type": "string", "minLength": 1, "maxLength": 32},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+                },
+                "additionalProperties": false
+            }
         },
         {
             "name": "conversation_messages",

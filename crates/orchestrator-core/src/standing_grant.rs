@@ -418,6 +418,8 @@ mod tests {
             ActionKind::MemoryRemove,
             ActionKind::WorkstreamUnlinkTask,
             ActionKind::WorkstreamPrioritize,
+            // Autonomous on the user's word: it stops a watch and needs no standing grant.
+            ActionKind::PullRequestStopWatch,
         ];
         for kind in ActionKind::ALL {
             let never = NEVER_GRANTABLE.contains(&kind.as_str());

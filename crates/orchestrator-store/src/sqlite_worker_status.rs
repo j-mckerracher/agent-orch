@@ -836,14 +836,17 @@ impl SqliteStore {
     }
 
     /// The waiting tasks that have a reply to deliver and no open question, and whose pull request watch
-    /// is not capped: the tasks the scheduler may resume.
+    /// is not capped: the tasks the scheduler may resume. A pull request message of a watch that is no
+    /// longer active is not a reply that resumes its task.
     pub fn tasks_ready_to_resume(&self) -> Result<BTreeSet<String>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
         self.call(move |pool| async move {
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT t.id FROM tasks t WHERE t.state = ? \
              AND EXISTS (SELECT 1 FROM task_messages m \
-                 WHERE m.task_id = t.id AND m.delivered_session_id IS NULL) \
+                 WHERE m.task_id = t.id AND m.delivered_session_id IS NULL \
+                 AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
+                     WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))) \
              AND NOT EXISTS (SELECT 1 FROM decision_holds q \
                  WHERE q.subject_kind = 'question' AND q.state = 'active' \
                  AND q.subject_id = t.id) \
@@ -964,6 +967,21 @@ impl SqliteStore {
             .fetch_one(&mut *transaction)
             .await?;
             if pr_capped {
+                return Err(WaitError::NotWaiting.into());
+            }
+            // A pull request message of a watch that is no longer active resumes nothing. The resume is
+            // refused when every undelivered reply is one of them.
+            let only_held: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_messages WHERE task_id = ? AND delivered_session_id IS NULL) \
+                 AND NOT EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
+                     AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
+                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active')))",
+            )
+            .bind(&task_id)
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if only_held {
                 return Err(WaitError::NotWaiting.into());
             }
             // The caller read the replies before this transaction. One queued since would be

@@ -1837,9 +1837,9 @@ fn reports(store: &SqliteStore) -> Block {
 }
 
 /// The pull requests the app watches, for a turn that can propose a merge: ids, states and
-/// counts only, and the full head commit the proposal must bind. Never a title, a branch, a
-/// check name or a URL: those are remote text. A project that is back in `local-only` mode is
-/// left out. Nothing when there are none, or when they cannot be read.
+/// counts only, and the full head commit the proposal must bind. Never a title, a check name or a URL:
+/// those are remote text. The branch is remote text too, so it is redacted and cut. A project that is back
+/// in `local-only` mode is left out. Nothing when there are none, or when they cannot be read.
 fn pull_requests(store: &SqliteStore) -> Option<Block> {
     let rows = store.list_pull_requests(None, PULL_LINES).ok()?;
     let mut aimed: HashMap<String, bool> = HashMap::new();
@@ -1852,8 +1852,12 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
             })
         })
         .map(|row| {
+            let (watch, resumes) = match super::pr_watch::watch_view(store, &row.task_id) {
+                Ok(view) => (view.state.as_str(), view.resumes_total),
+                Err(_) => ("unknown", 0),
+            };
             format!(
-                "- task {} pull request {} {} head {} required checks {} of {} passed, {} failed, mergeable {}",
+                "- task {} pull request {} {} head {} required checks {} of {} passed, {} failed, mergeable {}, watch {} resumes {}, branch {}",
                 field(&row.task_id, TEXT_BYTES),
                 row.number,
                 row.state.as_str(),
@@ -1866,6 +1870,9 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
                     Some(false) => "no",
                     None => "unknown",
                 },
+                watch,
+                resumes,
+                redacted_field(&row.branch, TEXT_BYTES),
             )
         })
         .collect();
@@ -2336,6 +2343,56 @@ mod tests {
         assert!(!snapshot.contains("not read yet"), "{snapshot}");
     }
 
+    #[test]
+    fn a_pull_request_line_names_its_watch_and_branch_after_its_fields() {
+        let (_directory, store) = store();
+        make_project(&store, "p-1", "/tmp/p-1", serde_json::json!({}));
+        make_task_in(&store, "p-1", "t-1", "Add the retry budget");
+        store
+            .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+                project_id: "p-1".into(),
+                mode: "direct-pr".into(),
+                base_branch: None,
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".into(),
+                agent: None,
+                rules: None,
+                updated_at: String::new(),
+                cloud_execution: false,
+            })
+            .unwrap();
+        store
+            .observe_pull_request(
+                &orchestrator_store::PullRequestSeen {
+                    task_id: "t-1".into(),
+                    project_id: "p-1".into(),
+                    number: 7,
+                    branch: "feat/t-1".into(),
+                    base_branch: "main".into(),
+                    state: orchestrator_core::landing::PrState::Open,
+                    head_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                    mergeable: Some(true),
+                    checks: Vec::new(),
+                    title: "Add the retry budget".into(),
+                    merged_at: None,
+                    closed_at: None,
+                },
+                1_000,
+            )
+            .unwrap();
+        let snapshot = snapshot_with_catalogs(&store, true, &[]);
+        let line = snapshot
+            .lines()
+            .find(|line| line.starts_with("- task t-1 pull request 7"))
+            .expect(&snapshot);
+        assert!(
+            line.ends_with("mergeable yes, watch active resumes 0, branch feat/t-1"),
+            "{line}"
+        );
+    }
+
     fn store() -> (tempfile::TempDir, SqliteStore) {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
@@ -2440,7 +2497,7 @@ mod tests {
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
                 "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, knowledge.set, knowledge.remove, coordinator.route, ",
-                "workstream.add_repository, workstream.remove_repository\n"
+                "workstream.add_repository, workstream.remove_repository, pr.stop_watch\n"
             )),
             "{actions}"
         );
