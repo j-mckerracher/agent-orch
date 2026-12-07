@@ -5,6 +5,23 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.112](https://github.com/mc-innersource/motif-mcao/compare/v0.1.111...v0.1.112) (2026-12-07)
+
+
+### Bug Fixes
+
+* **workstreams:** DPES-1105 - Name only the open work that blocks an archive ([d243674](https://github.com/mc-innersource/motif-mcao/commit/d2436745aac4ca23685901a2920b2c316560c14d))
+* **workstreams:** DPES-1105 - Say why open work blocks an archive ([b2ec8e7](https://github.com/mc-innersource/motif-mcao/commit/b2ec8e770f58e0ade8299c669925a5634d235894))
+* **workstreams:** DPES-1105 - Say why open work blocks an archive ([eafb12d](https://github.com/mc-innersource/motif-mcao/commit/eafb12df1ed6599289768daa1cfa206ae69377fa))
+
+
+### Tests
+
+* **daemon:** DPES-741 - Place local-identity refusal test at module top level ([e132e1d](https://github.com/mc-innersource/motif-mcao/commit/e132e1de80f21f0888fa35992418ffe8f5ab8322))
+* DPES-741 - Cover invalid requester refusal before cloud upload ([5f9ef61](https://github.com/mc-innersource/motif-mcao/commit/5f9ef6137085b2838337ec0066b879c3ff81e9fa))
+* DPES-741 - Cover unresolved home identity refusal before cloud upload ([a0669f9](https://github.com/mc-innersource/motif-mcao/commit/a0669f91472c9fe5e647cd86e1427a3c3220b4b1))
+* **workstreams:** DPES-1105 - Expect a reason when open work blocks an archive ([c276cf9](https://github.com/mc-innersource/motif-mcao/commit/c276cf9dfecbe06d34a486c515bd831cc2d8b5c3))
+
 ## [0.1.111](https://github.com/mc-innersource/motif-mcao/compare/v0.1.110...v0.1.111) (2026-12-06)
 
 
