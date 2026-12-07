@@ -2153,6 +2153,41 @@ export interface CloudResultImportWire {
   base_sha: string;
 }
 
+/** `cloud.github.status`. With the controller's GitHub source off, or no cloud configuration, `available` is false. */
+export type CloudGithubStatusWire =
+  | {
+      available: false;
+      reason: "source_off" | "cloud_not_configured";
+      connected: false;
+      login: null;
+      refresh_expires_at: null;
+    }
+  | { available: true; reason: null; connected: false; login: null; refresh_expires_at: null }
+  | { available: true; reason: null; connected: true; login: string; refresh_expires_at: string };
+
+/** `cloud.github.connect`: the code to enter at GitHub and where to enter it. The device code stays on the controller. */
+export interface CloudGithubAuthorizationWire {
+  flow_id: string;
+  app_slug: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+/** `cloud.github.poll`: one poll of a pending flow. `pending` names the seconds to wait before the next poll. */
+export type CloudGithubPollWire =
+  | { status: "pending"; interval: number }
+  | { status: "connected"; login: string; github_user_id: number }
+  | { status: "expired" }
+  | { status: "denied" };
+
+/** `cloud.github.disconnect`. `revoked_at_github` is null when no grant existed, and false when GitHub did not confirm. */
+export interface CloudGithubRevocationWire {
+  connected: boolean;
+  revoked_at_github: boolean | null;
+}
+
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */
 export type MemoryKindWire = "preference" | "learning" | "brief" | "commitment";
 

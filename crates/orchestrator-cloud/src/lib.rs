@@ -9,6 +9,7 @@ pub mod api;
 pub mod auth;
 pub mod dependencies;
 pub mod error;
+pub mod github;
 pub mod import;
 pub mod limits;
 pub mod source;
@@ -20,6 +21,8 @@ pub mod transport;
 mod client_tests;
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod github_tests;
 
 pub use api::Client;
 pub use error::{Error, Result};

@@ -286,6 +286,32 @@ impl Client {
         )
     }
 
+    /// `cloud.github.connect`: starts a GitHub device authorization for the owner. The answer holds the
+    /// user code to enter and the address to enter it at. The device code never leaves the controller.
+    pub fn cloud_github_connect(&mut self) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.github.connect", json!({}))
+    }
+
+    /// `cloud.github.poll`: one poll of the pending flow `flow_id`. The answer is `pending`, `connected`,
+    /// `expired` or `denied`.
+    pub fn cloud_github_poll(&mut self, flow_id: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Cloud,
+            "cloud.github.poll",
+            json!({"flow_id": flow_id}),
+        )
+    }
+
+    /// `cloud.github.status`: whether GitHub sign-in is available here, and the connected account's login.
+    pub fn cloud_github_status(&mut self) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.github.status", json!({}))
+    }
+
+    /// `cloud.github.disconnect`: revokes the grant's live tokens at GitHub, then deletes the grant.
+    pub fn cloud_github_disconnect(&mut self) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.github.disconnect", json!({}))
+    }
+
     pub fn sessions_list(&mut self, task_id: Option<&str>) -> Result<Value, IpcError> {
         self.call_feature(
             Capability::Sessions,

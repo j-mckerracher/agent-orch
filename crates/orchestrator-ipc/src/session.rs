@@ -714,7 +714,11 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "cloud.source_export"
         | "cloud.result_import"
         | "cloud.review_checkout"
-        | "cloud.review_release" => Some(Capability::Cloud),
+        | "cloud.review_release"
+        | "cloud.github.connect"
+        | "cloud.github.poll"
+        | "cloud.github.status"
+        | "cloud.github.disconnect" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"

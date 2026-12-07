@@ -81,7 +81,7 @@ impl Client {
     /// Every control call refreshes its credentials. Nothing is cached between calls.
     /// shortcut: one token exchange and one IAM mint per call; cache the ID token until shortly
     /// before expiry if call volume grows.
-    fn control(
+    pub(crate) fn control(
         &self,
         method: Method,
         path: &str,

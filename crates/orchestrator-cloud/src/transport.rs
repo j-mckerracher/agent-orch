@@ -29,6 +29,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// A status, the JSON body when the answer has one, and its headers with lower-case names.
@@ -223,6 +224,12 @@ pub fn send(
                 request.header(*name, *value)
             })
             .send(body),
+        Method::Delete => headers
+            .iter()
+            .fold(agent.delete(url), |request, (name, value)| {
+                request.header(*name, *value)
+            })
+            .call(),
     };
     read_reply(answer.map_err(|_| Error::NoAnswer)?)
 }

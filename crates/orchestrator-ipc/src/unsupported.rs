@@ -139,6 +139,18 @@ impl Client {
     pub fn cloud_review_release(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn cloud_github_connect(&mut self) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_github_poll(&mut self, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_github_status(&mut self) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+    pub fn cloud_github_disconnect(&mut self) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn sessions_list(&mut self, _: Option<&str>) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

@@ -790,6 +790,10 @@ impl RpcHandler for DaemonApi {
             "cloud.result_import" => self.cloud_result_import(params),
             "cloud.review_checkout" => self.cloud_review_checkout(params),
             "cloud.review_release" => self.cloud_review_release(params),
+            "cloud.github.connect" => self.cloud_github_connect(params),
+            "cloud.github.poll" => self.cloud_github_poll(params),
+            "cloud.github.status" => self.cloud_github_status(params),
+            "cloud.github.disconnect" => self.cloud_github_disconnect(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),
@@ -3909,6 +3913,11 @@ mod cloud;
 #[cfg(test)]
 #[path = "api_cloud_execution_tests.rs"]
 mod cloud_execution_tests;
+#[path = "api_cloud_github.rs"]
+mod cloud_github;
+#[cfg(test)]
+#[path = "api_cloud_github_tests.rs"]
+mod cloud_github_tests;
 #[cfg(test)]
 #[path = "api_cloud_profile_tests.rs"]
 mod cloud_profile_tests;

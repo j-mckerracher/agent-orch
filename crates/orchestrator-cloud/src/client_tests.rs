@@ -19,7 +19,7 @@ const REFRESH_TOKEN: &str = "test-refresh-token";
 const ACCESS_TOKEN: &str = "test-access-token";
 const ACCESS_BEARER: &str = "Bearer test-access-token";
 const ID_TOKEN: &str = "test.id.token";
-const ID_BEARER: &str = "Bearer test.id.token";
+pub(crate) const ID_BEARER: &str = "Bearer test.id.token";
 const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
 const REQUEST_ID: &str = "018f0000-0000-7000-8000-000000000001";
 const BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -27,7 +27,7 @@ const ARCHIVE: &[u8] = b"source archive bytes";
 
 /// Answers the token refresh and the IAM ID-token mint that every control call makes first.
 /// Both share one server, routed by path.
-fn identity_server() -> fake::Server {
+pub(crate) fn identity_server() -> fake::Server {
     fake::serve(
         |request| match (request.method.as_str(), request.target.as_str()) {
             ("POST", "/token") => Response::json(200, json!({"access_token": ACCESS_TOKEN})),
@@ -40,7 +40,7 @@ fn identity_server() -> fake::Server {
 }
 
 /// A client whose token, IAM, and control calls reach the given loopback servers.
-fn client_for(identity: &fake::Server, control: &fake::Server) -> Client {
+pub(crate) fn client_for(identity: &fake::Server, control: &fake::Server) -> Client {
     let endpoints = Endpoints {
         token: format!("{}/token", identity.base),
         iam: identity.base.clone(),
@@ -53,7 +53,7 @@ fn client_for(identity: &fake::Server, control: &fake::Server) -> Client {
 }
 
 /// A reply for a route the fake does not serve.
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     Response::json(
         404,
         json!({"error": {"code": "not_found", "message": "no such route"}}),
