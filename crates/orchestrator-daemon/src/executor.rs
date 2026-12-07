@@ -2759,7 +2759,9 @@ impl Inner {
                 "the task ran in its project directory, which has no branch to babysit".into(),
             );
         }
-        let lease = if self.slot_leased(&contract.project_id, &previous)? {
+        let lease = if self.slot_leased(&contract.project_id, &previous)?
+            && self.slot_held_by(contract, &previous)?
+        {
             None
         } else {
             let lease_id = format!("{task_id}-babysit-{}", uuid::Uuid::new_v4().hyphenated());
@@ -2896,6 +2898,27 @@ impl Inner {
         Ok(slots
             .iter()
             .any(|slot| slot.slot_path == workspace.path && slot.released_at_ms.is_none()))
+    }
+
+    /// Whether treehouse still leases the slot of `workspace` to that workspace. The store alone cannot say so,
+    /// since a slot returned to the pool can be leased again to another task.
+    fn slot_held_by(
+        &self,
+        contract: &orchestrator_core::contract::TaskContract,
+        workspace: &Workspace,
+    ) -> Result<bool, String> {
+        let repository = Repository::new(Path::new(&contract.project_id))
+            .map_err(|error| format!("its repository cannot be opened: {error}"))?;
+        let root = std::fs::canonicalize(&self.config.worktrees_root)
+            .map_err(|error| format!("the worktree folder cannot be read: {error}"))?;
+        let slots = self
+            .treehouse
+            .status(&root, repository.path())
+            .map_err(|error| format!("the worktree slots cannot be read: {error}"))?;
+        Ok(slots.iter().any(|slot| {
+            slot.path == Path::new(&workspace.path)
+                && slot.lease_holder.as_deref() == Some(workspace.id.as_str())
+        }))
     }
 
     /// Raises the question that asks the user to sign in an agent able to babysit the pull request.
