@@ -409,8 +409,8 @@ describe("Review queue against a daemon", () => {
   it("declare_repository_is_pending_in_its_row_and_says_what_it_declared", async () => {
     const undeclared = { workstream_id: "ws-1", workstream_title: "Post-MVP work", workstream_revision: 1, project_code: "alpha", project_name: "alpha" };
     const { fake } = await connected((f) => {
+      f.projects = [{ id: "/work/alpha", code: "alpha" } as (typeof f.projects)[number]];
       f.stub("actions.pending", pendingIn(createProposal({ undeclared_repository: undeclared })));
-      f.stub("projects.list", [{ id: "/work/alpha", code: "alpha" }]);
       f.stub("workstreams.add_repository", { id: "ws-1", revision: 2 });
     });
     const row = (await screen.findByText("Create workstream: Post-MVP work")).closest("li")!;
@@ -424,8 +424,8 @@ describe("Review queue against a daemon", () => {
   it("a_refused_declaration_keeps_its_reason_in_the_row_and_retry_declares_again", async () => {
     const undeclared = { workstream_id: "ws-1", workstream_title: "Post-MVP work", workstream_revision: 1, project_code: "alpha", project_name: "alpha" };
     const { fake } = await connected((f) => {
+      f.projects = [{ id: "/work/alpha", code: "alpha" } as (typeof f.projects)[number]];
       f.stub("actions.pending", pendingIn(createProposal({ undeclared_repository: undeclared })));
-      f.stub("projects.list", [{ id: "/work/alpha", code: "alpha" }]);
       f.stub("workstreams.add_repository", { id: "ws-1", revision: 2 });
     });
     fake.failNext("workstreams.add_repository", { code: -32010, message: "revision conflict" });
