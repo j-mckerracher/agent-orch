@@ -75,6 +75,22 @@ pub enum Error {
     #[error("the remote does not advertise branch {branch}, so there is no tip to fetch")]
     RemoteBranchMissing { branch: String },
 
+    /// The worktree is not on the pull request branch, so nothing is published from it.
+    #[error(
+        "the worktree is on {found:?}, not the pull request branch {branch}; nothing was pushed"
+    )]
+    WrongBranch { branch: String, found: String },
+
+    /// The remote branch holds a commit the local branch lacks, so a fast-forward push cannot publish it.
+    #[error("the local {branch} is not a fast-forward of the remote branch; nothing was pushed")]
+    NotFastForward { branch: String },
+
+    /// The push ran, but the remote does not read back the local commit, so the write is unconfirmed.
+    #[error(
+        "the push to {branch} is not confirmed on the remote; the remote may or may not hold it"
+    )]
+    PublishUnconfirmed { branch: String },
+
     #[error("treehouse could not be run ({detail}); the worktree pool needs the treehouse program bundled with the app")]
     TreehouseUnavailable { detail: String },
 
