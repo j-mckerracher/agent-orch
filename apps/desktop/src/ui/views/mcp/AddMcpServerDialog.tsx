@@ -63,7 +63,7 @@ export function AddMcpServerDialog({
   const [projectId, setProjectId] = useState("");
   const save = useAction();
   const { clear } = save;
-
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const pairSeq = useRef(draft.secretNames.length);
   const argSeq = useRef(draft.args.length);
   const ids = {
@@ -95,6 +95,7 @@ export function AddMcpServerDialog({
 
   const saveServer = () => {
     if (formBlocked !== null) return;
+    cancelRef.current?.focus();
     const entries = pairs
       .filter((pair) => pair.name.trim() !== "")
       .map((pair) => ({ name: pair.name.trim(), value: pair.value }));
@@ -132,7 +133,7 @@ export function AddMcpServerDialog({
       footer={
         <>
           <ActionStatus action={save} />
-          <Button onClick={onClose}>Cancel</Button>
+          <Button ref={cancelRef} onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={formBlocked !== null || save.pending} pending={save.pending} onClick={saveServer}>
             Save server
           </Button>

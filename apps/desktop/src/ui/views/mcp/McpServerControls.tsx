@@ -81,6 +81,10 @@ export function useMcpServerActions(reload: () => void) {
     setAnnouncement({ kind, text: notice === null ? text : `${text} ${notice}` });
 
   const toggle = async (server: McpServer): Promise<Outcome> => {
+    if (locked || working.current) {
+      throw new Error("Another MCP server change is already running. Try again.");
+    }
+    working.current = true;
     setBusy(`toggle:${server.id}`);
     try {
       const receipt = await surfaces.mcpServers.setEnabled(server.id, !server.enabled);
@@ -91,6 +95,7 @@ export function useMcpServerActions(reload: () => void) {
     } catch {
       throw new Error(`Could not change ${server.name}.`);
     } finally {
+      working.current = false;
       setBusy(null);
     }
   };

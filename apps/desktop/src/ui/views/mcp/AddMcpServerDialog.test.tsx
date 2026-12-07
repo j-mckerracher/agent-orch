@@ -57,14 +57,16 @@ async function renderDialog() {
   const surface = services.surfaces.mcpServers;
   const answer = surface.add.bind(surface);
   const add = vi.spyOn(surface, "add");
+  const onClose = vi.fn();
   const onSaved = vi.fn();
   render(
     <ServicesProvider services={services}>
-      <AddMcpServerDialog draft={DRAFT} onClose={vi.fn()} onSaved={onSaved} />
+      <AddMcpServerDialog draft={DRAFT} onClose={onClose} onSaved={onSaved} />
     </ServicesProvider>,
   );
   return {
     add,
+    onClose,
     onSaved,
     dialog: screen.getByRole("dialog", { name: "Add MCP server" }),
     user: userEvent.setup(),
@@ -129,8 +131,8 @@ describe("AddMcpServerDialog save", () => {
     await waitFor(() => expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument());
   });
 
-  it("saves once when Enter is pressed in a field, with the same pending as Save server", async () => {
-    const { add, onSaved, dialog, user, holdNextAdd } = await renderDialog();
+  it("saves once when Enter is pressed in a field, keeps focus in the dialog for Escape, and uses the same pending as Save server", async () => {
+    const { add, onClose, onSaved, dialog, user, holdNextAdd } = await renderDialog();
     const saveButton = () => within(dialog).getByRole("button", { name: "Save server" });
     const release = holdNextAdd();
 
@@ -140,6 +142,8 @@ describe("AddMcpServerDialog save", () => {
     expect(add).toHaveBeenCalledTimes(1);
     expect(saveButton()).toHaveAttribute("aria-busy", "true");
     expect(within(dialog).getByRole("status")).toHaveTextContent("Saving…");
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
     release();
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1), SAVE_WAIT);
     await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-busy"), SAVE_WAIT);
