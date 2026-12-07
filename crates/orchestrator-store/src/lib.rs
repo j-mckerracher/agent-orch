@@ -111,7 +111,7 @@ pub use sqlite_archive::ArchiveError;
 pub use sqlite_attachments::{AttachmentBytes, AttachmentMeta, NewAttachment};
 pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride};
 pub use sqlite_cli_permissions::CliPermissionStoreError;
-pub use sqlite_cloud::{CloudPlacement, PlacementRevert};
+pub use sqlite_cloud::{CloudPlacement, PlacedTask, PlacementRevert};
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
     BegunTurn, ComposerSelectionRow, ConversationEntry, ConversationError, ConversationPage,

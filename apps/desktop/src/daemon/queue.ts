@@ -6,6 +6,7 @@
  */
 import { DaemonError } from "./errors";
 import type { TaskStallWire } from "./types";
+import { parsePlacement, type Placement } from "./placement";
 
 export interface QueueLimits {
   max_concurrent_workers: number;
@@ -17,6 +18,8 @@ export interface QueueRunningEntry {
   project_id: string;
   agent: string;
   stalled?: TaskStallWire | null;
+  /** DPES-1296. Where the entry runs. A cloud entry holds no local worker slot. Absent or null is local. */
+  placement: Placement;
 }
 
 export interface QueueQueuedEntry {
@@ -31,6 +34,8 @@ export interface QueueQueuedEntry {
   waiting_detail: string | null;
   /** Sent with `waiting_reason: "load"` only (DPES-1105): the meter that holds new starts back. */
   load?: QueueLoadWait;
+  /** DPES-1296. Where the entry runs. A placed entry has `waiting_reason` `other` and `waiting_detail` `cloud_pending`. */
+  placement: Placement;
 }
 
 /** The machine load gate's hold. Each figure is a whole percent; the meter is `cpu`, `memory` or `disk`. */
@@ -106,6 +111,7 @@ export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
         project_id: text(entry.project_id, "running.project_id"),
         agent: text(entry.agent, "running.agent"),
         ...(stalled ? { stalled } : {}),
+        placement: parsePlacement(entry),
       };
     }),
     queued: list(value.queued, "queued").map((entry) => {
@@ -118,6 +124,7 @@ export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
         waiting_on: optionalText(entry.waiting_on, "queued.waiting_on"),
         waiting_detail: optionalText(entry.waiting_detail, "queued.waiting_detail"),
         ...(load ? { load } : {}),
+        placement: parsePlacement(entry),
       };
     }),
   };

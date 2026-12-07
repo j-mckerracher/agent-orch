@@ -39,6 +39,12 @@
 //! - DPES-1220 adds `retention`, the stored cleanup settings (`RetentionSettings`). It is always
 //!   present in both answers, and an optional group of `settings.set` that replaces every field. A
 //!   value out of range is `InvalidParams`, and nothing is written.
+//! - DPES-1296 adds `cloud_overflow`, always present in both answers: `{enabled, after_seconds, agent,
+//!   model, thinking}`. `agent`, `model` and `thinking` are read-only: they name the standing cloud
+//!   consent a placed task runs under. `settings.set` takes an optional `cloud_overflow` group with
+//!   `enabled` (a JSON boolean) and `after_seconds` (an integer of at least 30), or the flat keys
+//!   `cloud_overflow_enabled` and `cloud_overflow_after_seconds`. A group with no field, or a value
+//!   below 30, is `InvalidParams`.
 
 use std::time::Instant;
 
@@ -925,6 +931,9 @@ impl DaemonApi {
             "cloud_overflow": {
                 "enabled": settings.cloud_overflow_enabled,
                 "after_seconds": settings.cloud_overflow_after_seconds,
+                "agent": orchestrator_core::contract::CloudOverflowConsent::standing().agent,
+                "model": orchestrator_core::contract::CloudOverflowConsent::standing().model,
+                "thinking": orchestrator_core::contract::CloudOverflowConsent::standing().thinking,
             },
             "mcp": { "enabled": settings.mcp.enabled },
             "home_directory": settings.home_directory,

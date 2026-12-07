@@ -153,9 +153,7 @@ impl DaemonApi {
         }
         let mut submission = request.contract.clone();
         if !submission.agent.trim().is_empty() {
-            submission.agent = canonical_agent_id(&submission.agent)
-                .ok_or(RpcError::InvalidParams)?
-                .to_owned();
+            submission.agent = task_agent_id(&submission.agent)?.to_owned();
         }
         let (resolved, catalog) = self.resolve_submission(&submission)?;
         let key = request.idempotency_key.clone();
@@ -370,9 +368,7 @@ impl DaemonApi {
 
     pub(super) fn workstreams_reassign_task(&self, params: Value) -> Result<Value, RpcError> {
         let mut request: ReassignTaskParams = parse_params(params)?;
-        request.agent = canonical_agent_id(&request.agent)
-            .ok_or(RpcError::InvalidParams)?
-            .to_owned();
+        request.agent = task_agent_id(&request.agent)?.to_owned();
         if let Some(reply) = idempotency::replay(
             &self.store,
             "workstreams.reassign_task",

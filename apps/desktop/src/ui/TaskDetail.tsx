@@ -14,6 +14,8 @@ import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { useGate, useServices, useSource, useStore } from "./services";
 import { Button, Disclosure, Pill } from "./theme";
 import { TaskQueueStatus } from "./TaskQueueStatus";
+import { PlacementNote } from "./PlacementNote";
+import { placementOfTask } from "../daemon/placement";
 import { TaskConversation } from "./TaskConversation";
 import { TaskPermissionBadge, ToolsNotice } from "./TaskPermission";
 import { taskPermissionLevel } from "./views/workspace/permissionLevel";
@@ -356,7 +358,8 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
             label: "Conversation",
             content: (
               <>
-                {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} />}
+                {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} recordPlacement={placementOfTask(record)} />}
+                {record.state !== "Queued" && <PlacementNote placement={placementOfTask(record)} state={record.state} />}
                 {record.state === "Queued" && record.sessions.length === 0 && (
                   <p role="status">
                     Queued: the daemon has admitted this task but no agent has been launched and no session is recorded.

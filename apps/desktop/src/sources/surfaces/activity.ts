@@ -23,6 +23,7 @@ import type { DaemonApi } from "../../daemon/api";
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError, asDaemonError, isMissingFeature, presentError } from "../../daemon/errors";
 import type { QueueQueuedEntry, QueueSnapshotWire } from "../../daemon/queue";
+import { PLACEMENT_UNRECOGNISED, QUEUED_NEXT_STEP, UNRECOGNISED_NEXT_STEP, placementReasonLine } from "../../ui/cloudOverflowCopy";
 import { taskDisplayTitle, type Approval, type TaskRecord } from "../../daemon/types";
 import { measured, notOk, observation, okResult, unsupportedValue } from "./result";
 import type {
@@ -143,6 +144,14 @@ const CHECK_DISPATCH = "If the task stays queued, check the daemon log for sched
 const WAIT_FOR_LOAD = "Reduce machine load or wait for capacity to recover. The daemon checks again automatically; do not resubmit the task.";
 
 function waitingOf(entry: QueueQueuedEntry, snapshot: QueueSnapshotWire): QueueWait {
+  // A placed entry runs on the cloud: its queue wait reason does not describe it, so the cloud reason is the wait.
+  if (entry.placement.kind === "cloud") {
+    const line = placementReasonLine(entry.placement.reason, "queued");
+    return { reason: "capacity", summary: line, detail: line, nextStep: QUEUED_NEXT_STEP };
+  }
+  if (entry.placement.kind === "unrecognised") {
+    return { reason: "unknown", summary: PLACEMENT_UNRECOGNISED, detail: PLACEMENT_UNRECOGNISED, nextStep: UNRECOGNISED_NEXT_STEP };
+  }
   const on = entry.waiting_on;
   const wait = (reason: WaitingReason, summary: string, detail: string, nextStep: string): QueueWait => ({
     reason,
@@ -234,6 +243,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
       state: "Running",
       waiting: null,
       ...(entry.stalled ? { stalled: { forMs: entry.stalled.for_ms } } : {}),
+      placement: entry.placement,
     };
   });
   // Verifying tasks hold no slot, so the snapshot omits them; they are still active work.
@@ -257,6 +267,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
       agent: task?.contract.agent ?? AGENT_UNAVAILABLE,
       state: "Queued",
       waiting: waitingOf(entry, snapshot),
+      placement: entry.placement,
     };
   });
 
@@ -276,7 +287,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
     running,
     queued,
     attention,
-    slots: measured({ used: snapshot.running.length, limit: snapshot.limits.max_concurrent_workers }, at),
+    slots: measured({ used: snapshot.running.filter((entry) => entry.placement.kind === "local").length, limit: snapshot.limits.max_concurrent_workers }, at),
     upNext,
     dispatchPaused: unsupportedValue(
       snapshot.dispatch_blocked

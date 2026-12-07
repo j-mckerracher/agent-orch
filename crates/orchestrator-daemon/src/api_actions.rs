@@ -193,6 +193,7 @@ enum Execution {
     Revise(ReviseObjectiveParams),
     Propose(Box<ProposeExec>),
     Cancel(CancelParams),
+    StopWatch(StopWatchParams),
     Retry(RetryParams),
     Link(LinkTaskParams),
     ReviseTask(Box<ReviseTaskExec>),
@@ -451,6 +452,14 @@ struct TransferParams {
     idempotency_key: String,
 }
 
+/// A `pr.stop_watch`: the task whose open pull request's watch stops, and the pull request the user named.
+#[derive(Serialize)]
+struct StopWatchParams {
+    task_id: String,
+    pr_number: u64,
+    idempotency_key: String,
+}
+
 /// A `coordinator.report`. The target is the proposal's own conversation, never a field.
 #[derive(Serialize)]
 struct ReportParams {
@@ -476,6 +485,7 @@ impl Execution {
             Self::Revise(_) => "workstreams.revise_objective",
             Self::Propose(_) => "tasks.submit",
             Self::Cancel(_) => "tasks.cancel",
+            Self::StopWatch(_) => "pulls.stop_watch",
             Self::Retry(_) => "tasks.retry",
             Self::Link(_) => "workstreams.link_task",
             Self::ReviseTask(_) => "tasks.revise",
@@ -510,6 +520,7 @@ impl Execution {
             Self::Revise(request) => serde_json::to_value(request),
             Self::Propose(exec) => serde_json::to_value(&exec.submit),
             Self::Cancel(request) => serde_json::to_value(request),
+            Self::StopWatch(request) => serde_json::to_value(request),
             Self::Retry(request) => serde_json::to_value(request),
             Self::Link(request) => serde_json::to_value(request),
             Self::ReviseTask(exec) => {
@@ -596,6 +607,14 @@ impl Execution {
             Self::Propose(exec) => exec.run(api),
             Self::Cancel(request) => {
                 api.cancel_task_inner(&request.task_id)?;
+                Ok(request.task_id.clone())
+            }
+            Self::StopWatch(request) => {
+                api.stop_pr_watch_for_user(
+                    &request.task_id,
+                    request.pr_number,
+                    crate::executor::unix_now_ms(),
+                )?;
                 Ok(request.task_id.clone())
             }
             Self::Retry(request) => {
@@ -905,6 +924,7 @@ impl Execution {
             Self::Propose(exec) => return exec.effect_exists(api),
             Self::Transfer(request) => return transfer_effect(api, request, actor),
             Self::Cancel(request) => return cancel_effect(api, &request.task_id),
+            Self::StopWatch(request) => return stop_watch_effect(api, request),
             Self::Retry(request) => return retry_effect(api, &request.task_id),
             Self::Link(request) => return link_effect(api, request),
             Self::ReviseTask(exec) => return exec.effect_exists(api),
@@ -1520,6 +1540,28 @@ fn cancel_effect(api: &DaemonApi, task_id: &str) -> Result<Option<String>, Actio
         _ => false,
     };
     Ok(requested.then(|| task_id.to_owned()))
+}
+
+/// The effect of `pr.stop_watch` is in place once the watch of the task's open pull request stopped at
+/// the user's word. A rerun then replays the stored result rather than stopping again.
+fn stop_watch_effect(
+    api: &DaemonApi,
+    request: &StopWatchParams,
+) -> Result<Option<String>, ActionError> {
+    let Some(pr) = api.store.pull_request(&request.task_id)? else {
+        return Ok(None);
+    };
+    if pr.number != request.pr_number {
+        return Ok(None);
+    }
+    let stopped = api
+        .store
+        .pull_request_watch(&request.task_id)?
+        .is_some_and(|watch| {
+            watch.watch_state == orchestrator_store::WatchState::Stopped
+                && watch.stopped_reason.as_deref() == Some(super::pr_watch::USER_STOPPED)
+        });
+    Ok(stopped.then(|| request.task_id.clone()))
 }
 
 /// A retry's effect is in place when the task left `Failed` or `VerificationFailed`
@@ -2201,6 +2243,9 @@ impl DaemonApi {
                 .as_ref()
                 .is_some_and(|link| link.workstream_id == workstream),
             Execution::Cancel(request) => self.task_in_workstream(&request.task_id, workstream)?,
+            Execution::StopWatch(request) => {
+                self.task_in_workstream(&request.task_id, workstream)?
+            }
             Execution::Retry(request) => self.task_in_workstream(&request.task_id, workstream)?,
             Execution::Link(request) => request.workstream_id == workstream,
             Execution::ReviseTask(exec) => {
@@ -2483,6 +2528,11 @@ impl DaemonApi {
             }
             Action::TaskCancel(cancel) => Execution::Cancel(CancelParams {
                 task_id: cancel.task_id,
+                idempotency_key: key,
+            }),
+            Action::PullRequestStopWatch(stop) => Execution::StopWatch(StopWatchParams {
+                task_id: stop.task_id,
+                pr_number: stop.pr_number,
                 idempotency_key: key,
             }),
             Action::TaskRetry(retry) => Execution::Retry(RetryParams {
@@ -3160,6 +3210,7 @@ impl DaemonApi {
             }
             Action::DeliveryMerge(merge) => return self.merge_target(merge),
             Action::TaskCancel(cancel) => &cancel.task_id,
+            Action::PullRequestStopWatch(stop) => &stop.task_id,
             Action::TaskRetry(retry) => &retry.task_id,
             Action::TaskRevise(revise) => &revise.task_id,
             Action::DecisionHold(hold) => &hold.task_id,
@@ -3323,6 +3374,7 @@ fn action_decision_summary(action: &Action) -> String {
             a.title.as_deref().unwrap_or(a.objective.as_str())
         ),
         Action::TaskCancel(a) => a.task_id.clone(),
+        Action::PullRequestStopWatch(a) => format!("{} #{}", a.task_id, a.pr_number),
         Action::TaskRetry(a) => a.task_id.clone(),
         Action::WorkstreamLinkTask(a) => format!("{} -> {}", a.task_id, a.workstream_id),
         Action::TaskRevise(a) => a.task_id.clone(),

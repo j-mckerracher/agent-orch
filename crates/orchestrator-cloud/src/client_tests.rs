@@ -173,6 +173,7 @@ fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitReq
         assignment_id: None,
         request_uuid: request_uuid.map(str::to_owned),
         requester: None,
+        dependencies: None,
     }
 }
 

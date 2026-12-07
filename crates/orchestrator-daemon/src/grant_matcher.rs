@@ -506,6 +506,7 @@ impl DaemonApi {
             }
             Action::WorkstreamCreate(_)
             | Action::TaskCancel(_)
+            | Action::PullRequestStopWatch(_)
             | Action::TaskRevise(_)
             | Action::ProjectRemove(_)
             | Action::DecisionHold(_)

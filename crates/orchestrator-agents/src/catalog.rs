@@ -3100,7 +3100,7 @@ mod tests {
         );
         let allowed = with.iter().position(|arg| arg == "--allowedTools").unwrap();
         assert_eq!(
-            with[allowed + 1..allowed + 13],
+            with[allowed + 1..allowed + 14],
             [
                 "mcp__mcao__task_detail",
                 "mcp__mcao__session_events",
@@ -3109,6 +3109,7 @@ mod tests {
                 "mcp__mcao__projects_list",
                 "mcp__mcao__workstreams_list",
                 "mcp__mcao__reports_list",
+                "mcp__mcao__pulls_list",
                 "mcp__mcao__conversation_messages",
                 "mcp__mcao__pending_attention",
                 "mcp__mcao__recent_proposals",
@@ -3118,7 +3119,7 @@ mod tests {
         );
         // Removing the added entries gives today's argv.
         let mut stripped = with.clone();
-        stripped.drain(config..allowed + 13);
+        stripped.drain(config..allowed + 14);
         assert_eq!(stripped, plain);
         for level in [PermissionLevel::Auto, PermissionLevel::Full] {
             let with = ClaudeCodeAdapter::args_for_conversation_mcp(
@@ -3149,8 +3150,8 @@ mod tests {
             );
             assert_eq!(with[config + 2], "--allowedTools", "{level:?}");
             let mut stripped = with.clone();
-            // The flag, its JSON, `--allowedTools` and the twelve tool names.
-            stripped.drain(config..config + 15);
+            // The flag, its JSON, `--allowedTools` and the thirteen tool names.
+            stripped.drain(config..config + 16);
             assert_eq!(stripped, plain, "{level:?}");
         }
     }
