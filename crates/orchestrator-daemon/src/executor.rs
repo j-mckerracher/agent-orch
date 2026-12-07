@@ -392,16 +392,6 @@ fn continuable_tasks(store: &SqliteStore) -> Result<BTreeSet<String>, StoreError
     Ok(ids)
 }
 
-/// The state the local scheduler reads for `task`. A finished task whose babysit session still runs
-/// reads as `Running`, so the session holds a worker slot like any running task (DPES-1295).
-fn scheduler_state(task: &TaskRecord, babysitting: &BTreeSet<String>) -> TaskState {
-    if babysitting.contains(&task.contract.id) {
-        TaskState::Running
-    } else {
-        local_scheduler_state(task)
-    }
-}
-
 /// The records the local scheduler reads (DPES-882): every local task, and each cloud task a local task
 /// depends on, looked up by id, so the cloud backlog is never loaded. A dependency with no record cannot
 /// satisfy its task, so it is left out.
@@ -1713,7 +1703,7 @@ impl Inner {
             .iter()
             .map(|task| TaskSnapshot {
                 contract: &task.contract,
-                state: scheduler_state(task, &babysitting),
+                state: local_scheduler_state(task),
                 workspace: workspaces
                     .iter()
                     .rev()
@@ -1736,6 +1726,7 @@ impl Inner {
                     .with_open_questions(&open_questions)
                     .with_suspended(&suspended)
                     .with_resumable(&resumable)
+                    .with_babysitting(&babysitting)
                     .with_forced(&no_forced);
                 !scheduler.schedule(Some(&authorization)).started.is_empty()
             }
@@ -1866,7 +1857,7 @@ impl Inner {
             .iter()
             .map(|task| TaskSnapshot {
                 contract: &task.contract,
-                state: scheduler_state(task, &babysitting),
+                state: local_scheduler_state(task),
                 // A retried task owns one workspace per attempt; the newest
                 // is the one that can conflict with other running work.
                 workspace: workspaces
@@ -1892,6 +1883,7 @@ impl Inner {
                 return;
             }
         };
+        let scheduler = scheduler.with_babysitting(&babysitting);
         // Authorization: the authenticated IPC session already authorized the
         // submission; a task may start only while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
