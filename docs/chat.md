@@ -108,7 +108,7 @@ An older daemon does not record tool calls. The block then shows thinking only, 
 
 ## Message times
 
-Each message shows the time it was recorded, in your device's timezone with its short name, such as 11:41 PM MST. The name follows daylight saving, so it reads MDT in summer. The daemon stores and sends every time as UTC with a Z. An older daemon sent some times with no zone mark, and the app reads those as UTC too, so old and new messages show the same clock. A time the app cannot read shows as "Unrecognized time" instead of a guess.
+Each message shows the time it was recorded, in your device's timezone with its short name, such as 11:41 PM MST. The name follows daylight saving, so it reads MDT in summer. The daemon stores and sends every time as UTC with a Z. An older daemon sent some times with no zone mark, and the app reads those as UTC too, so old and new messages show the same clock. A time the app cannot read shows as "Unrecognized time" instead of a guess. Hovering over a message time shows the full UTC instant as a tooltip.
 
 ## Clear history
 
