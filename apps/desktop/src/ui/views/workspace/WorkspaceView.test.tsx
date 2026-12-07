@@ -808,27 +808,17 @@ describe("workspace view, live (daemon-derived) mode", () => {
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
 
-    await user.selectOptions(model, "gpt-b");
-    model.focus();
-    expect(model).toHaveValue("gpt-b");
-    await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
-    await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
-    expect(model).toHaveValue("gpt-b");
-    expect(draft).toHaveValue("keep this draft");
-    expect(fake.callsTo("conversations.send")).toHaveLength(0);
-
-    await user.selectOptions(model, "gpt-a");
-    model.focus();
-    expect(model).toHaveValue("gpt-a");
-    await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
-    await user.keyboard("{Enter}");
-    fireEvent.submit(screen.getByRole("form", { name: "Message Global orchestrator" }));
-    expect(model).toHaveValue("gpt-a");
-    expect(draft).toHaveValue("keep this draft");
-    expect(fake.callsTo("conversations.send")).toHaveLength(0);
+    for (const choice of ["gpt-b", "gpt-a"]) {
+      await user.selectOptions(model, choice);
+      model.focus();
+      expect(model).toHaveValue(choice);
+      await user.keyboard("{Enter}");
+      // WebKit submits the composer form on Enter from a focused select unless that keydown is cancelled.
+      expect(fireEvent.keyDown(model, { key: "Enter" })).toBe(false);
+      expect(model).toHaveValue(choice);
+      expect(draft).toHaveValue("keep this draft");
+      expect(fake.callsTo("conversations.send")).toHaveLength(0);
+    }
   });
 
   it("does not list an agent outside the harness table, and never defaults to a non-launchable one", async () => {

@@ -1869,6 +1869,7 @@ Action block: kinds the app state lists under Run at once happen right away; the
 }
 ```
 Every action takes "why": one plain sentence (at most 280 characters) saying what it does and why, with no ids, branch names, paths or commands.
+pr.stop_watch (task_id, pr_number) stops babysitting one open pull request when the user asks; its task keeps its state.
 Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its repository allows cloud tasks.
 memory.set also takes document brief (where this conversation stands; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once kept).
 knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, summary, body; document reference or instructions) and knowledge.remove (same owner; key) edit knowledge. Repositories allow reference only, and a workstream only declared repositories. Instructions set and remove wait for approval; knowledge never changes gates, bounds, grants or settings.
@@ -1878,8 +1879,9 @@ Kinds: workstream.create (title, summary, repositories: p-xxxxxxxx codes, ref; i
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
 /// `task.message` no longer fit; DPES-1105 part 3b raised it to 6 KiB for the new action kinds
 /// (see docs/design/firstmate-behavior-decisions.md); DPES-1105 review cards raised it to 7 KiB
-/// for the per-action why. The prompt budget below still holds every agent's command line.
-pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 7 * 1024;
+/// for the per-action why; DPES-1294 raised it to 7.5 KiB for `pr.stop_watch`. The prompt budget
+/// below still holds every agent's command line.
+pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 7 * 1024 + 512;
 const _: () = assert!(INSTRUCTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 const _: () = assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 
@@ -3384,7 +3386,7 @@ mod tests {
     #[test]
     fn the_prompt_names_the_mcp_tools_only_when_a_server_started() {
         let dir = tempfile::tempdir().unwrap();
-        let line = "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, conversation_messages, pending_attention, recent_proposals, knowledge_list, knowledge_get.";
+        let line = "Read-only tools may be available: task_detail, session_events, task_report, tasks_list, projects_list, workstreams_list, reports_list, pulls_list, conversation_messages, pending_attention, recent_proposals, knowledge_list, knowledge_get.";
         let mut asked = request("hello", Vec::new());
         assert!(!build_prompt(&asked).joined().contains(line));
         asked.mcp = Some(mcp_view(dir.path()));

@@ -64,6 +64,8 @@ export interface DefaultsDraft {
   /** Canonical agent id; empty means the machine default agent. */
   agent: string;
   rules: string;
+  /** Whether the project's tasks may overflow to the cloud. Undefined when the daemon does not offer it, and then not sent. */
+  cloudOverflow?: boolean;
 }
 
 export interface DefaultsErrors {
@@ -83,6 +85,7 @@ export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
     mergeMethod: defaults.mergeMethod,
     agent: defaults.agent ?? "",
     rules: defaults.rules ?? "",
+    cloudOverflow: defaults.cloudOverflow,
   };
 }
 
@@ -164,6 +167,7 @@ export function defaultsOf(draft: DefaultsDraft): ProjectDefaults {
     mergeMethod: draft.mergeMethod,
     agent: draft.agent === "" ? null : draft.agent,
     rules: normalizeRules(draft.rules),
+    cloudOverflow: draft.cloudOverflow,
   };
 }
 
@@ -199,6 +203,8 @@ export function mapDefaults(wire: ProjectDefaultsWire): ProjectDefaults {
     mergeMethod: wire.merge_method,
     agent: wire.agent,
     rules: wire.rules ?? null,
+    cloudExecution: wire.cloud_execution,
+    cloudOverflow: wire.cloud_overflow,
   };
 }
 
@@ -211,6 +217,7 @@ function wireOf(defaults: ProjectDefaults): ProjectDefaultsWire {
     merge_method: defaults.mergeMethod,
     agent: defaults.agent,
     rules: defaults.rules,
+    cloud_overflow: defaults.cloudOverflow,
   };
 }
 

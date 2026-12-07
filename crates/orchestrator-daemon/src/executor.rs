@@ -150,6 +150,12 @@ impl PassClock {
         Self(Arc::new(Instant::now))
     }
 
+    /// A clock that reads `now`. Tests move the dwell by hand (DPES-1296).
+    #[cfg(test)]
+    pub(crate) fn from_fn(now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
     pub(crate) fn now(&self) -> Instant {
         (self.0)()
     }
@@ -289,13 +295,14 @@ impl CloudConfig {
     }
 }
 
-/// The cloud run settings a run needs beyond the origin and invoker: the target, the toolchain profile, and whether a run
-/// names its requester (DPES-741). The daemon reads them from its environment at startup and a caller never sets them. A
-/// value that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
+/// The cloud run settings a run needs beyond the origin and invoker: the target, an optional toolchain profile, and
+/// whether a run names its requester (DPES-741). The daemon reads them from its environment at startup and a caller
+/// never sets them. A value that is missing or invalid is kept as its error, which refuses each launch by name (DPES-882).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CloudRunSettings {
     pub(crate) target: String,
-    pub(crate) toolchain_profile: String,
+    /// The profile every run is submitted with. Unset, each run derives its profile from the tree it runs (DPES-1032).
+    pub(crate) toolchain_profile: Option<String>,
     /// Whether each run names the home requester and its request id, which the worker writes as commit trailers. Only a
     /// controller that accepts those fields may run with it on.
     pub(crate) attribution: bool,
@@ -314,8 +321,9 @@ const CLOUD_TOOLCHAIN_PROFILE_ENV: &str = "AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE";
 const CLOUD_ATTRIBUTION_ENV: &str = "AGENT_ORCH_CLOUD_ATTRIBUTION";
 
 impl CloudRunSettings {
-    /// Reads and validates both settings with the client's rules. Nothing here panics: the daemon starts
-    /// whether or not they are set, and each launch is refused until they are.
+    /// Reads and validates the settings with the client's rules. Nothing here panics: the daemon starts whether or not
+    /// they are set, and each launch is refused until the target and attribution are valid. An unset toolchain profile
+    /// is not an error: each run derives its own.
     pub(crate) fn from_env() -> Result<Self, CloudRunSettingsError> {
         let read = |name: &'static str| {
             std::env::var(name)
@@ -327,10 +335,14 @@ impl CloudRunSettings {
         if !is_target(&target) {
             return Err(CloudRunSettingsError::Invalid(CLOUD_TARGET_ENV));
         }
-        let toolchain_profile = read(CLOUD_TOOLCHAIN_PROFILE_ENV)?;
-        if !is_toolchain_profile(&toolchain_profile) {
-            return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV));
-        }
+        let toolchain_profile = match std::env::var(CLOUD_TOOLCHAIN_PROFILE_ENV) {
+            Err(std::env::VarError::NotPresent) => None,
+            Ok(value) if value.is_empty() => None,
+            Ok(value) if is_toolchain_profile(&value) => Some(value),
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(CloudRunSettingsError::Invalid(CLOUD_TOOLCHAIN_PROFILE_ENV))
+            }
+        };
         let attribution = match std::env::var(CLOUD_ATTRIBUTION_ENV) {
             Err(std::env::VarError::NotPresent) => false,
             Ok(value) if value == "0" => false,

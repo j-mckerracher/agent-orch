@@ -114,6 +114,16 @@ fn add_task_admits_and_links_one_task_and_a_replay_returns_the_same_task() {
     assert_eq!(linked.workstream_id, workstream);
     assert_eq!(linked.objective_id.as_deref(), Some(objective.as_str()));
 
+    let mut unknown = request.clone();
+    unknown["contract"]["agent"] = json!("nobody");
+    unknown["idempotency_key"] = json!("add-unknown");
+    assert_eq!(
+        call(&api, "workstreams.add_task", unknown),
+        Err(RpcError::InvalidParamsDetail(
+            "the agent is not one this daemon runs for a task; choose one of codex, claude-code, github-copilot".to_owned()
+        ))
+    );
+
     assert_eq!(call(&api, "workstreams.add_task", request).unwrap(), added);
     assert_eq!(task_count(&api), 2);
 }
@@ -440,7 +450,12 @@ fn reassign_replaces_a_failed_task_with_one_for_the_new_agent() {
         )
     };
     assert_eq!(reassign("codex", "same"), Err(RpcError::InvalidParams));
-    assert_eq!(reassign("nobody", "unknown"), Err(RpcError::InvalidParams));
+    assert_eq!(
+        reassign("nobody", "unknown"),
+        Err(RpcError::InvalidParamsDetail(
+            "the agent is not one this daemon runs for a task; choose one of codex, claude-code, github-copilot".to_owned()
+        ))
+    );
     let result = reassign("claude-code", "re-1").unwrap();
     let created = ids(&result["created"]);
     let record = api.store.get(&created[0]).unwrap();

@@ -465,7 +465,7 @@ fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
     api.base_resolver = Arc::new(PinnedBase(base));
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     api.config.cloud = configured_cloud();
@@ -700,6 +700,7 @@ fn submit_request() -> submit::SubmitRequest {
         assignment_id: None,
         request_uuid: Some("uuid-1".to_owned()),
         requester: None,
+        dependencies: None,
     }
 }
 
@@ -2346,7 +2347,7 @@ fn a_dispatch_claim_refuses_the_manual_submit_and_both_paths_count_one_bound() {
     config.cloud = configured_cloud();
     config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: false,
     });
     let uploads = Arc::clone(&config.cloud_uploads);
@@ -2613,7 +2614,7 @@ fn an_attributed_dispatch_names_the_requester_and_binds_the_attempt_to_its_reque
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     api.config.export_user_id = Some(REQUESTER.to_owned());
@@ -2638,7 +2639,7 @@ fn an_attributed_dispatch_whose_requester_the_trailers_cannot_name_refuses_befor
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     // Neither a GitHub login nor an `hmac-sha256:` pseudonym: `valid_requester` refuses it.
@@ -2663,7 +2664,7 @@ fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before
     let (_repository, directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     // No export id configured: `home_requester` falls back to the local account's pseudonym, which needs
@@ -2690,7 +2691,7 @@ fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
-        toolchain_profile: "profile-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
         attribution: true,
     });
     api.config.export_user_id = Some(REQUESTER.to_owned());
@@ -2723,4 +2724,565 @@ fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before
         1,
         "collision must be rejected before any remote submission"
     );
+}
+
+/// Cloud overflow (DPES-1296): a held local task is placed on the cloud after its dwell, and the placement is
+/// submitted, refused, cancelled and switched off through the daemon's own seams. The executor's thread stops before
+/// it runs a pass, so each test runs the overflow pass itself, at a time and with a load gate it chooses.
+mod overflow_placement {
+    use std::cell::Cell;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::api::cloud::RunCancel;
+    use crate::api::load::tests::cpu;
+    use crate::api::load::LoadHandle;
+    use crate::executor::{test_treehouse_program, Executor, PassClock};
+    use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::contract::{
+        AutonomyPolicy, CloudOverflowConsent, DeliveryPolicy, ExecutionTarget, TaskContract,
+        TaskKind, VerificationPolicy,
+    };
+    use orchestrator_core::overflow::{MachineHold, OverflowCause};
+    use orchestrator_core::scheduler::{RejectionReason, StartGate, TaskRejection};
+    use orchestrator_core::task::TaskEvent;
+    use orchestrator_store::{CloudPlacement, OrchestratorSettings, SettingsPatch, SqliteStore};
+
+    /// The consent every test task carries: the harness, model and thinking level a placement runs.
+    fn consent() -> CloudOverflowConsent {
+        CloudOverflowConsent {
+            agent: "pi".to_owned(),
+            model: "gemini-3.8-flash".to_owned(),
+            thinking: "low".to_owned(),
+        }
+    }
+
+    /// An executor over `store` whose thread is stopped before any pass. Its tests drive the overflow pass through
+    /// [`Executor::inner`]. A dispatching pass would start a real worker, so none runs here.
+    fn stopped_executor(store: &Arc<SqliteStore>, config: &ExecutorConfig) -> Executor {
+        let executor = Executor::start(Arc::clone(store), config.clone()).unwrap();
+        executor.shutdown();
+        executor
+    }
+
+    /// A granted, consenting project on a repository with one commit, and a daemon whose overflow pass the test
+    /// runs. The clock and the load gate are the test's: the executor reads the ones it was built with.
+    struct Overflow {
+        repository: tempfile::TempDir,
+        _directory: tempfile::TempDir,
+        api: DaemonApi,
+        config: ExecutorConfig,
+        executor: Executor,
+        load: Arc<LoadHandle>,
+        clock: Arc<Mutex<Instant>>,
+        base: String,
+        /// Where the dwell starts. Every pass in a test is measured from here.
+        start: Instant,
+    }
+
+    impl Overflow {
+        fn new() -> Self {
+            let (repository, base) = one_commit_repository();
+            let (directory, mut api) = daemon();
+            api.config.cloud_run = Ok(CloudRunSettings {
+                target: "target-one".to_owned(),
+                toolchain_profile: Some("profile-one".to_owned()),
+                attribution: false,
+            });
+            api.config.cloud = configured_cloud();
+            project_at(&api, &repository.path().display().to_string(), true);
+            api.store.set_cloud_overflow(PROJECT, true).unwrap();
+            let start = Instant::now() + Duration::from_secs(60);
+            let clock = Arc::new(Mutex::new(start));
+            let load = Arc::new(LoadHandle::default());
+            let mut config = api.config.clone();
+            config.treehouse_program = test_treehouse_program();
+            config.load = Arc::clone(&load);
+            config.clock = {
+                let clock = Arc::clone(&clock);
+                PassClock::from_fn(move || *clock.lock().unwrap())
+            };
+            let executor = stopped_executor(&api.store, &config);
+            Self {
+                repository,
+                _directory: directory,
+                api,
+                config,
+                executor,
+                load,
+                clock,
+                base,
+                start,
+            }
+        }
+
+        /// Makes the base commit reachable from origin, as a fetch of the pushed branch would.
+        fn push_base(&self) {
+            git(
+                self.repository.path(),
+                &["update-ref", "refs/remotes/origin/main", self.base.as_str()],
+            );
+        }
+
+        /// Creates a queued local task of the project that consents to overflow, and returns its id.
+        fn queued_task(&self, id: &str) -> String {
+            let contract = TaskContract {
+                cloud_overflow: Some(consent()),
+                id: id.into(),
+                project_id: PROJECT.into(),
+                parent_id: None,
+                objective: "Add a unit test.".into(),
+                kind: TaskKind::Implement,
+                agent: "codex".into(),
+                dependencies: Vec::new(),
+                verification: VerificationPolicy::None,
+                delivery: DeliveryPolicy::LocalReview,
+                autonomy: AutonomyPolicy::WorkspaceWrites,
+                max_retries: 0,
+                max_repairs: 0,
+                model_selection: None,
+                permission: Default::default(),
+                work_item: None,
+                execution_target: Some(ExecutionTarget::Local),
+                title: None,
+            };
+            let assignment =
+                TaskAssignment::provisional(AssignmentProfile::Standard, &contract, &self.base)
+                    .expect("a provisional assignment");
+            self.api.store.create(&contract, &assignment).unwrap();
+            self.api.store.transition(id, TaskEvent::Admit).unwrap();
+            id.to_owned()
+        }
+
+        /// Feeds the load gate a hot CPU reading every ten seconds, from fifty seconds before the start up to `until`.
+        /// The gate then reads closed at every pass up to `until`, as a sampler's readings keep it.
+        fn close_gate_until(&self, until: Instant) {
+            let mut at = self.start - Duration::from_secs(50);
+            while at <= until {
+                self.load.record(cpu(95.0), at);
+                at += Duration::from_secs(10);
+            }
+        }
+
+        /// One overflow pass at `at`, run as the scheduler runs it. The fake clock reads `at`, and a closed load gate
+        /// rejects every queued task with its hold. `admission` and `others` are the admission holds and the other
+        /// rejections the scheduler reports.
+        fn pass(&self, at: Instant, admission: &[(String, MachineHold)], others: &[TaskRejection]) {
+            *self.clock.lock().unwrap() = at;
+            let now = self.config.clock.now();
+            let gate = self.load.start_gate(now);
+            let tasks: Vec<_> = self
+                .api
+                .store
+                .list()
+                .unwrap()
+                .into_iter()
+                .filter(|task| {
+                    matches!(self.api.store.cloud_placement(&task.contract.id), Ok(None))
+                })
+                .collect();
+            let mut rejections = others.to_vec();
+            if let StartGate::Closed(hold) = gate {
+                rejections.extend(tasks.iter().map(|task| TaskRejection {
+                    task_id: task.contract.id.clone(),
+                    reason: RejectionReason::LoadGateClosed(hold),
+                }));
+            }
+            self.executor.inner().overflow_pass(
+                now,
+                &tasks,
+                admission,
+                &rejections,
+                &BTreeSet::new(),
+                matches!(gate, StartGate::Open),
+            );
+        }
+
+        /// The journaled events of `id` as (kind, payload) pairs, oldest first.
+        fn journal(&self, id: &str) -> Vec<(String, Value)> {
+            self.api
+                .store
+                .task_events_after(id, 0, 100)
+                .unwrap()
+                .into_iter()
+                .map(|event| (event.kind, event.payload))
+                .collect()
+        }
+
+        /// How many journaled events of kind `kind` the task `id` has.
+        fn count(&self, id: &str, kind: &str) -> usize {
+            self.journal(id)
+                .iter()
+                .filter(|(journaled, _)| journaled.as_str() == kind)
+                .count()
+        }
+
+        /// The payload of the first journaled event of kind `kind` for the task `id`.
+        fn payload(&self, id: &str, kind: &str) -> Value {
+            self.journal(id)
+                .into_iter()
+                .find(|(journaled, _)| journaled.as_str() == kind)
+                .map(|(_, payload)| payload)
+                .unwrap_or_else(|| panic!("no {kind} is journaled for {id}"))
+        }
+
+        /// The cloud placement of `id`, if it has one.
+        fn placement(&self, id: &str) -> Option<CloudPlacement> {
+            self.api.store.cloud_placement(id).unwrap()
+        }
+
+        /// Submits `id` to the fake cloud, which answers every send with `answer`, and returns the sends it received.
+        fn submit(&self, id: &str, answer: fn() -> Result<Value, CloudError>) -> Recorder {
+            let uploader = Recorder::answering(answer);
+            submit_cloud_run_with(&self.api.store, &self.config, id, || Ok(uploader.clone()));
+            uploader
+        }
+
+        /// Places `id` on the cloud: one pass at the start of the dwell and one at its end.
+        fn place(&self, id: &str) {
+            self.pass(self.start, &[], &[]);
+            self.pass(self.start + Duration::from_secs(120), &[], &[]);
+            assert!(
+                self.placement(id).is_some(),
+                "a held task overflows once its dwell has run"
+            );
+        }
+    }
+
+    /// The fake cloud's cancel: it records each run it is asked to cancel.
+    #[derive(Clone, Default)]
+    struct Canceller(Rc<RefCell<Vec<String>>>);
+
+    impl Canceller {
+        fn calls(&self) -> Vec<String> {
+            self.0.borrow().clone()
+        }
+    }
+
+    impl RunCancel for Canceller {
+        fn cancel(&self, run_id: &str) -> Result<Value, CloudError> {
+            self.0.borrow_mut().push(run_id.to_owned());
+            Ok(json!({}))
+        }
+    }
+
+    #[test]
+    fn a_held_task_overflows_at_exactly_its_dwell_and_not_before() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("dwell");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.pass(overflow.start, &[], &[]);
+        overflow.pass(overflow.start + Duration::from_millis(119_999), &[], &[]);
+        assert!(
+            overflow.placement(&id).is_none(),
+            "a hold just short of the dwell does not overflow"
+        );
+        overflow.pass(overflow.start + Duration::from_secs(120), &[], &[]);
+        let placed = overflow
+            .placement(&id)
+            .expect("a hold of exactly the dwell overflows");
+        assert_eq!(placed.base_commit, overflow.base);
+        let reason: Value = serde_json::from_str(&placed.reason_json).unwrap();
+        assert_eq!(reason["source"], "load");
+        assert_eq!(reason["reason_code"], "cpu_over_threshold");
+        assert_eq!(reason["held_ms"], 120_000);
+        assert_eq!(overflow.count(&id, "placement.overflowed"), 1);
+    }
+
+    #[test]
+    fn a_placement_the_cloud_refuses_reverts_to_local_and_is_never_offered_again() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("refused");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.place(&id);
+        let uploader = overflow.submit(&id, || Err(http("invalid_request")));
+        assert_eq!(
+            uploader.sent.borrow().len(),
+            1,
+            "the placed task is sent once"
+        );
+        let task = overflow.api.store.get(&id).unwrap();
+        assert_eq!(task.state, TaskState::Queued);
+        assert!(
+            overflow.placement(&id).is_none(),
+            "the refused placement is reverted"
+        );
+        assert!(overflow
+            .api
+            .store
+            .overflow_ineligible_tasks()
+            .unwrap()
+            .contains(&id));
+        assert_eq!(overflow.api.store.cloud_request_uuid(&id).unwrap(), None);
+        assert_eq!(
+            overflow.payload(&id, "placement.reverted")["refusal"],
+            "submit_rejected"
+        );
+
+        overflow.pass(overflow.start + Duration::from_secs(240), &[], &[]);
+        assert_eq!(
+            overflow.count(&id, "placement.overflowed"),
+            1,
+            "a refused task is never placed again"
+        );
+        assert_eq!(uploader.sent.borrow().len(), 1, "and is never sent again");
+    }
+
+    #[test]
+    fn a_restart_keeps_one_placement_and_replays_the_stored_request_id() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("restart");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.place(&id);
+        // The worker minted its request id, and the daemon stopped before the first send.
+        let minted = submit::new_request_id();
+        overflow
+            .api
+            .store
+            .ensure_cloud_request(&id, &minted)
+            .unwrap();
+
+        // A restart keeps only what the store holds: the placement and the request row. A second placement of the
+        // task loses the compare-and-set, and the submit below replays the stored request id.
+        let again = CloudPlacement {
+            base_commit: overflow.base.clone(),
+            reason_json: "{}".to_owned(),
+        };
+        assert!(
+            !overflow.api.store.place_on_cloud(&id, &again).unwrap(),
+            "a second placement loses the compare-and-set"
+        );
+
+        let uploader = overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+        let sent = uploader.sent.borrow();
+        assert_eq!(sent.len(), 1, "the restarted task is sent once");
+        assert_eq!(
+            sent[0].request_uuid.as_deref(),
+            Some(minted.as_str()),
+            "the stored request id is replayed"
+        );
+        assert_eq!(
+            overflow.api.store.cloud_run_id(&id).unwrap().as_deref(),
+            Some(RUN_ID)
+        );
+    }
+
+    #[test]
+    fn a_user_cancel_of_a_running_placed_task_reaches_the_cloud_cancel() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("cancel");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.place(&id);
+        overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Running
+        );
+
+        let canceller = Canceller::default();
+        let requested = overflow
+            .api
+            .cancel_placed_task_with(&id, || Ok(canceller.clone()))
+            .unwrap();
+        assert!(requested, "a running placed task has a run to cancel");
+        assert_eq!(canceller.calls(), [RUN_ID]);
+        assert!(overflow.api.store.cloud_cancel_requested(&id).unwrap());
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Running,
+            "the task settles when the cloud answers the cancel"
+        );
+    }
+
+    #[test]
+    fn the_kill_switch_stops_new_placements() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("switched-off");
+        overflow
+            .api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_overflow_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.pass(overflow.start, &[], &[]);
+        overflow.pass(overflow.start + Duration::from_secs(120), &[], &[]);
+        assert!(
+            overflow.placement(&id).is_none(),
+            "a switched-off daemon places nothing"
+        );
+        assert_eq!(overflow.count(&id, "placement.overflowed"), 0);
+    }
+
+    #[test]
+    fn the_kill_switch_does_not_hold_a_placement_with_a_cloud_request() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("in-flight");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.place(&id);
+        // The first send is in flight: its request id is stored, and no run has started under it yet.
+        let minted = submit::new_request_id();
+        overflow
+            .api
+            .store
+            .ensure_cloud_request(&id, &minted)
+            .unwrap();
+        overflow
+            .api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_overflow_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let spawned = Cell::new(0);
+        let spawn =
+            |_work: Box<dyn FnOnce() + Send>| -> std::io::Result<std::thread::JoinHandle<()>> {
+                spawned.set(spawned.get() + 1);
+                Err(std::io::Error::other("a dispatch test starts no worker"))
+            };
+        dispatch_cloud_queue(
+            &overflow.api.store,
+            &overflow.config,
+            &|_settings: &OrchestratorSettings| false,
+            &spawn,
+        );
+        assert_eq!(
+            spawned.get(),
+            1,
+            "a placement that already has a cloud request keeps its dispatch"
+        );
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Queued
+        );
+        assert!(overflow.placement(&id).is_some());
+    }
+
+    #[test]
+    fn a_placement_waiting_for_a_cloud_run_does_not_start_after_the_kill_switch_goes_off() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("waiting");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.place(&id);
+        // Placed, with no cloud request yet, so the dispatch has not reached it.
+        let spawned = Cell::new(0);
+        let spawn =
+            |_work: Box<dyn FnOnce() + Send>| -> std::io::Result<std::thread::JoinHandle<()>> {
+                spawned.set(spawned.get() + 1);
+                Err(std::io::Error::other("a dispatch test starts no worker"))
+            };
+        let dispatch = |enabled: bool| {
+            overflow
+                .api
+                .store
+                .update_orchestrator_settings(&SettingsPatch {
+                    cloud_overflow_enabled: Some(enabled),
+                    ..Default::default()
+                })
+                .unwrap();
+            dispatch_cloud_queue(
+                &overflow.api.store,
+                &overflow.config,
+                &|_settings: &OrchestratorSettings| false,
+                &spawn,
+            );
+        };
+        dispatch(false);
+        assert_eq!(
+            spawned.get(),
+            0,
+            "a placement with no request does not start while the switch is off"
+        );
+        dispatch(true);
+        assert_eq!(
+            spawned.get(),
+            1,
+            "the placement starts once the switch is back on"
+        );
+    }
+
+    #[test]
+    fn the_scheduler_caps_never_overflow_and_an_uncapped_task_does() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let global = overflow.queued_task("global-cap");
+        let project = overflow.queued_task("project-cap");
+        let open = overflow.queued_task("uncapped");
+        let hold = MachineHold {
+            cause: OverflowCause::CpuOverThreshold,
+            observed: 96.0,
+            limit: 90.0,
+        };
+        let admission = [
+            (global.clone(), hold),
+            (project.clone(), hold),
+            (open.clone(), hold),
+        ];
+        let others = [
+            TaskRejection {
+                task_id: global.clone(),
+                reason: RejectionReason::GlobalLimitReached,
+            },
+            TaskRejection {
+                task_id: project.clone(),
+                reason: RejectionReason::ProjectLimitReached,
+            },
+        ];
+        overflow.pass(overflow.start, &admission, &others);
+        overflow.pass(
+            overflow.start + Duration::from_secs(120),
+            &admission,
+            &others,
+        );
+        assert!(
+            overflow.placement(&global).is_none(),
+            "a task under the global cap never overflows"
+        );
+        assert!(
+            overflow.placement(&project).is_none(),
+            "a task under the project cap never overflows"
+        );
+        assert!(
+            overflow.placement(&open).is_some(),
+            "the uncapped task overflows at the same pass"
+        );
+    }
+
+    #[test]
+    fn a_base_that_is_not_on_origin_keeps_the_task_local_for_good() {
+        let overflow = Overflow::new();
+        let id = overflow.queued_task("unpushed");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.pass(overflow.start, &[], &[]);
+        overflow.pass(overflow.start + Duration::from_secs(120), &[], &[]);
+        assert!(overflow.placement(&id).is_none());
+        assert!(overflow
+            .api
+            .store
+            .overflow_ineligible_tasks()
+            .unwrap()
+            .contains(&id));
+        assert_eq!(
+            overflow.payload(&id, "placement.reverted")["refusal"],
+            "base_not_pushed"
+        );
+        overflow.pass(overflow.start + Duration::from_secs(240), &[], &[]);
+        assert_eq!(
+            overflow.count(&id, "placement.reverted"),
+            1,
+            "an ineligible task is not checked again"
+        );
+        assert!(overflow.placement(&id).is_none());
+    }
 }

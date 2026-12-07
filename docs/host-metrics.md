@@ -139,6 +139,16 @@ The first sample has no CPU baseline, so `cpu` is `unavailable` until the second
 (one interval later). A first start with a CPU limit therefore still fails open on CPU;
 memory and disk are judged on the first sample.
 
+## Cloud overflow
+
+A held task can move to the cloud. [Cloud overflow](cloud-overflow.md) describes the operator view, and the notes below describe how the two gates feed it.
+
+- The causes are the four reason codes in the admission table. They are `cpu_over_threshold`, `memory_over_threshold`, `disk_over_threshold` and `running_agents_at_limit`. The machine load gate reports CPU, memory and disk holds. The admission gate reports all four.
+- A held task becomes a candidate once its hold has lasted for the wait. The wait is `cloud_overflow.after_seconds`, 120 seconds by default and at least 30. The clock starts on the first scheduling pass that holds the task. One pass without a hold keeps the clock running. Two passes in a row without a hold reset it.
+- A closed machine load gate holds every queued task that could otherwise start, except a force-started task. Each one becomes a candidate once its wait has passed. The hold names the meter that closed the gate, with its mean over the last 60 seconds and its limit. The stored reason records which gate held the task. Its `source` is `load` or `admission`.
+- Unknown metrics stay local. A meter with no usable reading does not hold a task, so that task never becomes a candidate.
+- Worker caps, dependencies, approvals and other scheduler holds never move a task. Overflow does not change any limit.
+
 ## Sampling
 
 A background thread (`host-metrics`) samples every 2 s (floor 500 ms) outside

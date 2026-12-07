@@ -32,7 +32,7 @@ describe("WakeNotice", () => {
     expect(screen.getByText("Task t-1 (Fix the login bug) failed.")).toBeInTheDocument();
     render(<WakeLines text="Task t-2 failed." at="2026-11-16T10:00:00Z" />);
     expect(screen.getAllByText("Update, not a reply to you")).toHaveLength(2);
-    expect(document.querySelectorAll('time[datetime="2026-11-16T10:00:00Z"]')).toHaveLength(2);
+    expect(document.querySelectorAll('time[datetime="2026-11-16T10:00:00.000Z"]')).toHaveLength(2);
   });
 
   it("wake_notice_names_the_agent_and_version_that_ran_a_known_update", () => {

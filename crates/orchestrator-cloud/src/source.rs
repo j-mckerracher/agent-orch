@@ -66,6 +66,27 @@ pub fn export(repo: &Path, commit: &str, task_file: &Path, out_dir: &Path) -> Re
     })
 }
 
+/// The paths in `commit`'s tree, as `git ls-tree -r` names them, in tree order. They are read from the commit, not a
+/// checkout, so they describe what the worker runs. A non-UTF-8 path is converted lossily: that changes only its
+/// non-ASCII bytes, and the names callers match are ASCII.
+pub fn commit_paths(repo: &Path, commit: &str) -> Result<Vec<String>> {
+    check_commit(commit)?;
+    let home = Scratch::create()?;
+    let git = Git {
+        repo,
+        home: home.path(),
+    };
+    let listing = git.stdout(
+        &["ls-tree", "-r", "-z", "--name-only", commit],
+        Stdio::null(),
+    )?;
+    Ok(listing
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
 const TASK_MAX_BYTES: u64 = 64 * 1024;
 /// The source limit (`SOURCE_LIMIT_BYTES`): the bundle and the archive each stay within it.
 const ARCHIVE_MAX_BYTES: u64 = 200 * 1024 * 1024;
@@ -187,7 +208,7 @@ fn secret_regexes() -> Result<Vec<(&'static str, Regex)>> {
 
 /// Only a full lowercase SHA-1 names a commit. Branch names, tags, and short ids are refused, so the
 /// caller resolves its ref first.
-fn check_commit(commit: &str) -> Result<()> {
+pub(crate) fn check_commit(commit: &str) -> Result<()> {
     let full = commit.len() == 40
         && commit
             .bytes()
@@ -202,13 +223,20 @@ fn check_commit(commit: &str) -> Result<()> {
 }
 
 /// The HOME every git call runs with: a fresh directory, removed when the export returns.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn create() -> Result<Self> {
+    pub(crate) fn create() -> Result<Self> {
         let path =
             std::env::temp_dir().join(format!("orchestrator-cloud-export-{}", Uuid::now_v7()));
-        fs::create_dir(&path).map_err(|error| {
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&path);
+        created.map_err(|error| {
             local(format!(
                 "cannot create the export scratch directory: {error}"
             ))
@@ -216,7 +244,7 @@ impl Scratch {
         Ok(Self(path))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -229,9 +257,9 @@ impl Drop for Scratch {
 
 /// Git for one repository. Every call is argv-only and runs in a clean environment with the scratch
 /// HOME, so no caller variable, user config, replace ref, or lazy fetch can change what is read.
-struct Git<'a> {
-    repo: &'a Path,
-    home: &'a Path,
+pub(crate) struct Git<'a> {
+    pub(crate) repo: &'a Path,
+    pub(crate) home: &'a Path,
 }
 
 impl Git<'_> {
@@ -269,7 +297,7 @@ impl Git<'_> {
     }
 
     /// The stdout of a git call that must succeed.
-    fn stdout(&self, args: &[&str], stdin: Stdio) -> Result<Vec<u8>> {
+    pub(crate) fn stdout(&self, args: &[&str], stdin: Stdio) -> Result<Vec<u8>> {
         let output = self
             .run(args, stdin)
             .map_err(|error| local(format!("could not run git: {error}")))?;
@@ -431,7 +459,7 @@ impl Git<'_> {
 
     /// The commit's full history as a v2 bundle: `pack-objects` writes the objects, and the header
     /// names the commit under `BUNDLE_REF`.
-    fn bundle(&self, commit: &str) -> Result<Vec<u8>> {
+    pub(crate) fn bundle(&self, commit: &str) -> Result<Vec<u8>> {
         let mut child = self
             .command()
             .args(["pack-objects", "--revs", "--stdout"])
@@ -606,7 +634,7 @@ fn write_archive(out_dir: &Path, archive: &[u8], sha256: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -626,12 +654,12 @@ fn local(message: impl Into<String>) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Git in a test repository with ambient config removed and a fixed identity and date, so commit
     /// ids repeat.
-    fn git(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
         let mut command = Command::new("git");
         command
             .current_dir(dir)
@@ -656,7 +684,7 @@ mod tests {
     }
 
     /// A repository whose only commit holds `files`, and that commit's id.
-    fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
+    pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("temp dir");
         git(dir.path(), &["init", "-q"]);
         for (path, text) in files {
@@ -884,5 +912,19 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn commit_paths_lists_the_commit_tree_and_refuses_a_ref_name() {
+        let (repo, commit) =
+            repository(&[("Cargo.lock", "lock\n"), ("src/lib.rs", "pub fn f() {}\n")]);
+        assert_eq!(
+            commit_paths(repo.path(), &commit).expect("the paths are listed"),
+            ["Cargo.lock", "src/lib.rs"]
+        );
+        assert!(matches!(
+            commit_paths(repo.path(), "main"),
+            Err(Error::Refused(_))
+        ));
     }
 }
