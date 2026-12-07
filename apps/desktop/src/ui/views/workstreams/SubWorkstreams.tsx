@@ -102,6 +102,7 @@ export function ParentReporting({ group, parent }: { group: WsGroup; parent: WsG
   const parentName = parent?.title ?? "the parent workstream";
   const coordination = group.coordination;
   const state = valueOf(coordination);
+  const unansweredStatus = group.state === "archived" ? "Archived unanswered" : "Open";
   return (
     <Panel title="Parent reporting" headingLevel={2} className="ws-parent-reporting" data-testid="ws-parent-reporting">
       {state === null ? (
@@ -115,7 +116,7 @@ export function ParentReporting({ group, parent }: { group: WsGroup; parent: WsG
             <ul data-testid="ws-routed-requests">
               {state.routedRequests.map((request) => (
                 <li key={request.id}>
-                  {plainRemote(request.work, WORK_CHARS)} <small>({request.answered ? "Answered" : "Open"}, {formatAt(request.createdAt)})</small>
+                  {plainRemote(request.work, WORK_CHARS)} <small>({request.answered ? "Answered" : unansweredStatus}, {formatAt(request.createdAt)})</small>
                 </li>
               ))}
             </ul>

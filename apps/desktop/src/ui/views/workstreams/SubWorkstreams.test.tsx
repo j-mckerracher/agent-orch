@@ -158,6 +158,11 @@ describe("parent and sub-workstream details", () => {
       expect.stringContaining("App: Task done"),
     ]);
     expect(section).not.toHaveTextContent("r-0123456789abcdef");
+
+    await user.click(screen.getByRole("button", { name: /^Workstream actions$/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Archive workstream" }));
+    await user.click(screen.getByRole("button", { name: /Confirm archive/ }));
+    expect(await screen.findByText(/Archived unanswered,/)).toBeVisible();
   });
 });
 
