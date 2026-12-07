@@ -67,6 +67,8 @@ use orchestrator_store::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::placement_view::{self, Placement};
 #[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
@@ -1106,12 +1108,20 @@ async fn monitor_agent(
     })
 }
 
-pub fn list_tasks(data_dir: &Path) -> Result<(), String> {
+pub fn list_tasks(data_dir: &Path, placement: Option<Placement>) -> Result<(), String> {
     let store = open_store(data_dir)?;
     let tasks = store
         .list()
         .map_err(|error| format!("cannot list tasks in {}: {error}", data_dir.display()))?;
-    if tasks.is_empty() {
+    let placed = store
+        .placement_reasons()
+        .map_err(|error| format!("cannot read placement in {}: {error}", data_dir.display()))?;
+    let rows: Vec<_> = tasks
+        .iter()
+        .map(|task| (task, Placement::of(placed.contains_key(&task.contract.id))))
+        .filter(|(_, where_it_runs)| placement_view::listed(placement, *where_it_runs))
+        .collect();
+    if rows.is_empty() {
         println!("no tasks");
         return Ok(());
     }
@@ -2135,7 +2145,7 @@ fn acquire_data_directory_lock(data_dir: &Path) -> Result<DataDirectoryLock, Str
     }
 }
 
-fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
+pub(crate) fn open_store(data_dir: &Path) -> Result<SqliteStore, String> {
     SqliteStore::open_with_first_run_defaults(&data_dir.join(STORE_FILE_NAME))
         .map_err(|error| format!("cannot open task store in {}: {error}", data_dir.display()))
 }
