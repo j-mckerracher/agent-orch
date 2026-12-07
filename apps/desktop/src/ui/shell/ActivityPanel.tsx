@@ -56,6 +56,8 @@ import { ErrorNotice, SimulatedReceipts } from "../widgets";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
+import { PlacementNote } from "../PlacementNote";
+import { CLOUD_WAIT_GROUP_EMPTY, CLOUD_WAIT_GROUP_TITLE, cloudRunningLine } from "../cloudOverflowCopy";
 import { useRetained } from "../views/workspace/useRetained";
 import "./ActivityPanel.css";
 
@@ -161,7 +163,7 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
     else if (settled.current) document.getElementById(stopId)?.focus();
   }, [confirming, confirmId, stopId]);
 
-  const waiting = entry.waiting ? WAITING_LABEL[entry.waiting.reason] : null;
+  const waiting = entry.waiting && entry.placement?.kind !== "cloud" ? WAITING_LABEL[entry.waiting.reason] : null;
   const label = `${entry.objective} (${entry.taskId})`;
   const cancelReason = canCancel(entry.state) ? null : `The task is ${stateLabel(entry.state)}; it can no longer be canceled.`;
   return (
@@ -173,7 +175,9 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
         </summary>
         <div className="activity-item-body">
           <span className="activity-row-meta">
-            {basename(entry.projectId)} · {agentDisplayName(entry.agent)} · {entry.taskId}
+            {entry.placement?.kind === "cloud"
+              ? [basename(entry.projectId), entry.placement.target?.agent, entry.taskId].filter(Boolean).join(" · ")
+              : `${basename(entry.projectId)} · ${agentDisplayName(entry.agent)} · ${entry.taskId}`}
           </span>
           {(isNext || waiting || entry.stalled) && (
             <span className="activity-row-pills">
@@ -182,8 +186,9 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
               {entry.stalled && <Pill tone="warn">Stalled</Pill>}
             </span>
           )}
-          {entry.waiting && <span className="activity-row-meta">{entry.waiting.detail}</span>}
+          {entry.waiting && entry.placement?.kind !== "cloud" && <span className="activity-row-meta">{entry.waiting.detail}</span>}
           {entry.stalled && <span className="activity-row-meta">{stallText(entry.stalled)}</span>}
+          {entry.placement && <PlacementNote placement={entry.placement} state={entry.state} />}
           {entry.waiting?.nextStep && <span className="activity-row-meta">Next step: {entry.waiting.nextStep}</span>}
           {cancelReason && <span id={reasonId} className="activity-row-meta">{cancelReason}</span>}
           {confirming ? (
@@ -364,16 +369,21 @@ export function ActivityPanel() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cardId = useId();
 
-  const running = snapshot?.running ?? [];
+  // Cloud runs hold no local worker slot, so the local count leaves them out; the list still shows every running entry.
+  const runningAll = snapshot?.running ?? [];
+  const localRunning = runningAll.filter((entry) => entry.placement === undefined || entry.placement.kind === "local");
+  const cloudRunning = runningAll.filter((entry) => entry.placement?.kind === "cloud").length;
   const queued = snapshot?.queued ?? [];
   const attention = snapshot?.attention ?? [];
   const waitingEntries = queued.filter((e) => e.waiting && ["dependency", "approval", "paused"].includes(e.waiting.reason));
   const nextId = snapshot?.upNext.status === "ok" ? snapshot.upNext.value : undefined;
   // "Up next" claims readiness, so it holds only tasks known to wait for capacity or named by the source.
   const upNextEntries = queued
-    .filter((e) => !waitingEntries.includes(e) && (e.waiting?.reason === "capacity" || e.taskId === nextId))
+    .filter((e) => !waitingEntries.includes(e) && e.placement?.kind !== "cloud" && (e.waiting?.reason === "capacity" || e.taskId === nextId))
     .sort((a, b) => Number(b.taskId === nextId) - Number(a.taskId === nextId));
-  const unclassifiedEntries = queued.filter((e) => !waitingEntries.includes(e) && !upNextEntries.includes(e));
+  // A cloud-placed task has no local start position, so it is listed in its own group, not Up next.
+  const cloudEntries = queued.filter((e) => e.placement?.kind === "cloud");
+  const unclassifiedEntries = queued.filter((e) => !waitingEntries.includes(e) && !upNextEntries.includes(e) && !cloudEntries.includes(e));
 
   const stopBlockedReason = fixture
     ? null
@@ -422,7 +432,7 @@ export function ActivityPanel() {
   const proposalCount = appData.proposals.data ? pendingProposals(appData.proposals.data).length : 0;
   const attentionKnown = !snapshot?.degraded?.approvals;
   const statusLine = snapshot
-    ? `${running.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount + questionCount, more)} require attention` : "attention not available"}.`
+    ? `${localRunning.length} running, ${queued.length} queued, ${attentionKnown ? `${decisionCountText(attention.length + proposalCount + questionCount, more)} require attention` : "attention not available"}.`
     : activity.status === "loading"
       ? "Loading workspace activity."
       : `Workspace activity is ${activity.status} (observed ${formatAge(activity.observedAt, activity.ageMs, Date.now())}).`;
@@ -504,7 +514,7 @@ export function ActivityPanel() {
         {receipts.length > 0 && <SimulatedReceipts label="Simulated activity actions" receipts={receipts} />}
 
         <div className="activity-sections">
-          <Disclosure summary="Execution queue" count={snapshot ? running.length + queued.length : "—"} className="activity-group" data-testid="activity-queue">
+          <Disclosure summary="Execution queue" count={snapshot ? runningAll.length + queued.length : "—"} className="activity-group" data-testid="activity-queue">
             {fixture && <Placeholder id="D11" />}
             {snapshot ? (
               <>
@@ -513,7 +523,8 @@ export function ActivityPanel() {
                     Task details are not available, so objectives and agents are missing and tasks being verified are not listed: {snapshot.degraded.tasks}
                   </p>
                 )}
-                <TaskGroup title="Running" entries={running} empty="No tasks are running." stop={stop} />
+                {cloudRunning > 0 && <p className="activity-note">{cloudRunningLine(cloudRunning)}</p>}
+                <TaskGroup title="Running" entries={runningAll} empty="No tasks are running." stop={stop} />
                 <TaskGroup
                   title="Up next"
                   entries={upNextEntries}
@@ -522,6 +533,7 @@ export function ActivityPanel() {
                   stop={stop}
                   nextId={nextId}
                 />
+                <TaskGroup title={CLOUD_WAIT_GROUP_TITLE} entries={cloudEntries} empty={CLOUD_WAIT_GROUP_EMPTY} stop={stop} />
                 <TaskGroup title="Waiting" entries={waitingEntries} empty="No task is waiting on a dependency or approval." stop={stop} />
                 <TaskGroup
                   title="Unclassified"

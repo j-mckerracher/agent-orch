@@ -558,3 +558,42 @@ fn a_placed_task_without_a_run_has_no_cloud_cancel_to_send() {
     assert_eq!(store.request_placed_run_cancel("cancel-1").unwrap(), None);
     assert!(!store.cloud_cancel_requested("cancel-1").unwrap());
 }
+
+#[test]
+fn placed_tasks_in_names_only_the_placed_tasks_in_the_asked_states_with_their_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("placed-q", ExecutionTarget::Local, true));
+    admit(&store, &contract("local-q", ExecutionTarget::Local, true));
+    assert!(store.place_on_cloud("placed-q", &placement()).unwrap());
+
+    let queued = store.placed_tasks_in(&[TaskState::Queued]).unwrap();
+    let ids: Vec<&str> = queued
+        .iter()
+        .map(|placed| placed.record.contract.id.as_str())
+        .collect();
+    assert_eq!(ids, ["placed-q"]);
+    assert_eq!(queued[0].reason_json.as_deref(), Some(REASON));
+    assert!(store
+        .placed_tasks_in(&[TaskState::Running])
+        .unwrap()
+        .is_empty());
+    assert!(store.placed_tasks_in(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn placement_reasons_keys_every_placed_task_and_no_local_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("placed-r", ExecutionTarget::Local, true));
+    admit(&store, &contract("local-r", ExecutionTarget::Local, true));
+    assert!(store.place_on_cloud("placed-r", &placement()).unwrap());
+
+    let reasons = store.placement_reasons().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons.get("placed-r"), Some(&Some(REASON.to_owned())));
+}

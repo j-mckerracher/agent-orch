@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use orchestrator_core::assignment_profile::AssignmentProfile;
 
+use crate::placement_view::Placement;
+use crate::settings;
 use crate::workflow;
 
 #[derive(Debug, Parser)]
@@ -45,8 +47,12 @@ enum Commands {
         #[arg(long, value_parser = parse_profile, default_value = "standard")]
         profile: AssignmentProfile,
     },
-    /// List stored task IDs and states.
-    Tasks,
+    /// List stored task IDs, states, and placement (local or cloud).
+    Tasks {
+        /// Show only the tasks placed on this side: `local` or `cloud`.
+        #[arg(long)]
+        placement: Option<Placement>,
+    },
     /// Show one task's attempts, sessions, worktree, and result.
     Inspect {
         /// Task identifier.
@@ -116,8 +122,26 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Show or change the cloud overflow settings.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
     /// Clear the SIEM export armed flag so audit rotation may drop journal rows again.
     SiemDisarm,
+}
+
+#[derive(Debug, Subcommand)]
+enum SettingsCommand {
+    /// Print the cloud overflow settings and the standing consent the cloud runs with.
+    Get,
+    /// Change one cloud overflow setting, by key.
+    Set {
+        /// Setting key, such as `cloud_overflow.enabled`.
+        key: String,
+        /// New value.
+        value: String,
+    },
 }
 
 fn parse_profile(value: &str) -> Result<AssignmentProfile, String> {
@@ -148,8 +172,8 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             )
             .await
         }
-        Commands::Tasks => {
-            workflow::list_tasks(&data_dir)?;
+        Commands::Tasks { placement } => {
+            workflow::list_tasks(&data_dir, placement)?;
             Ok(0)
         }
         Commands::Inspect { task_id } => {
@@ -205,6 +229,15 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
         }
         Commands::SiemDisarm => {
             workflow::siem_disarm(&data_dir)?;
+            Ok(0)
+        }
+        Commands::Settings { command } => {
+            match command {
+                SettingsCommand::Get => settings::show_settings(&data_dir)?,
+                SettingsCommand::Set { key, value } => {
+                    settings::set_setting(&data_dir, &key, &value)?
+                }
+            }
             Ok(0)
         }
     }
@@ -304,5 +337,29 @@ mod tests {
             "docs",
         ])
         .is_err());
+    }
+
+    #[test]
+    fn tasks_placement_filter_accepts_local_and_cloud_only() {
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "cloud"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "local"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-orch", "tasks", "--placement", "remote"]).is_err());
+    }
+
+    #[test]
+    fn settings_get_and_set_parse_a_key_and_value() {
+        assert!(Cli::try_parse_from(["agent-orch", "settings", "get"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "agent-orch",
+            "settings",
+            "set",
+            "cloud_overflow.enabled",
+            "false",
+        ])
+        .is_ok());
+        assert!(
+            Cli::try_parse_from(["agent-orch", "settings", "set", "cloud_overflow.enabled",])
+                .is_err()
+        );
     }
 }

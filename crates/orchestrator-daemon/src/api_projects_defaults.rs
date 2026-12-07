@@ -11,7 +11,7 @@
 //!   `invalid_params`; a base branch the repository does not have is `invalid_params` too; an
 //!   unknown project is `not_found`; an archived project is `conflict`. Nothing is written on a
 //!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured; an
-//!   omitted `cloud_execution` keeps the stored grant.
+//!   omitted `cloud_execution` keeps the stored grant, and an omitted `cloud_overflow` keeps the stored consent.
 //! - A project with no row, or one in `local-only`, runs exactly the fixed chat envelope. A
 //!   pull-request mode lets chat ask for `PullRequest` delivery only while the global
 //!   `chat_pr_delivery` setting is on (off by default). Both are loosenings only the user sets.
@@ -81,6 +81,9 @@ struct SetParams {
     /// Whether the project's tasks may run in the cloud (DPES-882). Absent keeps the stored grant.
     #[serde(default)]
     cloud_execution: Option<bool>,
+    /// Whether the project consents to cloud overflow (DPES-1296). Absent keeps the stored consent.
+    #[serde(default)]
+    cloud_overflow: Option<bool>,
     idempotency_key: String,
 }
 
@@ -223,7 +226,7 @@ fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<D
     }
 }
 
-fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
+fn defaults_wire(row: &ProjectDefaultsRow, cloud_overflow: bool) -> Value {
     json!({
         "mode": row.mode,
         "base_branch": row.base_branch,
@@ -232,6 +235,7 @@ fn defaults_wire(row: &ProjectDefaultsRow) -> Value {
         "focused_checks": row.focused_checks,
         "merge_method": row.merge_method,
         "cloud_execution": row.cloud_execution,
+        "cloud_overflow": cloud_overflow,
         "agent": row.agent,
         "rules": row.rules,
     })
@@ -259,7 +263,11 @@ impl DaemonApi {
             .store
             .project_defaults_or_local(&project.id)
             .map_err(map_store_error)?;
-        Ok(json!({"defaults": defaults_wire(&row)}))
+        let cloud_overflow = self
+            .store
+            .cloud_overflow(&project.id)
+            .map_err(map_store_error)?;
+        Ok(json!({"defaults": defaults_wire(&row, cloud_overflow)}))
     }
 
     /// The delivery and verification a task gets (DPES-692): its own choice, else the project's
@@ -451,6 +459,11 @@ impl DaemonApi {
                 self.store
                     .set_project_defaults(&row)
                     .map_err(defaults_store_error)?;
+                if let Some(enabled) = request.cloud_overflow {
+                    self.store
+                        .set_cloud_overflow(&project.id, enabled)
+                        .map_err(defaults_store_error)?;
+                }
                 let saved = self
                     .store
                     .project_defaults_or_local(&project.id)
@@ -463,7 +476,11 @@ impl DaemonApi {
                         ("mode", mode.as_str()),
                     ],
                 );
-                Ok(json!({"defaults": defaults_wire(&saved)}))
+                let cloud_overflow = self
+                    .store
+                    .cloud_overflow(&project.id)
+                    .map_err(map_store_error)?;
+                Ok(json!({"defaults": defaults_wire(&saved, cloud_overflow)}))
             },
         )
     }

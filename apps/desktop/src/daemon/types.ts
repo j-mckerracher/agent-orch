@@ -188,6 +188,22 @@ export interface TaskStallWire {
   for_ms: number;
 }
 
+/** Why a task runs on the cloud (DPES-1296). `observed` and `limit` are percents for cpu, memory and disk, and counts for running agents. */
+export interface PlacementReasonWire {
+  source: string;
+  reason_code: string;
+  observed: number;
+  limit: number;
+  held_ms: number;
+}
+
+/** The cloud agent, model and thinking a placed task runs with (DPES-1296). `null` on a task that is not placed. */
+export interface PlacementTargetWire {
+  agent: string;
+  model: string;
+  thinking: string;
+}
+
 /** What a Waiting task waits for (DPES-1108): its worker's pull request, with the number once MCAO has adopted it. */
 export interface WaitingOnWire {
   kind: "pull_request";
@@ -212,6 +228,12 @@ export interface TaskRecord {
   assignment?: TaskAssignmentWire | null;
   /** DPES-1108. What a Waiting task waits for; null for any other task, and absent from older daemons. */
   waiting_on?: WaitingOnWire | null;
+  /** DPES-1296. Where the task runs: `null` on this machine, `"cloud"` when overflow placed it. Absent from older daemons. */
+  placement?: string | null;
+  /** DPES-1296. Why the task was placed on the cloud; `null` otherwise. Absent from older daemons. */
+  placement_reason?: PlacementReasonWire | null;
+  /** DPES-1296. The cloud agent, model and thinking the placed task runs with; `null` when none is named. Absent from older daemons. */
+  placement_target?: PlacementTargetWire | null;
 }
 
 /** Assignment profiles the New task form and the daemon share; the daemon rejects a missing or unknown value. */
@@ -292,6 +314,10 @@ export interface ProjectDefaultsWire {
   focused_checks?: string[][];
   /** Per-project standing rules injected into orchestrator turns; `null` when none are set. Absent from older daemons. */
   rules?: string | null;
+  /** DPES-1296. Whether cloud execution is on for the project; its tasks can overflow only when it is. Absent from older daemons. */
+  cloud_execution?: boolean;
+  /** DPES-1296. Whether the project's tasks may overflow to the cloud; a save without it keeps the stored value. Absent from older daemons. */
+  cloud_overflow?: boolean;
 }
 
 /** `projects.get_defaults` and `projects.set_defaults` result. */
@@ -1329,6 +1355,8 @@ export interface SettingsWire {
   default_task_permission?: "restricted" | "auto" | "full";
   /** The most worker agents that run at once, in all and in any one project. Absent from an older daemon. */
   worker_limits?: WorkerLimitsWire;
+  /** DPES-1296. Overflow to cloud: the daemon-wide switch, the wait before it, and the named cloud agent. Absent from an older daemon. */
+  cloud_overflow?: CloudOverflowWire;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from an older daemon. */
   auto_create_pull_requests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from an older daemon. */
@@ -1351,6 +1379,22 @@ export interface LowBatteryWire {
 export interface WorkerLimitsWire {
   max_concurrent_workers: number;
   max_workers_per_project: number;
+}
+
+/** `settings.get` cloud_overflow group (DPES-1296): the daemon-wide switch, the wait before overflow, and the standing cloud consent. */
+export interface CloudOverflowWire {
+  enabled: boolean;
+  after_seconds: number;
+  /** The cloud agent, model and thinking the standing consent names; read-only. Absent from an older daemon. */
+  agent?: string | null;
+  model?: string | null;
+  thinking?: string | null;
+}
+
+/** `settings.set` cloud_overflow patch (DPES-1296): a key left out is unchanged. */
+export interface CloudOverflowPatchWire {
+  enabled?: boolean;
+  after_seconds?: number;
 }
 
 export interface DispatchDefaultsWire {
@@ -1429,6 +1473,8 @@ export interface SettingsPatchWire {
   work_paused?: boolean;
   /** `null` turns the low-battery pause off; a whole number from 5 to 95 sets the threshold. */
   low_battery_threshold_percent?: number | null;
+  /** DPES-1296. Overflow to cloud, sent with `enabled`, `after_seconds`, or both. */
+  cloud_overflow?: CloudOverflowPatchWire;
 }
 
 /** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */
