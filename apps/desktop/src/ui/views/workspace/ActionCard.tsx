@@ -48,7 +48,7 @@ export interface ActionCardProps {
   error: DaemonError | null;
   onDecide: (decision: Decision) => void;
   /** Adds the repository a pending card names to its workstream. Shown only when the card can name the repository's folder. */
-  onDeclareRepository?: (workstreamId: string, revision: number, projectId: string, repoName: string) => Promise<void>;
+  onDeclareRepository?: (workstreamId: string, revision: number, projectId: string) => Promise<void>;
 }
 
 /** How many facts the compact card shows; the Details section lists every field. */
@@ -86,14 +86,17 @@ export function ActionCard({
     setSent(decision);
     onDecide(decision);
   };
-  // Declaring is its own write, never actions.resolve, so it keeps its own pending state and failure.
+  // Declaring is its own write, never actions.resolve, so it keeps its own pending state, result and failure.
   const [declaring, setDeclaring] = useState(false);
   const [declareError, setDeclareError] = useState<DaemonError | null>(null);
+  const [declared, setDeclared] = useState<string | null>(null);
   const declareRepository = async (target: UndeclaredRepository, folder: string) => {
     setDeclaring(true);
     setDeclareError(null);
+    setDeclared(null);
     try {
-      await onDeclareRepository?.(target.workstreamId, target.workstreamRevision, folder, undeclaredRepositoryName(target));
+      await onDeclareRepository?.(target.workstreamId, target.workstreamRevision, folder);
+      setDeclared(`Declared repository ${undeclaredRepositoryName(target)}.`);
     } catch (thrown) {
       setDeclareError(asDaemonError(thrown));
     } finally {
@@ -183,6 +186,11 @@ export function ActionCard({
       {declareError !== null && (
         <Notice tone="bad" role="alert">
           {requestErrorText(declareError, parent)}
+        </Notice>
+      )}
+      {declared !== null && (
+        <Notice tone="ok" role="status">
+          {declared}
         </Notice>
       )}
       {view.state === "pending" && (

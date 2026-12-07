@@ -22,7 +22,7 @@ import { ActivityLog } from "./activity/ActivityLog";
 import { ActivityStatus } from "./activity/ActivityStatus";
 import { type OutputTailState, useOutputTail } from "./views/agents/useOutputTail";
 import { useSessionActivity } from "./views/agents/useSessionActivity";
-import { CliPermissionCard } from "./views/workspace/CliPermissionCard";
+import { CliPermissionCard, useGrantHold } from "./views/workspace/CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "./views/settings/cliPermissionsModel";
 import { projectCode } from "./views/settings/projectCode";
 import { ErrorNotice } from "./widgets";
@@ -128,6 +128,7 @@ function SessionThread({
   const cliPermissionsSupported = !live || gate.connection.capabilities.includes("cli_permissions");
   const [cliGrantsNonce, setCliGrantsNonce] = useState(0);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const grantHold = useGrantHold();
   const cliGrantsLoaded = useSurface(
     () =>
       cliPermissionsSupported
@@ -153,6 +154,7 @@ function SessionThread({
           guardedClis: cliPolicy?.guardedClis ?? GUARDED_CLIS_DEFAULT,
         }).filter((cli) => !dismissed.has(cli))
       : [];
+  const cardClis = [...new Set([...blockedClis, ...grantHold.held])].filter((cli) => !dismissed.has(cli));
   const last = activity.items[activity.items.length - 1];
   // Grows with every line, with every chunk of the newest thinking, and when the newest tool call ends.
   const grown = `${activity.items.length}:${last?.kind === "thinking" ? last.text.length : last?.kind === "tool" ? last.state : ""}`;
@@ -162,7 +164,7 @@ function SessionThread({
         {activity.error && <ErrorNotice error={activity.error} action="Refreshing activity" />}
         {activity.items.length > 0 && <ActivityLog items={activity.items} streaming={running} active={running} />}
         {activity.truncated && <p className="ws-small">Thinking log hit its size limit.</p>}
-        {blockedClis.map((cli) => (
+        {cardClis.map((cli) => (
           <CliPermissionCard
             key={`task-cli:${sessionId}:${cli}`}
             cli={cli}
@@ -173,6 +175,7 @@ function SessionThread({
             durations={cliPolicy?.durations}
             onGrant={async (input) => {
               await surfaces.cliPermissions.grant(input);
+              grantHold.hold(cli);
               setCliGrantsNonce((value) => value + 1);
             }}
             onRetry={onRetry}

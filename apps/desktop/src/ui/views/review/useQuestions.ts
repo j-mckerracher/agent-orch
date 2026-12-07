@@ -29,6 +29,8 @@ export interface QuestionsModel {
   busy: string | null;
   /** The last answer or deferral: pending, then what happened. Render it with ActionStatus beside the controls. */
   action: Action;
+  /** The question the last answer or deferral was for; null before the first. Its card shows the result. */
+  actionId: string | null;
   /** The last result's words, or "" before the first change. */
   announcement: string;
   /** Sends `text` exactly as given. Resolves true when the daemon confirmed it. */
@@ -142,6 +144,7 @@ export function useQuestions(enabled = true): QuestionsModel {
     blocked,
     busy,
     action,
+    actionId: key,
     announcement: action.state.phase === "done" ? action.state.outcome.text : "",
     answer,
     defer,

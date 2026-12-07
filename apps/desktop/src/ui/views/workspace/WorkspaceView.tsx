@@ -29,14 +29,15 @@ import { ActivityStatus } from "../../activity/ActivityStatus";
 import { ChatLog } from "../../chat/ChatLog";
 import { Badge, Bubble, Button, CopyButton, EmptyState, Markdown } from "../../theme";
 import { PullRequestLinks } from "./PullRequestLinks";
-import { ActionStatus } from "../../action";
-import { ErrorNotice, Notice } from "../../widgets";
+import { ActionStatus, useAction, type Outcome } from "../../action";
+import { useLastingAction } from "../../lastingAction";
+import { Notice, failureText } from "../../widgets";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { nameDirectoryOf, nestUnderParents } from "../workstreams/tree";
 import { ActionCard } from "./ActionCard";
 import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
-import { CliPermissionCard } from "./CliPermissionCard";
+import { CliPermissionCard, useGrantHold } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
 import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
@@ -310,27 +311,21 @@ function Conversation({
   const ids = useId();
   const [nonce, setNonce] = useState(0);
   const [modelNonce, setModelNonce] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const sendAction = useAction();
+  const steerAction = useAction();
+  const stopAction = useLastingAction();
+  const cancelAction = useLastingAction();
+  const [continuing, setContinuing] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const busy = sendAction.pending || steerAction.pending || continuing || clearing;
+  const grantHold = useGrantHold();
   const [choiceBlocked, setChoiceBlocked] = useState<string | null>(null);
   // The modes each agent was set to in this session (DPES-1105). Until one is set, the agent's saved choice applies.
   const [modesByAgent, setModesByAgent] = useState<Record<string, ModeSelection>>({});
   // The mode each turn was sent with, by turn id, so a reply can be checked against what the daemon reports.
   const sentModes = useRef(new Map<string, { agent: string | undefined; mode: ModeSelection }>());
-  const [feedback, setFeedback] = useState<{
-    key: string;
-    notice: string | null;
-    error: DaemonError | null;
-    turnId?: string;
-    action?: string;
-    /** Runs the failed request again, shown beside the error. */
-    retry?: () => void;
-  } | null>(null);
-  const [cancelling, setCancelling] = useState(false);
-  const cancelGuard = useRef(false);
-  const [interrupting, setInterrupting] = useState(false);
-  const interruptGuard = useRef(false);
+  const [feedback, setFeedback] = useState<{ key: string; notice: string | null } | null>(null);
   const notice = feedback?.key === option.key ? feedback.notice : null;
-  const error = feedback?.key === option.key ? feedback.error : null;
   const { target } = option;
   // Hidden until the tasks are listed, and at 0: no count is better than a made-up one.
 
@@ -416,14 +411,13 @@ function Conversation({
   const decisions = useActionDecisions({
     scope: option.key,
     resolve: (proposalId, decision, digest) => surfaces.conversation.resolve(proposalId, decision, digest),
-    announce: (text) => setFeedback({ key: option.key, notice: text, error: null }),
+    announce: (text) => setFeedback({ key: option.key, notice: text }),
     reload: () => setNonce((value) => value + 1),
   });
   // A declared repository changes what the card waits on: the workstream names, the transcript and the pending count read again.
-  const declareRepository = async (workstreamId: string, revision: number, projectId: string, repoName: string) => {
+  const declareRepository = async (workstreamId: string, revision: number, projectId: string) => {
     try {
       await surfaces.workstreams.addRepository({ id: workstreamId, revision }, projectId);
-      setFeedback({ key: option.key, notice: `Declared repository ${repoName}.`, error: null });
     } finally {
       reloadWorkstreams();
       setNonce((value) => value + 1);
@@ -475,20 +469,6 @@ function Conversation({
   const wakeRunning = running && turn?.trigger === "wake";
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
-  useEffect(() => {
-    if (turn?.state === "running") return;
-    setFeedback((current) => {
-      if (
-        current?.key !== option.key ||
-        current.turnId !== turn?.id ||
-        current.notice !== "Recorded by the daemon. Waiting for the orchestrator's reply."
-      ) {
-        return current;
-      }
-      // The transcript carries the terminal reply, failure, or cancellation state.
-      return { ...current, notice: null };
-    });
-  }, [option.key, turn?.id, turn?.state]);
   useEffect(() => {
     if (!running && !awaitingDaemon) return;
     const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
@@ -569,6 +549,8 @@ function Conversation({
   const lastSentComposer = useRef<Record<string, string>>({});
   const lastComposerKey = useRef<string | null>(null);
   const lastTargetKey = useRef<string>(option.key);
+  const [composerFailure, setComposerFailure] = useState<{ key: string; error: DaemonError } | null>(null);
+  const [composerRetry, setComposerRetry] = useState(0);
   useEffect(() => {
     if (!live || modelCatalog.status !== "ok" || choiceBlocked !== null) return;
     const targetSwitched = lastTargetKey.current !== option.key;
@@ -582,14 +564,19 @@ function Conversation({
     surfaces.conversation
       .setComposer?.(target, choiceOnWire, permissionOnWire, modeOnWire)
       ?.then(() => {
-        if (!cancelled) lastSentComposer.current[option.key] = composerKey;
+        if (!cancelled) {
+          lastSentComposer.current[option.key] = composerKey;
+          setComposerFailure((current) => (current?.key === option.key ? null : current));
+        }
       })
-      .catch(() => undefined);
+      .catch((thrown: unknown) => {
+        if (!cancelled) setComposerFailure({ key: option.key, error: asDaemonError(thrown) });
+      });
     return () => {
       cancelled = true;
     };
     // The wire values are the ones `composerKey` holds, so the effect re-runs when they change.
-  }, [live, option.key, composerKey, modelCatalog.status, choiceBlocked]);
+  }, [live, option.key, composerKey, modelCatalog.status, choiceBlocked, composerRetry]);
   // What the last reply ran in, from the daemon. A wake turn was not sent by the user, so it reports nothing (DPES-1105).
   const reportedMode = live && turn && turn.trigger !== "wake" ? (turn.mode ?? null) : null;
   const sentRecord = turn ? sentModes.current.get(turn.id) : undefined;
@@ -657,127 +644,121 @@ function Conversation({
     const sendingImages =
       images.length === 0 ? undefined : images.map((image) => ({ id: image.id, mimeType: image.mimeType, data: image.base64 }));
     const sendingFiles = files.length === 0 ? undefined : files.map((file) => ({ id: file.id, name: file.name, data: file.base64 }));
-    setBusy(true);
-    setFeedback(null);
     setAttachmentRefusal(null);
-    try {
-      const receipt = await surfaces.conversation.send(
-        target,
-        sent,
-        choiceOnWire,
-        permissionOnWire,
-        modeOnWire,
-        delivery,
-        sendingImages,
-        sendingFiles,
-      );
-      history.push(key, sent);
-      if (receipt.simulated) {
-        onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
-        setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
-      } else {
-        setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
-        if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
-        setNonce((value) => value + 1);
+    cancelAction.clear();
+    // A refused attachment shows under the composer, where it is, so it leaves no result beside Send.
+    let refused = false;
+    await sendAction.run("Sending…", async (): Promise<Outcome> => {
+      try {
+        const receipt = await surfaces.conversation.send(
+          target,
+          sent,
+          choiceOnWire,
+          permissionOnWire,
+          modeOnWire,
+          delivery,
+          sendingImages,
+          sendingFiles,
+        );
+        history.push(key, sent);
+        if (receipt.simulated) {
+          onSimulated({ id: receipt.entryId, text: sent, at: receipt.at });
+        } else {
+          if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
+          setNonce((value) => value + 1);
+        }
+        // Keep anything typed while the send was in flight.
+        if (drafts.workspaceDraft(key) === sent) onDraft("");
+        // The attachments went with this message. Any staged since the send began stay. A file whose turn failed stays
+        // staged: its bytes are not in the transcript, so the person can send it again.
+        const turnFailed = receipt.turn?.state === "failed";
+        for (const attachment of staged) {
+          if (attachment.kind === "image" || !turnFailed) pendingAttachments.remove(attachment.id);
+        }
+        return receipt.simulated
+          ? { kind: "fixture", text: "SIMULATED: this message was not sent or recorded anywhere." }
+          : { kind: "saved", text: receipt.notice };
+      } catch (thrown) {
+        const failure = asDaemonError(thrown);
+        const refusal = attachmentRefusalOf(failure);
+        if (refusal === null) throw new Error(failureText("Sending the message", failure));
+        refused = true;
+        setAttachmentRefusal(refusal);
+        return { kind: "saved", text: "" };
       }
-      // Keep anything typed while the send was in flight.
-      if (drafts.workspaceDraft(key) === sent) onDraft("");
-      // The attachments went with this message. Any staged since the send began stay. A file whose turn failed stays
-      // staged: its bytes are not in the transcript, so the person can send it again.
-      const turnFailed = receipt.turn?.state === "failed";
-      for (const attachment of staged) {
-        if (attachment.kind === "image" || !turnFailed) pendingAttachments.remove(attachment.id);
-      }
-    } catch (thrown) {
-      const failure = asDaemonError(thrown);
-      // A refused attachment stays staged. Its reason shows under the composer, where the attachment is.
-      const refusal = attachmentRefusalOf(failure);
-      if (refusal === null) setFeedback({ key, notice: null, error: failure });
-      else setAttachmentRefusal(refusal);
-    } finally {
-      setBusy(false);
-    }
+    });
+    if (refused) sendAction.clear();
   };
 
   const steer = async () => {
-    if (!canSend || !userRunning || !turn || !surfaces.conversation.steer) return;
+    const steerTurn = surfaces.conversation.steer;
+    if (!canSend || !userRunning || !turn || !steerTurn) return;
     const key = option.key;
     const sent = draft;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const receipt = await surfaces.conversation.steer(target, turn.id, sent, choiceOnWire, permissionOnWire, modeOnWire);
-      history.push(key, sent);
-      setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
-      if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
-      setNonce((value) => value + 1);
-      if (drafts.workspaceDraft(key) === sent) onDraft("");
-    } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Steering the reply", retry: () => void steer() });
-    } finally {
-      setBusy(false);
-    }
+    await steerAction.run("Steering…", async (): Promise<Outcome> => {
+      try {
+        const receipt = await steerTurn(target, turn.id, sent, choiceOnWire, permissionOnWire, modeOnWire);
+        history.push(key, sent);
+        if (receipt.turn && modeOnWire) sentModes.current.set(receipt.turn.id, { agent: choice?.agent, mode: modeOnWire });
+        setNonce((value) => value + 1);
+        if (drafts.workspaceDraft(key) === sent) onDraft("");
+        return { kind: "saved", text: receipt.notice };
+      } catch (thrown) {
+        throw new Error(failureText("Steering the reply", asDaemonError(thrown)));
+      }
+    });
   };
 
   const interrupt = async () => {
-    if (!turn || !surfaces.conversation.interrupt || interruptGuard.current) return;
-    interruptGuard.current = true;
-    setInterrupting(true);
-    const key = option.key;
-    try {
-      const result = await surfaces.conversation.interrupt(target, turn.id);
-      setFeedback({
-        key,
-        notice: result.applied ? "Interrupted the reply." : "The reply had already finished; nothing was interrupted.",
-        error: null,
-      });
-      setNonce((value) => value + 1);
-    } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Interrupting the reply", retry: () => void interrupt() });
-    } finally {
-      interruptGuard.current = false;
-      setInterrupting(false);
-    }
+    const interruptTurn = surfaces.conversation.interrupt;
+    if (!turn || !interruptTurn) return;
+    await stopAction.run("Stopping…", async (): Promise<Outcome> => {
+      try {
+        const result = await interruptTurn(target, turn.id);
+        setNonce((value) => value + 1);
+        return {
+          kind: "saved",
+          text: result.applied ? "Interrupted the reply." : "The reply had already finished; nothing was interrupted.",
+        };
+      } catch (thrown) {
+        throw new Error(failureText("Interrupting the reply", asDaemonError(thrown)));
+      }
+    });
   };
 
   // Clears this conversation's history (DPES-1105). Drafts are kept: they are unsent text, not history.
-  const clearHistory = async () => {
-    if (!surfaces.conversation.clear) return;
-    const key = option.key;
-    setBusy(true);
-    setFeedback(null);
+  const clearHistory = async (): Promise<string> => {
+    const clear = surfaces.conversation.clear;
+    if (!clear) return "";
+    setClearing(true);
     try {
-      const receipt = await surfaces.conversation.clear(target);
+      const receipt = await clear(target);
       onSimulatedCleared();
-      setFeedback({ key, notice: receipt.notice, error: null });
       setNonce((value) => value + 1);
+      return receipt.notice;
     } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Clearing the history", retry: () => void clearHistory() });
+      throw new Error(failureText("Clearing the history", asDaemonError(thrown)));
     } finally {
-      setBusy(false);
+      setClearing(false);
     }
   };
 
-  // A second press before the first answers would cancel twice, so the guard is a ref, not only the pending state.
+  // A second press before the first answers would cancel twice; the action refuses a run while one is pending.
   const cancel = async () => {
-    if (!turn || !surfaces.conversation.cancel || cancelGuard.current) return;
-    cancelGuard.current = true;
-    setCancelling(true);
-    const key = option.key;
-    try {
-      const result = await surfaces.conversation.cancel(target, turn.id);
-      setFeedback({
-        key,
-        notice: result.applied ? "Canceled the reply." : "The reply had already finished; nothing was canceled.",
-        error: null,
-      });
-      setNonce((value) => value + 1);
-    } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown), action: "Canceling the reply", retry: () => void cancel() });
-    } finally {
-      cancelGuard.current = false;
-      setCancelling(false);
-    }
+    const cancelTurn = surfaces.conversation.cancel;
+    if (!turn || !cancelTurn) return;
+    await cancelAction.run("Canceling…", async (): Promise<Outcome> => {
+      try {
+        const result = await cancelTurn(target, turn.id);
+        setNonce((value) => value + 1);
+        return {
+          kind: "saved",
+          text: result.applied ? "Canceled the reply." : "The reply had already finished; nothing was canceled.",
+        };
+      } catch (thrown) {
+        throw new Error(failureText("Canceling the reply", asDaemonError(thrown)));
+      }
+    });
   };
 
   const headingId = `${ids}-heading`;
@@ -823,8 +804,8 @@ function Conversation({
     .filter(
       (item) =>
         item.scope === conversationScope &&
-        item.state === "open" &&
-        item.deferredUntil === null &&
+        ((item.state === "open" && item.deferredUntil === null) ||
+          (item.id === questions.actionId && questions.action.state.phase !== "idle")) &&
         (item.turnId === null || !loadedTurns.has(item.turnId)),
     )
     .map((question) => ({ question, answeredText: null }));
@@ -846,25 +827,16 @@ function Conversation({
   // The cards of one turn follow its last entry. A reply the daemon could not read says so, once, above them.
   const sendContinuation = async (cli: string) => {
     if (blocked !== null || busy) return;
-    const key = option.key;
     const text = `Retry the previous \`${cli}\` command now that CLI access is allowed.`;
     const delivery = userRunning ? "queue" : undefined;
-    setBusy(true);
-    setFeedback(null);
+    setContinuing(true);
     try {
       // A retry is text only: the pictures staged in the composer stay there for the next message.
       const receipt = await surfaces.conversation.send(target, text, choiceOnWire, permissionOnWire, modeOnWire, delivery, undefined);
-      if (receipt.simulated) {
-        onSimulated({ id: receipt.entryId, text, at: receipt.at });
-        setFeedback({ key, notice: "SIMULATED: this message was not sent or recorded anywhere.", error: null });
-      } else {
-        setFeedback({ key, notice: receipt.notice, error: null, ...(receipt.turn ? { turnId: receipt.turn.id } : {}) });
-        setNonce((value) => value + 1);
-      }
-    } catch (thrown) {
-      setFeedback({ key, notice: null, error: asDaemonError(thrown) });
+      if (receipt.simulated) onSimulated({ id: receipt.entryId, text, at: receipt.at });
+      else setNonce((value) => value + 1);
     } finally {
-      setBusy(false);
+      setContinuing(false);
     }
   };
   const afterTurn = (turnId: string): ReactNode => {
@@ -912,6 +884,10 @@ function Conversation({
             (cli) => !dismissedCliCards.has(`${turnId}:${cli}`),
           )
         : [];
+    const heldClis = [...grantHold.held]
+      .filter((key) => key.startsWith(`${turnId}:`))
+      .map((key) => key.slice(turnId.length + 1));
+    const cardClis = [...new Set([...blockedClis, ...heldClis])].filter((cli) => !dismissedCliCards.has(`${turnId}:${cli}`));
     return (
       <>
         {blockOf(turnId) === "rejected" && (
@@ -923,7 +899,7 @@ function Conversation({
           <QuestionGroup items={turnQuestions} questions={questions} onAnswered={onQuestionAnswered} />
         )}
         {cards}
-        {blockedClis.map((cli) => (
+        {cardClis.map((cli) => (
           <CliPermissionCard
             key={`cli:${turnId}:${cli}`}
             cli={cli}
@@ -932,6 +908,7 @@ function Conversation({
             durations={cliPolicy?.durations}
             onGrant={async (input) => {
               await surfaces.cliPermissions.grant(input);
+              grantHold.hold(`${turnId}:${cli}`);
               setCliGrantsNonce((value) => value + 1);
             }}
             onRetry={blocked === null ? () => sendContinuation(cli) : undefined}
@@ -990,6 +967,7 @@ function Conversation({
           label={option.label}
           simulated={simulated}
           onRetry={() => setNonce((value) => value + 1)}
+          retrying={loaded.status === "loading"}
           afterTurn={afterTurn}
           leading={leading}
           taskRoute={taskRoute}
@@ -1008,14 +986,15 @@ function Conversation({
           {WAKE_RUNNING_TEXT}
         </p>
       )}
-      {userRunning && (
+      {(userRunning || cancelAction.state.phase !== "idle") && (
         <div className="ws-note ws-runtime act-live">
-          <ActivityStatus live={activity} fallback={{ text: "Waiting for the orchestrator's reply…", since: waitingSince }} />
-          {surfaces.conversation.cancel && (
-            <Button variant="quiet" pending={cancelling} onClick={() => void cancel()}>
+          {userRunning && <ActivityStatus live={activity} fallback={{ text: "Waiting for the orchestrator's reply…", since: waitingSince }} />}
+          {userRunning && surfaces.conversation.cancel && (
+            <Button variant="quiet" pending={cancelAction.pending} onClick={() => void cancel()}>
               Cancel reply
             </Button>
           )}
+          {cancelAction.state.phase !== "idle" && <ActionStatus action={cancelAction} />}
         </div>
       )}
 
@@ -1040,11 +1019,13 @@ function Conversation({
         running={userRunning}
         onSteer={surfaces.conversation.steer ? () => void steer() : undefined}
         onInterrupt={surfaces.conversation.interrupt ? () => void interrupt() : undefined}
-        interrupting={interrupting}
+        interrupting={stopAction.pending}
+        steering={steerAction.pending}
         queued={queuedMessages}
         focusToken={focusToken}
         skills={skills}
         attachments={staged}
+        attaching={pendingAttachments.reading}
         onAddAttachments={live && gate.can("conversation_images") ? addAttachments : undefined}
         onRemoveAttachment={removeAttachment}
         attachmentNotice={attachmentRefusal ?? pendingAttachments.notice}
@@ -1068,6 +1049,17 @@ function Conversation({
         }
         notes={
           <>
+            {sendAction.state.phase !== "idle" && <ActionStatus action={sendAction} />}
+            {steerAction.state.phase !== "idle" && <ActionStatus action={steerAction} />}
+            {stopAction.state.phase !== "idle" && <ActionStatus action={stopAction} />}
+            {composerFailure?.key === option.key && (
+              <Notice tone="bad" role="alert">
+                {failureText("Saving the chat settings", composerFailure.error)}{" "}
+                <Button variant="quiet" onClick={() => setComposerRetry((value) => value + 1)}>
+                  Retry
+                </Button>
+              </Notice>
+            )}
             <ModeNotes last={lastReply} />
           </>
         }
@@ -1076,24 +1068,8 @@ function Conversation({
       <p role="status" aria-live="polite" className="ws-visually-hidden">
         {announced > 0 ? `${NEW_UPDATE_TEXT}${announced % 2 === 0 ? "\u00a0" : ""}` : ""}
       </p>
-      {questions.action.state.phase !== "idle" && <ActionStatus action={questions.action} />}
       <div aria-live="polite" className="ws-feedback">
         {notice && <p role="status">{notice}</p>}
-        {error && (
-          <>
-            <ErrorNotice error={error} action={feedback?.action ?? "Sending the message"} />
-            {feedback?.retry && (
-              <Button variant="quiet" onClick={feedback.retry}>
-                Retry
-              </Button>
-            )}
-            {error.indeterminate && !feedback?.action && (
-              <p className="ws-small">
-                The daemon may have recorded it. Your draft is kept; sending again reuses the same request key.
-              </p>
-            )}
-          </>
-        )}
       </div>
     </section>
   );
@@ -1104,6 +1080,7 @@ function TranscriptBody({
   label,
   simulated,
   onRetry,
+  retrying,
   afterTurn,
   leading,
   taskRoute,
@@ -1113,6 +1090,8 @@ function TranscriptBody({
   label: string;
   simulated: readonly SimulatedEntry[];
   onRetry: () => void;
+  /** A reload of this transcript is in flight; the unavailable view's Retry shows pending. */
+  retrying?: boolean;
   /** Rendered after the last entry of a turn (DPES-1105). */
   afterTurn?: (turnId: string) => ReactNode;
   /** Rendered before the entries, under the truncation note (DPES-1105). */
@@ -1146,7 +1125,7 @@ function TranscriptBody({
             The conversation is unavailable: {transcript.reason} · observed{" "}
             <time dateTime={transcript.observedAt}>{formatAge(transcript.observedAt, transcript.ageMs, Date.now())}</time>
           </p>
-          <Button onClick={onRetry}>Retry</Button>
+          <Button pending={retrying} onClick={onRetry}>Retry</Button>
         </div>
         {sim}
       </>

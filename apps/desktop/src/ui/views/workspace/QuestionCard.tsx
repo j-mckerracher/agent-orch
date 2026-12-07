@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import type { QuestionItem } from "../../../sources/surfaces/types";
+import { ActionStatus } from "../../action";
 import { Badge, Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
 import { MAX_HOLD_DAYS, holdRange } from "../review/holdDates";
@@ -168,6 +169,10 @@ export function QuestionCard({ question, questions, answeredText = null, onAnswe
                 <span className="ws-question-defer-note">Up to {MAX_HOLD_DAYS} days.</span>
               </form>
             </Disclosure>
+          )}
+
+          {questions.actionId === question.id && questions.action.state.phase !== "idle" && (
+            <ActionStatus action={questions.action} />
           )}
         </>
       )}

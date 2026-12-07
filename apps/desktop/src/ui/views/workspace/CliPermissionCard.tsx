@@ -1,10 +1,11 @@
 /** Inline fail-and-prompt card rendered when an agent tried to run an ungranted guarded CLI. */
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, presentError } from "../../../daemon/errors";
 import type { CliDurationCode } from "../../../daemon/types";
 import type { CliGrantInput } from "../../../sources/surfaces/types";
 import { Button, Pill } from "../../theme";
 import { Notice } from "../../widgets";
+import { CLEAR_MS } from "../../action";
 import {
   CLI_DURATION_OPTIONS,
   DEFAULT_CLI_DURATION,
@@ -166,4 +167,35 @@ export function CliPermissionCard({
       </div>
     </article>
   );
+}
+
+/**
+ * A grant that just landed keeps its card for CLEAR_MS, so the success line can be read before the host stops listing
+ * the CLI as blocked. A held key is the card's key (the host's choice); the host renders every held card.
+ */
+export function useGrantHold(): { held: ReadonlySet<string>; hold: (key: string) => void } {
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+    };
+  }, []);
+  const hold = useCallback((key: string) => {
+    clearTimeout(timers.current.get(key));
+    setHeld((current) => new Set(current).add(key));
+    timers.current.set(
+      key,
+      setTimeout(() => {
+        timers.current.delete(key);
+        setHeld((current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      }, CLEAR_MS),
+    );
+  }, []);
+  return { held, hold };
 }
