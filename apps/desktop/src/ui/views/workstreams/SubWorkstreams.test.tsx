@@ -57,6 +57,13 @@ function daemon(capHits: { depth: number; breadth: number } | null = null) {
           { id: "rep-1", author: "daemon", verb: "task_done", request_id: null, task_id: "t-done", key: null, note: null, created_at: "2026-12-04T10:30:00Z" },
         ],
       },
+      "ws-t": {
+        scope_sentence: null,
+        open_tasks: 0,
+        open_requests: 0,
+        routed_requests: [{ id: "r-solo", work: "Retain the old request.", answered: false, created_at: "2026-12-04T10:00:00Z" }],
+        reports: [],
+      },
     },
     capHits: capHits === null ? {} : { "ws-p": { ...capHits, last_hit_at_ms: Date.parse("2026-12-04T12:00:00Z") } },
   });
@@ -158,6 +165,21 @@ describe("parent and sub-workstream details", () => {
       expect.stringContaining("App: Task done"),
     ]);
     expect(section).not.toHaveTextContent("r-0123456789abcdef");
+
+    await user.click(screen.getByRole("button", { name: /^Workstream actions$/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Archive workstream" }));
+    await user.click(screen.getByRole("button", { name: /Confirm archive/ }));
+    expect(await screen.findByText(/Archived unanswered,/)).toBeVisible();
+  });
+
+  it("keeps routed request history visible after archiving a top-level workstream", async () => {
+    const { user } = await mountList();
+    await openWorkstream(user, "Solo");
+    await user.click(screen.getByRole("button", { name: /^Workstream actions$/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Archive workstream" }));
+    await user.click(screen.getByRole("button", { name: /Confirm archive/ }));
+    const history = await screen.findByTestId("ws-coordinator-history");
+    expect(within(history).getByTestId("ws-routed-requests")).toHaveTextContent("Retain the old request. (Archived unanswered,");
   });
 });
 

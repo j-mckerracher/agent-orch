@@ -419,6 +419,11 @@ impl SqliteStore {
             .bind(current.revision)
             .execute(&mut *transaction)
             .await?;
+            if next.state == WorkstreamState::Archived {
+                let scope = format!("conversation:workstream:{}", next.id);
+                crate::sqlite_wake::skip_archived_workstream_wakes(&mut transaction, &scope)
+                    .await?;
+            }
             record_revision(
                 &mut transaction,
                 "workstream",

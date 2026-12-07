@@ -37,7 +37,7 @@ export interface FakeWorkstreams {
   workstreams: WorkstreamWire[];
   objectives: ObjectiveWire[];
   links: Array<{ task_id: string; workstream_id: string; objective_id: string | null }>;
-  /** The `coordinator` block of a sub-workstream's `workstreams.get`, by workstream id. A sub-workstream with none reads as idle. */
+  /** The coordinator payload of `workstreams.get`, by workstream id. */
   coordination: Record<string, ConversationCoordinatorWire>;
   /** Cap hits by workstream id; absent reads as none. */
   capHits: Record<string, CapHitsWire>;
@@ -141,8 +141,7 @@ export function installFakeWorkstreams(
       project_ids: [...new Set(tasks.map((task) => task.project_id))].sort(),
       active_children: children.length,
       cap_hits: state.capHits[ws.id] ?? { depth: 0, breadth: 0, last_hit_at_ms: null },
-      // As the daemon does, only a sub-workstream carries its coordinator block.
-      ...(ws.parent_id
+      ...(ws.parent_id || ws.state === "archived"
         ? { coordinator: state.coordination[ws.id] ?? { scope_sentence: null, open_tasks: 0, open_requests: 0, routed_requests: [], reports: [] } }
         : {}),
     };

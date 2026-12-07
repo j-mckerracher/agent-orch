@@ -20,7 +20,7 @@ use super::*;
 
 /// Refusal for an archive while the workstream owns open work. It names the rule and the next step and
 /// travels as `InvalidParamsDetail`, so the operator is not told to refresh a state that will not change.
-const ARCHIVE_OPEN_WORK: &str = "A workstream with open work cannot be archived. Open work is a request routed to it that its coordinator has not answered, an unfinished task started for a routed request, or a sub-workstream that is not archived. Have the coordinator answer the request and finish its tasks, or archive the sub-workstream, then archive again.";
+const ARCHIVE_OPEN_WORK: &str = "This workstream still has an unfinished task started for a routed request or a sub-workstream that is not archived. Finish or cancel the task, or archive the sub-workstream, then try again.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -303,10 +303,8 @@ impl DaemonApi {
             "active_children": active_children,
             "cap_hits": to_json(&cap_hits)?,
         });
-        // A sub-workstream's open requests and newest reports are what its parent's view lists, in the
-        // shape `conversations.get` gives a workstream conversation. A top-level workstream has no
-        // parent to report to, so it carries none.
-        if workstream.parent_id.is_some() {
+        // An archived top-level workstream no longer has a conversation in the workspace picker.
+        if workstream.parent_id.is_some() || workstream.state == WorkstreamState::Archived {
             detail["coordinator"] = self.workstream_coordinator_wire(&request.workstream_id)?;
         }
         Ok(detail)

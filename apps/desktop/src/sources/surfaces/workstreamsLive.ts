@@ -91,11 +91,11 @@ function workstreamOf(summary: WorkstreamListItemWire, detail: WorkstreamDetailW
         )
       : unsupportedValue("This daemon does not report sub-workstream cap hits."),
     coordination:
-      parentId === null
+      parentId === null && detail.workstream.state !== "archived"
         ? null
         : detail.coordinator
           ? measured(mapCoordinator(detail.coordinator), observed)
-          : unsupportedValue("This daemon did not report this sub-workstream's requests and reports."),
+          : unsupportedValue("This daemon did not report this workstream's requests and reports."),
   };
 }
 
@@ -119,7 +119,7 @@ function unreadWorkstream(summary: WorkstreamListItemWire, error: DaemonError): 
     parentId: summary.parent_id ?? null,
     activeChildren: summary.active_children ?? null,
     capHits: { status: "unknown", reason },
-    coordination: summary.parent_id ? { status: "unknown", reason } : null,
+    coordination: summary.parent_id || summary.state === "archived" ? { status: "unknown", reason } : null,
     unreadReason: reason,
   };
 }

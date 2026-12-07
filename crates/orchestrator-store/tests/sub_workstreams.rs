@@ -1007,10 +1007,15 @@ fn transfer_names_only_what_the_source_holds() {
 }
 
 #[test]
-fn the_rebuilt_archive_guard_still_refuses_a_workstream_with_an_unanswered_request() {
+fn the_database_refuses_archive_while_a_routed_task_is_unfinished() {
     let f = fixture();
-    top(&f.store, "w1", &[]);
+    top(&f.store, "w1", &["p1"]);
+    queued_task(&f.store, "t1", "p1");
+    f.store.link_task("w1", "t1", None).unwrap();
     route_to_w1(&f, "r-1", "pr-1", 0);
+    f.store
+        .set_task_workstream_request("t1", "w1", "r-1")
+        .unwrap();
     refused_with(
         try_sql(
             &f.path,

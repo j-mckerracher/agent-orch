@@ -589,6 +589,7 @@ describe("live mutations", () => {
     expect(paramsOf(fake, "workstreams.update")).toHaveLength(0);
     const dialog = screen.getByRole("dialog", { name: 'Archive "Beta stream"?' });
     expect(dialog).toHaveTextContent("It becomes read-only, and this cannot be undone.");
+    expect(dialog).toHaveTextContent("Unanswered requests stay in the history, but the coordinator will no longer act on them.");
     await user.click(within(dialog).getByRole("button", { name: "Keep workstream" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(paramsOf(fake, "workstreams.update")).toHaveLength(0);
@@ -1083,7 +1084,7 @@ describe("live mutations", () => {
     const fake = daemon();
     const { user } = await mountOpen(fake);
     const reason =
-      "A workstream with open work cannot be archived. Open work is a request routed to it that its coordinator has not answered, an unfinished task started for a routed request, or a sub-workstream that is not archived. Have the coordinator answer the request and finish its tasks, or archive the sub-workstream, then archive again.";
+      "This workstream still has an unfinished task started for a routed request or a sub-workstream that is not archived. Finish or cancel the task, or archive the sub-workstream, then try again.";
     fake.failNext("workstreams.update", { code: -32602, message: reason });
     await chooseAction(user, "Workstream actions", "Archive workstream");
     await user.click(screen.getByRole("button", { name: /Confirm archive/ }));

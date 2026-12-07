@@ -311,8 +311,8 @@ async fn require_active_target(
     }
 }
 
-/// Whether `workstream_id` owns unfinished tasks, an unanswered routed request, or a
-/// sub-workstream that is not archived. The same test as the archive trigger.
+/// Whether `workstream_id` owns unfinished routed tasks or a sub-workstream that is not archived.
+/// The same test as the archive trigger.
 pub(crate) async fn workstream_has_open_work(
     connection: &mut SqliteConnection,
     workstream_id: &str,
@@ -324,10 +324,6 @@ pub(crate) async fn workstream_has_open_work(
                           WHERE wt.workstream_id = ?1 \
                             AND r.target_kind = 'workstream' AND r.target_id = ?1 \
                             AND t.state IN {OPEN_TASK_STATES}) \
-             OR EXISTS (SELECT 1 FROM routed_requests r \
-                          WHERE r.target_kind = 'workstream' AND r.target_id = ?1 \
-                          AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
-                                          WHERE c.request_id = r.id AND c.verb = 'answer')) \
              OR EXISTS (SELECT 1 FROM workstreams c \
                           WHERE c.parent_id = ?1 AND c.state <> 'archived')"
     );
@@ -471,12 +467,11 @@ impl SqliteStore {
             if current.is_some() {
                 return Err(CoordinatorError::WrongOwner.into());
             }
+            let target = CoordinatorTarget::Workstream(workstream_id);
+            require_active_target(&mut transaction, &target).await?;
             let open = load_request(&mut transaction, &request_id)
                 .await?
-                .is_some_and(|found| {
-                    found.target == CoordinatorTarget::Workstream(workstream_id.clone())
-                        && !found.answered
-                });
+                .is_some_and(|found| found.target == target && !found.answered);
             if !open {
                 return Err(CoordinatorError::RequestNotOpen.into());
             }
@@ -607,14 +602,7 @@ impl SqliteStore {
             }
             let scope = target.scope_id();
             require_origin(&mut transaction, &origin, "coordinator.report", &scope).await?;
-            let CoordinatorTarget::Workstream(workstream_id) = &target;
-            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM workstreams WHERE id = ?")
-                .bind(workstream_id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(workstream_id.clone()));
-            }
+            require_active_target(&mut transaction, &target).await?;
             if let Some(request) = &request_id {
                 let found = load_request(&mut transaction, request).await?;
                 let usable = found.is_some_and(|found| {
@@ -713,13 +701,15 @@ impl SqliteStore {
         })
     }
 
-    /// Routed requests whose coordinator wake record is not written yet, oldest first.
+    /// Routed requests for unarchived workstreams whose wake record is not written yet, oldest first.
     pub fn unwoken_routed_requests(&self, limit: usize) -> Result<Vec<RoutedRequest>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.call(move |pool| async move {
             let sql = format!(
                 "SELECT {REQUEST_COLUMNS} FROM routed_requests r \
-                 WHERE r.woken = 0 AND r.target_kind = 'workstream' ORDER BY r.rowid LIMIT ?"
+                 JOIN workstreams w ON w.id = r.target_id \
+                 WHERE r.woken = 0 AND r.target_kind = 'workstream' AND w.state <> 'archived' \
+                 ORDER BY r.rowid LIMIT ?"
             );
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(limit)
@@ -758,7 +748,7 @@ impl SqliteStore {
         })
     }
 
-    /// Total unanswered routed requests for `target` across all rows (not bounded by display limit).
+    /// Total unanswered requests for an unarchived target, not bounded by the display limit.
     pub fn open_routed_request_count(
         &self,
         target: &CoordinatorTarget,
@@ -768,7 +758,9 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM routed_requests r \
+                 JOIN workstreams w ON w.id = r.target_id \
                  WHERE r.target_kind = ? AND r.target_id = ? \
+                   AND w.state <> 'archived' \
                    AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
                                    WHERE c.request_id = r.id AND c.verb = 'answer')",
             )

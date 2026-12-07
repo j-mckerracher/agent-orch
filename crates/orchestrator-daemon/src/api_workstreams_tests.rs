@@ -313,10 +313,10 @@ fn archiving_a_workstream_with_open_work_says_why_while_a_stale_write_still_conf
         )
     };
     let refused = archive("k2", 1).unwrap_err();
-    assert!(
-        matches!(&refused, RpcError::InvalidParamsDetail(words) if words.contains("open work")),
-        "{refused:?}"
-    );
+    let RpcError::InvalidParamsDetail(words) = refused else {
+        panic!("expected archive refusal detail, got {refused:?}");
+    };
+    assert!(words.contains("archive the sub-workstream"), "{words}");
     assert_eq!(archive("k3", 9), Err(RpcError::Conflict));
     let got = call(&api, "workstreams.get", json!({"workstream_id": id})).unwrap();
     assert_eq!(got["workstream"]["state"], "active");
