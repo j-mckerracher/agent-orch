@@ -93,12 +93,15 @@ struct SetParams {
     /// default. A loosening, so only this user-only method sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_pr_delivery: Option<bool>,
-    /// DPES-1296: the daemon-wide cloud overflow switch. Set by the user only; off stops new placements.
+    /// DPES-1296: the daemon-wide cloud overflow switch (flat form). Set by the user only; off stops new placements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cloud_overflow_enabled: Option<bool>,
-    /// DPES-1296: how long a machine hold lasts before a held task may overflow to the cloud. At least 30.
+    /// DPES-1296: how long a machine hold lasts before a held task may overflow to the cloud (flat form). At least 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cloud_overflow_after_seconds: Option<u32>,
+    /// DPES-1296: nested partial update matching `settings.get`'s `cloud_overflow: {enabled, after_seconds}` group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_overflow: Option<CloudOverflowParams>,
     /// The read-only MCP tools for the orchestrator chat (phase 6b). On by default for every
     /// install (migration 0077); only the user-only method changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +376,27 @@ impl WakeLimitsParams {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct CloudOverflowParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_seconds: Option<u32>,
+}
+
+impl CloudOverflowParams {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.enabled.is_none() && self.after_seconds.is_none() {
+            return Err(RpcError::InvalidParams);
+        }
+        if self.after_seconds.is_some_and(|seconds| seconds < 30) {
+            return Err(RpcError::InvalidParams);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct LoadParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cpu_percent: Option<u8>,
@@ -457,6 +481,7 @@ impl DaemonApi {
             && request.chat_pr_delivery.is_none()
             && request.cloud_overflow_enabled.is_none()
             && request.cloud_overflow_after_seconds.is_none()
+            && request.cloud_overflow.is_none()
             && request.mcp.is_none()
             && request.home_directory.is_none()
             && request.dispatch_defaults.is_none()
@@ -480,6 +505,25 @@ impl DaemonApi {
         if let Some(load) = &request.load {
             load.validate()?;
         }
+        if let Some(overflow) = &request.cloud_overflow {
+            overflow.validate()?;
+        }
+        if request
+            .cloud_overflow_after_seconds
+            .is_some_and(|seconds| seconds < 30)
+        {
+            return Err(RpcError::InvalidParams);
+        }
+        let cloud_overflow_enabled = request
+            .cloud_overflow
+            .as_ref()
+            .and_then(|o| o.enabled)
+            .or(request.cloud_overflow_enabled);
+        let cloud_overflow_after_seconds = request
+            .cloud_overflow
+            .as_ref()
+            .and_then(|o| o.after_seconds)
+            .or(request.cloud_overflow_after_seconds);
         let low_battery_threshold = match request.low_battery_threshold_percent {
             None => None,
             Some(None) => Some(None),
@@ -633,8 +677,8 @@ impl DaemonApi {
                     // `settings.set` never sets the mode.
                     mode: None,
                     chat_pr_delivery: request.chat_pr_delivery,
-                    cloud_overflow_enabled: request.cloud_overflow_enabled,
-                    cloud_overflow_after_seconds: request.cloud_overflow_after_seconds,
+                    cloud_overflow_enabled,
+                    cloud_overflow_after_seconds,
                     mcp: request
                         .mcp
                         .as_ref()
@@ -674,10 +718,10 @@ impl DaemonApi {
                 if let Some(value) = request.chat_pr_delivery {
                     fields.push(("chat_pr_delivery", value.to_string()));
                 }
-                if let Some(value) = request.cloud_overflow_enabled {
+                if let Some(value) = cloud_overflow_enabled {
                     fields.push(("cloud_overflow_enabled", value.to_string()));
                 }
-                if let Some(value) = request.cloud_overflow_after_seconds {
+                if let Some(value) = cloud_overflow_after_seconds {
                     fields.push(("cloud_overflow_after_seconds", value.to_string()));
                 }
                 if let Some(value) = request.autonomous_actions {

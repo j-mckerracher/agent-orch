@@ -12,7 +12,7 @@ orchestrator-runtime = { path = "../orchestrator-runtime" }
 # Pinned per the workspace root rule (direct dependencies pinned with `=`).
 tokio = { version = "=1.54.1", features = ["rt", "process", "time", "io-util", "sync"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 async-trait = "=0.1.89"
 uuid = { version = "=1.18.1", features = ["v4", "serde"] }

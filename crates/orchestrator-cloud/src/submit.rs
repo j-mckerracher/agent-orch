@@ -146,6 +146,9 @@ fn submit_bundle(client: &Client, plan: &Plan, export: &SourceExport) -> Result<
 /// Creates the run and starts it from a pushed commit the cloud clones (DPES-1296). Nothing is uploaded.
 fn submit_reference(client: &Client, plan: &Plan, reference: &SourceReference) -> Result<Value> {
     let run = create(client, plan)?;
+    if STARTED_STATES.contains(&run.state.as_str()) {
+        return Ok(receipt_json(&run.run_id, &plan.request_id, &run.state));
+    }
     let state = start(
         client,
         plan,
@@ -366,10 +369,7 @@ fn check_source(source: &SubmitSource) -> Result<()> {
                 is_hex(&reference.base_sha, 40),
                 "base_sha must be a 40-character lower-case hex commit",
             )?;
-            rule(
-                !reference.task.is_empty(),
-                "the task text must not be empty",
-            )
+            crate::source::validate_task_bytes(reference.task.as_bytes())
         }
     }
 }

@@ -596,6 +596,11 @@ impl SqliteStore {
                 named.push(("cloud_overflow_enabled", Bound::Integer(i64::from(value))));
             }
             if let Some(value) = patch.cloud_overflow_after_seconds {
+                if value < 30 {
+                    return Err(invalid_input(
+                        "cloud_overflow_after_seconds must be at least 30",
+                    ));
+                }
                 named.push((
                     "cloud_overflow_after_seconds",
                     Bound::Integer(i64::from(value)),

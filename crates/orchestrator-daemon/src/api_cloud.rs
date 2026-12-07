@@ -682,15 +682,12 @@ impl DaemonApi {
         &'a self,
         tasks: impl IntoIterator<Item = &'t TaskRecord>,
     ) -> Result<Option<MutexGuard<'a, BTreeSet<String>>>, RpcError> {
-        let cloud: Vec<&str> = tasks
+        let active: Vec<&str> = tasks
             .into_iter()
-            .filter(|task| {
-                matches!(task.state, TaskState::Created | TaskState::Queued)
-                    && targets_cloud(&self.store, task)
-            })
+            .filter(|task| matches!(task.state, TaskState::Created | TaskState::Queued))
             .map(|task| task.contract.id.as_str())
             .collect();
-        if cloud.is_empty() {
+        if active.is_empty() {
             return Ok(None);
         }
         let uploads = self
@@ -698,7 +695,7 @@ impl DaemonApi {
             .cloud_uploads
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if cloud.iter().any(|id| uploads.contains(*id)) {
+        if active.iter().any(|id| uploads.contains(*id)) {
             return Err(cloud_refusal(CloudRefusal::UploadInFlight));
         }
         Ok(Some(uploads))
@@ -1258,12 +1255,13 @@ impl Inner {
         let allowed = *consent
             .entry(task.contract.project_id.clone())
             .or_insert_with(|| self.project_allows_overflow(&task.contract.project_id));
+        let has_consent = task.contract.cloud_overflow.is_some();
         TaskFacts {
             forced_local: forced.contains(&task.contract.id),
             overflow_ineligible: ineligible.contains(&task.contract.id),
             waiting: task.state == TaskState::Waiting,
             investigate: task.contract.kind == TaskKind::Investigate,
-            local_only: !allowed,
+            local_only: !allowed || !has_consent,
         }
     }
 
