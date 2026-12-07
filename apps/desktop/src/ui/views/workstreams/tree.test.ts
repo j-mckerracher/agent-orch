@@ -47,6 +47,7 @@ const task = (id: string, state: TaskState): WsTask => ({
   attempt: null,
   requiredEvidence: "",
   pendingDecision: false,
+  stalled: false,
   openable: true,
   contract: null,
   permission: null,

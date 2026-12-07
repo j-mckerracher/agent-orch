@@ -1152,31 +1152,127 @@ describe("100+ tasks", () => {
     await openTab(user, "Tasks");
     expect(await screen.findAllByTestId("task-row")).toHaveLength(150);
     expect(screen.getByRole("region", { name: "Tasks of Alpha stream" })).toHaveAttribute("tabindex", "0");
-    await openTab(user, "Dependencies");
-    expect(screen.getAllByTestId("graph-node").length).toBeLessThanOrEqual(16);
-    expect(screen.getByText(/more connected tasks are not drawn/)).toBeInTheDocument();
-  });
+    await openTab(user, "Overview");
+    const graph = screen.getByTestId("dependency-graph");
+    expect(within(graph).getAllByTestId("graph-node")).toHaveLength(80);
+    expect(within(graph).getByText("70 more tasks are not drawn; the Tasks list has all of them.")).toBeInTheDocument();
+  }, 15_000);
 });
 
 describe("dependency graph", () => {
-  it("draws the SVG with a text equivalent on wide layouts", async () => {
-    const { user } = await mountOpen(daemon());
-    await openTab(user, "Dependencies");
-    const svg = await screen.findByRole("img", { name: /Task dependency graph/ });
-    expect(within(svg as unknown as HTMLElement).getAllByTestId("graph-node")).toHaveLength(2);
-    expect(screen.getByText("Dependencies as text").closest("details")).not.toHaveAttribute("open");
+  it("draws every task of the workstream as a station on the Overview", async () => {
+    await mountOpen(daemon());
+    await screen.findAllByTestId("graph-node");
+    const graph = screen.getByTestId("dependency-graph");
+    expect(within(graph).getAllByTestId("graph-node")).toHaveLength(2);
+    expect(within(graph).getByText("1/2 done (50%)")).toBeInTheDocument();
+    expect(within(graph).getByRole("button", { name: /Ship the parser/ })).toHaveAttribute("data-visual-state", "succeeded");
+    expect(within(graph).getByRole("button", { name: /Wire the CLI/ })).toHaveAttribute("data-visual-state", "running");
   });
 
-  it("falls back to the text list, without the SVG, on narrow layouts", async () => {
+  it("keeps one drawing, so the Dependencies tab shows only the detail", async () => {
+    const { user } = await mountOpen(daemon());
+    await openTab(user, "Dependencies");
+    expect(screen.getAllByTestId("dependency-graph")).toHaveLength(1);
+    expect(screen.getByTestId("dependency-graph").closest('[role="tabpanel"]')).toHaveAttribute("hidden");
+    expect(screen.getByTestId("ws-dependency-detail")).toBeInTheDocument();
+    expect(screen.getByTestId("ws-dependency-detail").closest('[role="tabpanel"]')).not.toHaveAttribute("hidden");
+  });
+
+  it("switches the legend and the toggle between Status and Agent", async () => {
+    const { user } = await mountOpen(daemon());
+    await screen.findAllByTestId("graph-node");
+    await user.click(screen.getByRole("button", { name: "Color by Agent" }));
+    expect(screen.getByRole("button", { name: "Color by Agent" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Color by Status" })).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => {
+      const agents = screen.getByRole("list", { name: "Agents" });
+      expect(within(agents).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["codex 1", "fake-agent 1"]);
+    });
+    expect(screen.queryByRole("list", { name: "Station states" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Color by Status" }));
+    expect(screen.getByRole("button", { name: "Color by Status" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Color by Agent" })).toHaveAttribute("aria-pressed", "false");
+    const states = screen.getByRole("list", { name: "Station states" });
+    expect(within(states).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Succeeded 1",
+      "Running 1",
+      "Running, stalled 0",
+      "Verifying 0",
+      "Waiting 0",
+      "Verification failed 0",
+      "Failed 0",
+      "Cancelled 0",
+      "Ready to start 0",
+      "Queued 0",
+    ]);
+  });
+
+  it("shows the predecessors in a tooltip while a station is hovered", async () => {
+    const { user } = await mountOpen(daemon());
+    const graph = await screen.findByTestId("dependency-graph");
+    const station = await within(graph).findByRole("button", { name: /Wire the CLI/ });
+    await user.hover(station);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Waits on: Ship the parser");
+    await user.unhover(station);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("a focused station shows its tooltip, and Enter opens its task", async () => {
+    const { services, user } = await mountOpen(daemon());
+    const graph = await screen.findByTestId("dependency-graph");
+    const station = await within(graph).findByRole("button", { name: /Wire the CLI/ });
+    await act(async () => station.focus());
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Agent: codex"));
+    await user.keyboard("{Enter}");
+    expect(services.router.getSnapshot()).toEqual({ name: "task", projectId: A, taskId: "a2" });
+  });
+
+  it("names a pending decision on the map and in the text list alike", async () => {
+    await mountOpen(daemon((fake) => (fake.approvals = [mkApproval("ap1", "a2")])));
+    await waitFor(() => {
+      expect(within(screen.getByTestId("dependency-graph")).getByRole("button", { name: /Wire the CLI/ })).toHaveAttribute(
+        "data-visual-state",
+        "waiting",
+      );
+      expect(screen.getByText(/waits on:/)).toHaveTextContent("Wire the CLI (Running, decision pending) waits on: Ship the parser (Succeeded)");
+    });
+  });
+
+  it("a narrow viewport draws no map and opens the text list", async () => {
     window.matchMedia = ((query: string) => {
       const max = /max-width:\s*(\d+)px/.exec(query);
       return { matches: max ? 500 <= Number(max[1]) : false, media: query, addEventListener: () => {}, removeEventListener: () => {} };
     }) as unknown as typeof window.matchMedia;
-    const { user } = await mountOpen(daemon());
-    await openTab(user, "Dependencies");
-    expect(screen.queryByRole("img", { name: /Task dependency graph/ })).not.toBeInTheDocument();
+    await mountOpen(daemon());
+    expect(await screen.findByText(/waits on:/)).toHaveTextContent("Ship the parser (Succeeded)");
+    expect(screen.queryByTestId("graph-node")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Progress map drawing" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Progress map color mode" })).toBeNull();
     expect(screen.getByText("Dependencies as text").closest("details")).toHaveAttribute("open");
-    expect(screen.getByText(/waits on:/)).toHaveTextContent("Ship the parser (Succeeded)");
+  });
+
+  it("an unreadable workstream shows its map as unknown, not as an empty drawing", async () => {
+    const fake = daemon((f, state) => {
+      const ghost = { id: "ws-ghost", title: "Ghost stream", summary: "", state: "active" as const, revision: 4 };
+      f.stub("workstreams.list", () => [...state.workstreams, ghost]);
+    });
+    const { user } = await mount(fake);
+    await openWorkstream(user, "Ghost stream");
+    expect(await screen.findByText(/Progress map unknown/)).toBeInTheDocument();
+    expect(screen.queryByTestId("dependency-graph")).toBeNull();
+  });
+
+  it("a fixture station is not openable, so neither a click nor Enter navigates", async () => {
+    const { services, user } = await mount(null);
+    await openWorkstream(user, "Auth hardening");
+    const before = services.router.getSnapshot();
+    const graph = await screen.findByTestId("dependency-graph");
+    const station = await within(graph).findByRole("img", { name: /Rotate signing keys/ });
+    await user.click(station);
+    await act(async () => station.focus());
+    await user.keyboard("{Enter}");
+    expect(services.router.getSnapshot()).toEqual(before);
   });
 });
 
