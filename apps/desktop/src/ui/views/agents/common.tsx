@@ -34,12 +34,15 @@ export function StatePill({ state, waitingOn }: { state: string; waitingOn?: Wai
 export function Control({
   label,
   disabled,
+  pending,
   reason,
   variant,
   onClick,
 }: {
   label: string;
   disabled: boolean;
+  /** The action this control starts is running: a spinner at the same width, and clicks are ignored. */
+  pending?: boolean;
   reason: string | null;
   variant?: "danger" | "primary" | "secondary";
   onClick: () => void;
@@ -47,7 +50,7 @@ export function Control({
   const id = useId();
   return (
     <div className="agents-action">
-      <Button variant={variant} disabled={disabled} aria-describedby={reason ? id : undefined} onClick={onClick}>
+      <Button variant={variant} disabled={disabled} pending={pending} aria-describedby={reason ? id : undefined} onClick={onClick}>
         {label}
       </Button>
       {reason && (

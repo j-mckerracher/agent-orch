@@ -29,7 +29,7 @@ export interface QuestionsModel {
   busy: string | null;
   /** The last answer or deferral: pending, then what happened. Render it with ActionStatus beside the controls. */
   action: Action;
-  /** The last result's words, or "" before the first change. Read by TaskConversation (no failure role there yet). */
+  /** The last result's words, or "" before the first change. */
   announcement: string;
   /** Sends `text` exactly as given. Resolves true when the daemon confirmed it. */
   answer: (question: QuestionItem, text: string) => Promise<boolean>;

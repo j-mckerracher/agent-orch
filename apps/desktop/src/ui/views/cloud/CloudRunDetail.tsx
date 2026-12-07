@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { CloudRunViewWire } from "../../../daemon/types";
 import { EMPTY_LOG_WINDOW, LOG_PAGE_LIMIT, appendLogPage, type LogWindow } from "../../cloudRuns";
 import { ActionStatus, useAction, type Outcome } from "../../action";
+import { useLastingAction } from "../../lastingAction";
 import { Dialog } from "../../Dialog";
 import { useServices } from "../../services";
 import { Button } from "../../theme";
@@ -15,7 +16,7 @@ export function CloudRunDetail({ runId }: { runId: string }) {
   const { data, cloudRuns } = useServices();
   const status = useAction();
   const logs = useAction();
-  const cancel = useAction();
+  const cancel = useLastingAction();
   const [view, setView] = useState<CloudRunViewWire | null>(null);
   const [log, setLog] = useState<LogWindow>(EMPTY_LOG_WINDOW);
   const [cancelAsked, setCancelAsked] = useState(false);
@@ -42,15 +43,16 @@ export function CloudRunDetail({ runId }: { runId: string }) {
       return { kind: "saved", text: `Read ${result.value.entries.length} log entries.` };
     });
 
-  const cancelRun = () => {
-    setCancelAsked(false);
-    void cancel.run("Cancelling…", async (): Promise<Outcome> => {
+  const cancelRun = async () => {
+    // The dialog stays open until the cancel settles, so Confirm shows its pending state.
+    await cancel.run("Cancelling…", async (): Promise<Outcome> => {
       const result = await data.cancelCloudRun(runId);
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Cancel run", result.error) };
       setView(result.value);
       cloudRuns.record(runId, result.value.state);
       return { kind: "saved", text: `Cancel sent. State: ${result.value.state}.` };
     });
+    setCancelAsked(false);
   };
 
   const logButton = log.cursor === null ? "Read log" : log.caughtUp ? "Check for new lines" : "Load more log";
@@ -90,11 +92,13 @@ export function CloudRunDetail({ runId }: { runId: string }) {
       {cancelAsked && (
         <Dialog
           title="Cancel this cloud run?"
-          onClose={() => setCancelAsked(false)}
+          onClose={() => {
+            if (!cancel.pending) setCancelAsked(false);
+          }}
           footer={
             <>
-              <Button onClick={() => setCancelAsked(false)}>Keep running</Button>
-              <Button variant="danger" pending={cancel.pending} onClick={cancelRun}>
+              <Button disabled={cancel.pending} onClick={() => setCancelAsked(false)}>Keep running</Button>
+              <Button variant="danger" pending={cancel.pending} onClick={() => void cancelRun()}>
                 Confirm cancel
               </Button>
             </>

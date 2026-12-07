@@ -80,4 +80,79 @@ describe("task answer", () => {
     expect(screen.queryAllByText(/no longer known/)).toHaveLength(0);
     expect(fake.callsTo("decisions.answer")).toHaveLength(2);
   });
+
+  const waitingTask = () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [mkTask("t-w", REPO, { state: "Waiting", sessions: [mkSession("s1", { state: "Running" })] })];
+    fake.stub("decisions.list", { questions: [question] });
+    return fake;
+  };
+
+  /** A daemon reply the test settles itself, so the call stays in flight until then. */
+  const deferredReply = () => {
+    let settle: (value: unknown) => void = () => undefined;
+    const reply = new Promise<unknown>((done) => {
+      settle = done;
+    });
+    return { reply, settle };
+  };
+
+  it("shows Sending answer… beside the reply box while the answer is held", async () => {
+    const fake = waitingTask();
+    const held = deferredReply();
+    fake.stub("decisions.answer", () => held.reply);
+    const { user } = await mount(fake, { route: taskRoute("t-w"), connection: { requestTimeoutMs: 5_000 } });
+    const log = within(await screen.findByRole("log", { name: /^Conversation/ }));
+    await log.findByText("Migrate sessions now?");
+
+    await user.type(screen.getByRole("textbox", { name: "Your answer" }), "Migrate them now");
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+
+    const sending = await screen.findByText("Sending answer…");
+    expect(sending.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByRole("region", { name: "Agent conversation" })).toContainElement(sending);
+    expect(screen.getByRole("log", { name: /^Conversation/ })).not.toContainElement(sending);
+
+    held.settle({ question: { ...question, state: "answered" } });
+    expect(await screen.findByText("Answered: Fix the login bug.")).toBeInTheDocument();
+  });
+
+  it("confirms an answer in the reply area, not as a turn in the conversation log", async () => {
+    const fake = waitingTask();
+    fake.stub("decisions.answer", { question: { ...question, state: "answered" } });
+    const { user } = await mount(fake, { route: taskRoute("t-w") });
+    const log = within(await screen.findByRole("log", { name: /^Conversation/ }));
+    await log.findByText("Migrate sessions now?");
+
+    await user.type(screen.getByRole("textbox", { name: "Your answer" }), "Migrate them now");
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+
+    const answered = await screen.findByText("Answered: Fix the login bug.");
+    expect(answered.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByRole("region", { name: "Agent conversation" })).toContainElement(answered);
+    expect(screen.getByRole("log", { name: /^Conversation/ })).not.toContainElement(answered);
+  });
+
+  it("shows Sending answer… again while a refused answer's Retry sends it again", async () => {
+    const fake = waitingTask();
+    fake.failNext("decisions.answer", { code: -32010, message: "question not found" });
+    const held = deferredReply();
+    fake.stub("decisions.answer", () => held.reply);
+    const { user } = await mount(fake, { route: taskRoute("t-w"), connection: { requestTimeoutMs: 5_000 } });
+    const log = within(await screen.findByRole("log", { name: /^Conversation/ }));
+    await log.findByText("Migrate sessions now?");
+
+    await user.type(screen.getByRole("textbox", { name: "Your answer" }), "Migrate them now");
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+    const refusal = await screen.findByText(/That question is no longer known\. Nothing was changed\./);
+    const alert = refusal.closest<HTMLElement>('[role="alert"]');
+    expect(alert).not.toBeNull();
+    await user.click(within(alert!).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Sending answer…")).toBeInTheDocument();
+    held.settle({ question: { ...question, state: "answered" } });
+    expect(await screen.findByText("Answered: Fix the login bug.")).toBeInTheDocument();
+    expect(fake.callsTo("decisions.answer")).toHaveLength(2);
+  });
 });
