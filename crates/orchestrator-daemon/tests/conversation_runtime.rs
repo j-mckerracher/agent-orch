@@ -1467,10 +1467,12 @@ fn a_copilot_turn_gets_the_mcp_server_at_every_level_and_none_with_the_setting_o
     assert_eq!(lines.len(), 4, "{lines:?}");
     for line in &lines[..3] {
         assert!(line.contains("--additional-mcp-config"), "{line}");
-        // `--allow-tool` takes a list, so the MCP flags must end the command line.
+        assert!(line.contains("--allow-tool mcao(knowledge_get)"), "{line}");
+        // `--allow-tool` takes a list, so the MCP flags must end the command line. Every level's
+        // Copilot turn is offered the action tool, which is listed last (DPES-1360).
         assert!(
             line.trim_end()
-                .ends_with("--allow-tool mcao(knowledge_get)"),
+                .ends_with("--allow-tool mcao(propose_action)"),
             "{line}"
         );
     }
