@@ -25,7 +25,7 @@ use orchestrator_git::verification::{
     VerificationPolicy as GitVerificationPolicy, VerificationRequest, VerificationResult,
     VerificationStatus, WorkspaceRecord,
 };
-use orchestrator_git::Repository;
+use orchestrator_git::{slot_attached_to, Repository};
 use orchestrator_store::{Settlement, SqliteStore, Store, TaskRecord};
 use serde_json::{json, Value};
 
@@ -328,6 +328,11 @@ fn candidate_change_set(
     let workspace = workspace.ok_or("task has no recorded workspace")?;
     let repository = Repository::new(Path::new(&project.root_path))
         .map_err(|error| format!("project repository is unusable: {error}"))?;
+    // Checked before any Git runs in the slot: an agent may have re-attached it to another
+    // repository or added per-worktree config whose filter drivers run on `git status`.
+    if !slot_attached_to(Path::new(&workspace.path), repository.git_common_dir()) {
+        return Err("worktree is attached to a different Git repository".into());
+    }
     let candidate = repository
         .resolve_base_ref(&format!("refs/heads/{}", workspace.branch))
         .map_err(|error| {

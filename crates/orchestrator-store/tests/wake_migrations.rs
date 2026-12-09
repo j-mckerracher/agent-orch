@@ -7,7 +7,9 @@ use std::fs;
 use std::path::Path;
 
 use orchestrator_core::supervision::{MonitoringMode, WakeLimits};
-use orchestrator_store::{SqliteStore, TurnTrigger};
+use orchestrator_store::{
+    NewWakeRecord, Settle, SqliteStore, TurnTrigger, WakeKind, WakeOutcome, WakeState,
+};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
@@ -397,4 +399,228 @@ fn migration_0116_admits_wake_origins_and_actors_and_keeps_the_event_rows() {
             "action_proposal_events_no_update",
         ]
     );
+}
+
+#[test]
+fn migration_0153_adds_defer_until_preserving_existing_wake_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy_dir = directory.path().join("legacy-migrations-0152");
+    fs::create_dir(&legacy_dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap().path();
+        let version: u32 = entry
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('_')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        if version <= 152 {
+            fs::copy(&entry, legacy_dir.join(entry.file_name().unwrap())).unwrap();
+        }
+    }
+    let path = directory.path().join("store.sqlite");
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        Migrator::new(legacy_dir.as_path())
+            .await
+            .unwrap()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice, \
+             needs_model, state) VALUES \
+             ('w-existing', 'conversation:global', 'task_failed', 't1', 'k-existing', 'Task t1 failed.', 1, 'pending')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    let store = SqliteStore::new(&path).unwrap();
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT CAST(version AS TEXT) || ':' || CAST(success AS TEXT) \
+             FROM _sqlx_migrations WHERE version = 153"
+        ),
+        vec!["153:1"]
+    );
+    let pending = store.pending_wake_records().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "w-existing");
+    assert_eq!(pending[0].defer_until, None);
+}
+
+#[test]
+fn eligible_pending_wake_records_excludes_deferred_records_until_due() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let recorded = store
+        .record_wake_events(
+            &[
+                NewWakeRecord {
+                    scope: "conversation:global".to_owned(),
+                    kind: WakeKind::TaskFailed,
+                    subject: "t-1".to_owned(),
+                    dedupe_key: "failed:t-1:1".to_owned(),
+                    notice: "Task t-1 failed.".to_owned(),
+                    needs_model: true,
+                    stalled_task_id: None,
+                    task_id: Some("t-1".to_owned()),
+                },
+                NewWakeRecord {
+                    scope: "conversation:global".to_owned(),
+                    kind: WakeKind::TaskFailed,
+                    subject: "t-2".to_owned(),
+                    dedupe_key: "failed:t-2:1".to_owned(),
+                    notice: "Task t-2 failed.".to_owned(),
+                    needs_model: true,
+                    stalled_task_id: None,
+                    task_id: Some("t-2".to_owned()),
+                },
+            ],
+            MonitoringMode::On,
+            0,
+        )
+        .unwrap();
+    assert_eq!(recorded.len(), 2);
+    let deferred_id = recorded[0].id.clone();
+    let immediate_id = recorded[1].id.clone();
+
+    let claimed = store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&deferred_id),
+            "batch-defer",
+            "turn-defer",
+            true,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+
+    let defer_until = "2026-12-07T23:10:00.000Z".to_owned();
+    let changed = store
+        .settle_wake_batch(
+            "batch-defer",
+            Settle::Requeue {
+                count_attempt: false,
+                defer_until: Some(defer_until.clone()),
+            },
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    // Before defer_until: pending_wake_records still includes it as pending,
+    // while eligible_pending_wake_records excludes it.
+    let all_pending = store.pending_wake_records().unwrap();
+    assert_eq!(all_pending.len(), 2);
+    let deferred_row = all_pending.iter().find(|r| r.id == deferred_id).unwrap();
+    assert_eq!(deferred_row.state, WakeState::Pending);
+    assert_eq!(
+        deferred_row.defer_until.as_deref(),
+        Some(defer_until.as_str())
+    );
+
+    let before = store
+        .eligible_pending_wake_records("2026-12-07T23:09:59.999Z")
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].id, immediate_id);
+
+    // At/after defer_until: eligible_pending_wake_records includes both.
+    let at_due = store
+        .eligible_pending_wake_records("2026-12-07T23:10:00.000Z")
+        .unwrap();
+    assert_eq!(at_due.len(), 2);
+    assert!(at_due.iter().any(|r| r.id == deferred_id));
+
+    // Settling Handled keeps defer_until as is.
+    store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&deferred_id),
+            "batch-defer-2",
+            "turn-defer-2",
+            true,
+            2_000,
+        )
+        .unwrap();
+    store
+        .settle_wake_batch("batch-defer-2", Settle::Handled(WakeOutcome::Replied))
+        .unwrap();
+    let (page, _) = store.wake_records_page("conversation:global", 10).unwrap();
+    let handled = page.iter().find(|r| r.id == deferred_id).unwrap();
+    assert_eq!(handled.state, WakeState::Handled);
+    assert_eq!(handled.defer_until.as_deref(), Some(defer_until.as_str()));
+}
+
+#[test]
+fn each_claim_of_a_wake_record_takes_a_new_claim_generation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let recorded = store
+        .record_wake_events(
+            &[NewWakeRecord {
+                scope: "conversation:global".to_owned(),
+                kind: WakeKind::TaskFailed,
+                subject: "t-1".to_owned(),
+                dedupe_key: "failed:t-1:1".to_owned(),
+                notice: "Task t-1 failed.".to_owned(),
+                needs_model: true,
+                stalled_task_id: None,
+                task_id: Some("t-1".to_owned()),
+            }],
+            MonitoringMode::On,
+            0,
+        )
+        .unwrap();
+    let id = recorded[0].id.clone();
+    assert_eq!(recorded[0].claims, 0);
+
+    store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&id),
+            "batch-1",
+            "turn-1",
+            true,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(store.running_wake_records().unwrap()[0].claims, 1);
+
+    store
+        .settle_wake_batch(
+            "batch-1",
+            Settle::Requeue {
+                count_attempt: false,
+                defer_until: None,
+            },
+        )
+        .unwrap();
+    store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&id),
+            "batch-2",
+            "turn-2",
+            true,
+            2_000,
+        )
+        .unwrap();
+    assert_eq!(store.running_wake_records().unwrap()[0].claims, 2);
 }

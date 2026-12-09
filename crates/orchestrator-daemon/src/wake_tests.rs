@@ -875,6 +875,119 @@ fn a_user_message_cancels_a_running_wake_turn() {
 }
 
 #[test]
+fn a_stopped_wake_turn_waits_for_the_check_interval() {
+    let f = fixture();
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+    start_batch(&f);
+    let wake_turn = running_turn(&f).unwrap();
+    assert_eq!(wake_turn.trigger, TurnTrigger::Wake);
+    assert_eq!(f.probe.started(), 1);
+
+    let cancelled = f
+        .api
+        .dispatch(
+            "conversations.cancel",
+            json!({
+                "target": global(),
+                "turn_id": wake_turn.id,
+                "idempotency_key": "stop-wake-1"
+            }),
+        )
+        .unwrap();
+    assert_eq!(cancelled["cancel_applied"], true);
+    assert_eq!(cancelled["turn"]["state"], "cancelled");
+
+    // Settle pass runs immediately with no gap, so defer_until must be written
+    // in the same UPDATE that clears turn_id and requeues the record.
+    tick(&f);
+    let record = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(record.state, WakeState::Pending);
+    assert_eq!(record.attempts, 0);
+    assert_eq!(record.turn_id, None);
+    assert!(
+        record.defer_until.is_some(),
+        "Stop must set defer_until in the requeue write"
+    );
+
+    // Ticking before defer_until (even past the 60 s debounce) starts no new turn.
+    advance(&f, DEBOUNCE_MS);
+    tick(&f);
+    assert_eq!(f.probe.started(), 1);
+    advance(&f, 8 * MINUTE);
+    tick(&f);
+    assert_eq!(f.probe.started(), 1);
+    assert_eq!(
+        records_of(&f, WakeKind::TaskFailed)[0].state,
+        WakeState::Pending
+    );
+
+    // Once the clock passes defer_until (default 10 min base interval), the record is
+    // offered to the debounce window and a new wake turn starts after the debounce elapses.
+    advance(&f, 2 * MINUTE);
+    tick(&f);
+    assert_eq!(f.probe.started(), 1);
+    start_batch(&f);
+    assert_eq!(f.probe.started(), 2);
+    assert!(f.probe.last().wake);
+}
+
+#[test]
+fn a_user_message_cancel_sets_no_defer() {
+    let f = fixture();
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+    start_batch(&f);
+    let wake_turn = running_turn(&f).unwrap();
+    assert_eq!(wake_turn.trigger, TurnTrigger::Wake);
+
+    user_send(&f, "u-1").unwrap();
+    tick(&f);
+
+    let record = &records_of(&f, WakeKind::TaskFailed)[0];
+    assert_eq!(record.state, WakeState::Pending);
+    assert_eq!(record.defer_until, None);
+}
+
+#[test]
+fn a_restart_right_after_a_stop_keeps_the_deferral_and_spends_no_attempt() {
+    let f = fixture();
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+    start_batch(&f);
+    let wake_turn = running_turn(&f).unwrap();
+    f.api
+        .dispatch(
+            "conversations.cancel",
+            json!({
+                "target": global(),
+                "turn_id": wake_turn.id,
+                "idempotency_key": "stop-restart-1"
+            }),
+        )
+        .unwrap();
+
+    // Recovery runs before any scheduler tick has settled the stopped turn.
+    let again = restarted(&f);
+
+    let record = records_of(&f, WakeKind::TaskFailed)[0].clone();
+    assert_eq!(record.state, WakeState::Pending);
+    assert_eq!(record.attempts, 0);
+    assert!(
+        record.defer_until.is_some(),
+        "the restart keeps the stop's deferral"
+    );
+
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(again.tick().unwrap().started, 0);
+    advance(&f, 10 * MINUTE);
+    again.tick().unwrap();
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(again.tick().unwrap().started, 1);
+    assert!(f.probe.last().wake);
+}
+
+#[test]
 fn a_wake_turn_cancelled_by_a_user_message_runs_again_after_the_user_turn() {
     let f = fixture();
     fail_task(&f, "t-1", "one");

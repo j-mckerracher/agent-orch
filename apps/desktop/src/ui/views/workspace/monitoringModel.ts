@@ -16,7 +16,10 @@ import { PERMISSION_LEVELS, permissionLabel } from "./permissionLevel";
 export const WAKE_LABEL = "Update, not a reply to you";
 export const PAUSED_TEXT = "Monitoring paused: limit reached";
 export const NEW_UPDATE_TEXT = "New update from the orchestrator";
-export const WAKE_RUNNING_TEXT = "The orchestrator is checking an update. Sending cancels it.";
+export const WAKE_RUNNING_TEXT =
+  "The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later.";
+export const WAKE_RUNNING_SEND_ONLY_TEXT =
+  "The orchestrator is reviewing your work. Send a message to interrupt it. It will check again later.";
 export const FIXTURE_MONITORING_TEXT = "Fixture data: nothing was saved";
 export const SETTINGS_LINK_TEXT = "Checks and limits are on the Settings page";
 export const CHANGE_LIMITS_TEXT = "Change limits";

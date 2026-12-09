@@ -792,3 +792,102 @@ describe("older daemon without the low-battery fields", () => {
     expect(fake.callsTo("settings.set")[1]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: false });
   });
 });
+
+describe("running task Open agent link", () => {
+  async function expandRow(user: Tester, row: HTMLElement) {
+    const details = row.querySelector("details") as HTMLDetailsElement;
+    if (!details.open) await user.click(details.querySelector("summary") as HTMLElement);
+    return details;
+  }
+
+  it("renders an Open agent link for every actively running task and navigates on click", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [
+      mkTask("task-run-1", REPO, { state: "Running" }),
+      mkTask("task/run 2", REPO, { state: "Verifying" }),
+    ];
+    const { panel, user, services } = await mountPanel(fake);
+    await expandSection(user, panel, "Execution queue");
+
+    const runningGroup = await within(panel).findByTestId("activity-queue-running");
+    const runRow = within(runningGroup).getByTestId("activity-task-task-run-1");
+    await expandRow(user, runRow);
+
+    const openLink = within(runRow).getByRole("link", { name: "Open agent window for objective of task-run-1 (task-run-1)" });
+    expect(openLink).toHaveTextContent("Open agent");
+    expect(openLink).toHaveAttribute("data-testid", "activity-task-open-task-run-1");
+    expect(openLink).toHaveAttribute("href", "#/agents?task=task-run-1");
+    expect(openLink.closest("summary")).toBeNull();
+    expect(openLink.closest(".activity-row-actions")).not.toBeNull();
+    expect(within(openLink.closest(".activity-row-actions") as HTMLElement).getByRole("button", { name: /Stop objective of task-run-1/ })).toBeInTheDocument();
+
+    const verifyingRow = within(runningGroup).getByTestId("activity-task-task/run 2");
+    await expandRow(user, verifyingRow);
+    const verifyingLink = within(verifyingRow).getByRole("link", { name: "Open agent window for objective of task/run 2 (task/run 2)" });
+    expect(verifyingLink).toHaveAttribute("href", "#/agents?task=task%2Frun%202");
+
+    await user.click(openLink);
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents", taskId: "task-run-1" });
+  });
+
+  it("keeps the Open agent link usable when Stop is disabled", async () => {
+    const fake = new FakeDaemon();
+    fake.capabilitiesOverride = ["projects", "approvals", "events", "queue"];
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [mkTask("task-run-1", REPO, { state: "Running" })];
+    const { panel, user, services } = await mountPanel(fake);
+    await expandSection(user, panel, "Execution queue");
+
+    const runRow = await within(panel).findByTestId("activity-task-task-run-1");
+    await expandRow(user, runRow);
+
+    const stopBtn = within(runRow).getByRole("button", { name: /Stop/ });
+    expect(stopBtn).toBeDisabled();
+
+    const openLink = within(runRow).getByTestId("activity-task-open-task-run-1");
+    expect(openLink).toHaveAttribute("href", "#/agents?task=task-run-1");
+    await user.click(openLink);
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents", taskId: "task-run-1" });
+  });
+
+  it("renders Open agent only in the Running group and not in queued groups", async () => {
+    const fake = liveDaemon();
+    const { panel, user } = await mountPanel(fake);
+    await expandSection(user, panel, "Execution queue");
+
+    const runningGroup = await within(panel).findByTestId("activity-queue-running");
+    const upNextGroup = within(panel).getByTestId("activity-queue-up-next");
+    const waitingGroup = within(panel).getByTestId("activity-queue-waiting");
+
+    await expandRow(user, within(runningGroup).getByTestId("activity-task-t1"));
+    await expandRow(user, within(upNextGroup).getByTestId("activity-task-t2"));
+    await expandRow(user, within(waitingGroup).getByTestId("activity-task-t3"));
+
+    expect(within(runningGroup).getByTestId("activity-task-open-t1")).toBeInTheDocument();
+    expect(upNextGroup.querySelectorAll('[data-testid^="activity-task-open-"]')).toHaveLength(0);
+    expect(waitingGroup.querySelectorAll('[data-testid^="activity-task-open-"]')).toHaveLength(0);
+    expect(within(panel).getByTestId("activity-queue-unclassified").querySelectorAll('[data-testid^="activity-task-open-"]')).toHaveLength(0);
+  });
+
+  it("preserves the Stop confirmation flow and restores both Open agent and Stop on Keep", async () => {
+    const fake = liveDaemon();
+    const { panel, user } = await mountPanel(fake);
+    await expandSection(user, panel, "Execution queue");
+
+    const runRow = await within(panel).findByTestId("activity-task-t1");
+    await expandRow(user, runRow);
+
+    expect(within(runRow).getByTestId("activity-task-open-t1")).toBeVisible();
+    await user.click(within(runRow).getByRole("button", { name: /Stop objective of t1/ }));
+
+    expect(within(runRow).getByRole("button", { name: "Confirm stop" })).toBeVisible();
+    expect(within(runRow).getByRole("button", { name: "Keep" })).toBeVisible();
+    expect(within(runRow).queryByTestId("activity-task-open-t1")).not.toBeInTheDocument();
+
+    await user.click(within(runRow).getByRole("button", { name: "Keep" }));
+
+    expect(within(runRow).getByTestId("activity-task-open-t1")).toBeVisible();
+    expect(within(runRow).getByRole("button", { name: /Stop objective of t1/ })).toBeVisible();
+  });
+});

@@ -1086,3 +1086,103 @@ fn docs_only_task_whose_diff_escalates_is_not_delivery_evidence_without_a_check(
         "a raised run with no check is not delivery evidence"
     );
 }
+
+#[test]
+fn reattached_worktree_is_rejected_before_running_git() {
+    let root = tempfile::tempdir().expect("create isolated directory");
+    let primary = root.path().join("primary");
+    let worktree = root.path().join("worktree");
+    fs::create_dir_all(&primary).expect("create primary checkout");
+    git(&primary, &["init", "--quiet", "-b", "main"]);
+    git(&primary, &["config", "user.name", "Engine Test"]);
+    git(
+        &primary,
+        &["config", "user.email", "engine@example.invalid"],
+    );
+    commit_file(&primary, "base.txt", "base\n", "base");
+    let base = git(&primary, &["rev-parse", "HEAD"]);
+    git(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "orchestrator/task-1",
+            worktree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    commit_file(&worktree, "candidate.rs", "fn main() {}\n", "candidate");
+
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).expect("open store");
+    create_task(
+        &store,
+        &project(&primary, json!({})),
+        VerificationPolicy::None,
+        &base,
+        AssignmentProfile::DocsOnly,
+    );
+    store
+        .add_workspace(&Workspace {
+            id: "workspace-1".into(),
+            task_id: TASK.into(),
+            path: worktree.display().to_string(),
+            branch: "orchestrator/task-1".into(),
+            base_commit: base,
+        })
+        .expect("record workspace");
+
+    // Re-attach the worktree to a foreign repository whose config defines a clean filter
+    // that would create `sentinel` if Git ran in the worktree during verification.
+    let foreign = root.path().join("foreign");
+    let sentinel = root.path().join("filter-ran");
+    fs::create_dir_all(&foreign).expect("create foreign repo");
+    git(&foreign, &["init", "--quiet", "-b", "main"]);
+    // Tracked in the foreign index, so an unguarded `git status` must hash the slot's copy through
+    // the filter. The add runs before the filter is configured, so only the status can fire it.
+    fs::write(foreign.join("candidate.rs"), "fn main() {}\n").expect("write foreign candidate");
+    git(&foreign, &["add", "--", "candidate.rs"]);
+    #[cfg(unix)]
+    {
+        git(
+            &foreign,
+            &[
+                "config",
+                "filter.probe.clean",
+                &format!("sh -c 'touch \"$1\"; cat' _ '{}'", sentinel.display()),
+            ],
+        );
+        fs::write(
+            worktree.join(".gitattributes"),
+            "candidate.rs filter=probe\n",
+        )
+        .expect("write .gitattributes");
+        // Same bytes, so the status is clean, but the stat data no longer matches the index: Git
+        // must hash the file, and the filter runs, to tell that it did not change.
+        fs::write(worktree.join("candidate.rs"), "fn main() {}\n").expect("rewrite candidate.rs");
+    }
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", foreign.join(".git").display()),
+    )
+    .expect("re-attach worktree");
+
+    let cancel = AtomicBool::new(false);
+    let verified = verify_attempt(&store, TASK, ATTEMPT, &cancel).expect("verify");
+
+    let Verified::Failed { reason, .. } = verified else {
+        panic!("expected failure, got {verified:?}");
+    };
+    assert_eq!(reason, "worktree is attached to a different Git repository");
+    assert_eq!(
+        store.get(TASK).unwrap().state,
+        TaskState::VerificationFailed
+    );
+    let runs = store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].0.status, "rejected");
+    assert!(
+        !sentinel.exists(),
+        "Git filter must not run in a re-attached worktree"
+    );
+}
