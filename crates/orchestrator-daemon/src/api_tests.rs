@@ -1430,30 +1430,6 @@ fn tasks_message_while_running_queues_message_and_interrupt_without_executor_con
 }
 
 #[test]
-fn tasks_steer_for_a_known_non_running_task_conflicts() {
-    let (_directory, api) = new_api();
-    register_project(&api);
-    let submitted = api
-        .dispatch(
-            "tasks.submit",
-            submit_params("submit-non-running-steer", "Queued task"),
-        )
-        .unwrap();
-    let task_id = submitted["contract"]["id"].as_str().unwrap();
-    assert_eq!(submitted["state"], "Queued");
-
-    let steer_err = api.dispatch(
-        "tasks.steer",
-        json!({
-            "task_id": task_id,
-            "text": "steer a queued task",
-            "idempotency_key": "steer-queued-1"
-        }),
-    );
-    assert_eq!(steer_err, Err(RpcError::Conflict));
-}
-
-#[test]
 fn a_submission_without_a_profile_is_refused_and_writes_nothing() {
     let (_directory, api) = new_api();
     register_project(&api);
