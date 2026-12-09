@@ -117,9 +117,9 @@ pub(crate) fn target_of(scope: &str) -> Option<ConversationTarget> {
         .map(|id| ConversationTarget::Workstream(id.to_owned()))
 }
 
-/// Where a wake turn runs. A session turn joins its conversation's live agent session, so the
-/// agent keeps the conversation it has. A one-shot turn is a fresh process. Both run at the
-/// conversation's composer selection, but a turn that reads agent text runs at Restricted.
+/// Where a wake turn runs. A session turn joins its conversation's live agent session at the
+/// composer's selection, so the agent keeps its conversation. A one-shot turn is a fresh process
+/// at the wake tier, and a turn that reads agent text runs at Restricted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WakeRoute {
     Session,
@@ -512,6 +512,21 @@ const fn is_attention(kind: WakeKind) -> bool {
     )
 }
 
+/// A Global check turn in flight: the acknowledgement it promotes if it completes, and the
+/// attention its launch took from `attention_pending`, which a turn that does not complete gives
+/// back.
+struct GlobalLaunch {
+    turn_id: String,
+    seen: BTreeSet<String>,
+    attention: bool,
+}
+
+/// The key of one open item: its kind, id, state and reason. Its summary and age are left out, so
+/// only a change in the work itself moves the key.
+fn item_key(item: &GlobalOpenItem) -> String {
+    format!("{:?} {} {} {}", item.kind, item.id, item.state, item.reason)
+}
+
 #[derive(Default)]
 struct State {
     debounce: Debounce,
@@ -533,11 +548,12 @@ struct State {
     unavailable_episode: HashMap<String, u64>,
     /// When the global heartbeat last came due. Its open-work and idle intervals count from it.
     last_global_heartbeat_ms: Option<u64>,
-    /// The Global open work as the model last saw it, as a digest (`global_digest`). A heartbeat
-    /// that finds the same digest, with no attention pending, runs no turn.
-    global_seen: Option<String>,
-    /// The Global turn that was running at the last pass. Its completion records what it saw.
-    global_turn: Option<String>,
+    /// The Global open work a completed check showed the model, as item keys (`open_keys`). A
+    /// heartbeat that finds exactly these keys, with no attention pending, runs no turn. `None`
+    /// until the first such turn completes, so the first heartbeat always reaches the model.
+    global_seen: Option<BTreeSet<String>>,
+    /// The Global check turn launched last, until it ends (`settle_global_launch`).
+    global_launch: Option<GlobalLaunch>,
     /// Set when a stall or a decision is recorded in Global. The next heartbeat wakes the model.
     attention_pending: bool,
 }
@@ -748,7 +764,7 @@ impl WakeService {
         let mut report = TickReport::default();
         let settings = self.settings()?;
         report.settled = self.settle_running(&settings, now)?;
-        self.note_global_turn(now)?;
+        self.settle_global_launch()?;
         self.offer_due_deferred(now)?;
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
@@ -1315,8 +1331,9 @@ impl WakeService {
 
     /// Section D: the global conversation's heartbeat over the open work across the fleet. A due
     /// heartbeat is consumed even when it records nothing, as a scope's check is. It wakes the
-    /// model only when the open work changed since a Global turn last saw it, or a stall or a
-    /// decision is pending. Otherwise it records a noticed check, which runs no turn.
+    /// model only when the open work differs from what a completed Global check showed it, or a
+    /// stall or a decision is pending. Otherwise, if the hourly cap admits it, it records a
+    /// noticed check, which runs no turn.
     fn global_heartbeat(
         &self,
         settings: &OrchestratorSettings,
@@ -1332,6 +1349,16 @@ impl WakeService {
         if now < previous.saturating_add(shortest) {
             return Ok(None);
         }
+        // A running Global turn has the open work, so the heartbeat waits for it, unconsumed,
+        // before any read of that work.
+        if self
+            .store
+            .running_conversation_turn(&ConversationTarget::Global)
+            .map_err(|_| "cannot read running turn".to_owned())?
+            .is_some()
+        {
+            return Ok(None);
+        }
         let has_open = !self
             .store
             .global_open_items(now, 1)
@@ -1343,32 +1370,10 @@ impl WakeService {
         {
             return Ok(None);
         }
-        // A running Global turn has the open work, so the heartbeat waits for it, unconsumed.
-        if self
-            .store
-            .running_conversation_turn(&ConversationTarget::Global)
-            .map_err(|_| "cannot read running turn".to_owned())?
-            .is_some()
-        {
-            return Ok(None);
-        }
         self.state().last_global_heartbeat_ms = Some(now);
         if pending {
             return Ok(None);
         }
-        let mut open = self
-            .store
-            .global_open_items(now, usize::MAX)
-            .map_err(|_| "cannot read open work".to_owned())?;
-        let digest = self.global_digest(&open)?;
-        let (seen, attention) = {
-            let state = self.state();
-            (
-                state.global_seen.as_deref() == Some(digest.as_str()),
-                state.attention_pending,
-            )
-        };
-        let subject = String::from(if open.is_empty() { "idle" } else { "open_work" });
         // A usage read that fails skips this check only, as a scope's check does. A quiet check is
         // capped too.
         let admitted = self
@@ -1378,6 +1383,16 @@ impl WakeService {
         if !admitted {
             return Ok(None);
         }
+        let mut open = self
+            .store
+            .global_open_items(now, usize::MAX)
+            .map_err(|_| "cannot read open work".to_owned())?;
+        let keys = self.open_keys(&open)?;
+        let subject = String::from(if open.is_empty() { "idle" } else { "open_work" });
+        let (seen, attention) = {
+            let state = self.state();
+            (state.global_seen.as_ref() == Some(&keys), state.attention_pending)
+        };
         if seen && !attention {
             return Ok(Some(NewWakeRecord {
                 scope: GLOBAL_SCOPE.to_owned(),
@@ -1389,11 +1404,6 @@ impl WakeService {
                 stalled_task_id: None,
                 task_id: None,
             }));
-        }
-        {
-            let mut state = self.state();
-            state.global_seen = Some(digest);
-            state.attention_pending = false;
         }
         open.truncate(GLOBAL_OPEN_ITEMS);
         Ok(Some(NewWakeRecord {
@@ -1408,44 +1418,53 @@ impl WakeService {
         }))
     }
 
-    /// Notes the end of a Global turn that was running. A completed turn has seen the open work
-    /// as it stands, so its digest is recorded. A turn that did not complete clears the digest,
-    /// so the next heartbeat looks again.
-    fn note_global_turn(&self, now: u64) -> Result<(), String> {
-        let running = self
-            .store
-            .running_conversation_turn(&ConversationTarget::Global)
-            .map_err(|_| "cannot read running turn".to_owned())?
-            .map(|turn| turn.id);
-        let ended = {
-            let mut state = self.state();
-            let previous = std::mem::replace(&mut state.global_turn, running.clone());
-            previous.filter(|id| running.as_ref() != Some(id))
-        };
-        let Some(turn_id) = ended else {
+    /// Settles the Global check turn launched last, once it has ended. A completed turn was shown
+    /// the work its launch acknowledged, so that acknowledgement is promoted. Any other end gives
+    /// back the attention the launch took, so the next heartbeat wakes the model again.
+    fn settle_global_launch(&self) -> Result<(), String> {
+        let Some(turn_id) = self
+            .state()
+            .global_launch
+            .as_ref()
+            .map(|launch| launch.turn_id.clone())
+        else {
             return Ok(());
         };
-        let completed = self
+        let turn = self
             .store
             .conversation_turn(&turn_id)
-            .map_err(|_| "cannot read turn".to_owned())?
-            .is_some_and(|turn| turn.state == TurnState::Completed);
-        let digest = if completed {
-            let open = self
-                .store
-                .global_open_items(now, usize::MAX)
-                .map_err(|_| "cannot read open work".to_owned())?;
-            Some(self.global_digest(&open)?)
-        } else {
-            None
+            .map_err(|_| "cannot read turn".to_owned())?;
+        if turn.as_ref().is_some_and(|turn| turn.state == TurnState::Running) {
+            return Ok(());
+        }
+        let completed = turn.is_some_and(|turn| turn.state == TurnState::Completed);
+        let mut state = self.state();
+        let Some(launch) = state.global_launch.take() else {
+            return Ok(());
         };
-        self.state().global_seen = digest;
+        if completed {
+            state.global_seen = Some(launch.seen);
+        } else {
+            state.attention_pending |= launch.attention;
+        }
         Ok(())
     }
 
-    /// A digest of the Global open work: each item's kind, id, state and reason, each pending
-    /// approval, and each unrelayed coordinator report. Equal digests show the model the same work.
-    fn global_digest(&self, open: &[GlobalOpenItem]) -> Result<String, String> {
+    /// Holds a launched Global check's acknowledgement until its turn completes. The attention the
+    /// launch takes is given back by `settle_global_launch` if the turn does not complete.
+    fn record_global_launch(&self, turn_id: &str, seen: BTreeSet<String>) {
+        let mut state = self.state();
+        let attention = std::mem::take(&mut state.attention_pending);
+        state.global_launch = Some(GlobalLaunch {
+            turn_id: turn_id.to_owned(),
+            seen,
+            attention,
+        });
+    }
+
+    /// The keys a Global check compares: each open item (`item_key`), each pending approval, and
+    /// each unrelayed coordinator report. Equal keys show the model the same work.
+    fn open_keys(&self, open: &[GlobalOpenItem]) -> Result<BTreeSet<String>, String> {
         let approvals = self
             .store
             .pending_approvals()
@@ -1454,20 +1473,14 @@ impl WakeService {
             .store
             .unwoken_coordinator_reports(usize::MAX)
             .map_err(|_| "cannot read coordinator reports".to_owned())?;
-        let mut lines: Vec<String> = open
-            .iter()
-            .map(|item| format!("{:?} {} {} {}", item.kind, item.id, item.state, item.reason))
-            .collect();
-        lines.extend(
+        let mut keys: BTreeSet<String> = open.iter().map(item_key).collect();
+        keys.extend(
             approvals
                 .iter()
                 .map(|approval| format!("approval {}", approval.id)),
         );
-        lines.extend(reports.iter().map(|report| format!("report {}", report.id)));
-        lines.sort();
-        let canonical =
-            serde_json::to_string(&lines).map_err(|_| "cannot digest open work".to_owned())?;
-        Ok(stable_id("open-work", &canonical))
+        keys.extend(reports.iter().map(|report| format!("report {}", report.id)));
+        Ok(keys)
     }
 
     /// When the global heartbeat is next due, in Unix ms: its last run plus the interval for what
@@ -1484,13 +1497,40 @@ impl WakeService {
         Some(last.saturating_add(global_interval_ms(settings, has_open)))
     }
 
-    /// The open items a global check's turn is shown, read now, one line each.
-    fn open_item_lines(&self, now: u64) -> Result<Vec<String>, String> {
-        let items = self
+    /// The open work a global check's turn is shown, read now: one line each for up to
+    /// `GLOBAL_OPEN_ITEMS` items, oldest first. Items the model has not been shown go first, so a
+    /// new item is always among the lines. Also returns the keys the turn acknowledges if it
+    /// completes: every current key except the items it is not shown, which the next heartbeat
+    /// still finds.
+    fn global_check_input(&self, now: u64) -> Result<(Vec<String>, BTreeSet<String>), String> {
+        let open = self
             .store
-            .global_open_items(now, GLOBAL_OPEN_ITEMS)
+            .global_open_items(now, usize::MAX)
             .map_err(|_| "cannot read open work".to_owned())?;
-        Ok(items.iter().map(|item| open_item_line(item, now)).collect())
+        let seen = self.state().global_seen.clone().unwrap_or_default();
+        let is_seen = |item: &GlobalOpenItem| seen.contains(&item_key(item));
+        let mut shown: Vec<usize> = (0..open.len())
+            .filter(|&index| !is_seen(&open[index]))
+            .take(GLOBAL_OPEN_ITEMS)
+            .collect();
+        let room = GLOBAL_OPEN_ITEMS - shown.len();
+        shown.extend(
+            (0..open.len())
+                .filter(|&index| is_seen(&open[index]))
+                .take(room),
+        );
+        shown.sort_unstable();
+        let lines: Vec<String> = shown
+            .iter()
+            .map(|&index| open_item_line(&open[index], now))
+            .collect();
+        let withheld: BTreeSet<String> = (0..open.len())
+            .filter(|index| !shown.contains(index) && !is_seen(&open[*index]))
+            .map(|index| item_key(&open[index]))
+            .collect();
+        let mut acknowledged = self.open_keys(&open)?;
+        acknowledged.retain(|key| !withheld.contains(key));
+        Ok((lines, acknowledged))
     }
 
     /// Adaptive work checks and deterministic stall notices.
@@ -2252,16 +2292,17 @@ impl WakeService {
                 Some((id, _, _)) => texts.remove(&id),
                 None => self.or_offer(self.candidate_evidence(&records), &scope, &ids, now)?,
             };
-            // A global check is shown the open items as they stand now. They are read before the
-            // batch is claimed, so a failed read leaves the records as they were.
-            let open_items = if scope == GLOBAL_SCOPE
+            // A global check is shown the open items as they stand now, with the acknowledgement
+            // the turn makes if it completes. Both are read before the batch is claimed, so a
+            // failed read leaves the records as they were.
+            let global_check = scope == GLOBAL_SCOPE
                 && records
                     .iter()
-                    .any(|record| record.kind == WakeKind::WorkCheck)
-            {
-                self.or_offer(self.open_item_lines(now), &scope, &ids, now)?
+                    .any(|record| record.kind == WakeKind::WorkCheck);
+            let (open_items, acknowledged) = if global_check {
+                self.or_offer(self.global_check_input(now), &scope, &ids, now)?
             } else {
-                Vec::new()
+                (Vec::new(), BTreeSet::new())
             };
             // The record's claim count joins the seed. Each claim raises it, so a batch that a user
             // or a stop cancelled and requeued unchanged still gets a new turn id. Unlike the
@@ -2307,9 +2348,12 @@ impl WakeService {
                 choice.as_ref(),
                 mode,
             ) {
-                Ok(_) => {
+                Ok(begun) => {
                     report.started += 1;
                     self.state().agent_pause_lifted = false;
+                    if global_check && begun.created {
+                        self.record_global_launch(&turn_id, acknowledged);
+                    }
                 }
                 Err(ConversationError::TurnRunning { .. }) => {
                     // A user turn slipped in: the records go back, no attempt is spent.

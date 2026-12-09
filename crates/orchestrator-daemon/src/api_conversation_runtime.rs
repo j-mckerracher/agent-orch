@@ -1527,7 +1527,13 @@ impl ConversationService {
             WakeRoute::OneShot => false,
             WakeRoute::Session => self.runtime.session_available(choice),
         };
-        let wake = self.wake_choice(choice);
+        // A one-shot turn takes the wake tier. A session turn keeps the composer's effort:
+        // a lower one is another session key, and it would replace the user's live session.
+        let wake = if !routed || evidence.is_some() {
+            self.wake_choice(choice, &mode)
+        } else {
+            None
+        };
         self.start_as(
             target,
             turn_id,
@@ -1543,11 +1549,21 @@ impl ConversationService {
         )
     }
 
-    /// The choice a wake turn runs at: the composer's, with its effort lowered to the wake tier
-    /// when the agent's catalog offers a lower level for the model. With no composer choice, the
-    /// configured default is lowered only while it is the agent that answers. A composer with no
-    /// effort keeps the model's default, when the catalog reports one.
-    fn wake_choice(&self, choice: Option<&Choice>) -> Option<Choice> {
+    /// The choice a one-shot wake runs at: the composer's, with its effort lowered to the tier.
+    /// The runtime keeps one selection per choice, so the lowered choice is prepared like the
+    /// composer's. When it does not prepare or run, the composer's choice, already prepared, runs.
+    fn wake_choice(&self, choice: Option<&Choice>, mode: &ModeRequest) -> Option<Choice> {
+        let lowered = self.lowered_choice(choice)?;
+        let ready = self.prepare(Some(&lowered)).is_ok()
+            && self.selection_unavailable(Some(&lowered), mode).is_none();
+        ready.then_some(lowered)
+    }
+
+    /// The composer's choice with its effort lowered to the wake tier, when the agent's catalog
+    /// offers a lower level for the model. With no composer choice, the configured default is
+    /// lowered only while it is the agent that answers. A composer with no effort keeps the
+    /// model's default, when the catalog reports one.
+    fn lowered_choice(&self, choice: Option<&Choice>) -> Option<Choice> {
         let choice = match choice {
             Some(choice) => choice.clone(),
             None => {

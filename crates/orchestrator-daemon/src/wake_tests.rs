@@ -42,6 +42,7 @@ struct Seen {
     context: String,
     prompt: String,
     choice: Option<Choice>,
+    prepared: bool,
 }
 
 struct Control(Arc<AtomicBool>);
@@ -69,6 +70,10 @@ struct Probe {
     absent: AtomicBool,
     /// The catalogs the runtime offers, as `last_known_catalogs` reports them.
     catalogs: Mutex<Vec<AgentCatalog>>,
+    /// `session_available` answers this, so a wake can continue the live session.
+    session: AtomicBool,
+    /// `prepare` answers `Conflict` for this effort: the runtime cannot prepare it.
+    refused_effort: Mutex<Option<String>>,
 }
 
 impl Probe {
@@ -88,6 +93,8 @@ impl Probe {
             activity: AtomicBool::new(false),
             absent: AtomicBool::new(false),
             catalogs: Mutex::new(Vec::new()),
+            session: AtomicBool::new(false),
+            refused_effort: Mutex::new(None),
         })
     }
 
@@ -169,8 +176,16 @@ impl ConversationRuntime for Probe {
         self.catalogs.lock().unwrap().clone()
     }
 
+    fn session_available(&self, _choice: Option<&Choice>) -> bool {
+        self.session.load(Ordering::SeqCst)
+    }
+
     fn prepare(&self, choice: Option<&Choice>) -> Result<(), RpcError> {
         if self.unsettled.load(Ordering::SeqCst) {
+            return Err(RpcError::Conflict);
+        }
+        let refused = self.refused_effort.lock().unwrap().clone();
+        if refused.is_some() && choice.and_then(|choice| choice.effort.clone()) == refused {
             return Err(RpcError::Conflict);
         }
         self.prepared.lock().unwrap().push(choice.cloned());
@@ -189,6 +204,7 @@ impl ConversationRuntime for Probe {
             context: request.context.clone().unwrap_or_default(),
             prompt: build_prompt(&request).joined(),
             choice: request.choice.clone(),
+            prepared: self.prepared.lock().unwrap().contains(&request.choice),
         });
         let reply = self.reply.lock().unwrap().clone();
         match reply {
@@ -1823,6 +1839,11 @@ fn a_heartbeat_past_the_hourly_cap_records_nothing() {
     advance(&f, 15 * MINUTE - DEBOUNCE_MS);
     tick(&f);
     assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
+    // Work that changed is capped too.
+    queue_task(&f, "q-2", "Another queued task");
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(records_of(&f, WakeKind::WorkCheck).len(), 1);
 }
 
 /// A running-work check and a heartbeat due in the same pass record one global check, not two.
@@ -1908,7 +1929,7 @@ fn an_unchanged_heartbeat_records_a_noticed_check_and_runs_no_turn() {
 }
 
 /// Open work that changed since a turn saw it wakes the model at the next heartbeat: a new task,
-/// or a new pending proposal, moves the digest.
+/// or a new pending proposal, adds a key that turn did not see.
 #[test]
 fn a_change_in_the_open_work_wakes_the_model_at_the_next_heartbeat() {
     let changes: [(&str, fn(&Fixture)); 2] = [
@@ -1948,11 +1969,10 @@ fn a_change_in_the_open_work_wakes_the_model_at_the_next_heartbeat() {
     }
 }
 
-/// The digest moves with each open item's kind, id, state and reason, and not with its summary or
-/// age, so only a change in the work itself wakes the model.
+/// An item's key moves with its kind, id, state and reason, and not with its summary or age, so
+/// only a change in the work itself wakes the model.
 #[test]
-fn the_digest_moves_with_the_work_and_not_its_summary_or_age() {
-    let f = heartbeat_fixture();
+fn the_item_key_moves_with_the_work_and_not_its_summary_or_age() {
     let item = |state: &str, reason: &str, summary: &str, since_ms: u64| GlobalOpenItem {
         kind: OpenItemKind::Task,
         id: "t-1".into(),
@@ -1961,20 +1981,108 @@ fn the_digest_moves_with_the_work_and_not_its_summary_or_age() {
         reason: reason.into(),
         since_ms,
     };
-    let digest = |items: &[GlobalOpenItem]| f.wake.global_digest(items).unwrap();
-    let base = digest(&[item("Queued", "queued", "one", 1)]);
-    assert_eq!(base, digest(&[item("Queued", "queued", "renamed", 2)]));
+    let base = item_key(&item("Queued", "queued", "one", 1));
+    assert_eq!(base, item_key(&item("Queued", "queued", "renamed", 2)));
     assert_ne!(
         base,
-        digest(&[item("Failed", "queued", "one", 1)]),
+        item_key(&item("Failed", "queued", "one", 1)),
         "a state change"
     );
     assert_ne!(
         base,
-        digest(&[item("Queued", "other", "one", 1)]),
+        item_key(&item("Queued", "other", "one", 1)),
         "a reason change"
     );
-    assert_ne!(base, digest(&[]), "an item that closes");
+}
+
+/// A check that fails acknowledges nothing, so the next heartbeat wakes the model for the same
+/// open work again.
+#[test]
+fn a_failed_check_leaves_its_work_for_the_next_heartbeat() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+
+    f.probe.replying(None);
+    queue_task(&f, "q-2", "Another queued task");
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1, "q-2 wakes the model");
+    f.probe.held.lock().unwrap()[0].fail(RuntimeFailure::Failed);
+
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1, "q-2 was never acknowledged");
+}
+
+/// Work that arrives while a check runs was not in its prompt, so the next heartbeat wakes the
+/// model for it.
+#[test]
+fn work_queued_during_a_check_wakes_the_next_heartbeat() {
+    let f = heartbeat_fixture();
+    f.probe.replying(None);
+    queue_task(&f, "q-1", "Queued work");
+    tick(&f);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+
+    queue_task(&f, "q-2", "Another queued task");
+    f.probe.finish(0, QUIET_TOKEN);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1, "the new task wakes the model");
+    assert!(
+        f.probe.last().prompt.contains("- task q-2,"),
+        "{}",
+        f.probe.last().prompt
+    );
+}
+
+/// A check shows up to `GLOBAL_OPEN_ITEMS` items, and the ones it leaves out come first in the
+/// next check. Every open item is therefore shown within two checks, and then the work is
+/// acknowledged and the following heartbeat is quiet.
+#[test]
+fn a_check_shows_the_items_the_last_check_left_out() {
+    let f = heartbeat_fixture();
+    f.probe.replying(Some(QUIET_TOKEN));
+    for n in 1..=20 {
+        queue_task(&f, &format!("q-{n}"), "Queued work");
+    }
+    tick(&f);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+
+    let shown = |prompt: &str| -> Vec<usize> {
+        (1..=20_usize)
+            .filter(|n| prompt.contains(&format!("- task q-{n},")))
+            .collect()
+    };
+    let prompts: Vec<String> = f
+        .probe
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| seen.prompt.clone())
+        .collect();
+    assert_eq!(shown(&prompts[0]).len(), GLOBAL_OPEN_ITEMS);
+    let mut all: Vec<usize> = prompts.iter().flat_map(|prompt| shown(prompt)).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all, (1..=20_usize).collect::<Vec<usize>>());
+
+    advance(&f, 15 * MINUTE);
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 0, "acknowledged: the next check is quiet");
 }
 
 /// A wake turn runs at the wake tier, below the composer's max, while an interactive turn keeps it.
@@ -2050,6 +2158,79 @@ fn the_wake_tier_comes_from_the_environment_and_defaults_to_medium() {
     assert_eq!(wake_effort_tier_from(Some("low")), "low");
     assert_eq!(wake_effort_tier_from(Some(" HIGH ")), "high");
     assert_eq!(wake_effort_tier_from(Some("bogus")), "medium");
+}
+
+/// A session-routed wake continues the live session at the composer's effort. A lower effort is
+/// another session key, and it would replace the session the user is in.
+#[test]
+fn a_session_routed_wake_keeps_the_composer_effort() {
+    let f = fixture();
+    f.probe.session.store(true, Ordering::SeqCst);
+    f.probe
+        .offering("codex", &["low", "medium", "high", "xhigh", "max"]);
+    set_composer(
+        &f,
+        json!({
+            "selection": {"agent": "codex", "model": "gpt-5", "effort": "max"},
+            "permission": "full",
+        }),
+    );
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let effort = f.probe.last().choice.and_then(|choice| choice.effort);
+    assert_eq!(effort.as_deref(), Some("max"));
+}
+
+/// A one-shot wake runs at the wake tier, and that choice is prepared before its turn starts.
+#[test]
+fn a_one_shot_wake_runs_at_the_wake_tier_once_prepared() {
+    let f = fixture();
+    f.probe
+        .offering("codex", &["low", "medium", "high", "xhigh", "max"]);
+    set_composer(
+        &f,
+        json!({
+            "selection": {"agent": "codex", "model": "gpt-5", "effort": "max"},
+            "permission": "full",
+        }),
+    );
+    work_check(&f);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let seen = f.probe.last();
+    assert_eq!(
+        seen.choice.and_then(|choice| choice.effort).as_deref(),
+        Some("medium")
+    );
+    assert!(seen.prepared, "the wake tier was prepared before its turn");
+}
+
+/// A wake tier the runtime cannot prepare leaves the turn at the composer's effort, which was
+/// prepared at launch.
+#[test]
+fn a_wake_tier_the_runtime_refuses_runs_at_the_composer_effort() {
+    let f = fixture();
+    f.probe
+        .offering("codex", &["low", "medium", "high", "xhigh", "max"]);
+    *f.probe.refused_effort.lock().unwrap() = Some("medium".to_owned());
+    set_composer(
+        &f,
+        json!({
+            "selection": {"agent": "codex", "model": "gpt-5", "effort": "max"},
+            "permission": "full",
+        }),
+    );
+    work_check(&f);
+
+    assert_eq!(start_batch(&f).started, 1);
+    let seen = f.probe.last();
+    assert_eq!(
+        seen.choice.and_then(|choice| choice.effort).as_deref(),
+        Some("max")
+    );
+    assert!(seen.prepared, "the composer's choice, prepared at launch, runs");
 }
 
 #[test]
