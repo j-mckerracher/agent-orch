@@ -48,6 +48,7 @@ cargo test --locked -p orchestrator-agents --test codex_usage_probe -- --nocaptu
 ```
 
 Fixtures:
+
 - Contract: `crates/orchestrator-agents/tests/fixtures/codex_usage_probe/v1/cumulative/contract.json`
 - Fresh run: `crates/orchestrator-agents/tests/fixtures/codex_usage_probe/v1/cumulative/fresh_run.jsonl` (raw `input_tokens: 1200`, `cached_input_tokens: 400`, `cache_write_input_tokens: 0`, `output_tokens: 150`, `reasoning_output_tokens: 50`)
 - Resumed run: `crates/orchestrator-agents/tests/fixtures/codex_usage_probe/v1/cumulative/resumed_run.jsonl` (raw `input_tokens: 2800`, `cached_input_tokens: 1000`, `cache_write_input_tokens: 0`, `output_tokens: 340`, `reasoning_output_tokens: 110`)
