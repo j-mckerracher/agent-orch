@@ -44,13 +44,45 @@ export function reviewCandidateBlocker(candidateCommit: string): string | null {
 }
 
 /**
+ * Whether a stored command status started a command: `true` when it ran, `false` when it never
+ * started (`Skipped` and the like), `null` when the status is missing or unknown.
+ */
+export function commandStarted(status: unknown): boolean | null {
+  if (typeof status !== "string") return null;
+  switch (status.toLowerCase()) {
+    case "passed":
+    case "failed":
+    case "timedout":
+      return true;
+    case "skipped":
+    case "untrusted":
+    case "invalidtimeout":
+    case "spawnfailed":
+      return false;
+    default:
+      return null;
+  }
+}
+
+/** Commands that started in a status summary; null when a status is missing or unknown, so the run stays unknown. */
+function startedIn(statuses: readonly unknown[]): number | null {
+  let count = 0;
+  for (const status of statuses) {
+    const started = commandStarted(status);
+    if (started === null) return null;
+    if (started) count++;
+  }
+  return count;
+}
+
+/**
  * Commands that started. A run whose details were dropped (`commandsRun` is null) keeps the same run's
  * validated status summary, `testEvidence.ran`, which still lists the commands that ran.
  */
 function commandsStarted(evidence: ReviewEvidence): number | null {
   const { verification, testEvidence } = evidence;
   if (testEvidence?.runId === verification.runId && (testEvidence.ran.length === 0 || verification.commandsRun === null)) {
-    return testEvidence.ran.length;
+    return startedIn(testEvidence.ran);
   }
   return verification.commandsRun === undefined ? verification.checks.length : verification.commandsRun;
 }

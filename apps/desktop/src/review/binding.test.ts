@@ -224,4 +224,19 @@ describe("verification outcome", () => {
     expect(verificationOutcome(e)).toBe(outcome);
     expect(evidenceBlockers(ctx({ evidence: { state: "available", evidence: e } }))).toEqual(["Verification did not pass."]);
   });
+
+  const dropped: [unknown[], "passed" | "not_run" | "unknown"][] = [
+    [["Skipped"], "not_run"],
+    [["Skipped", "Untrusted"], "not_run"],
+    [["Skipped", "Passed"], "passed"],
+    [["Passed", null], "unknown"],
+    [[null], "unknown"],
+  ];
+  it.each(dropped)("counts only started commands when the run's details were dropped: %j", (ran, outcome) => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome: "passed", commandsRun: null };
+    e.testEvidence = { runId: e.verification.runId, ran, admitted: true, reason: null, markdown: "" };
+    expect(verificationOutcome(e)).toBe(outcome);
+  });
 });
