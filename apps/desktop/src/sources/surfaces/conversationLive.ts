@@ -257,6 +257,7 @@ export function turnInfo(turn: ConversationWireTurn): ConversationTurnInfo {
     // A daemon from before the verified field (DPES-1106) is not warned about.
     verified: turn.verified ?? true,
     actionBlock: turn.action_block ?? null,
+    actionRejections: turn.action_rejections ?? null,
     // An older daemon has no wake turns; an unknown word is not a wake turn either.
     ...(turn.trigger === "wake" ? { trigger: "wake" as const } : turn.trigger === "user" ? { trigger: "user" as const } : {}),
   };
@@ -273,6 +274,22 @@ function actionBlocksOf(entries: readonly ConversationWireEntry[], latest: Conve
   }
   if (latest?.action_block && !(latest.id in blocks)) blocks[latest.id] = latest.action_block;
   return blocks;
+}
+
+function actionRejectionsOf(
+  entries: readonly ConversationWireEntry[],
+  latest: ConversationWireTurn | null,
+): Record<string, string> {
+  const rejections: Record<string, string> = {};
+  for (const entry of entries) {
+    if (entry.kind === "turn_completed" && entry.action_rejections) {
+      rejections[entry.turn_id] = entry.action_rejections;
+    }
+  }
+  if (latest?.action_rejections && !(latest.id in rejections)) {
+    rejections[latest.id] = latest.action_rejections;
+  }
+  return rejections;
 }
 
 /** Exactly the shape the daemon builds. Anything else is dropped, never shown. */
@@ -643,6 +660,7 @@ export function createLiveConversation(
             proposals: mapped,
             proposalsMore: proposalsMore ?? false,
             actionBlocks: actionBlocksOf(entries, turn),
+            actionRejections: actionRejectionsOf(entries, turn),
             ...(wakeRecords ? { wake: wakeRecords.map(mapWakeRecord) } : {}),
             wakeMore: wakeMore ?? false,
             ...(routedIn && routedIn.length > 0 ? { routedIn: routedIn.map(mapRoutedIn) } : {}),

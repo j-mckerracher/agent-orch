@@ -418,6 +418,68 @@ fn evidence_is_current_for_a_fresh_approval_and_stale_after_the_workspace_moves(
 }
 
 #[test]
+fn review_wire_uses_the_stamped_verification_commit_as_candidate_identity() {
+    let fixture = fixture();
+    git(
+        &fixture.worktree_path,
+        &[
+            "commit",
+            "--amend",
+            "-m",
+            "candidate",
+            "-m",
+            "MCAO-Task: task-1",
+        ],
+    );
+    let stamped_sha = git(&fixture.worktree_path, &["rev-parse", "HEAD"]);
+    assert_ne!(stamped_sha, fixture.candidate_sha);
+    fixture
+        .api
+        .store
+        .record_stamped_commits(
+            "task-1",
+            &[orchestrator_store::StampedCommit {
+                commit: stamped_sha.clone(),
+                requester: "test-requester".into(),
+                correlation_id: "018bcfe5-7b11-7cc2-98c4-f2f7b3bde789".into(),
+            }],
+        )
+        .unwrap();
+    fixture
+        .api
+        .store
+        .record_verification_result(
+            &VerificationRun {
+                id: "verification-stamped".into(),
+                task_id: "task-1".into(),
+                commit: stamped_sha.clone(),
+                status: "passed".into(),
+                log_path: None,
+            },
+            300,
+            400,
+            &json!({"commands": [["cargo", "test"]]}),
+        )
+        .unwrap();
+    let mut params = request_params("ra-stamped");
+    params["verification_run_id"] = json!("verification-stamped");
+    fixture
+        .api
+        .dispatch("review.request_approval", params)
+        .unwrap();
+
+    let result = evidence(&fixture);
+    assert_eq!(result["candidate"]["commit"], stamped_sha);
+    assert_eq!(result["approval"]["candidate_commit"], stamped_sha);
+    assert_eq!(result["action"]["candidate_commit"], stamped_sha);
+    assert!(result["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|run| run["commit"] == stamped_sha && run["matches_candidate"] == true));
+}
+
+#[test]
 fn evidence_marks_an_unverified_unknown_candidate_stale() {
     use orchestrator_core::approval::{
         Actor, ApprovalAction, ApprovalActionKind, ApproverAllowlist,

@@ -2547,34 +2547,53 @@ pub struct ReplyFilter {
     held: Option<String>,
     /// True when the current partial line already showed text, so no fence can start it.
     mid_line: bool,
+    /// A block grew past the hold limit. Its text is dropped until its closing fence line.
     overflow: bool,
+    /// A block was dropped, so the reply is refused. Every later block is dropped as well.
+    overflowed: bool,
+    /// Where the closing-fence scan stands on the current line while `overflow` is set.
+    overflow_line: u8,
 }
 
 impl ReplyFilter {
     /// Returns the text that may be stored and streamed now (possibly empty).
     pub fn push(&mut self, text: &str) -> String {
-        if self.overflow {
-            return String::new();
-        }
         if let Some(held) = &mut self.held {
             if held.len() + text.len() <= HELD_LIMIT {
                 held.push_str(text);
                 return String::new();
             }
-            self.held = None;
-            self.overflow = true;
-            return String::new();
         }
-
-        let buf = std::mem::take(&mut self.line) + text;
+        // A held block that outgrows the limit is re-read from its fence line.
+        let buf = match self.held.take() {
+            Some(held) => held + text,
+            None => std::mem::take(&mut self.line) + text,
+        };
         let mut shown = String::new();
         let mut mid_line = self.mid_line;
         let mut rest = buf.as_str();
+        if self.overflow {
+            let Some(after) = self.drop_block(rest) else {
+                return shown;
+            };
+            rest = after;
+            mid_line = false;
+        }
         while let Some(end) = rest.find('\n') {
             let line = &rest[..end];
             if !mid_line && is_fence_line(line) {
-                self.hold(rest);
-                return shown;
+                self.mid_line = false;
+                // After an overflow every later block is dropped too: the reply is refused.
+                if !self.overflowed && rest.len() <= HELD_LIMIT {
+                    self.held = Some(rest.to_owned());
+                    return shown;
+                }
+                let Some(after) = self.drop_block(rest) else {
+                    return shown;
+                };
+                rest = after;
+                mid_line = false;
+                continue;
             }
             if !mid_line && line.trim().is_empty() {
                 self.blank.push_str(line);
@@ -2616,6 +2635,13 @@ impl ReplyFilter {
                 block: Some(HeldBlock::Overflow),
             };
         }
+        if self.overflowed {
+            // Text after an oversized block was shown as it came; only a partial line is left.
+            return FilterEnd {
+                tail: self.blank + &self.line,
+                block: Some(HeldBlock::Overflow),
+            };
+        }
         match self.held {
             Some(held) => match split_closed(&held) {
                 Some((block_text, after)) if !after.lines().any(is_fence_line) => {
@@ -2650,15 +2676,33 @@ impl ReplyFilter {
         }
     }
 
-    /// Starts holding a block whose text begins with `held`. `blank` is kept
-    /// so it can be shown again if the block never closes.
-    fn hold(&mut self, held: &str) {
-        self.mid_line = false;
-        if held.len() > HELD_LIMIT {
-            self.overflow = true;
-        } else {
-            self.held = Some(held.to_owned());
+    /// Drops a block's text, from its fence line (or where an earlier call stopped) through its
+    /// closing fence line. Returns the text after that line, or `None` until the line arrives.
+    fn drop_block<'a>(&mut self, text: &'a str) -> Option<&'a str> {
+        self.overflow = true;
+        self.overflowed = true;
+        self.blank.clear();
+        let mut line = self.overflow_line;
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                if line == 3 {
+                    self.overflow = false;
+                    self.overflow_line = 0;
+                    return Some(&text[index + 1..]);
+                }
+                line = 0;
+                continue;
+            }
+            line = match (line, byte.is_ascii_whitespace(), byte) {
+                (0, true, _) | (3, true, _) => line,
+                (0, false, b'`') => 1,
+                (1, false, b'`') => 2,
+                (2, false, b'`') => 3,
+                _ => 4,
+            };
         }
+        self.overflow_line = line;
+        None
     }
 }
 
@@ -5873,6 +5917,50 @@ mod tests {
             assert_eq!(filter.push(&chunk), "");
         }
         assert_eq!(filter.finish().block, Some(HeldBlock::Overflow));
+    }
+
+    #[test]
+    fn overflow_preserves_prose_before_and_after_the_action_fence() {
+        let mut filter = ReplyFilter::default();
+        let before = "Visible explanation.\n";
+        assert_eq!(filter.push(before), before);
+        let oversized = format!(
+            "{ACTION_FENCE}\n{}\n```\nVisible tail.",
+            "x".repeat(HELD_LIMIT)
+        );
+        let tail = filter.push(&oversized);
+        assert_eq!(tail, "Visible tail.");
+        let end = filter.finish();
+        assert_eq!(end.tail, "");
+        assert_eq!(end.block, Some(HeldBlock::Overflow));
+    }
+
+    #[test]
+    fn a_second_block_after_an_overflowed_one_is_withheld_and_its_prose_kept() {
+        let oversized = format!("{ACTION_FENCE}\n{}\n```\n", "x".repeat(HELD_LIMIT));
+        let text = format!("Before.\n{oversized}Between.\n{}\nAfter.", block(CREATE));
+        let (shown, end) = reply(&[text.as_str()]);
+        assert_eq!(shown, "Before.\nBetween.\nAfter.");
+        assert_eq!(end.tail, "");
+        assert_eq!(end.block, Some(HeldBlock::Overflow));
+    }
+
+    #[test]
+    fn a_second_block_after_an_overflowed_one_is_withheld_for_every_split() {
+        let oversized = format!("{ACTION_FENCE}\n{}\n```\n", "x".repeat(HELD_LIMIT));
+        let after = format!("Between.\n{}\nAfter.", block(CREATE));
+        let expected = "Before.\nBetween.\nAfter.";
+        for split in 0..=after.len() {
+            let (head, tail) = after.split_at(split);
+            let mut filter = ReplyFilter::default();
+            let mut shown = filter.push("Before.\n");
+            shown.push_str(&filter.push(&oversized));
+            shown.push_str(&filter.push(head));
+            shown.push_str(&filter.push(tail));
+            let end = filter.finish();
+            assert_eq!(format!("{shown}{}", end.tail), expected, "split {split}");
+            assert_eq!(end.block, Some(HeldBlock::Overflow), "split {split}");
+        }
     }
 
     /// A `workstream.add_repository` or `workstream.remove_repository` action for `workstream`.

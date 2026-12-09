@@ -951,6 +951,11 @@ function Conversation({
     const { actionBlocks, turn: latest } = transcript.data;
     return actionBlocks?.[turnId] ?? (latest?.id === turnId ? (latest.actionBlock ?? null) : null);
   };
+  const rejectionOf = (turnId: string): string | null => {
+    if (transcript.status !== "ok") return null;
+    const { actionRejections, turn: latest } = transcript.data;
+    return actionRejections?.[turnId] ?? (latest?.id === turnId ? (latest.actionRejections ?? null) : null);
+  };
   // The cards of one turn follow its last entry. A reply the daemon could not read says so, once, above them.
   const sendContinuation = async (cli: string) => {
     if (blocked !== null || busy) return;
@@ -1019,7 +1024,18 @@ function Conversation({
       <>
         {blockOf(turnId) === "rejected" && (
           <Notice tone="warn">
-            The orchestrator&apos;s action block in this reply could not be read. No action was proposed. Nothing was changed.
+            The orchestrator&apos;s action block in this reply was rejected. No action was proposed. Nothing was changed.
+            {rejectionOf(turnId) && (
+              <>
+                {" "}Reason: <span style={{ whiteSpace: "pre-wrap" }}>{rejectionOf(turnId)}</span>
+              </>
+            )}
+          </Notice>
+        )}
+        {blockOf(turnId) !== "rejected" && rejectionOf(turnId) && (
+          <Notice tone="warn">
+            The orchestrator&apos;s reply included refused actions:
+            {" "}<span style={{ whiteSpace: "pre-wrap" }}>{rejectionOf(turnId)}</span>
           </Notice>
         )}
         {turnQuestions.length > 0 && (
