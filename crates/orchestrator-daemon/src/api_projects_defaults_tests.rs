@@ -36,6 +36,19 @@ fn task_action_for(code: &str, delivery: &str, objective: &str) -> String {
     .to_string()
 }
 
+/// A scout names no delivery, so the daemon's default for a scout decides it.
+fn scout_action(code: &str) -> String {
+    json!({
+        "kind": "task.propose",
+        "execution_target": "local",
+        "project": code,
+        "objective": OBJECTIVE,
+        "agent": "codex",
+        "task_kind": "Investigate",
+    })
+    .to_string()
+}
+
 /// `git` resolves wherever the daemon runs and its readiness probe is cheap. These tests
 /// never run it.
 fn checks() -> Vec<Vec<String>> {
@@ -195,6 +208,39 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
     assert_failed(&denied, "action_denied");
     assert_eq!(denied["proposal"]["denial"], "delivery_not_authorized");
     assert_eq!(task_count(&api), 1);
+}
+
+#[test]
+fn a_local_only_project_with_checks_proposes_tasks_that_run_them() {
+    let (_directory, api) = new_api();
+    let _root = register_alpha_in_directory(&api);
+    set_row(&api, "local-only");
+    let code = project_code(ALPHA);
+    let saved = VerificationPolicy::Commands {
+        commands: checks(),
+    };
+
+    let envelope = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
+    assert_eq!(envelope.verification, saved);
+    let ids = propose(&api, "t1", &task_action(&code, "LocalReview"));
+    let approved = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_executed(&approved, &proposed_task_id(&ids[0]));
+    let task = api.store.get(&proposed_task_id(&ids[0])).unwrap();
+    assert_eq!(task.contract.verification, saved);
+}
+
+#[test]
+fn a_scout_that_names_no_delivery_in_a_local_only_project_is_report_only() {
+    let (_directory, api) = new_api();
+    let _root = register_alpha_in_directory(&api);
+    set_row(&api, "local-only");
+    let code = project_code(ALPHA);
+
+    let ids = propose(&api, "t1", &scout_action(&code));
+    let approved = resolve(&api, &ids[0], "approve", "k-1").unwrap();
+    assert_executed(&approved, &proposed_task_id(&ids[0]));
+    let task = api.store.get(&proposed_task_id(&ids[0])).unwrap();
+    assert_eq!(task.contract.delivery, DeliveryPolicy::ReportOnly);
 }
 
 #[test]

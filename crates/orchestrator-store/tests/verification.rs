@@ -176,6 +176,35 @@ fn passing_settlement_succeeds_the_attempt_and_records_the_run() {
 }
 
 #[test]
+fn not_run_settlement_succeeds_the_task_without_recording_a_pass() {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();
+    create_task(&store);
+    drive_to_verifying(&store);
+    let not_run = run("verification-1", "candidate-a", "not_run");
+
+    let settlement = store
+        .settle_verification(
+            "task-1",
+            "a1",
+            &not_run,
+            100,
+            200,
+            &json!({"checks": [], "commands": []}),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(settlement, Settlement::NotRun);
+    let record = store.get("task-1").unwrap();
+    assert_eq!(record.state, TaskState::Succeeded);
+    assert_eq!(record.events.last(), Some(&AuditEvent::VerificationNotRun));
+    assert!(!record.events.contains(&AuditEvent::VerificationPassed));
+    let attempts = store.attempts_for_task("task-1").unwrap();
+    assert_eq!(attempts[0].state, AttemptState::Succeeded);
+}
+
+#[test]
 fn failing_settlement_fails_the_attempt_with_its_reason() {
     let temp = TempDir::new().unwrap();
     let store = SqliteStore::new(&temp.path().join("store.sqlite")).unwrap();

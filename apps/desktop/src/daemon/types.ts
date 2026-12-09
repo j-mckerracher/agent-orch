@@ -25,6 +25,7 @@ export type Capability =
   | "conversation_history"
   | "conversation_selection"
   | "conversation_images"
+  | "conversation_light_pages"
   | "task_images"
   | "permission_levels"
   | "chat_modes"
@@ -57,6 +58,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "conversation_history",
   "conversation_selection",
   "conversation_images",
+  "conversation_light_pages",
   "task_images",
   "permission_levels",
   "chat_modes",
@@ -87,6 +89,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "conversation_history",
   "conversation_selection",
   "conversation_images",
+  "conversation_light_pages",
   "task_images",
   "permission_levels",
   "chat_modes",
@@ -641,7 +644,8 @@ export interface ReviewTestEvidenceWire {
   run_id: string;
   status: string;
   required: string[][] | null;
-  ran: string[];
+  /** Each command's stored status, raw: a status may be missing (null) or not a string. */
+  ran: unknown[];
   reason: string | null;
   decision: { task_id: string; policy_version: string; profile: string; digest: string } | null;
   admitted: boolean;

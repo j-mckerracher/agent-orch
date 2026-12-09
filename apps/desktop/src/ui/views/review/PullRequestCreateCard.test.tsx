@@ -265,12 +265,35 @@ describe("pull request approval card (DPES-880 S6)", () => {
     fake.stub(
       "review.evidence",
       evidence(SHA, {
-        test_evidence: { run_id: "run-1", status: "passed", required: null, ran: [], reason: null, decision: null, admitted: true, markdown: "" },
+        verification: [run("run-1", "not_run")],
+        test_evidence: { run_id: "run-1", status: "not_run", required: null, ran: [], reason: "tests not required", decision: null, admitted: true, markdown: "" },
       }),
     );
     await mount(fake);
 
     expect(await screen.findByText("No tests ran: tests are not required for this docs-only task.")).toBeTruthy();
+  });
+
+  it("a run that ran no command and is not admitted says no admitted decision allows delivery", async () => {
+    const fake = new FakeDaemon();
+    fake.stub(
+      "review.evidence",
+      evidence(SHA, {
+        verification: [run("run-1", "not_run")],
+        test_evidence: { run_id: "run-1", status: "not_run", required: null, ran: [], reason: null, decision: null, admitted: false, markdown: "" },
+      }),
+    );
+    await mount(fake);
+
+    expect(await screen.findByText("No tests ran, and no admitted decision allows delivery without them.")).toBeTruthy();
+  });
+
+  it("a legacy passed run that ran no command is labelled not_run", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("review.evidence", evidence(SHA, { verification: [{ ...run("run-1", "passed"), details: { commands: [] } }] }));
+    await mount(fake);
+
+    expect(await screen.findByText("run-1: not_run")).toBeTruthy();
   });
 
   it("a newest run that did not pass says its test record is not shown", async () => {

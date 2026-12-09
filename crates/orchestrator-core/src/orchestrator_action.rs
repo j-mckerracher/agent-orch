@@ -27,6 +27,7 @@ use crate::workstream::{
     validate_id, validate_text, validate_title, WorkstreamRuleError, WorkstreamState,
     INITIAL_REVISION, MAX_GATES, MAX_REPOSITORIES,
 };
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1334,6 +1335,18 @@ struct Entry {
     action: Action,
 }
 
+/// Whether each action names a `delivery`. serde fills an omitted one before an action is read, so the
+/// omission is read here, from the same block text. [`Entry`] has already refused a malformed block.
+#[derive(Deserialize)]
+struct DeliveryNames {
+    actions: Vec<DeliveryName>,
+}
+
+#[derive(Deserialize)]
+struct DeliveryName {
+    delivery: Option<IgnoredAny>,
+}
+
 /// Parses held text, which starts at the fence line, into a validated block.
 pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, BlockError> {
     let (first, after_first) = held.split_once('\n').unwrap_or((held, ""));
@@ -1351,6 +1364,7 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
         return Err(BlockError::TooLarge);
     }
     let envelope: Envelope = serde_json::from_str(body).map_err(|_| BlockError::Malformed)?;
+    let names: DeliveryNames = serde_json::from_str(body).map_err(|_| BlockError::Malformed)?;
     if envelope.mcao_actions != 1 {
         return Err(BlockError::Version);
     }
@@ -1361,10 +1375,19 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
     if actions.len() > MAX_ACTIONS_PER_BLOCK {
         return Err(BlockError::TooManyActions);
     }
-    let (actions, raw_whys): (Vec<Action>, Vec<Option<Value>>) = actions
+    let (mut actions, raw_whys): (Vec<Action>, Vec<Option<Value>>) = actions
         .into_iter()
         .map(|entry| (entry.action, entry.why))
         .unzip();
+    // serde fills LocalReview for an omitted delivery. A scout has no candidate to review and its envelope
+    // grants only ReportOnly, so its omitted delivery is ReportOnly.
+    for (action, name) in actions.iter_mut().zip(&names.actions) {
+        if let Action::TaskPropose(propose) = action {
+            if propose.task_kind == TaskKind::Investigate && name.delivery.is_none() {
+                propose.delivery = DeliveryPolicy::ReportOnly;
+            }
+        }
+    }
     if raw_whys.iter().flatten().any(|why| !why.is_string()) {
         return Err(BlockError::Malformed);
     }
@@ -3715,6 +3738,29 @@ mod tests {
             bare,
             digest_of(&propose(&[("task_kind", json!("Investigate"))]))
         );
+    }
+
+    #[test]
+    fn a_scout_that_names_no_delivery_is_report_only_and_other_proposals_keep_local_review() {
+        let delivery_of = |text: &str| {
+            let parsed = parse(&block(text)).expect("valid block");
+            match &parsed.actions()[0] {
+                Action::TaskPropose(propose) => propose.delivery,
+                _ => panic!("not a task proposal"),
+            }
+        };
+        assert_eq!(
+            delivery_of(&propose(&[("task_kind", json!("Investigate"))])),
+            DeliveryPolicy::ReportOnly
+        );
+        assert_eq!(
+            delivery_of(&propose(&[
+                ("task_kind", json!("Investigate")),
+                ("delivery", json!("LocalReview")),
+            ])),
+            DeliveryPolicy::LocalReview
+        );
+        assert_eq!(delivery_of(&propose(&[])), DeliveryPolicy::LocalReview);
     }
 
     #[test]

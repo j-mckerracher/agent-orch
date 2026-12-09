@@ -179,6 +179,9 @@ fn steer_outcome(error: &SteerError) -> &'static str {
         SteerError::NotWriter => "not-writer",
         SteerError::Refused(_) => "refused",
         SteerError::Unconfirmed => "unconfirmed",
+        SteerError::Unsupported => "unsupported",
+        SteerError::Undelivered => "undelivered",
+        SteerError::Mismatch => "mismatch",
     }
 }
 
@@ -193,5 +196,12 @@ fn steer_rpc_error(error: SteerError) -> RpcError {
         SteerError::NotWriter => RpcError::SteerNotWriter,
         SteerError::Refused(reason) => RpcError::SteerRefused(reason),
         SteerError::Unconfirmed => RpcError::SteerUnconfirmed,
+        SteerError::Unsupported => RpcError::SteerRefused("the session does not accept steering".to_owned()),
+        SteerError::Undelivered => {
+            RpcError::SteerRefused("the session ended before the steer was delivered".to_owned())
+        }
+        SteerError::Mismatch => {
+            RpcError::SteerRefused("the session runs another selection or mode".to_owned())
+        }
     }
 }

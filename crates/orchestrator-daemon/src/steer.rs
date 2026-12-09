@@ -29,7 +29,7 @@ pub(crate) const STEER_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REASON_CHARS: usize = 200;
 
 /// The refusal for a steer sent while another still waits for the monitor.
-const STEER_PENDING: &str = "a steer is already pending";
+pub(crate) const STEER_PENDING: &str = "a steer is already pending";
 
 /// What the monitor learned about one steer.
 pub(crate) enum SteerAnswer {
@@ -37,6 +37,10 @@ pub(crate) enum SteerAnswer {
     Delivered(SteerDisposition),
     /// The agent refused the message, so it was not delivered. The reason is already bounded.
     Refused(String),
+    /// The agent takes no operator input, so the message was not sent.
+    Unsupported,
+    /// The route closed before the monitor took the message, so it was not sent.
+    Undelivered,
     /// No usable acknowledgement arrived. The agent may or may not have the message.
     Unconfirmed,
 }
@@ -45,6 +49,8 @@ pub(crate) enum SteerAnswer {
 pub(crate) struct SteerRequest {
     pub(crate) message: String,
     pub(crate) reply: Sender<SteerAnswer>,
+    /// Runs on the monitor after delivery and before the requester is answered.
+    pub(crate) on_delivered: Option<Box<dyn FnOnce() -> bool + Send>>,
 }
 
 /// Why a steer or claim was refused, or what became of a steer that was sent.
@@ -58,6 +64,12 @@ pub(crate) enum SteerError {
     NotWriter,
     /// The agent refused the message, so it was not delivered. Carries the bounded reason.
     Refused(String),
+    /// The harness takes no operator input here, so the message was not sent.
+    Unsupported,
+    /// The route closed before its monitor took the message, so it was not sent.
+    Undelivered,
+    /// The steer asks for a launch other than the one the route records, so it was not sent.
+    Mismatch,
     /// The agent gave no usable answer, so delivery is unknown.
     Unconfirmed,
 }
@@ -67,8 +79,10 @@ struct Route {
     writer: Option<u64>,
     /// The harness name, so a refusal can say which harness the session runs.
     agent: String,
-    /// Whether the harness takes operator input at all. Only Pi does.
+    /// Whether the harness takes operator input at all.
     accepts: bool,
+    /// The launch the session's agent runs under, when the caller records one.
+    launch: Option<String>,
     requests: SyncSender<SteerRequest>,
 }
 
@@ -89,6 +103,28 @@ impl SteerRoutes {
         agent: &str,
         accepts: bool,
     ) -> Receiver<SteerRequest> {
+        self.insert(session_id, agent, accepts, None)
+    }
+
+    /// As [`SteerRoutes::register`], for a session whose agent runs under `launch`. A steer that
+    /// asks for another launch is refused, so it never reaches a process launched differently.
+    pub(crate) fn register_launch(
+        &self,
+        session_id: &str,
+        agent: &str,
+        accepts: bool,
+        launch: String,
+    ) -> Receiver<SteerRequest> {
+        self.insert(session_id, agent, accepts, Some(launch))
+    }
+
+    fn insert(
+        &self,
+        session_id: &str,
+        agent: &str,
+        accepts: bool,
+        launch: Option<String>,
+    ) -> Receiver<SteerRequest> {
         let (requests, inbox) = mpsc::sync_channel(1);
         lock(&self.routes).insert(
             session_id.to_owned(),
@@ -96,6 +132,7 @@ impl SteerRoutes {
                 writer: None,
                 agent: agent.to_owned(),
                 accepts,
+                launch,
                 requests,
             },
         );
@@ -105,6 +142,16 @@ impl SteerRoutes {
     /// Closes the route when the monitor returns. The claim goes with it.
     pub(crate) fn forget(&self, session_id: &str) {
         lock(&self.routes).remove(session_id);
+    }
+
+    /// Closes the route of a session whose monitor is returning, and answers every request still
+    /// queued as undelivered. Its requester then takes the follow-up path instead of reporting a
+    /// delivery nobody can confirm. No request can queue after the route is removed, so none is missed.
+    pub(crate) fn close(&self, session_id: &str, inbox: &Receiver<SteerRequest>) {
+        self.forget(session_id);
+        for request in inbox.try_iter() {
+            let _ = request.reply.send(SteerAnswer::Undelivered);
+        }
     }
 
     /// Claims the writer for `connection` unless another connection holds it. Returns whether
@@ -149,34 +196,77 @@ impl SteerRoutes {
         message: String,
         wait: Duration,
     ) -> Result<SteerDisposition, SteerError> {
-        let requests = {
-            let routes = lock(&self.routes);
-            let route = routes.get(session_id).ok_or(SteerError::NotRunning)?;
-            if !route.accepts {
-                return Err(SteerError::NotAccepted(route.agent.clone()));
-            }
-            if route.writer != Some(connection) {
-                return Err(SteerError::NotWriter);
-            }
-            route.requests.clone()
-        };
+        self.steer_with(session_id, connection, message, wait, None, None)
+    }
+
+    /// As [`SteerRoutes::steer`]. `launch`, when given, must match the launch the route records,
+    /// and `on_delivered` runs on the monitor after delivery and before the requester is answered.
+    pub(crate) fn steer_with(
+        &self,
+        session_id: &str,
+        connection: u64,
+        message: String,
+        wait: Duration,
+        launch: Option<&str>,
+        on_delivered: Option<Box<dyn FnOnce() -> bool + Send>>,
+    ) -> Result<SteerDisposition, SteerError> {
+        let answer = self.enqueue(session_id, connection, message, launch, on_delivered)?;
+        await_answer(&answer, wait)
+    }
+
+    /// Queues a steer for the session's monitor and returns the receiver of its answer. The
+    /// request is queued under the routes lock, so a route that closes next finds it in the inbox.
+    pub(crate) fn enqueue(
+        &self,
+        session_id: &str,
+        connection: u64,
+        message: String,
+        launch: Option<&str>,
+        on_delivered: Option<Box<dyn FnOnce() -> bool + Send>>,
+    ) -> Result<Receiver<SteerAnswer>, SteerError> {
         let (reply, answer) = mpsc::channel();
-        // A monitor that has returned has dropped its receiver, so nothing was queued.
-        requests
-            .try_send(SteerRequest { message, reply })
+        let routes = lock(&self.routes);
+        let route = routes.get(session_id).ok_or(SteerError::NotRunning)?;
+        if !route.accepts {
+            return Err(SteerError::NotAccepted(route.agent.clone()));
+        }
+        if route.writer != Some(connection) {
+            return Err(SteerError::NotWriter);
+        }
+        if let (Some(recorded), Some(requested)) = (route.launch.as_deref(), launch) {
+            if recorded != requested {
+                return Err(SteerError::Mismatch);
+            }
+        }
+        route
+            .requests
+            .try_send(SteerRequest {
+                message,
+                reply,
+                on_delivered,
+            })
             .map_err(|error| match error {
                 TrySendError::Full(_) => SteerError::Refused(STEER_PENDING.to_owned()),
                 TrySendError::Disconnected(_) => SteerError::NotRunning,
             })?;
-        match answer.recv_timeout(wait) {
-            Ok(SteerAnswer::Delivered(disposition)) => Ok(disposition),
-            Ok(SteerAnswer::Refused(reason)) => Err(SteerError::Refused(reason)),
-            // A request queued before its monitor returned may still have reached the agent,
-            // so its delivery is unknown rather than failed.
-            Ok(SteerAnswer::Unconfirmed)
-            | Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                Err(SteerError::Unconfirmed)
-            }
+        Ok(answer)
+    }
+}
+
+/// Waits up to `wait` for the monitor's answer to a queued steer.
+pub(crate) fn await_answer(
+    answer: &Receiver<SteerAnswer>,
+    wait: Duration,
+) -> Result<SteerDisposition, SteerError> {
+    match answer.recv_timeout(wait) {
+        Ok(SteerAnswer::Delivered(disposition)) => Ok(disposition),
+        Ok(SteerAnswer::Refused(reason)) => Err(SteerError::Refused(reason)),
+        Ok(SteerAnswer::Unsupported) => Err(SteerError::Unsupported),
+        Ok(SteerAnswer::Undelivered) => Err(SteerError::Undelivered),
+        // A monitor that drops a request without answering it leaves delivery unknown.
+        Ok(SteerAnswer::Unconfirmed)
+        | Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+            Err(SteerError::Unconfirmed)
         }
     }
 }
@@ -374,4 +464,34 @@ mod tests {
             MAX_REASON_CHARS
         );
     }
+    #[test]
+    fn a_steer_queued_when_its_route_closes_is_reported_undelivered() {
+        let routes = SteerRoutes::default();
+        let inbox = routes.register("s1", "omp", true);
+        routes.attach("s1", 1).unwrap();
+        let answer = routes
+            .enqueue("s1", 1, "change course".to_owned(), None, None)
+            .unwrap();
+        routes.close("s1", &inbox);
+        assert_eq!(await_answer(&answer, ANSWERED), Err(SteerError::Undelivered));
+        assert_eq!(routes.attach("s1", 2), Err(SteerError::NotRunning));
+    }
+
+    #[test]
+    fn a_steer_for_another_launch_is_refused_before_it_is_queued() {
+        let routes = SteerRoutes::default();
+        let inbox = routes.register_launch("s1", "omp", true, "full".to_owned());
+        routes.attach("s1", 1).unwrap();
+        assert_eq!(
+            routes
+                .enqueue("s1", 1, "x".to_owned(), Some("restricted"), None)
+                .map(drop),
+            Err(SteerError::Mismatch)
+        );
+        assert!(inbox.try_recv().is_err());
+        assert!(routes
+            .enqueue("s1", 1, "x".to_owned(), Some("full"), None)
+            .is_ok());
+    }
+
 }

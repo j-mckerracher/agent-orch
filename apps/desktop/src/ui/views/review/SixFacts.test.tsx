@@ -12,6 +12,8 @@ describe("automated checks fact", () => {
     ["passed", 0, "Not run"],
     ["passed", 1, "Passed"],
     ["passed", null, "Outcome unknown"],
+    ["failed", 0, "Failed"],
+    ["unknown", 0, "Outcome unknown"],
   ] as const)("shows %s with %s executed commands as %s", (outcome, commandsRun, expected) => {
     const a = approval();
     const e = evidenceFor(a);

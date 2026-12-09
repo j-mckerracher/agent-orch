@@ -131,11 +131,11 @@ fn branch_prefix_refused(error: &orchestrator_git::Error) -> RpcError {
 }
 
 /// The envelope a task of `kind` proposed from chat is checked against, for the project
-/// `project_id` (`None` when it is unknown). No project, no row and `local-only` all give the
-/// fixed chat envelope, so a project that never set a default behaves as before. A pull-request
-/// mode goes through `task_envelope_for` with the current `chat_pr_delivery` setting. A project
-/// that runs in place (the home directory) has no candidate to review or land, so only
-/// `ReportOnly` is granted.
+/// `project_id` (`None` when it is unknown). No project and no row give the fixed chat envelope, so a
+/// project that never set a default behaves as before. A stored row, `local-only` included, goes
+/// through `task_envelope_for`, so its saved checks apply to chat-proposed and revised tasks. A
+/// pull-request mode also reads the current `chat_pr_delivery` setting. A project that runs in place
+/// (the home directory) has no candidate to review or land, so only `ReportOnly` is granted.
 pub(super) fn envelope_for(
     store: &SqliteStore,
     project_id: Option<&str>,
@@ -154,9 +154,6 @@ pub(super) fn envelope_for(
         return Ok(chat_task_envelope());
     };
     let defaults = row.typed();
-    if defaults.mode == ProjectMode::LocalOnly {
-        return Ok(chat_task_envelope());
-    }
     let setting = store.orchestrator_settings()?.chat_pr_delivery;
     Ok(task_envelope_for(Some(&defaults), setting, kind))
 }
