@@ -914,11 +914,13 @@ impl SqliteStore {
 
     /// Unseen count per scope: `seen = 0` and the state is noticed, skipped or failed, or
     /// handled with a reply the mode wanted announced, or handled with an unanswered turn. A
-    /// quiet outcome is never unseen. Scopes with none are left out.
+    /// quiet outcome is never unseen, nor is a quiet check (a noticed work check). Scopes with
+    /// none are left out.
     pub fn unseen_wake_counts(&self) -> Result<Vec<(String, u32)>, StoreError> {
         self.call(|pool| async move {
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT scope, COUNT(*) FROM wake_records WHERE seen = 0 AND \
+                 NOT (event_kind = 'work_check' AND state = 'noticed') AND \
                  (state IN ('noticed', 'skipped', 'failed') \
                   OR (state = 'handled' AND outcome = 'unanswered') \
                   OR (state = 'handled' AND outcome = 'replied' AND notify_reply = 1)) \

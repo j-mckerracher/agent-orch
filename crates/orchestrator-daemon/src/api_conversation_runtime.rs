@@ -53,7 +53,7 @@ use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
 use super::skills::{invocation, skill_roots, with_skill};
 use super::split_nudge::{proposes_split, SplitNudges};
-use super::wake::WakeRoute;
+use super::wake::{wake_effort, wake_effort_tier, WakeRoute};
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, unix_now_ms};
@@ -1713,11 +1713,18 @@ impl ConversationService {
             WakeRoute::OneShot => false,
             WakeRoute::Session => self.runtime.session_available(choice),
         };
+        // A one-shot turn takes the wake tier. A session turn keeps the composer's effort:
+        // a lower one is another session key, and it would replace the user's live session.
+        let wake = if !routed || evidence.is_some() {
+            self.wake_choice(choice, &mode)
+        } else {
+            None
+        };
         self.start_as(
             target,
             turn_id,
             &text,
-            choice,
+            wake.as_ref().or(choice),
             mode,
             true,
             Some(brief),
@@ -1726,6 +1733,62 @@ impl ConversationService {
             Vec::new(),
             Vec::new(),
         )
+    }
+
+    /// The choice a one-shot wake runs at: the composer's, with its effort lowered to the tier.
+    /// The runtime keeps one selection per choice, so the lowered choice is prepared like the
+    /// composer's. When it does not prepare or run, the composer's choice, already prepared, runs.
+    fn wake_choice(&self, choice: Option<&Choice>, mode: &ModeRequest) -> Option<Choice> {
+        let lowered = self.lowered_choice(choice)?;
+        let ready = self.prepare(Some(&lowered)).is_ok()
+            && self.selection_unavailable(Some(&lowered), mode).is_none();
+        ready.then_some(lowered)
+    }
+
+    /// The composer's choice with its effort lowered to the wake tier, when the agent's catalog
+    /// offers a lower level for the model. With no composer choice, the configured default is
+    /// lowered only while it is the agent that answers. A composer with no effort keeps the
+    /// model's default, when the catalog reports one.
+    fn lowered_choice(&self, choice: Option<&Choice>) -> Option<Choice> {
+        let choice = match choice {
+            Some(choice) => choice.clone(),
+            None => {
+                let default = self.runtime.global_default()?;
+                if self.runtime.identity(None).name != default.agent {
+                    return None;
+                }
+                Choice {
+                    agent: default.agent,
+                    model: default.selection.model,
+                    effort: default.selection.effort,
+                }
+            }
+        };
+        let catalog = self
+            .runtime
+            .last_known_catalogs()
+            .into_iter()
+            .find(|catalog| catalog.agent == choice.agent)?;
+        let option = choice.model.as_deref().and_then(|model| {
+            catalog
+                .models
+                .items
+                .iter()
+                .find(|option| option.id == model)
+        });
+        let levels = match option {
+            Some(option) if !option.efforts.is_empty() => option.efforts.clone(),
+            _ => catalog.efforts.items.clone(),
+        };
+        let composer = choice
+            .effort
+            .clone()
+            .or_else(|| option.and_then(|option| option.default_effort.clone()))?;
+        let effort = wake_effort(&levels, &composer, wake_effort_tier())?;
+        Some(Choice {
+            effort: Some(effort),
+            ..choice
+        })
     }
 
     /// The agent, model and effort, and the mode, a wake of `target` runs at: the conversation's

@@ -121,6 +121,9 @@ pub struct GlobalOpenItem {
     /// The id an orchestrator acts on: a task, proposal, question or request id. A pull request
     /// names its task.
     pub id: String,
+    /// The item's state: a task's state, or `pending`, `failed`, `open` or `unanswered` for the
+    /// other kinds.
+    pub state: String,
     /// One line of what the item is, cut to 160 bytes.
     pub summary: String,
     /// Why the item is open, cut to 200 bytes.
@@ -543,6 +546,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::Task,
                     id: row.try_get("id")?,
+                    state: format!("{state:?}"),
                     summary: one_line(&row.try_get::<String, _>("objective")?),
                     reason: cut_bytes(flatten(&reason), OPEN_REASON_BYTES),
                     since_ms: millis(row.try_get("since_ms")?),
@@ -561,6 +565,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::PendingProposal,
                     id: row.try_get("id")?,
+                    state: "pending".to_owned(),
                     summary: cut_bytes(
                         flatten(&row.try_get::<String, _>("subject")?),
                         OPEN_SUMMARY_BYTES,
@@ -593,6 +598,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::FailedProposal,
                     id: row.try_get("id")?,
+                    state: "failed".to_owned(),
                     summary: cut_bytes(
                         flatten(&row.try_get::<String, _>("subject")?),
                         OPEN_SUMMARY_BYTES,
@@ -617,6 +623,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::OpenQuestion,
                     id: row.try_get("id")?,
+                    state: "open".to_owned(),
                     summary: cut_bytes(
                         flatten(&row.try_get::<String, _>("question")?),
                         OPEN_SUMMARY_BYTES,
@@ -643,6 +650,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::RoutedRequest,
                     id: row.try_get("id")?,
+                    state: "unanswered".to_owned(),
                     summary: cut_bytes(
                         flatten(&row.try_get::<String, _>("work")?),
                         OPEN_SUMMARY_BYTES,
@@ -686,6 +694,7 @@ impl SqliteStore {
                 items.push(GlobalOpenItem {
                     kind: OpenItemKind::PullRequest,
                     id: row.try_get("task_id")?,
+                    state: "open".to_owned(),
                     summary: cut_bytes(
                         flatten(&format!("#{} {title}", row.try_get::<i64, _>("number")?)),
                         OPEN_SUMMARY_BYTES,
