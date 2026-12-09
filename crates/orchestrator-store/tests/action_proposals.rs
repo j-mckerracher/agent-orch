@@ -17,8 +17,9 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task_envelope::{chat_task_envelope, ACTION_DENIED};
 use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
-    ActionBlockOutcome, ActionOutcome, ConversationTarget, ProposalState, ResolveError,
-    SqliteStore, Store, TurnBlock, TurnOutcome, TurnState, DEPENDENCY_NOT_EXECUTED,
+    ActionBlockOutcome, ActionDisposition, ActionOutcome, ConversationTarget, ProposalState,
+    ResolveError, SqliteStore, Store, TurnActionOutcome, TurnBlock, TurnOutcome, TurnState,
+    DEPENDENCY_NOT_EXECUTED,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -373,6 +374,23 @@ fn stripped_rejected_and_absent_blocks_set_the_outcome_without_proposals() {
 const BAD_KEY_MEMORY: &str =
     r#"{"kind": "memory.set", "document": "local", "key": "Bad Key", "text": "fine"}"#;
 
+/// A ledger entry for an action the block refused, or for the whole block, with no proposal.
+fn unlinked(
+    position: Option<usize>,
+    kind: Option<&str>,
+    disposition: ActionDisposition,
+    reason: &str,
+) -> TurnActionOutcome {
+    TurnActionOutcome {
+        position,
+        kind: kind.map(str::to_owned),
+        disposition,
+        reason: Some(reason.to_owned()),
+        proposal_id: None,
+        result_ref: None,
+    }
+}
+
 #[test]
 fn a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal() {
     let directory = tempfile::tempdir().unwrap();
@@ -392,14 +410,20 @@ fn a_partly_refused_block_keeps_its_valid_actions_and_records_each_refusal() {
 
     let turn = store.conversation_turn("t1").unwrap().unwrap();
     assert_eq!(turn.action_block, Some(ActionBlockOutcome::Accepted));
-    assert_eq!(
-        store
-            .last_turn_action_rejections(&target)
-            .unwrap()
-            .as_deref(),
-        Some("action 1 memory.set: invalid_field:key")
-    );
     assert_eq!(store.action_proposals(&target, 10).unwrap().len(), 1);
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0].position, Some(0));
+    assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+    assert_eq!(
+        outcomes[1],
+        unlinked(
+            Some(1),
+            Some("memory.set"),
+            ActionDisposition::ParseFailed,
+            "invalid_field:key",
+        )
+    );
 }
 
 #[test]
@@ -423,27 +447,236 @@ fn a_block_that_refuses_every_action_is_rejected_and_keeps_the_reasons() {
     let turn = store.conversation_turn("t1").unwrap().unwrap();
     assert_eq!(turn.action_block, Some(ActionBlockOutcome::Rejected));
     assert_eq!(
-        store
-            .last_turn_action_rejections(&target)
-            .unwrap()
-            .as_deref(),
-        Some("action 0 memory.set: invalid_field:key\naction 1 memory.set: invalid_field:key")
+        store.turn_action_outcomes(&turn).unwrap(),
+        [
+            unlinked(
+                Some(0),
+                Some("memory.set"),
+                ActionDisposition::ParseFailed,
+                "invalid_field:key",
+            ),
+            unlinked(
+                Some(1),
+                Some("memory.set"),
+                ActionDisposition::ParseFailed,
+                "invalid_field:key",
+            ),
+        ]
     );
     assert!(store.action_proposals(&target, 10).unwrap().is_empty());
 }
 
 #[test]
-fn the_refusals_of_a_turn_with_none_read_as_none() {
+fn a_turn_with_no_refused_action_has_no_refusal_entry() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
     let target = ConversationTarget::Global;
 
-    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
     begin(&store, &target, "t1");
     store
         .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
         .unwrap();
-    assert_eq!(store.last_turn_action_rejections(&target).unwrap(), None);
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+    assert_eq!(outcomes[0].reason, None);
+}
+
+/// Every disposition a block can produce, in one block: a card awaiting the person, an action that
+/// was not read, and a task the envelope refused. The ledger keeps block order.
+#[test]
+fn the_ledger_names_each_action_of_a_block_in_block_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    let block = format!("{CREATE_ALPHA}, {BAD_KEY_MEMORY}, {PROPOSE_PULL_REQUEST}");
+    store
+        .complete_conversation_turn("t1", checked(BlockScope::Global, &block))
+        .unwrap();
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+    assert_eq!(outcomes[0].position, Some(0));
+    assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+    assert_eq!(
+        outcomes[1],
+        unlinked(
+            Some(1),
+            Some("memory.set"),
+            ActionDisposition::ParseFailed,
+            "invalid_field:key",
+        )
+    );
+    assert_eq!(outcomes[2].position, Some(2));
+    assert_eq!(outcomes[2].kind.as_deref(), Some("task.propose"));
+    assert_eq!(outcomes[2].disposition, ActionDisposition::Refused);
+    assert!(outcomes[2].proposal_id.is_some());
+    assert!(
+        outcomes[2]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("action_denied: delivery_not_authorized")),
+        "{outcomes:?}"
+    );
+}
+
+#[test]
+fn a_linked_outcome_follows_its_proposal_through_approval_and_execution() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let id = store.action_proposals(&target, 10).unwrap()[0].id.clone();
+
+    let pending = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(pending[0].disposition, ActionDisposition::PendingApproval);
+    assert_eq!(pending[0].proposal_id.as_deref(), Some(id.as_str()));
+
+    store.approve_action_proposal(&id, "user").unwrap();
+    let approved = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(approved[0].disposition, ActionDisposition::Approved);
+    assert_eq!(approved[0].reason, None);
+
+    store
+        .record_action_outcome(
+            &id,
+            ActionOutcome::Executed {
+                result_ref: "workstream-alpha",
+            },
+            "agent",
+        )
+        .unwrap();
+    let executed = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(executed[0].disposition, ActionDisposition::Executed);
+    assert_eq!(executed[0].result_ref.as_deref(), Some("workstream-alpha"));
+    assert_eq!(executed[0].reason, None);
+}
+
+#[test]
+fn a_card_the_person_rejects_is_refused_with_its_state_as_the_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    let id = store.action_proposals(&target, 10).unwrap()[0].id.clone();
+    store.reject_action_proposal(&id, "user").unwrap();
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes[0].disposition, ActionDisposition::Refused);
+    assert_eq!(outcomes[0].reason.as_deref(), Some("rejected"));
+}
+
+/// A request that repeats a card still pending on an earlier turn is stored as that card, and no new
+/// card is made. The repeating turn's ledger still names the card, so both turns read the same.
+#[test]
+fn a_repeated_request_links_the_turn_to_the_card_it_matched() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    begin(&store, &target, "t2");
+    store
+        .complete_conversation_turn("t2", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+
+    let cards = store.action_proposals(&target, 10).unwrap();
+    assert_eq!(cards.len(), 1);
+    let second = store.conversation_turn("t2").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&second).unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].proposal_id.as_deref(),
+        Some(cards[0].id.as_str())
+    );
+    assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+}
+
+#[test]
+fn whole_block_outcomes_carry_their_reason_and_a_turn_without_a_block_has_none() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn(
+            "t1",
+            TurnBlock::RejectedWithReason("action_block_parse_error: malformed".to_owned()),
+        )
+        .unwrap();
+    begin(&store, &target, "t2");
+    store
+        .complete_conversation_turn("t2", TurnBlock::Stripped)
+        .unwrap();
+    begin(&store, &target, "t3");
+    store
+        .complete_conversation_turn("t3", TurnBlock::None)
+        .unwrap();
+
+    let turn = |id: &str| store.conversation_turn(id).unwrap().unwrap();
+    assert_eq!(
+        store.turn_action_outcomes(&turn("t1")).unwrap(),
+        [unlinked(
+            None,
+            None,
+            ActionDisposition::ParseFailed,
+            "action_block_parse_error: malformed",
+        )]
+    );
+    assert_eq!(
+        store.turn_action_outcomes(&turn("t2")).unwrap(),
+        [unlinked(
+            None,
+            None,
+            ActionDisposition::Refused,
+            "actions_not_negotiated",
+        )]
+    );
+    assert!(store.turn_action_outcomes(&turn("t3")).unwrap().is_empty());
+}
+
+#[test]
+fn recent_reply_outcomes_are_newest_first_and_keep_an_empty_entry_for_a_reply_without_a_block() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", TurnBlock::Rejected)
+        .unwrap();
+    begin(&store, &target, "t2");
+    store
+        .complete_conversation_turn("t2", TurnBlock::None)
+        .unwrap();
+    begin(&store, &target, "t3");
+    store
+        .complete_conversation_turn("t3", TurnBlock::Stripped)
+        .unwrap();
+
+    let recent = store.recent_reply_action_outcomes(&target, 2).unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].len(), 1);
+    assert_eq!(recent[0][0].disposition, ActionDisposition::Refused);
+    assert!(recent[1].is_empty());
 }
 
 #[test]

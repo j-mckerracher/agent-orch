@@ -50,6 +50,10 @@ use crate::sqlite_history::{
 };
 use crate::sqlite_thinking::{tool_finished_body, tool_started_body, THINKING_TRUNCATED_MARKER};
 use crate::sqlite_turn_links::record_turn_links;
+use crate::sqlite_turn_outcomes::{
+    block_outcome, encode_ledger, refusals, stored_ledger, ActionDisposition, StoredOutcome,
+    ACTIONS_NOT_NEGOTIATED, NO_ACTIONS_STORED, PROPOSAL_LIMIT_EXCEEDED, REJECTED_UNSPECIFIED,
+};
 use crate::sqlite_wake::delete_scope_wake_records;
 use crate::{SqliteStore, StoreError};
 
@@ -201,6 +205,9 @@ pub struct ConversationTurn {
     pub action_block: Option<ActionBlockOutcome>,
     /// Bounded reason lines for refused actions or a rejected whole action block.
     pub action_rejections: Option<String>,
+    /// The reply's action outcome ledger as JSON (DPES-1359), read with
+    /// [`SqliteStore::turn_action_outcomes`]. `None` when the reply had no action block.
+    pub action_outcomes: Option<String>,
     /// What opened the turn: a user message, or an automatic wake (DPES-1105 phase 3).
     pub trigger: TurnTrigger,
     /// Daemon-chosen detail recorded on the turn's terminal entry (for example `user_stop`),
@@ -335,7 +342,8 @@ macro_rules! entry_columns {
 macro_rules! turn_columns {
     () => {
         "id, conversation_id, state, error_code, runtime_name, runtime_version, reply_bytes, \
-         permission_level, permission_profile, action_block, action_rejections, trigger_kind, \
+         permission_level, permission_profile, action_block, action_rejections, \
+         action_outcomes, trigger_kind, \
          (SELECT body FROM conversation_entries WHERE id = conversation_turns.id || ':end') AS detail, \
          created_at, updated_at"
     };
@@ -971,16 +979,34 @@ impl SqliteStore {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
-            let (outcome, effective, rejections) = match block {
-                TurnBlock::None => (None, Vec::new(), None),
-                TurnBlock::Stripped => (Some(ActionBlockOutcome::Stripped), Vec::new(), None),
+            let (outcome, effective, rejections, ledger) = match block {
+                TurnBlock::None => (None, Vec::new(), None, Vec::new()),
+                TurnBlock::Stripped => (
+                    Some(ActionBlockOutcome::Stripped),
+                    Vec::new(),
+                    None,
+                    vec![block_outcome(
+                        ActionDisposition::Refused,
+                        ACTIONS_NOT_NEGOTIATED,
+                    )],
+                ),
                 TurnBlock::Rejected => (
                     Some(ActionBlockOutcome::Rejected),
                     Vec::new(),
-                    Some("action_block_rejected: unspecified".to_owned()),
+                    Some(REJECTED_UNSPECIFIED.to_owned()),
+                    vec![block_outcome(
+                        ActionDisposition::ParseFailed,
+                        REJECTED_UNSPECIFIED,
+                    )],
                 ),
                 TurnBlock::RejectedWithReason(reason) => {
-                    (Some(ActionBlockOutcome::Rejected), Vec::new(), Some(reason))
+                    let ledger = vec![block_outcome(ActionDisposition::ParseFailed, &reason)];
+                    (
+                        Some(ActionBlockOutcome::Rejected),
+                        Vec::new(),
+                        Some(reason),
+                        ledger,
+                    )
                 }
                 TurnBlock::Accepted(action_block) => {
                     let rejections = rejection_lines(&action_block);
@@ -996,36 +1022,60 @@ impl SqliteStore {
                     // limit of pending proposals (`None`). Either way the turn keeps the reasons.
                     match stored {
                         Some(effective) if !effective.is_empty() => {
-                            (Some(ActionBlockOutcome::Accepted), effective, rejections)
+                            let ledger = stored_ledger(&action_block, &effective);
+                            (
+                                Some(ActionBlockOutcome::Accepted),
+                                effective,
+                                rejections,
+                                ledger,
+                            )
                         }
-                        Some(_) => (
-                            Some(ActionBlockOutcome::Rejected),
-                            Vec::new(),
-                            rejections.or_else(|| {
-                                Some("action_block_rejected: no actions were stored".to_owned())
-                            }),
-                        ),
+                        Some(_) => {
+                            let ledger = if action_block.rejections().is_empty() {
+                                vec![block_outcome(
+                                    ActionDisposition::ParseFailed,
+                                    NO_ACTIONS_STORED,
+                                )]
+                            } else {
+                                refusals(&action_block).collect()
+                            };
+                            (
+                                Some(ActionBlockOutcome::Rejected),
+                                Vec::new(),
+                                rejections.or_else(|| Some(NO_ACTIONS_STORED.to_owned())),
+                                ledger,
+                            )
+                        }
                         None => {
                             let mut reasons = rejections.unwrap_or_default();
                             if !reasons.is_empty() {
                                 reasons.push('\n');
                             }
-                            reasons.push_str("action_block_rejected: proposal_limit_exceeded");
+                            reasons.push_str(PROPOSAL_LIMIT_EXCEEDED);
+                            let mut ledger: Vec<StoredOutcome> = refusals(&action_block).collect();
+                            ledger.push(block_outcome(
+                                ActionDisposition::ParseFailed,
+                                PROPOSAL_LIMIT_EXCEEDED,
+                            ));
                             (
                                 Some(ActionBlockOutcome::Rejected),
                                 Vec::new(),
                                 Some(reasons),
+                                ledger,
                             )
                         }
                     }
                 }
             };
             if let Some(outcome) = outcome {
+                let outcomes = encode_ledger(&ledger)?;
                 sqlx::query(
-                    "UPDATE conversation_turns SET action_block = ?, action_rejections = ? WHERE id = ?",
+                    "UPDATE conversation_turns SET action_block = ?, action_rejections = ?, \
+                     action_outcomes = ? WHERE id = ?",
                 )
                 .bind(outcome.as_str())
                 .bind(rejections)
+                .bind(outcomes)
                 .bind(&turn_id)
                 .execute(&mut *transaction)
                 .await?;
@@ -1095,24 +1145,28 @@ impl SqliteStore {
         })
     }
 
-    /// The refused actions of the newest completed turn of `target`, one line each, or `None` when
-    /// that turn refused none. The next turn's snapshot shows them, so the agent learns why.
-    pub fn last_turn_action_rejections(
+    /// The newest `limit` completed turns of `target`, newest first.
+    pub(crate) fn recent_completed_turns(
         &self,
         target: &ConversationTarget,
-    ) -> Result<Option<String>, ConversationError> {
-        target.validate()?;
+        limit: usize,
+    ) -> Result<Vec<ConversationTurn>, StoreError> {
         let conversation_id = target.id();
-        conversation_call(self, move |pool| async move {
-            let mut connection = pool.acquire().await?;
-            let rejections: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT action_rejections FROM conversation_turns \
-                 WHERE conversation_id = ? AND state = 'completed' ORDER BY rowid DESC LIMIT 1",
-            )
-            .bind(&conversation_id)
-            .fetch_optional(&mut *connection)
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |pool| async move {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                turn_columns!(),
+                " FROM conversation_turns WHERE conversation_id = ? AND state = 'completed' \
+                 ORDER BY rowid DESC LIMIT ?"
+            ))
+            .bind(conversation_id)
+            .bind(limit)
+            .fetch_all(&pool)
             .await?;
-            Ok(rejections.flatten())
+            rows.into_iter()
+                .map(decode_turn)
+                .collect::<Result<Vec<_>, _>>()
         })
     }
 
@@ -1774,6 +1828,7 @@ fn decode_turn(row: SqliteRow) -> Result<ConversationTurn, StoreError> {
         permission_profile: row.try_get("permission_profile")?,
         action_block,
         action_rejections: row.try_get("action_rejections")?,
+        action_outcomes: row.try_get("action_outcomes")?,
         trigger: TurnTrigger::from_column(&trigger)?,
         detail,
         created_at: crate::instant::instant(&row, "created_at")?,

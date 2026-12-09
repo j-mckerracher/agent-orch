@@ -22,6 +22,7 @@ import { isFixtureLikeId } from "./fixtureIds";
 import { DaemonError, asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
 import type {
+  ActionOutcomeWire,
   ActionProposalWire,
   ConversationCoordinatorWire,
   ConversationRoutedInWire,
@@ -38,6 +39,7 @@ import { addActivity, mapLive, type ToolSlot } from "./activityItems";
 import { liveRead } from "./liveSupport";
 import { notOk, observation } from "./result";
 import type {
+  ActionOutcome,
   ActionBlock,
   ClearReceipt,
   ConversationDelivery,
@@ -268,6 +270,28 @@ function actionRejectionsOf(
     rejections[latest.id] = latest.action_rejections;
   }
   return rejections;
+}
+
+/** The action outcome ledger of each reply in the window, in block order (DPES-1359). A turn with none has no entry. */
+function actionOutcomesOf(entries: readonly ConversationWireEntry[]): Record<string, readonly ActionOutcome[]> {
+  const outcomes: Record<string, readonly ActionOutcome[]> = {};
+  for (const entry of entries) {
+    if (entry.kind === "turn_completed" && entry.action_outcomes && entry.action_outcomes.length > 0) {
+      outcomes[entry.turn_id] = entry.action_outcomes.map(outcomeOf);
+    }
+  }
+  return outcomes;
+}
+
+function outcomeOf(wire: ActionOutcomeWire): ActionOutcome {
+  return {
+    disposition: wire.disposition,
+    ...(wire.position === undefined ? {} : { position: wire.position }),
+    ...(wire.kind === undefined ? {} : { kind: wire.kind }),
+    ...(wire.reason === undefined ? {} : { reason: wire.reason }),
+    ...(wire.proposal_id === undefined ? {} : { proposalId: wire.proposal_id }),
+    ...(wire.result_ref === undefined ? {} : { resultRef: wire.result_ref }),
+  };
 }
 
 /** Exactly the shape the daemon builds. Anything else is dropped, never shown. */
@@ -619,6 +643,7 @@ export function createLiveConversation(
             proposalsMore: proposalsMore ?? false,
             actionBlocks: actionBlocksOf(entries, turn),
             actionRejections: actionRejectionsOf(entries, turn),
+            actionOutcomes: actionOutcomesOf(entries),
             ...(wakeRecords ? { wake: wakeRecords.map(mapWakeRecord) } : {}),
             wakeMore: wakeMore ?? false,
             ...(routedIn && routedIn.length > 0 ? { routedIn: routedIn.map(mapRoutedIn) } : {}),

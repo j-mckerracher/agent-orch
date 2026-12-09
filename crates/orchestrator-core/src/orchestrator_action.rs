@@ -1068,14 +1068,23 @@ pub struct Rejection {
 }
 
 impl Rejection {
+    /// The refusal's code as a turn stores it: `invalid_field:<field>`, or the error's own code.
+    pub fn code(&self) -> String {
+        match self.error {
+            BlockError::InvalidField(field) => format!("invalid_field:{field}"),
+            other => other.code().to_owned(),
+        }
+    }
+
     /// The line a turn stores and the next snapshot shows. It holds codes only, never the
     /// refused action's text, so a refused entry or objective is not kept or repeated.
     pub fn line(&self) -> String {
-        let code = match self.error {
-            BlockError::InvalidField(field) => format!("invalid_field:{field}"),
-            other => other.code().to_owned(),
-        };
-        format!("action {} {}: {code}", self.index, self.kind.as_str())
+        format!(
+            "action {} {}: {}",
+            self.index,
+            self.kind.as_str(),
+            self.code()
+        )
     }
 }
 
@@ -1088,6 +1097,11 @@ impl ActionBlock {
     /// The refused actions, in block order.
     pub fn rejections(&self) -> &[Rejection] {
         &self.rejections
+    }
+
+    /// The position each kept action had in the block as written, parallel to [`Self::actions`].
+    pub fn positions(&self) -> &[usize] {
+        &self.indices
     }
 
     /// Index of the create action that action `index` refers to, if any.

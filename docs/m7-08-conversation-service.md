@@ -92,10 +92,16 @@ Names are proposals so concurrent daemon work does not collide; no new
   limit; pending proposals are never left out. Each turn carries
   `action_block`: `null`, `accepted`, `rejected` or `stripped`. `accepted` means at
   least one action was stored; `rejected` means none was, and the turn keeps one code
-  line per refused action (for example `action 1 memory.set: invalid_field:key`), which
-  the next turn's snapshot shows under "Refused in your last reply". A
-  `turn_completed` entry carries the same `action_block` when its turn has one,
-  and omits the field when it has none, so a client can keep a per-turn notice
+  line per refused action (for example `action 1 memory.set: invalid_field:key`). The
+  next turns' snapshots show the outcomes of the three newest replies under "Outcomes of
+  your recent replies". Each turn that had an action carries `action_outcomes` on its
+  `turn_completed` entry (DPES-1359): one object per action, in block order, with
+  `disposition` (`executed`, `pending_approval`, `approved`, `refused` or `parse_failed`)
+  and `position`, `kind`, `reason`, `proposal_id` and `result_ref` where they apply. An
+  action that became a proposal reads its current state, so an approval or an execution
+  shows on the next read. A `turn_completed` entry carries the same `action_block` when
+  its turn has one, and omits the field when it has none, so a client can keep a per-turn
+  notice
   after later messages arrive. Every proposal also carries `denial` (the reason the
   envelope refused a task, otherwise `null`) and `target` (display data read at
   response time). `target` is `{"project_name": …}` for a task proposal,

@@ -27,7 +27,7 @@ use orchestrator_core::contract::ModelSelection;
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_store::{
     ActionBlockOutcome, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    TurnState, TurnTrigger, MAX_CONVERSATION_MESSAGE_BYTES,
+    TurnActionOutcome, TurnState, TurnTrigger, MAX_CONVERSATION_MESSAGE_BYTES,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -891,6 +891,11 @@ fn entry_wire(store: &SqliteStore, entry: &ConversationEntry) -> Result<Value, R
                 value["action_block"] = json!(block.as_str());
             }
             if is_completed {
+                let outcomes = store.turn_action_outcomes(&turn).map_err(map_store_error)?;
+                if !outcomes.is_empty() {
+                    value["action_outcomes"] =
+                        Value::Array(outcomes.iter().map(action_outcome_json).collect());
+                }
                 if let Some(rejections) = turn.action_rejections {
                     value["action_rejections"] = json!(rejections);
                 }
@@ -928,6 +933,28 @@ impl DaemonApi {
         value["verified"] = json!(self.conversations.verified(&identity));
         value
     }
+}
+
+/// One entry of a turn's action outcome ledger as `conversations.get` sends it (DPES-1359). Only the
+/// fields the entry has are sent.
+fn action_outcome_json(outcome: &TurnActionOutcome) -> Value {
+    let mut value = json!({"disposition": outcome.disposition.as_str()});
+    if let Some(position) = outcome.position {
+        value["position"] = json!(position);
+    }
+    if let Some(kind) = &outcome.kind {
+        value["kind"] = json!(kind);
+    }
+    if let Some(reason) = &outcome.reason {
+        value["reason"] = json!(reason);
+    }
+    if let Some(proposal_id) = &outcome.proposal_id {
+        value["proposal_id"] = json!(proposal_id);
+    }
+    if let Some(result_ref) = &outcome.result_ref {
+        value["result_ref"] = json!(result_ref);
+    }
+    value
 }
 
 fn turn_json(turn: &ConversationTurn) -> Value {

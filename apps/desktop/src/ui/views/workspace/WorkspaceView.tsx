@@ -6,6 +6,7 @@ import { notOk, observation } from "../../../sources/surfaces/result";
 import type { SkillSummary } from "../../../daemon/types";
 import type {
   ActionBlock,
+  ActionOutcome,
   CliGrantsSnapshot,
   ActionProposal,
   ConversationEntry,
@@ -35,6 +36,7 @@ import { Notice, failureText } from "../../widgets";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { nameDirectoryOf, nestUnderParents } from "../workstreams/tree";
 import { ActionCard } from "./ActionCard";
+import { ActionOutcomes } from "./ActionOutcomes";
 import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard, useGrantHold } from "./CliPermissionCard";
@@ -924,6 +926,10 @@ function Conversation({
     const { actionRejections, turn: latest } = transcript.data;
     return actionRejections?.[turnId] ?? (latest?.id === turnId ? (latest.actionRejections ?? null) : null);
   };
+  const outcomesOf = (turnId: string): readonly ActionOutcome[] | null => {
+    if (transcript.status !== "ok") return null;
+    return transcript.data.actionOutcomes?.[turnId] ?? null;
+  };
   // The cards of one turn follow its last entry. A reply the daemon could not read says so, once, above them.
   const sendContinuation = async (cli: string) => {
     if (blocked !== null || busy) return;
@@ -988,9 +994,11 @@ function Conversation({
       .filter((key) => key.startsWith(`${turnId}:`))
       .map((key) => key.slice(turnId.length + 1));
     const cardClis = [...new Set([...blockedClis, ...heldClis])].filter((cli) => !dismissedCliCards.has(`${turnId}:${cli}`));
+    const outcomes = outcomesOf(turnId);
     return (
       <>
-        {blockOf(turnId) === "rejected" && (
+        {outcomes && <ActionOutcomes outcomes={outcomes} />}
+        {!outcomes && blockOf(turnId) === "rejected" && (
           <Notice tone="warn">
             The orchestrator&apos;s action block in this reply was rejected. No action was proposed. Nothing was changed.
             {rejectionOf(turnId) && (
@@ -1000,7 +1008,7 @@ function Conversation({
             )}
           </Notice>
         )}
-        {blockOf(turnId) !== "rejected" && rejectionOf(turnId) && (
+        {!outcomes && blockOf(turnId) !== "rejected" && rejectionOf(turnId) && (
           <Notice tone="warn">
             The orchestrator&apos;s reply included refused actions:
             {" "}<span style={{ whiteSpace: "pre-wrap" }}>{rejectionOf(turnId)}</span>

@@ -98,6 +98,8 @@ mod sqlite_supervision;
 mod sqlite_thinking;
 mod sqlite_tool_calls;
 mod sqlite_turn_links;
+mod sqlite_turn_outcomes;
+pub use sqlite_turn_outcomes::{ActionDisposition, TurnActionOutcome};
 mod sqlite_verification;
 mod sqlite_wake;
 mod sqlite_worker_status;

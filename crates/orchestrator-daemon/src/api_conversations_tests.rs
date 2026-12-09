@@ -329,12 +329,60 @@ fn malformed_action_block_reason_is_stored_on_the_turn_and_next_snapshot() {
             .unwrap()["action_rejections"],
         "action_block_parse_error: malformed"
     );
+    let completed = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "turn_completed")
+        .unwrap();
+    assert_eq!(
+        completed["action_outcomes"],
+        json!([{"disposition": "parse_failed", "reason": "action_block_parse_error: malformed"}])
+    );
 
     send_with_actions(&api, global(), "second", "k2").unwrap();
     let context = runtime.requests.lock().unwrap()[1].1.clone().unwrap();
     assert!(
         context.contains("action_block_parse_error: malformed"),
         "{context}"
+    );
+}
+
+/// A completed turn's ledger names each action of its block by position. A task the envelope refused
+/// is refused with its reason, and a memory write with an invalid key was not read.
+#[test]
+fn a_completed_turn_lists_each_actions_disposition_on_the_wire() {
+    let reply = "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
+        {\"kind\": \"task.propose\", \"execution_target\": \"local\", \"project\": \"p-3fa9c1d2\", \
+         \"objective\": \"Document the retry module.\", \"agent\": \"codex\", \
+         \"delivery\": \"PullRequest\"}, \
+        {\"kind\": \"memory.set\", \"document\": \"local\", \"key\": \"Bad Key\", \"text\": \"fine\"}]}\n```";
+    let runtime = TestRuntime::new(Mode::Reply(vec![reply.into()]));
+    let (_directory, api) = pinned(runtime);
+    send_with_actions(&api, global(), "first", "k1").unwrap();
+
+    let page = get(&api, global(), 0);
+    let completed = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "turn_completed")
+        .unwrap();
+    let outcomes = &completed["action_outcomes"];
+    assert_eq!(outcomes[0]["position"], 0, "{outcomes}");
+    assert_eq!(outcomes[0]["kind"], "task.propose", "{outcomes}");
+    assert_eq!(outcomes[0]["disposition"], "refused", "{outcomes}");
+    assert!(outcomes[0]["proposal_id"].is_string(), "{outcomes}");
+    assert!(
+        outcomes[0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("action_denied: "),
+        "{outcomes}"
+    );
+    assert_eq!(
+        outcomes[1],
+        json!({"position": 1, "kind": "memory.set", "disposition": "parse_failed", "reason": "invalid_field:key"})
     );
 }
 

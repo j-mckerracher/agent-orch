@@ -135,6 +135,26 @@ describe("action proposals (DPES-1105)", () => {
     });
   });
 
+  it("keeps each reply's action outcomes from its completion entry, in block order, and none for a reply without any", async () => {
+    const fake = populate(new FakeDaemon());
+    const stub = stubConversation(fake, "completed");
+    const s = await live(fake);
+    await s.conversation.send({ kind: "global" }, "first");
+    const completed = stub.entries.find((item) => item.kind === "turn_completed")!;
+    completed.action_outcomes = [
+      { disposition: "executed", position: 0, kind: "workstream.create", result_ref: "workstream-alpha" },
+      { disposition: "refused", position: 1, kind: "task.propose", reason: "action_denied: delivery_not_authorized", proposal_id: "p-1" },
+    ];
+    await s.conversation.send({ kind: "global" }, "second");
+    const transcript = await s.conversation.transcript({ kind: "global" });
+    expect(transcript.status === "ok" && transcript.data.actionOutcomes).toEqual({
+      "turn-1": [
+        { disposition: "executed", position: 0, kind: "workstream.create", resultRef: "workstream-alpha" },
+        { disposition: "refused", position: 1, kind: "task.propose", reason: "action_denied: delivery_not_authorized", proposalId: "p-1" },
+      ],
+    });
+  });
+
   it("says a turn that proposed actions without a written reply did not finish with a reply", async () => {
     const fake = populate(new FakeDaemon());
     const stub = stubConversation(fake, "completed");

@@ -1055,6 +1055,8 @@ export interface ConversationWireEntry {
   action_block?: ActionBlockWire | null;
   /** Stored rejection details for the completed action block. Absent when none or on older daemons. */
   action_rejections?: string | null;
+  /** The outcome of each action in the completed block, in block order (DPES-1359). Absent when it had none or on older daemons. */
+  action_outcomes?: ActionOutcomeWire[];
   /**
    * Set on a `turn_completed` entry when the turn acted on or reported tasks with a recorded pull request (DPES-1108).
    * The daemon builds each URL from its own records, never from reply text. Absent otherwise and from older daemons.
@@ -1196,6 +1198,21 @@ export type ProposalStateWire = "pending" | "approved" | "executed" | "failed" |
 
 /** What the orchestrator's action block in one reply became (DPES-1105). */
 export type ActionBlockWire = "accepted" | "rejected" | "stripped";
+
+/** What became of one action of a turn's block (DPES-1359). `approved` is an approved action that has not run yet. */
+export type ActionDispositionWire = "executed" | "pending_approval" | "approved" | "refused" | "parse_failed";
+
+/** One entry of a turn's action outcome ledger, in block order (DPES-1359). Fields an entry does not have are absent. */
+export interface ActionOutcomeWire {
+  disposition: ActionDispositionWire;
+  /** Where the action stood in the block as written. Absent for a line about the whole block. */
+  position?: number;
+  kind?: string;
+  /** The exact reason: a refusal code, a parse error, or how the proposal ended. */
+  reason?: string;
+  proposal_id?: string;
+  result_ref?: string;
+}
 
 /** Display facts the daemon read live for a task proposal: a project's folder name, or a task's title and state now. */
 export interface ProposalTargetWire {
