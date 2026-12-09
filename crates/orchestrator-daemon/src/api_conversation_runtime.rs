@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{AgentCatalog, ImageInput, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
-    parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter,
+    parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter, MAX_ACTION_BLOCK_BYTES,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_ipc::RpcError;
@@ -994,7 +994,11 @@ impl ReplySink {
         let text = match held {
             None => return TurnBlock::None,
             Some(_) if !self.actions => return TurnBlock::Stripped,
-            Some(HeldBlock::Overflow) => return TurnBlock::Rejected,
+            Some(HeldBlock::Overflow) => {
+                return TurnBlock::RejectedWithReason(format!(
+                    "action_block_overflow: exceeded {MAX_ACTION_BLOCK_BYTES} bytes"
+                ))
+            }
             Some(HeldBlock::Text(text)) => text,
         };
         let workstream = match &self.target {
@@ -1078,7 +1082,9 @@ impl ReplySink {
             }
             // Some agents end every reply with a block, empty when there is nothing to do.
             Err(BlockError::Empty) => TurnBlock::None,
-            Err(_) => TurnBlock::Rejected,
+            Err(error) => {
+                TurnBlock::RejectedWithReason(format!("action_block_parse_error: {}", error.code()))
+            }
         }
     }
 

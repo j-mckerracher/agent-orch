@@ -391,7 +391,7 @@ mod tests {
                 );
             }
         }
-        // Checks are carried to the proposal for a mode that runs them, never for local-only.
+        // Configured checks are carried to the proposal in every mode.
         assert_eq!(
             task_envelope_for(
                 Some(&defaults(ProjectMode::LocalOnly)),
@@ -399,7 +399,7 @@ mod tests {
                 TaskKind::Implement
             )
             .verification,
-            VerificationPolicy::None
+            commands()
         );
         assert_ne!(
             task_envelope_for(

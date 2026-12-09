@@ -27,7 +27,7 @@ use orchestrator_core::landing::PrState;
 use orchestrator_core::memory::looks_sensitive;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::task::TaskState;
-use orchestrator_core::verification_selection::run_admits_delivery;
+use orchestrator_core::verification_selection::status_admits_delivery;
 use orchestrator_git::branch_push::{self, PushError};
 use orchestrator_git::commit_trailers::{
     checked_out_branch, delivered_commits, is_ancestor, TrailerError,
@@ -472,8 +472,12 @@ impl DaemonApi {
             return Err("no_verification");
         }
         let admitted = on_head.iter().any(|(run, envelope)| {
-            run.status == "passed"
-                && run_admits_delivery(task_id, task.assignment.as_ref(), &envelope["details"])
+            status_admits_delivery(
+                &run.status,
+                task_id,
+                task.assignment.as_ref(),
+                &envelope["details"],
+            )
         });
         if admitted {
             Ok(())

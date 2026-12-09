@@ -446,8 +446,13 @@ describe("orchestrator action cards over the daemon stub", () => {
     await screen.findByText(/Waiting for the orchestrator.s reply…/);
 
     state.finishRunning(null, "Here is the plan.");
-    state.turn = { ...state.turn!, action_block: "rejected" };
-    expect(await screen.findByText(/action block in this reply could not be read/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    state.turn = {
+      ...state.turn!,
+      action_block: "rejected",
+      action_rejections: "action_block_parse_error: malformed",
+    };
+    expect(await screen.findByText(/action block in this reply was rejected/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText("action_block_parse_error: malformed")).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: /^Proposed:/ })).toBeNull();
   });
 

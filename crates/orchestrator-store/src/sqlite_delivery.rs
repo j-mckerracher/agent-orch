@@ -12,7 +12,7 @@ use orchestrator_core::approval::{
     ApprovalAction, ApprovalActionKind, ApprovalError, ParameterDigest,
 };
 use orchestrator_core::authorization::ActionKind;
-use orchestrator_core::verification_selection::run_admits_delivery;
+use orchestrator_core::verification_selection::status_admits_delivery;
 use serde_json::{json, Value};
 use sqlx::Row;
 
@@ -154,7 +154,7 @@ impl SqliteStore {
 
     /// Returns whether stored verification evidence passes for this exact candidate and may be
     /// delivered. A run that executed no command also needs the task's admitted docs-only
-    /// decision; see [`run_admits_delivery`].
+    /// decision; see [`status_admits_delivery`].
     pub fn delivery_verification_matches(
         &self,
         task_id: &str,
@@ -168,15 +168,20 @@ impl SqliteStore {
                 run.id == run_id
                     && run.task_id == task_id
                     && run.commit == candidate_sha
-                    && run.status == "passed"
+                    && matches!(run.status.as_str(), "passed" | "not_run")
             })
             .collect();
         if passed.is_empty() {
             return Ok(false);
         }
         let assignment = self.get(task_id)?.assignment;
-        Ok(passed.iter().any(|(_, envelope)| {
-            run_admits_delivery(task_id, assignment.as_ref(), &envelope["details"])
+        Ok(passed.iter().any(|(run, envelope)| {
+            status_admits_delivery(
+                &run.status,
+                task_id,
+                assignment.as_ref(),
+                &envelope["details"],
+            )
         }))
     }
     /// Loads delivery steps in creation order as JSON records.

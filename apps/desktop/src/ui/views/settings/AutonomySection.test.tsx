@@ -226,6 +226,7 @@ describe("Autonomy switches", () => {
     const group = await screen.findByRole("radiogroup", { name: QUESTION_STANCE_LABEL });
     const alwaysDecide = within(group).getByRole("radio", { name: "Always decide and log" });
     await user.click(alwaysDecide);
+    expect(group.closest<HTMLElement>(".settings-switch")).toHaveTextContent("Actions needing your approval wait in Review & Decisions; other unrun actions are refused back.");
     await waitFor(() => expect(within(group.closest<HTMLElement>(".settings-switch")!).getByRole("status")).toHaveTextContent("Saved."));
     expect(fake.callsTo("settings.set")).toEqual([{ method: "settings.set", params: { idempotency_key: expect.any(String), question_stance: "always_decide" } }]);
     expect(screen.getByRole("radio", { name: "Always decide and log" })).toBeChecked();

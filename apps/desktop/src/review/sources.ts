@@ -38,9 +38,11 @@ export interface ReviewEvidence {
   verification: {
     runId: string;
     commit: string;
-    outcome: "passed" | "failed" | "unknown";
+    outcome: "passed" | "failed" | "not_run" | "unknown";
     summary: string;
     checks: { name: string; outcome: "passed" | "failed" | "unknown" }[];
+    /** Number of commands that started, or null when the run's details are unavailable. */
+    commandsRun?: number | null;
     /** `unreadable`: the run recorded an escalation this view cannot read; it is shown, not dropped. */
     escalation: VerificationEscalation | "unreadable" | null;
   };

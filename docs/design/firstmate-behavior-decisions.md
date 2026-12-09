@@ -632,6 +632,8 @@ A worker uses whichever `gh` account is active for the daemon's user. The daemon
 
 ## DPES-1105: stop escalating cards to Review under always-decide (supersedes the user-word exception above)
 
+The behavior below is historical: user-word cards and their prerequisites now remain in Review under always-decide.
+
 1. **`decide_it_yourself` is now total, not partial.** Every `AutonomyRefusal` reason — including `UserWord`, `PullRequest`, `WebContentRead`, `ElevatedPermission`, `WorkItem` and `NoUserOrigin` — now returns a refusal detail instead of `None`, so no unrun proposal is left pending for the user under "Always decide and log". The earlier exception (decision 3 above) let `workstream.update` archive proposals and other non-autonomous cards pile up in Review, which contradicted the Settings promise that orchestrators "never escalate to Review & Decisions".
    - Undo: reintroduce a `None` arm for the reasons that should wait for the user, and gate it behind a setting.
 2. **`decision.ask` and `reroute_orchestrator_questions` drop the `USER_WORD_STEMS`/`USER_WORD_PHRASES` keyword exception.** A question whose text matched a stem like "merge" or "remove" used to bypass `always_decide` and still open a user-routed review question; it is now always refused or rerouted back to its orchestrator, with no keyword carve-out.

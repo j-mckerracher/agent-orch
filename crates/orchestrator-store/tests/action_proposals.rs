@@ -361,6 +361,10 @@ fn stripped_rejected_and_absent_blocks_set_the_outcome_without_proposals() {
     let turn = |id: &str| store.conversation_turn(id).unwrap().unwrap();
     assert_eq!(turn("t1").action_block, Some(ActionBlockOutcome::Stripped));
     assert_eq!(turn("t2").action_block, Some(ActionBlockOutcome::Rejected));
+    assert_eq!(
+        turn("t2").action_rejections.as_deref(),
+        Some("action_block_rejected: unspecified")
+    );
     assert_eq!(turn("t3").action_block, None);
     assert_eq!(turn("t3").state, TurnState::Completed);
     assert!(store.action_proposals(&target, 10).unwrap().is_empty());
