@@ -478,6 +478,31 @@ fn a_control_call_without_an_invoker_carries_the_gcloud_identity_token() {
 }
 
 #[test]
+fn only_a_gcloud_control_call_also_sends_its_id_token_intact() {
+    let identity = identity_server();
+    let control = fake::serve(
+        |request| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", target) if target == run_path("/status") => {
+                Response::json(200, run_view("running"))
+            }
+            _ => not_found(),
+        },
+    );
+    let gcloud = gcloud_client(&identity, &control, gcloud_sign_in);
+    let invoker = client_for(&identity, &control);
+    submit::status(&gcloud, RUN_ID).expect("the status is read");
+    submit::status(&invoker, RUN_ID).expect("the status is read");
+
+    let seen = control.requests.lock().expect("recorded requests");
+    assert_eq!(seen.len(), 2, "both reads are control calls");
+    let (gcloud_call, invoker_call) = (&seen[0], &seen[1]);
+    assert_eq!(gcloud_call.header("authorization"), Some(GCLOUD_BEARER));
+    assert_eq!(gcloud_call.header("x-mcao-google-id-token"), Some(GCLOUD_IDENTITY_TOKEN));
+    assert_eq!(invoker_call.header("authorization"), Some(ID_BEARER));
+    assert_eq!(invoker_call.header("x-mcao-google-id-token"), None);
+}
+
+#[test]
 fn a_refused_gcloud_sign_in_sends_no_control_call() {
     let identity = identity_server();
     let control = fake::serve(|_| Response::json(200, run_view("running")));

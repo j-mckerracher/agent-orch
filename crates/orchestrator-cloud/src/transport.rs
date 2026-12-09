@@ -261,18 +261,34 @@ fn read_reply(mut response: ureq::http::Response<ureq::Body>) -> Result<Reply> {
     })
 }
 
-/// A control call: the origin, the route, the query, and an optional JSON body, with the bearer.
+/// The header that carries a gcloud token intact. Cloud Run IAM replaces the signature of a user token in
+/// `Authorization`, so the controller verifies this copy.
+const GOOGLE_ID_TOKEN_HEADER: &str = "X-Mcao-Google-Id-Token";
+
+/// The ID token a control call presents. A gcloud token also travels intact in `GOOGLE_ID_TOKEN_HEADER`.
+#[derive(Clone, Copy)]
+pub enum IdToken<'a> {
+    /// Minted for the invoker service account. Cloud Run keeps the signature of such a token in `Authorization`.
+    Invoker(&'a str),
+    /// The caller's own gcloud sign-in. Cloud Run replaces the signature of a user token in `Authorization`.
+    Gcloud(&'a str),
+}
+
+/// A control call: the origin, the route, the query, and an optional JSON body, with the ID token.
 pub fn control(
     agent: &ureq::Agent,
     origin: &str,
-    token: &str,
+    token: IdToken<'_>,
     method: Method,
     path: &str,
     query_pairs: &[(&str, &str)],
     body: Option<&Value>,
 ) -> Result<Reply> {
     let url = format!("{origin}{path}{}", query(query_pairs));
-    let authorization = format!("Bearer {}", bearer(token)?);
+    let checked = match token {
+        IdToken::Invoker(value) | IdToken::Gcloud(value) => bearer(value)?,
+    };
+    let authorization = format!("Bearer {checked}");
     let payload = match body {
         Some(value) => serde_json::to_vec(value)
             .map_err(|_| Error::Local("the request body could not be encoded".to_owned()))?,
@@ -282,6 +298,9 @@ pub fn control(
         ("Authorization", authorization.as_str()),
         ("Accept", "application/json"),
     ];
+    if matches!(token, IdToken::Gcloud(_)) {
+        headers.push((GOOGLE_ID_TOKEN_HEADER, checked));
+    }
     if body.is_some() {
         headers.push(("Content-Type", "application/json"));
     }
