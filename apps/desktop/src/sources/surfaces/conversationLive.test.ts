@@ -48,6 +48,23 @@ describe("mapEntries", () => {
     ]);
   });
 
+  it("starts a new reply below a same-turn steer, so output after the steer does not join the reply above it", () => {
+    const entries = mapEntries([
+      wire(1, "t1", "user_message", "hi"),
+      wire(2, "t1", "reply_chunk", "First."),
+      wire(3, "t1", "user_message", "change course"),
+      wire(4, "t1", "reply_chunk", "Second."),
+      wire(5, "t1", "turn_completed"),
+    ]);
+    expect(entries.map((entry) => [entry.kind, entry.role, entry.text])).toEqual([
+      ["message", "user", "hi"],
+      ["message", "coordinator", "First."],
+      ["message", "user", "change course"],
+      ["message", "coordinator", "Second."],
+    ]);
+    expect(entries[1]!.streaming).toBe(false);
+  });
+
   const pr = (number: number, url = `https://github.com/octo/demo/pull/${number}`) => ({ task_id: `t-${number}`, number, url });
 
   it("puts the daemon's pull request links on the reply its turn completed", () => {

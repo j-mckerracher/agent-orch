@@ -348,6 +348,11 @@ export function mapEntries(wire: readonly ConversationWireEntry[], withProposals
     const reply = replies.get(entry.turn_id);
     switch (entry.kind) {
       case "user_message":
+        // A steer lands mid-turn. The reply and activity before it are done, and later output starts a new
+        // bubble below the steer instead of joining the reply above it.
+        endActivity(entry.turn_id);
+        if (reply) reply.streaming = false;
+        lastOf.delete(entry.turn_id);
         out.push({
           id: entry.id,
           kind: "message",

@@ -102,6 +102,14 @@ fn main() {
                     stdout.flush().unwrap();
                 }
             }
+            "steer" => {
+                writeln!(
+                    stdout,
+                    r#"{{"type":"response","id":"{req_id}","command":"steer","success":true,"data":{{"disposition":"handled"}}}}"#
+                )
+                .unwrap();
+                stdout.flush().unwrap();
+            }
             "login" => {
                 // OMP's frames for an OAuth login: the page to open, a manual-code prompt that races
                 // the browser callback, then the answer once the browser step ends.

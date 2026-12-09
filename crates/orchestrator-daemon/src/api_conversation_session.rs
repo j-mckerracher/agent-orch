@@ -49,7 +49,8 @@ use super::conversation_agent::{
 use super::conversation_agent::{session_argv, TURN_DIR_PREFIX};
 use super::conversation_orphans::AgentRecord;
 use super::conversation_runtime::{
-    HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity, TurnControl, TurnRequest,
+    ConversationSteerRoute, HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity, TurnControl,
+    TurnRequest,
 };
 use super::wake::scope_of;
 use crate::executor::{log_safe, unix_now_ms};
@@ -748,10 +749,22 @@ impl Session {
             }
         }
         self.fresh = false;
+        let steers = self
+            .child
+            .as_mut()
+            .and_then(|child| sink.steer_route(self.spec.agent, child.agent().accepts_steer()));
         let mut state = PumpState::new();
         let ended = self
-            .drive(sink, cancelled, commands, timeout, &mut state)
+            .drive(
+                sink,
+                cancelled,
+                commands,
+                timeout,
+                &mut state,
+                steers.as_ref(),
+            )
             .await;
+        drop(steers);
         self.gauges.add_bytes(state.reply_bytes);
         state.window = self.child.as_ref().and_then(Child::context_window);
         self.gauges.observe(state.prompt_tokens, state.window);
@@ -765,7 +778,7 @@ impl Session {
                 // The turn's exchange is recorded before the sink completes, so a turn that follows
                 // at once sees this session idle and caught up.
                 self.last_seen = Some(HistoryTurn {
-                    user: request.text.clone(),
+                    user: sink.user_messages().unwrap_or_else(|| request.text.clone()),
                     images: request.images.len(),
                     reply: state.reply.clone(),
                 });
@@ -796,6 +809,7 @@ impl Session {
         commands: &mut tokio::sync::mpsc::Receiver<TurnCommand>,
         timeout: Duration,
         state: &mut PumpState,
+        steers: Option<&ConversationSteerRoute>,
     ) -> Ended {
         let agent = self.spec.agent;
         loop {
@@ -810,6 +824,7 @@ impl Session {
                     timeout,
                     cancelled,
                     commands: &mut *commands,
+                    steers,
                 },
                 sink,
                 state,

@@ -284,7 +284,7 @@ impl DaemonApi {
         let (has_images, has_files) = (!images.is_empty(), !files.is_empty());
         // The idempotency record keeps references only, never the message text
         // (DPES-1105). Every reply, the first one included, is read back from the store.
-        let reference = idempotency::run_guarded(
+        let reference = idempotency::run_released(
             &self.store,
             &self.idempotency_gate,
             "conversations.send",
@@ -366,8 +366,11 @@ impl DaemonApi {
                             )
                             .map_err(map_conversation_error)?
                         {
-                            SteerResult::Native(turn) => Ok(json!({
+                            SteerResult::Native(turn, entry) => Ok(json!({
                                 "steered": true,
+                                "entry_id": entry.id,
+                                "entry_sequence": entry.sequence,
+                                "entry_created_at": entry.created_at,
                                 "turn_id": turn.id,
                                 "epoch": epoch
                             })),
@@ -747,12 +750,13 @@ impl DaemonApi {
         };
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
-        let reference = idempotency::run(
+        let reference = idempotency::run_released(
             &self.store,
             &self.idempotency_gate,
             "conversations.steer",
             &key,
             &request,
+            || Ok(()),
             || {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
@@ -772,8 +776,11 @@ impl DaemonApi {
                     )
                     .map_err(map_conversation_error)?
                 {
-                    SteerResult::Native(turn) => Ok(json!({
+                    SteerResult::Native(turn, entry) => Ok(json!({
                         "steered": true,
+                        "entry_id": entry.id,
+                        "entry_sequence": entry.sequence,
+                        "entry_created_at": entry.created_at,
                         "turn_id": turn.id,
                         "epoch": epoch
                     })),
@@ -839,6 +846,8 @@ pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
         ConversationError::TurnRunning { .. }
         | ConversationError::TurnNotRunning(_)
         | ConversationError::QueueFull => RpcError::Conflict,
+        ConversationError::SteerUnconfirmed => RpcError::SteerUnconfirmed,
+        ConversationError::SteerRefused(reason) => RpcError::SteerRefused(reason),
         ConversationError::TurnNotFound => RpcError::NotFound,
         ConversationError::ReplyTooLarge
         | ConversationError::ThinkingFull
