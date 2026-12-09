@@ -541,15 +541,16 @@ impl DaemonApi {
         } else {
             self.proposals_page(&target)?
         };
-        let (records, wake_records_more) = if skip_metadata {
+        // A quiet wake turn replied with the quiet token alone: its reply and activity entries stay out of
+        // the wire and the record carries the collapsed line instead. Every page filters them, so the records
+        // are read on every page; only their wire form waits for the last page.
+        let (records, records_more) = self.wake_records(&target)?;
+        let quiet_turns = quiet_turn_ids(&records);
+        let (wake_records, wake_records_more): (Vec<Value>, bool) = if skip_metadata {
             (Vec::new(), false)
         } else {
-            self.wake_records(&target)?
+            (records.iter().map(wake_record_wire).collect(), records_more)
         };
-        // A quiet wake turn replied with the quiet token alone: its reply and activity entries stay out of
-        // the wire and the record carries the collapsed line instead.
-        let quiet_turns = quiet_turn_ids(&records);
-        let wake_records: Vec<Value> = records.iter().map(wake_record_wire).collect();
         // The attachments of every user message on the page, read in one store call.
         let mut attachments = attachments_by_entry(&self.store, &page.entries)?;
         let entries = page
