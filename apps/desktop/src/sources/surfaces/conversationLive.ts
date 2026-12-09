@@ -64,6 +64,12 @@ export const MAX_LIVE_CONVERSATION_PAGES = 50;
 /** Page size requested when the daemon advertises `conversation_light_pages` (DPES-1314). */
 const LIGHT_CONVERSATION_PAGE_SIZE = 1000;
 
+/** The first request of a cold read: the daemon's default page, so a short log is read whole (DPES-1314). */
+const FIRST_PAGE_SIZE = 100;
+
+/** The smallest page a too-large result shrinks to; a 5,000-sequence window then takes at most 50 pages. */
+const MIN_LIGHT_PAGE_SIZE = 100;
+
 /** Restarts of one transcript read after a clear lands mid-read. */
 const MAX_HISTORY_RESTARTS = 3;
 
@@ -572,12 +578,24 @@ export function createLiveConversation(
           // read from `latest_sequence - MAX_LIVE_SEQUENCE_SPAN`, so the newest entries and the
           // latest turn are always the ones shown. Sequences are shared by every conversation, so
           // this is a bound on the span, not an exact entry count.
+          // A page the daemon refuses as too large is asked for again from the same cursor, half as long.
+          let pageSize = LIGHT_CONVERSATION_PAGE_SIZE;
+          const fetchPage = async (first: boolean) => {
+            for (;;) {
+              const limit = first ? FIRST_PAGE_SIZE : pageSize;
+              const options = lightPages ? { limit, metadataOnLastPage: true } : undefined;
+              try {
+                return await api.conversationsGet(wire, after, epoch, options);
+              } catch (error) {
+                if (!lightPages || !(error instanceof DaemonError) || error.kind !== "result-too-large") throw error;
+                if (limit <= MIN_LIGHT_PAGE_SIZE) throw error;
+                pageSize = Math.max(MIN_LIGHT_PAGE_SIZE, Math.floor(limit / 2));
+              }
+            }
+          };
           for (let page = 0; page <= MAX_LIVE_CONVERSATION_PAGES; page++) {
             throwIfAborted(signal);
-            const pageOptions = lightPages
-              ? { limit: page === 0 && !resume ? 1 : LIGHT_CONVERSATION_PAGE_SIZE, metadataOnLastPage: true }
-              : undefined;
-            const result = await api.conversationsGet(wire, after, epoch, pageOptions);
+            const result = await fetchPage(page === 0 && !resume);
             throwIfAborted(signal);
             epoch ??= result.epoch;
             // A clear between pages changes the generation: this read mixes two logs, so it starts over.

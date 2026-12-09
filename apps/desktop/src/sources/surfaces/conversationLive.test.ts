@@ -317,13 +317,14 @@ function stubPagedLog(fake: FakeDaemon, turns: number, options: { gap?: number; 
   const lastTurn = turnFor(`t${turns}`, options.lastRunning ? "running" : "completed");
   fake.stub("conversations.get", (params: Record<string, unknown>) => {
     const after = typeof params.after_sequence === "number" ? params.after_sequence : 0;
+    const size = typeof params.limit === "number" ? params.limit : 100;
     const rest = log.filter((entry) => entry.sequence > after);
-    const entries = rest.slice(0, 100);
+    const entries = rest.slice(0, size);
     return {
       authority: "none",
       target: { kind: "global" },
       entries,
-      more: rest.length > 100,
+      more: rest.length > size,
       next_after_sequence: entries.at(-1)?.sequence ?? after,
       latest_sequence: latest,
       turn: lastTurn,
@@ -384,6 +385,37 @@ describe("live transcript of a very long log", () => {
     expect(result.data.entries.some((e) => e.text === "m1")).toBe(false);
     expect(result.data.entries.at(-1)).toMatchObject({ role: "coordinator", text: "r200", streaming: false });
     expect(result.data.entries.filter((e) => e.role === "user").at(-1)!.text).toBe("m200");
+  });
+
+  it("keeps the early turns of a sparse log that fits in the first page (DPES-1314)", async () => {
+    const fake = populate(new FakeDaemon());
+    const log = [
+      wire(1, "t1", "user_message", "early"),
+      wire(2, "t1", "turn_completed"),
+      wire(10_001, "t2", "user_message", "late"),
+      wire(10_002, "t2", "turn_completed"),
+    ];
+    fake.stub("conversations.get", (params: Record<string, unknown>) => {
+      const after = typeof params.after_sequence === "number" ? params.after_sequence : 0;
+      const size = typeof params.limit === "number" ? params.limit : 100;
+      const rest = log.filter((entry) => entry.sequence > after);
+      const entries = rest.slice(0, size);
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        entries,
+        more: rest.length > size,
+        next_after_sequence: entries.at(-1)?.sequence ?? after,
+        latest_sequence: 10_002,
+        turn: null,
+        epoch: "epoch-1",
+      };
+    });
+    const result = await (await live(fake)).conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.data.truncated).toBe(false);
+    expect(result.data.entries.filter((e) => e.role === "user").map((e) => e.text)).toEqual(["early", "late"]);
   });
 });
 
@@ -1005,7 +1037,7 @@ describe("abortable and lightweight transcript paging (DPES-1314)", () => {
     const calls = fake.callsTo("conversations.get").map((c) => c.params as Record<string, unknown>);
     expect(calls.length).toBeLessThanOrEqual(6);
     expect(calls).toHaveLength(6);
-    expect(calls[0]).toMatchObject({ limit: 1, metadata_on_last_page: true });
+    expect(calls[0]).toMatchObject({ limit: 100, metadata_on_last_page: true });
     expect(calls[0]).not.toHaveProperty("after_sequence");
     expect(calls[1]).toMatchObject({ after_sequence: 75_000, limit: 1000, metadata_on_last_page: true });
     for (const call of calls.slice(1)) {
@@ -1022,6 +1054,19 @@ describe("abortable and lightweight transcript paging (DPES-1314)", () => {
       expect(result.data.queued).toHaveLength(1);
       expect(result.data.retentionNotice).toEqual({ prunedCount: 10, retentionDays: 90 });
     }
+  });
+
+  it("asks again with half the page when the daemon refuses a page as too large (DPES-1314)", async () => {
+    const fake = populate(new FakeDaemon());
+    stubPagedLog(fake, 3, { lastRunning: true });
+    const session = await live(fake);
+    // The first read leaves its turn running, so the next read resumes from the cursor with a 1,000-entry page.
+    expect((await session.conversation.transcript({ kind: "global" })).status).toBe("ok");
+    fake.failNext("conversations.get", { code: -32016, message: "result exceeds size limit" });
+    const result = await session.conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+    const limits = fake.callsTo("conversations.get").map((c) => (c.params as Record<string, unknown>).limit);
+    expect(limits.slice(-2)).toEqual([1000, 500]);
   });
 
   it("omits limit and metadata_on_last_page when daemon does not advertise conversation_light_pages (AC7)", async () => {
