@@ -647,7 +647,7 @@ impl DaemonApi {
                 let target = request.target.to_store();
                 let (turn, applied) = self
                     .conversations
-                    .cancel(&target, &request.turn_id)
+                    .cancel_with_detail(&target, &request.turn_id, "user_stop")
                     .map_err(map_conversation_error)?;
                 Ok(json!({
                     "authority": "none",

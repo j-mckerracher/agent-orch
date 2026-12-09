@@ -3875,6 +3875,132 @@ fn a_chat_turn_records_provider_usage() {
     assert!(chat_receipt_exists(&store, &turn_id));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_one_shot_copilot_chat_turn_records_usage_receipts_without_cost() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let layout = Layout::new();
+    let stream_file = layout.data.join("copilot-usage-stream.jsonl");
+    std::fs::write(&stream_file, COPILOT_COMPLETED).unwrap();
+    let usage_source = layout.data.join("copilot-usage-source.json");
+    std::fs::write(
+        &usage_source,
+        r#"{"totalPremiumRequestCost":0.33,"totalNanoAiu":1500000000,
+            "providerModelMetrics":[
+                {"provider":{"id":"copilot"},"modelId":"claude-haiku-4.5",
+                 "metrics":{"usage":{"inputTokens":120,"outputTokens":30,"cacheReadTokens":40}}},
+                {"provider":{"id":"copilot"},"modelId":"gpt-5.4",
+                 "metrics":{"usage":{"inputTokens":15,"outputTokens":5}}}
+            ]}"#,
+    )
+    .unwrap();
+    let program = layout.data.join("fake-copilot-usage");
+    let body = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'GitHub Copilot CLI 1.0.113.'\n  exit 0\nfi\n\
+         if [ \"$1\" = \"--help\" ]; then\n  printf '%s\\n' --prompt --output-format --log-level --no-auto-update --no-ask-user --no-custom-instructions --disable-builtin-mcps --disallow-temp-dir --usage-output-file -C --additional-mcp-config --allow-tool --deny-tool --allow-all --assisted-approval --model --reasoning-effort --max-ai-credits\n  exit 0\nfi\n\
+         if [ \"$1\" = \"--acp\" ]; then\n\
+         while IFS= read -r line; do\n\
+         id=$(printf '%s' \"$line\" | /usr/bin/sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
+         case \"$line\" in\n\
+         *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\" ;;\n\
+         *'\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"s1\",\"models\":{{\"availableModels\":[{{\"modelId\":\"claude-haiku-4.5\",\"name\":\"Haiku\"}}]}}}}}}\\n' \"$id\" ;;\n\
+         *'\"session/set_config_option\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"configOptions\":[{{\"id\":\"reasoning_effort\",\"currentValue\":\"high\",\"options\":[{{\"value\":\"low\"}},{{\"value\":\"high\"}}]}}]}}}}\\n' \"$id\" ;;\n\
+         *'\"session/close\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\"; exit 0 ;;\n\
+         esac\n\
+         done\n  exit 0\nfi\n\
+         usage_file=''\n\
+         while [ $# -gt 0 ]; do\n\
+           if [ \"$1\" = \"--usage-output-file\" ]; then\n\
+             usage_file=\"$2\"\n\
+             shift 2\n\
+           else\n\
+             shift\n\
+           fi\n\
+         done\n\
+         if [ -n \"$usage_file\" ]; then\n\
+           /bin/cp '{usage}' \"$usage_file\"\n\
+         fi\n\
+         /bin/cat '{stream}'\n\
+         exit 0\n",
+        usage = usage_source.display(),
+        stream = stream_file.display(),
+    );
+    std::fs::write(&program, body).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let daemon = start(&layout, &[("AGENT_ORCH_COPILOT_PROGRAM", &text(&program))]);
+    let mut chat = Chat::open(&layout);
+    let sent = chat.send_choice(&global(), "hi", "m-1", json!({"agent": "github-copilot"}));
+    let turn_id = sent["turn"]["id"].as_str().unwrap().to_owned();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(reply(&page), "OK", "{page}");
+
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let mut usage_client = Chat::negotiate(&layout, &[Capability::Agents]);
+    let summary = usage_client.call(
+        "usage.summary",
+        json!({
+            "timezone": "UTC",
+            "utc_offset_seconds": 0,
+            "window_start_unix_ms": now - 3_600_000,
+            "window_end_unix_ms": now + 3_600_000,
+        }),
+    );
+    usage_client.relay.close();
+    let copilot = summary["result"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "github-copilot")
+        .unwrap_or_else(|| panic!("github-copilot missing from {summary}"));
+    assert_eq!(copilot["reported"]["input_tokens"], 135, "{copilot}");
+    assert_eq!(copilot["reported"]["output_tokens"], 35, "{copilot}");
+    assert_eq!(copilot["reported"]["cache_read_tokens"], 40, "{copilot}");
+    assert!(
+        copilot["reported"]["cache_write_tokens"].is_null(),
+        "{copilot}"
+    );
+    assert!(
+        copilot["reported"]["reasoning_tokens"].is_null(),
+        "{copilot}"
+    );
+    assert_eq!(copilot["reported"]["costs"], json!([]), "{copilot}");
+    assert_eq!(copilot["cost_status"], "unknown", "{copilot}");
+    stop(&layout, daemon, chat);
+
+    let store = store_after_stop(&layout);
+    for key in ["copilot-usage:claude-haiku-4.5", "copilot-usage:gpt-5.4"] {
+        let probe = ConversationUsageReceipt {
+            conversation_id: "conversation:global".into(),
+            turn_id: turn_id.clone(),
+            trigger: TurnTrigger::User,
+            receipt_key: key.into(),
+            reported_at_ms: 0,
+            input_tokens: Some(1),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cost: None,
+            model: None,
+        };
+        assert_eq!(
+            store.record_conversation_usage(&probe).unwrap(),
+            ReceiptOutcome::Unchanged,
+            "expected receipt {key} for turn {turn_id}"
+        );
+    }
+}
+
 #[test]
 fn monitoring_get_is_open_to_a_session_that_negotiated_it_and_carries_no_authority() {
     let layout = Layout::new();

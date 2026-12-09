@@ -153,7 +153,17 @@ interface StopControl {
  * One queued or running task. Collapsed it is a single compact row (state and objective), like the
  * wireframe's queue card; expanding it reveals the meta, the wait reason and the Stop control.
  */
-function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopControl; isNext: boolean }) {
+function QueueRow({
+  entry,
+  stop,
+  isNext,
+  linkToAgent = false,
+}: {
+  entry: QueueEntry;
+  stop: StopControl;
+  isNext: boolean;
+  linkToAgent?: boolean;
+}) {
   const [confirming, setConfirming] = useState(false);
   const stopId = useId();
   const confirmId = useId();
@@ -222,6 +232,16 @@ function QueueRow({ entry, stop, isNext }: { entry: QueueEntry; stop: StopContro
             </div>
           ) : (
             <div className="activity-row-actions">
+              {linkToAgent && (
+                <NavLink
+                  to={{ name: "global", view: "agents", taskId: entry.taskId }}
+                  className="activity-agent-link"
+                  data-testid={`activity-task-open-${entry.taskId}`}
+                  aria-label={`Open agent window for ${label}`}
+                >
+                  Open agent
+                </NavLink>
+              )}
               <Button
                 id={stopId}
                 variant="danger"
@@ -252,6 +272,7 @@ function TaskGroup({
   note,
   stop,
   nextId,
+  linkToAgent = false,
 }: {
   title: string;
   entries: QueueEntry[];
@@ -259,6 +280,7 @@ function TaskGroup({
   note?: string;
   stop: StopControl;
   nextId?: string;
+  linkToAgent?: boolean;
 }) {
   return (
     <div role="group" aria-label={title} className="activity-queue-group" data-testid={`activity-queue-${title.toLowerCase().replace(/\s+/g, "-")}`}>
@@ -271,7 +293,7 @@ function TaskGroup({
       ) : (
         <ul className="activity-list">
           {entries.map((entry) => (
-            <QueueRow key={entry.taskId} entry={entry} stop={stop} isNext={entry.taskId === nextId} />
+            <QueueRow key={entry.taskId} entry={entry} stop={stop} isNext={entry.taskId === nextId} linkToAgent={linkToAgent} />
           ))}
         </ul>
       )}
@@ -519,7 +541,7 @@ export function ActivityPanel() {
                   </p>
                 )}
                 {cloudRunning > 0 && <p className="activity-note">{cloudRunningLine(cloudRunning)}</p>}
-                <TaskGroup title="Running" entries={runningAll} empty="No tasks are running." stop={stop} />
+                <TaskGroup title="Running" entries={runningAll} empty="No tasks are running." stop={stop} linkToAgent />
                 <TaskGroup
                   title="Up next"
                   entries={upNextEntries}

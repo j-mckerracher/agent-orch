@@ -641,6 +641,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "decisions.reconcile",
             "tasks.discard",
             "tasks.message",
+            "tasks.steer",
             "tasks.recover",
             "tasks.force_start",
             "sessions.attach",
@@ -677,6 +678,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
     assert_eq!(method_capability("tasks.message"), Some(Capability::Tasks));
+    assert_eq!(method_capability("tasks.steer"), Some(Capability::Tasks));
     assert_eq!(method_capability("tasks.recover"), Some(Capability::Tasks));
     assert_eq!(
         method_capability("tasks.force_start"),
@@ -940,6 +942,106 @@ fn a_token_only_session_with_projects_cannot_set_defaults_but_reads_them() {
         Err(IpcError::Forbidden)
     ));
     assert_eq!(recorder.calls(), ["projects.get_defaults"]);
+    drop(token_only);
+    stop(dir.path(), daemon);
+}
+
+#[test]
+fn tasks_steer_and_tasks_message_steer_require_tasks_capability_and_approver_proof() {
+    let dir = TempDir::new().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let approver = new_secret();
+    let wrong = new_secret();
+    let daemon = serve(dir.path(), &recorder, Some(&approver));
+
+    let steering_requests = [
+        (
+            "tasks.steer",
+            json!({
+                "task_id": "task-fictitious-1",
+                "text": "focus on the parser",
+                "idempotency_key": "steer-key-1"
+            }),
+        ),
+        (
+            "tasks.message",
+            json!({
+                "task_id": "task-fictitious-1",
+                "text": "focus on the parser",
+                "delivery": "steer",
+                "idempotency_key": "message-steer-key-1"
+            }),
+        ),
+    ];
+    let malformed_params = json!({"task_id": 123});
+
+    // AC2: without Capability::Tasks, capability check runs before the approver gate.
+    for proof in [None, Some(&wrong), Some(&approver)] {
+        let mut no_tasks = connect(dir.path(), &[Capability::Health], proof);
+        for (method, params) in &steering_requests {
+            assert!(
+                matches!(
+                    no_tasks.call(method, params.clone()),
+                    Err(IpcError::UnsupportedCapability)
+                ),
+                "{method} was not refused as an unnegotiated capability"
+            );
+            assert!(
+                matches!(
+                    no_tasks.call(method, malformed_params.clone()),
+                    Err(IpcError::UnsupportedCapability)
+                ),
+                "{method} with malformed params was not refused as an unnegotiated capability"
+            );
+        }
+    }
+    assert!(recorder.calls().is_empty());
+
+    // AC1: with Capability::Tasks, absent or wrong approver proof fails with Forbidden
+    // for both well-formed and malformed params without dispatching either request.
+    for proof in [None, Some(&wrong)] {
+        let mut unapproved = connect(dir.path(), &[Capability::Health, Capability::Tasks], proof);
+        for (method, params) in &steering_requests {
+            assert!(
+                matches!(
+                    unapproved.call(method, params.clone()),
+                    Err(IpcError::Forbidden)
+                ),
+                "{method} was not refused without a valid approver proof"
+            );
+            assert!(
+                matches!(
+                    unapproved.call(method, malformed_params.clone()),
+                    Err(IpcError::Forbidden)
+                ),
+                "{method} with malformed params was not refused without a valid approver proof"
+            );
+        }
+    }
+    assert!(recorder.calls().is_empty());
+
+    // AC3: a valid approver session with Capability::Tasks dispatches both steering RPCs.
+    let mut approved = connect(
+        dir.path(),
+        &[Capability::Health, Capability::Tasks],
+        Some(&approver),
+    );
+    for (method, params) in &steering_requests {
+        let result = approved.call(method, params.clone()).unwrap();
+        assert_eq!(result["method"], *method);
+    }
+    assert_eq!(recorder.calls(), ["tasks.steer", "tasks.message"]);
+
+    // AC4: a token-only session with Capability::Tasks still dispatches read-only tasks.list.
+    let mut token_only = connect(dir.path(), &[Capability::Health, Capability::Tasks], None);
+    let list_result = token_only.call("tasks.list", Value::Null).unwrap();
+    assert_eq!(list_result["method"], "tasks.list");
+    assert_eq!(
+        recorder.calls(),
+        ["tasks.steer", "tasks.message", "tasks.list"]
+    );
+
+    drop(approved);
     drop(token_only);
     stop(dir.path(), daemon);
 }

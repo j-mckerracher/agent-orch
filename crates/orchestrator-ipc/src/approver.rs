@@ -100,8 +100,9 @@ impl ApproverSecret {
 /// `tasks.discard` (DPES-1108 phase 5) is the user's word that a task's committed work is not
 /// wanted, which is what lets that task be archived and its slot returned.
 ///
-/// `tasks.message` (DPES-1106) is the user's own words to a waiting worker, queued as the user's
-/// and not the orchestrator's.
+/// `tasks.message` (DPES-1106) and `tasks.steer` (DPES-1303) send the user's own words to a
+/// worker, queued as the user's and not the orchestrator's; both methods may send
+/// operator-authored steering to a running task.
 ///
 /// `sessions.attach`, `sessions.detach` and `sessions.steer` (DPES-1095) take the operator's
 /// single steer claim on a running session and send the operator's words into it. An agent
@@ -154,6 +155,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "decisions.reconcile",
     "tasks.discard",
     "tasks.message",
+    "tasks.steer",
     "tasks.recover",
     "tasks.force_start",
     "sessions.attach",

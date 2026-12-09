@@ -10,6 +10,7 @@ import type {
   ActionProposal,
   ConversationEntry,
   ConversationTranscript,
+  ConversationTurnInfo,
   Measured,
   ModelChoice,
   ModelProvider,
@@ -42,7 +43,7 @@ import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
 import { ModelPicker } from "./ModelPicker";
-import { NEW_UPDATE_TEXT, WAKE_RUNNING_TEXT, notifyingCount, placeWake, quietTurnIds, unseenFor } from "./monitoringModel";
+import { NEW_UPDATE_TEXT, WAKE_RUNNING_SEND_ONLY_TEXT, WAKE_RUNNING_TEXT, notifyingCount, placeWake, quietTurnIds, unseenFor } from "./monitoringModel";
 import { ModeDropdown, ModeNotes, type LastReplyMode } from "./ModeDropdown";
 import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
@@ -78,6 +79,30 @@ const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan
 // as invalid-params because the prompt must fit a Windows command line.
 const MAX_MESSAGE_BYTES = 8 * 1024;
 const utf8 = new TextEncoder();
+const EMPTY_ENTRIES: readonly ConversationEntry[] = [];
+
+/**
+ * True when the turn named by a send/steer receipt has finished, even if a later turn
+ * (such as a wake turn) has already become the latest turn. Decided from the transcript
+ * entries of that turn (a terminal status entry or a finished coordinator reply with no
+ * streaming entries remaining for that turn), or directly from `latestTurn` when it matches.
+ */
+function isReceiptTurnFinished(
+  turnId: string,
+  latestTurn: ConversationTurnInfo | null,
+  entries: readonly ConversationEntry[],
+): boolean {
+  if (latestTurn?.id === turnId) return latestTurn.state !== "running";
+  let hasTerminal = false;
+  for (const entry of entries) {
+    if (entry.turnId !== turnId) continue;
+    if (entry.streaming) return false;
+    if (entry.kind === "status" || (entry.kind === "message" && entry.role === "coordinator")) {
+      hasTerminal = true;
+    }
+  }
+  return hasTerminal;
+}
 
 interface SimulatedEntry {
   id: string;
@@ -120,17 +145,35 @@ export function WorkspaceView() {
 
   const stored = snapshot.workspace?.target ?? null;
   const known = stored !== null && options.some((option) => option.key === stored);
+  const [dismissedWorkstreamsAt, setDismissedWorkstreamsAt] = useState<string | null>(null);
   const workstreamsFailure = workstreams.status !== "ok" && workstreams.status !== "loading" ? workstreams : null;
+  const showWorkstreamsFailure =
+    workstreamsFailure !== null && dismissedWorkstreamsAt !== workstreamsFailure.observedAt;
   const resolved = resolveKey(stored, known, workstreams.status === "loading");
   const option = options.find((item) => item.key === resolved) ?? fallbackOption(resolved, live);
 
   return (
     <div className="ws-root">
       <h1 className="ws-visually-hidden">Orchestrator Workspace</h1>
-      {workstreamsFailure !== null && (
+      {showWorkstreamsFailure && (
         <p role="status" className="ws-note">
-          Conversations could not be listed: {workstreamsFailure.reason}
-          {" "}· observed <time dateTime={workstreamsFailure.observedAt}>{formatAge(workstreamsFailure.observedAt, workstreamsFailure.ageMs, Date.now())}</time>
+          Conversations could not be listed: {workstreamsFailure.reason}{" "}
+          · observed{" "}
+          <time dateTime={workstreamsFailure.observedAt}>
+            {formatAge(workstreamsFailure.observedAt, workstreamsFailure.ageMs, Date.now())}
+          </time>{" "}
+          <Button
+            variant="quiet"
+            onClick={() => {
+              setDismissedWorkstreamsAt(null);
+              reloadWorkstreams();
+            }}
+          >
+            Retry
+          </Button>{" "}
+          <Button variant="quiet" onClick={() => setDismissedWorkstreamsAt(workstreamsFailure.observedAt)}>
+            Dismiss
+          </Button>
         </p>
       )}
       <Conversation
@@ -474,23 +517,27 @@ function Conversation({
   const wakeRunning = running && turn?.trigger === "wake";
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
+  const transcriptEntries = transcript.status === "ok" ? transcript.data.entries : EMPTY_ENTRIES;
   useEffect(() => {
     if (!running && !awaitingDaemon) return;
     const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
     return () => clearTimeout(timer);
   }, [running, awaitingDaemon, nonce]);
-  // Clear the "Waiting for the orchestrator's reply" receipt once its turn is no longer running.
+  // Clear the "Waiting for the orchestrator's reply" receipt once its named turn is finished,
+  // even when a later turn (such as a wake turn) has already become the latest turn. The ID is kept
+  // until its action is done, so a turn that ends while the action is still pending still clears it.
   useEffect(() => {
-    if (!turn || turn.state === "running") return;
-    if (sendReceiptTurn.current[option.key] === turn.id) {
+    const sendId = sendReceiptTurn.current[option.key];
+    if (sendId && sendAction.state.phase === "done" && isReceiptTurnFinished(sendId, turn, transcriptEntries)) {
       sendReceiptTurn.current[option.key] = null;
-      if (sendAction.state.phase === "done" && sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
+      if (sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
     }
-    if (steerReceiptTurn.current[option.key] === turn.id) {
+    const steerId = steerReceiptTurn.current[option.key];
+    if (steerId && steerAction.state.phase === "done" && isReceiptTurnFinished(steerId, turn, transcriptEntries)) {
       steerReceiptTurn.current[option.key] = null;
-      if (steerAction.state.phase === "done" && steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
+      if (steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
     }
-  }, [option.key, turn?.id, turn?.state, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
+  }, [option.key, turn, transcriptEntries, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
 
   // Mark this conversation's updates seen once it is on screen and rendered (debounced 1 s), then read the counts again.
   const unseenHere = monitoring.supported ? unseenFor(monitoring.state, target) : 0;
@@ -772,16 +819,28 @@ function Conversation({
     const cancelTurn = surfaces.conversation.cancel;
     if (!turn || !cancelTurn) return;
     const key = option.key;
-    await cancelActions.run(key, "Canceling…", async (): Promise<Outcome> => {
+    // A background check is stopped, not a reply. Its wording is chosen now, so the feedback stays
+    // accurate after the wake banner has gone.
+    const background = turn.trigger === "wake";
+    await cancelActions.run(key, background ? "Stopping…" : "Canceling…", async (): Promise<Outcome> => {
       try {
         const result = await cancelTurn(target, turn.id);
         setNonce((value) => value + 1);
+        if (background) {
+          return {
+            kind: "committed",
+            text: result.applied
+              ? "Stopped the background check. It will check again later."
+              : "The background check had already finished; nothing was stopped.",
+          };
+        }
         return {
           kind: "committed",
           text: result.applied ? "Canceled the reply." : "The reply had already finished; nothing was canceled.",
         };
       } catch (thrown) {
-        throw new Error(failureText("Canceling the reply", asDaemonError(thrown)));
+        const what = background ? "Stopping the background check" : "Canceling the reply";
+        throw new Error(failureText(what, asDaemonError(thrown)));
       }
     });
   };
@@ -1019,9 +1078,14 @@ function Conversation({
         </p>
       )}
       {wakeRunning && (
-        <p role="status" className="ws-note ws-runtime">
-          {WAKE_RUNNING_TEXT}
-        </p>
+        <div role="status" className="ws-note ws-runtime act-live">
+          <span>{surfaces.conversation.cancel ? WAKE_RUNNING_TEXT : WAKE_RUNNING_SEND_ONLY_TEXT}</span>
+          {surfaces.conversation.cancel && (
+            <Button variant="quiet" pending={cancelAction.pending} onClick={() => void cancel()}>
+              {cancelAction.pending ? "Stopping…" : "Stop"}
+            </Button>
+          )}
+        </div>
       )}
       {(userRunning || cancelAction.state.phase !== "idle") && (
         <div className="ws-note ws-runtime act-live">
@@ -1094,6 +1158,9 @@ function Conversation({
                 {failureText("Saving the chat settings", composerFailure.error)}{" "}
                 <Button variant="quiet" onClick={() => setComposerRetry((value) => value + 1)}>
                   Retry
+                </Button>{" "}
+                <Button variant="quiet" onClick={() => setComposerFailure(null)}>
+                  Dismiss
                 </Button>
               </Notice>
             )}
