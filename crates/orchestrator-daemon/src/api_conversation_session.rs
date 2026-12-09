@@ -72,6 +72,10 @@ const ESTIMATE_BYTES: u64 = 300 * 1024;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a session process gets to end once its input closes, so its exit reason can be read.
 const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a dropped session's retirement is waited for, so its last usage is recorded first.
+const DROP_WAIT: Duration = Duration::from_secs(10);
+
 /// The most handoff text a session keeps. The store refuses more.
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 /// Session model names the store accepts: 1 to 128 bytes.
@@ -243,7 +247,8 @@ impl Gauges {
         };
         self.prompt_tokens.store(used, Ordering::Release);
         self.window.store(size, Ordering::Release);
-        self.occupancy_known.store(reading.is_some(), Ordering::Release);
+        self.occupancy_known
+            .store(reading.is_some(), Ordering::Release);
     }
 
     fn observe_turn(&self, source: Option<TurnGaugeSource>, state: &mut PumpState) {
@@ -460,17 +465,25 @@ impl SessionManager {
 
     /// Ends the target's session with no handoff. The record keeps what the next session needs. A
     /// cleared conversation and a removed coordinator both end this way. A handoff still pending
-    /// for the scope is forgotten, so the next session never starts with cleared text.
+    /// for the scope is forgotten, so the next session never starts with cleared text. Returns
+    /// once the session has ended, or after `DROP_WAIT`, so its last usage is recorded first.
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         let scope = scope_of(target);
-        let mut registry = lock(&self.registry);
-        registry.retiring.remove(&scope);
-        if let Some(live) = registry.live.remove(&scope) {
-            let _ = live.commands.send(Command::Retire {
-                reason: "dropped",
-                handoff: None,
-                done: None,
-            });
+        let waiting = {
+            let mut registry = lock(&self.registry);
+            registry.retiring.remove(&scope);
+            registry.live.remove(&scope).map(|live| {
+                let (done, waiting) = mpsc::channel();
+                let _ = live.commands.send(Command::Retire {
+                    reason: "dropped",
+                    handoff: None,
+                    done: Some(done),
+                });
+                waiting
+            })
+        };
+        if let Some(waiting) = waiting {
+            let _ = waiting.recv_timeout(DROP_WAIT);
         }
     }
 
@@ -684,7 +697,6 @@ impl Session {
         // Held until the turn ends, which frees the place it took.
         let _slot = slot;
         sink.activity_begin();
-        self.last_turn = Some(sink.clone());
         let kept = self
             .run_turn(
                 &request,
@@ -708,9 +720,13 @@ impl Session {
         timeout: Duration,
         unverified: bool,
     ) -> bool {
+        // Read what the agent wrote between turns. Its usage goes to the turn that ended last, and
+        // occupancy over the threshold rotates this session before the prompt is written.
+        self.record_late_usage();
         // A process that exited between turns is rebuilt from the record: the rebuilt one has none
-        // of the earlier exchanges, so its prompt carries the whole window.
-        let rebuilt = self.child_gone();
+        // of the earlier exchanges, so its prompt carries the whole window. A session over the
+        // rotation threshold is rebuilt the same way.
+        let rebuilt = self.child_gone() || self.gauges.rotation_due();
         if rebuilt {
             self.teardown().await;
             let launch = self.first.take().or_else(|| self.next_launch());
@@ -746,7 +762,7 @@ impl Session {
             None => Sent::Refused("no session process".to_owned()),
         };
         match sent {
-            Sent::Delivered => {}
+            Sent::Delivered => self.last_turn = Some(sink.clone()),
             Sent::Refused(error) => {
                 eprintln!(
                     "orchestrator-daemon: session turn not sent: {}",
@@ -890,7 +906,8 @@ impl Session {
     }
 
     /// Records usage the agent reported that no turn drained, against the turn that ended last.
-    /// It arrives between turns or after the last one, so it has no turn of its own.
+    /// It arrives between turns or after the last one, so it has no turn of its own. Context
+    /// occupancy it reports updates the rotation gauges, so an over-threshold session rotates.
     fn record_late_usage(&mut self) {
         let Some(child) = self.child.as_mut() else {
             return;
@@ -898,6 +915,9 @@ impl Session {
         let reports = child.agent().take_usage();
         if let (Some(turn), false) = (self.last_turn.as_ref(), reports.is_empty()) {
             turn.usage(reports);
+        }
+        if let TurnGaugeSource::Copilot(Some(occupancy)) = child.gauge_source() {
+            self.gauges.observe_occupancy(Some(occupancy));
         }
     }
 
