@@ -419,53 +419,92 @@ test("runMarkdown invokes pinned markdownlint-cli and reports MD034 failures", (
   assert.match(res.messages[0], /docs\/a\.md/);
 });
 
-test("runSecrets reports missing gitleaks, clean pass, and scanner failures", () => {
+test("runSecrets reports missing gitleaks", () => {
   const missing = runSecrets("origin/main", {
     run: (cmd) => (cmd === "gitleaks" ? failRes(1, "", { notFound: true }) : ok()),
   });
   assert.equal(missing.status, "FAIL");
   assert.deepEqual(missing.messages, ["gitleaks is not installed; install it and rerun"]);
+});
 
+test("runSecrets scans a clean clone of HEAD and removes its temp dirs on success", () => {
+  const made = [];
+  const removed = [];
+  const calls = [];
   const warnings = [];
-  let removedTemp = null;
-  const clean = runSecrets("origin/main", {
+  const res = runSecrets("origin/main", {
     homeDir: "/fake-home",
-    exists: () => true,
-    makeTempDir: () => "/tmp/fake-evidence",
-    removeDir: (p) => {
-      removedTemp = p;
+    makeTempDir: () => {
+      const dir = `/tmp/fake-${made.length}`;
+      made.push(dir);
+      return dir;
     },
+    removeDir: (p) => removed.push(p),
     log: (m) => warnings.push(m),
     run: (cmd, args) => {
+      calls.push([cmd, args]);
       if (cmd === "gitleaks" && args[0] === "version") return ok(`${GITLEAKS_VERSION}\n`);
       if (cmd === "git" && args[0] === "rev-parse") return ok("deadbeef\n");
       return ok();
     },
   });
-  assert.equal(clean.status, "PASS");
+  assert.equal(res.status, "PASS");
   assert.deepEqual(warnings, []);
-  assert.equal(removedTemp, "/tmp/fake-evidence");
+  const [, scan] = calls.find(([cmd, args]) => cmd === "node" && args[1] === "scan");
+  assert.equal(scan[scan.indexOf("--repo") + 1], made[0]);
+  assert.deepEqual(removed.sort(), [...made].sort());
+});
 
-  const leaky = runSecrets("origin/main", {
+test("runSecrets keeps the gate report on failure and names where it is", () => {
+  const made = [];
+  const removed = [];
+  const res = runSecrets("origin/main", {
     homeDir: "/fake-home",
-    exists: () => true,
-    makeTempDir: () => "/tmp/fake-evidence-2",
+    makeTempDir: () => {
+      const dir = `/tmp/fake-${made.length}`;
+      made.push(dir);
+      return dir;
+    },
+    removeDir: (p) => removed.push(p),
+    log: () => {},
+    run: (cmd, args) => {
+      if (cmd === "gitleaks" && args[0] === "version") return ok(`${GITLEAKS_VERSION}\n`);
+      if (cmd === "node" && args[1] === "scan") return failRes(1, "trivy reported findings");
+      if (cmd === "git" && args[0] === "rev-parse") return ok("deadbeef\n");
+      return ok();
+    },
+  });
+  assert.equal(res.status, "FAIL");
+  assert.deepEqual(res.messages, [
+    `security gate exit 1: trivy reported findings; report kept at ${join(made[1], "security-gate-report.json")}`,
+  ]);
+  assert.deepEqual(removed, [made[0]]);
+});
+
+test("runSecrets reports a version mismatch, gitleaks findings, and a failed scanner install", () => {
+  const warnings = [];
+  const res = runSecrets("origin/main", {
+    homeDir: "/fake-home",
+    makeTempDir: () => "/tmp/unused",
     removeDir: () => {},
     log: (m) => warnings.push(m),
     run: (cmd, args) => {
       if (cmd === "gitleaks" && args[0] === "version") return ok("8.29.0\n");
       if (cmd === "gitleaks" && args[0] === "git") return failRes(1, "leaks found: 1");
-      if (cmd === "git" && args[0] === "rev-parse") return ok("deadbeef\n");
+      if (cmd === "node" && args[1] === "install") return failRes(1, "download failed: HTTP 503");
       return ok();
     },
   });
-  assert.equal(leaky.status, "FAIL");
+  assert.equal(res.status, "FAIL");
   assert.match(warnings[0], /WARN gitleaks 8\.29\.0 differs from CI's 8\.30\.1/);
-  assert.match(leaky.messages[0], /gitleaks exit 1: leaks found: 1/);
+  assert.deepEqual(res.messages, [
+    "gitleaks exit 1: leaks found: 1",
+    "could not install scanners: download failed: HTTP 503",
+  ]);
 });
 
 test("main exit codes, summary, --skip, usage error, and fetch/base-ref handling", async () => {
-  const gitStub = ({ fetchExit = 0, refExit = 0, diffOut = "docs/guide.md\n" } = {}) => (cmd, args) => {
+  const gitStub = ({ fetchExit = 0, refExit = 0, diffOut = "docs/guide.md\0" } = {}) => (cmd, args) => {
     assert.equal(cmd, "git");
     if (args[0] === "fetch") return fetchExit === 0 ? ok() : failRes(1, "offline");
     if (args[0] === "rev-parse") return refExit === 0 ? ok("abc123\n") : failRes(1, "not found");
@@ -497,7 +536,7 @@ test("main exit codes, summary, --skip, usage error, and fetch/base-ref handling
   const passLines = [];
   const passRunners = Object.fromEntries(CHECKS.map((c) => [c, () => ({ status: "PASS" })]));
   const passCode = await main(["--skip", "markdown"], {
-    run: gitStub({ fetchExit: 1, diffOut: "docs/guide.md\n" }),
+    run: gitStub({ fetchExit: 1, diffOut: "docs/guide.md\0" }),
     log: (l) => passLines.push(l),
     runners: passRunners,
   });
@@ -511,7 +550,7 @@ test("main exit codes, summary, --skip, usage error, and fetch/base-ref handling
   // Any FAIL -> exit 1 with summary
   const failLines = [];
   const failCode = await main([], {
-    run: gitStub({ diffOut: "docs/guide.md\n" }),
+    run: gitStub({ diffOut: "docs/guide.md\0" }),
     log: (l) => failLines.push(l),
     runners: {
       ...passRunners,
@@ -521,4 +560,24 @@ test("main exit codes, summary, --skip, usage error, and fetch/base-ref handling
   assert.equal(failCode, 1);
   assert.ok(failLines.includes("FAIL migrations: prefix 0200 is used by 0200_a.sql, 0200_b.sql"));
   assert.ok(failLines.includes("pre-push: 4 passed, 1 failed, 2 skipped"));
+});
+
+test("main keeps deleted and non-ASCII paths in the check selection", async () => {
+  const logs = [];
+  const seen = [];
+  const passAll = Object.fromEntries(CHECKS.map((c) => [c, () => ({ status: "PASS" })]));
+  const code = await main([], {
+    run: (cmd, args) => (args[0] === "diff" ? ok("crates/a/src/gone.rs\0docs/café.md\0") : ok("abc123\n")),
+    log: (l) => logs.push(l),
+    runners: {
+      ...passAll,
+      markdown: ({ changed }) => {
+        seen.push(...changed);
+        return { status: "PASS" };
+      },
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(seen, ["crates/a/src/gone.rs", "docs/café.md"]);
+  assert.ok(logs.includes("PASS cargo-check"));
 });

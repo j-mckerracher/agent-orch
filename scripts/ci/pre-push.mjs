@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const CHECKS = [
@@ -63,13 +63,22 @@ export const lastLines = (text, count = 20) => {
   return lines.slice(-count);
 };
 
+// On Windows npm and npx are .cmd shims, which only cmd.exe runs, and cmd.exe re-parses the arguments: a file
+// name such as "a&b.md" would start a second command. Run the npm CLI entry point through node instead.
+// shortcut: assumes npm sits beside node.exe, as in standard Windows installs; resolve npm's prefix if a layout differs.
+const npmCliEntry = (cmd) => join(dirname(process.execPath), "node_modules", "npm", "bin", `${cmd}-cli.js`);
+
 export const defaultRun = (cmd, args = [], opts = {}) => {
-  const res = spawnSync(cmd, args, {
+  const viaNode = process.platform === "win32" && /^np[mx]$/.test(cmd);
+  const entry = viaNode ? npmCliEntry(cmd) : null;
+  if (entry !== null && !existsSync(entry)) {
+    return { exit: 1, stdout: "", stderr: "", output: `${entry} not found`, notFound: true, error: null };
+  }
+  const res = spawnSync(viaNode ? process.execPath : cmd, viaNode ? [entry, ...args] : args, {
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === "win32" && /^np[mx]$/.test(cmd),
   });
   const notFound = res.error?.code === "ENOENT";
   const stdout = res.stdout ?? "";
@@ -395,9 +404,8 @@ export const runSecrets = (
   {
     run = defaultRun,
     homeDir = homedir(),
-    exists = existsSync,
     makeTempDir = () => mkdtempSync(join(tmpdir(), "motif-mcao-pre-push-")),
-    removeDir = (p) => rmSync(p, { recursive: true, force: true }),
+    removeDir = (p) => rmSync(p, { recursive: true, force: true, maxRetries: 5 }),
     log = console.log,
   } = {},
 ) => {
@@ -428,47 +436,58 @@ export const runSecrets = (
     failures.push(`gitleaks exit ${r.exit}${tail ? `: ${tail}` : ""}`);
   }
 
+  // shortcut: reinstalls the scanners and the Trivy DB on every run; a reused cache goes stale (the gate refuses
+  // Trivy data older than 24 h) or keeps an old pin. Add a freshness check before reuse if pushes get slow.
   const scanners = join(homeDir, ".cache", "motif-mcao-pre-push", "scanners");
-  let scannersReady = exists(scanners);
-  if (!scannersReady) {
-    const inst = run("node", ["scripts/security/gate.mjs", "install", "--dest", scanners]);
-    if (inst.exit !== 0) {
-      failures.push("could not install scanners");
-    } else {
-      scannersReady = true;
-    }
+  const inst = run("node", ["scripts/security/gate.mjs", "install", "--dest", scanners]);
+  if (inst.exit !== 0) {
+    const tail = lastLines(inst.output).join(" | ");
+    return fail([...failures, `could not install scanners${tail ? `: ${tail}` : ""}`]);
   }
 
-  if (scannersReady) {
-    const baseRev = run("git", ["rev-parse", base]);
-    const headRev = run("git", ["rev-parse", "HEAD"]);
-    if (baseRev.exit !== 0 || headRev.exit !== 0) {
-      failures.push("could not resolve git revisions for security gate");
+  const baseRev = run("git", ["rev-parse", base]);
+  const headRev = run("git", ["rev-parse", "HEAD"]);
+  if (baseRev.exit !== 0 || headRev.exit !== 0) {
+    return fail([...failures, "could not resolve git revisions for security gate"]);
+  }
+  const baseSha = baseRev.stdout.trim();
+  const headSha = headRev.stdout.trim();
+
+  // The gate refuses a dirty tree, and a development checkout always holds ignored dependencies or build output,
+  // so the scan runs on a disposable clone of the committed HEAD.
+  const clone = makeTempDir();
+  try {
+    const cloned = run("git", ["clone", "--local", "--no-checkout", "--quiet", ".", clone]);
+    const checkedOut = cloned.exit === 0 ? run("git", ["-C", clone, "checkout", "--quiet", "--detach", headSha]) : cloned;
+    if (checkedOut.exit !== 0) {
+      const tail = lastLines(checkedOut.output).join(" | ");
+      failures.push(`could not check out HEAD for the security gate${tail ? `: ${tail}` : ""}`);
     } else {
       const evidence = makeTempDir();
-      try {
-        const g = run("node", [
-          "scripts/security/gate.mjs",
-          "scan",
-          "--repo",
-          ".",
-          "--base",
-          baseRev.stdout.trim(),
-          "--head",
-          headRev.stdout.trim(),
-          "--scanners",
-          scanners,
-          "--evidence-dir",
-          evidence,
-        ]);
-        if (g.exit !== 0) {
-          const tail = lastLines(g.output).join(" | ");
-          failures.push(`security gate exit ${g.exit}${tail ? `: ${tail}` : ""}`);
-        }
-      } finally {
+      const g = run("node", [
+        "scripts/security/gate.mjs",
+        "scan",
+        "--repo",
+        clone,
+        "--base",
+        baseSha,
+        "--head",
+        headSha,
+        "--scanners",
+        scanners,
+        "--evidence-dir",
+        evidence,
+      ]);
+      if (g.exit !== 0) {
+        const tail = lastLines(g.output).join(" | ");
+        const report = join(evidence, "security-gate-report.json");
+        failures.push(`security gate exit ${g.exit}${tail ? `: ${tail}` : ""}; report kept at ${report}`);
+      } else {
         removeDir(evidence);
       }
     }
+  } finally {
+    removeDir(clone);
   }
 
   return failures.length === 0 ? pass() : fail(failures);
@@ -647,15 +666,14 @@ export const main = async (
     return 1;
   }
 
-  const diffRes = run("git", ["diff", "--name-only", "--diff-filter=d", `${opts.base}...HEAD`]);
+  const diffRes = run("git", ["diff", "--name-only", "-z", "--no-renames", `${opts.base}...HEAD`]);
   if (diffRes.exit !== 0) {
     log(`FAIL all: git diff failed for ${opts.base}...HEAD`);
     return 1;
   }
-  const changed = diffRes.stdout
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  // NUL-delimited, so Git does not quote non-ASCII names. Deletions and both sides of a rename count, so a
+  // removed Rust or TypeScript file still triggers its compile check.
+  const changed = diffRes.stdout.split("\0").filter(Boolean);
 
   const checkRunners = {
     secrets: () => runSecrets(opts.base, { run, log }),
