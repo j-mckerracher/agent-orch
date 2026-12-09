@@ -44,6 +44,7 @@ use crate::mcp_wiring::{copilot_mcp_allow_rules, copilot_mcp_config_json, McpWir
 use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::task_session::TaskFlags;
+use crate::usage::UsageReport;
 use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
 use orchestrator_runtime::process_tree::RunMarker;
 
@@ -438,6 +439,7 @@ fn spawn_copilot_handle(
     request: AgentLaunchRequest,
     run: Option<CopilotRun>,
 ) -> Result<CopilotHandle> {
+    let usage_pending = run.is_some() && !is_resumed_args(&request.args);
     let sup = ChildSupervisor::launch(&LaunchRequest {
         git_guard: request.git_guard,
         program: request.program,
@@ -452,8 +454,17 @@ fn spawn_copilot_handle(
         cancelled: false,
         code: None,
         exited: false,
-        _run: run,
+        usage_pending,
+        run,
     })
+}
+
+/// True when the CLI arguments resume an existing Copilot session rather than
+/// starting a fresh run. Resumed runs keep their existing accounting and do not
+/// emit receipts from `--usage-output-file`.
+fn is_resumed_args(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--resume" || arg.starts_with("--resume=") || arg == "--continue")
 }
 
 /// Argument pairs in order: each flag followed by its value.
@@ -621,8 +632,12 @@ struct CopilotHandle {
     code: Option<i32>,
     /// True once `SessionExited` has been emitted.
     exited: bool,
+    /// True when the run's usage file should be read once the process has stopped: after an
+    /// observed exit, or after a cancel, which stops the process before it returns. False for
+    /// resumed runs, runs without a `CopilotRun`, or after the file was read.
+    usage_pending: bool,
     /// Declared last, so the child is stopped before its directory is removed.
-    _run: Option<CopilotRun>,
+    run: Option<CopilotRun>,
 }
 
 #[async_trait]
@@ -663,6 +678,20 @@ impl AgentHandle for CopilotHandle {
                 None => return Ok(None),
             }
         }
+    }
+
+    fn take_usage(&mut self) -> Vec<UsageReport> {
+        // A cancel returns once the process is stopped, so its usage file is final by then.
+        if !(self.exited || self.cancelled) || !self.usage_pending {
+            return Vec::new();
+        }
+        self.usage_pending = false;
+        let Some(run) = self.run.as_ref() else {
+            return Vec::new();
+        };
+        read_usage(&run.usage_file())
+            .map(|usage| usage.to_reports())
+            .unwrap_or_default()
     }
 
     async fn cancel(&mut self) -> Result<()> {

@@ -1,0 +1,6 @@
+{
+  "fixture_version": "1",
+  "declared_scope": "run_delta",
+  "allowed_baseline_sources": [],
+  "pre_resume_baseline": null
+}

@@ -2,9 +2,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::{AgentExit, CopilotSignIn, ImageInput};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::retention::DAY_MS;
+use orchestrator_ipc::{CallContext, Capability};
 use orchestrator_store::{ConversationTarget, DispatchDefaults, Store, TurnOutcome, TurnTrigger};
 
 use super::super::conversation_agent::{fail_agent_turn, GITHUB_COPILOT};
@@ -111,6 +113,14 @@ impl ConversationRuntime for TestRuntime {
         self.identity.clone()
     }
 
+    fn permission(
+        &self,
+        _choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Result<Option<ResolvedMode>, RuntimeFailure> {
+        Ok(modes::resolve("codex", mode))
+    }
+
     fn images_refusal(
         &self,
         _target: &ConversationTarget,
@@ -213,6 +223,20 @@ fn send(api: &DaemonApi, target: Value, text: &str, key: &str) -> Result<Value, 
     )
 }
 
+/// `send` from a session that negotiated `orchestrator_actions`: its action block is parsed.
+fn send_with_actions(
+    api: &DaemonApi,
+    target: Value,
+    text: &str,
+    key: &str,
+) -> Result<Value, RpcError> {
+    api.dispatch_in(
+        "conversations.send",
+        json!({"target": target, "text": text, "idempotency_key": key}),
+        &CallContext::new(&[Capability::OrchestratorActions]),
+    )
+}
+
 fn get(api: &DaemonApi, target: Value, after: i64) -> Value {
     api.dispatch(
         "conversations.get",
@@ -288,7 +312,7 @@ fn a_reply_streams_in_order_and_is_correlated_with_its_message() {
 fn malformed_action_block_reason_is_stored_on_the_turn_and_next_snapshot() {
     let runtime = TestRuntime::new(Mode::Reply(vec!["```mcao-actions\n{not json}\n```".into()]));
     let (_directory, api) = pinned(runtime.clone());
-    send(&api, global(), "first", "k1").unwrap();
+    send_with_actions(&api, global(), "first", "k1").unwrap();
 
     let page = get(&api, global(), 0);
     assert_eq!(page["turn"]["action_block"], "rejected");
@@ -306,7 +330,7 @@ fn malformed_action_block_reason_is_stored_on_the_turn_and_next_snapshot() {
         "action_block_parse_error: malformed"
     );
 
-    send(&api, global(), "second", "k2").unwrap();
+    send_with_actions(&api, global(), "second", "k2").unwrap();
     let context = runtime.requests.lock().unwrap()[1].1.clone().unwrap();
     assert!(
         context.contains("action_block_parse_error: malformed"),
@@ -323,7 +347,7 @@ fn an_overflowed_action_block_keeps_visible_prose_and_stores_its_reason() {
     );
     let runtime = TestRuntime::new(Mode::Reply(vec![reply]));
     let (_directory, api) = pinned(runtime);
-    send(&api, global(), "first", "k1").unwrap();
+    send_with_actions(&api, global(), "first", "k1").unwrap();
 
     let page = get(&api, global(), 0);
     let visible_reply = page["entries"]

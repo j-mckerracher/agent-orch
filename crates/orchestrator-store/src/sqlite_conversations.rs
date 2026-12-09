@@ -203,6 +203,9 @@ pub struct ConversationTurn {
     pub action_rejections: Option<String>,
     /// What opened the turn: a user message, or an automatic wake (DPES-1105 phase 3).
     pub trigger: TurnTrigger,
+    /// Daemon-chosen detail recorded on the turn's terminal entry (for example `user_stop`),
+    /// or `None` when the turn is still running or finished with no detail.
+    pub detail: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -333,6 +336,7 @@ macro_rules! turn_columns {
     () => {
         "id, conversation_id, state, error_code, runtime_name, runtime_version, reply_bytes, \
          permission_level, permission_profile, action_block, action_rejections, trigger_kind, \
+         (SELECT body FROM conversation_entries WHERE id = conversation_turns.id || ':end') AS detail, \
          created_at, updated_at"
     };
 }
@@ -1756,6 +1760,8 @@ fn decode_turn(row: SqliteRow) -> Result<ConversationTurn, StoreError> {
         .map(|name| ActionBlockOutcome::parse(&name))
         .transpose()?;
     let trigger: String = row.try_get("trigger_kind")?;
+    let detail: Option<String> = row.try_get("detail")?;
+    let detail = detail.filter(|value| !value.is_empty());
     Ok(ConversationTurn {
         id: row.try_get("id")?,
         conversation_id: row.try_get("conversation_id")?,
@@ -1769,6 +1775,7 @@ fn decode_turn(row: SqliteRow) -> Result<ConversationTurn, StoreError> {
         action_block,
         action_rejections: row.try_get("action_rejections")?,
         trigger: TurnTrigger::from_column(&trigger)?,
+        detail,
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
     })

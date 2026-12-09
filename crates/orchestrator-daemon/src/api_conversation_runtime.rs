@@ -2120,6 +2120,16 @@ impl ConversationService {
         self.stop_turn(target, turn_id, "", false)
     }
 
+    /// Close a running turn as canceled and record `detail` on its terminal entry.
+    pub(crate) fn cancel_with_detail(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        detail: &str,
+    ) -> Result<(ConversationTurn, bool), ConversationError> {
+        self.stop_turn(target, turn_id, detail, false)
+    }
+
     /// Gracefully interrupt a running turn without auto-draining queued messages.
     pub(crate) fn interrupt(
         &self,

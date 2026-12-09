@@ -8,13 +8,19 @@
 //!
 //! Shape verified against Copilot CLI 1.0.109 (`tests/fixtures/copilot/usage.json`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::usage::UsageReport;
+
 /// `totalNanoAiu` counts nano-AI-credits: one AI credit is 1e9 of them.
 const NANO_AIU_PER_CREDIT: f64 = 1_000_000_000.0;
+const RECEIPT_KEY_PREFIX: &str = "copilot-usage:";
+/// Matches `usage_receipts` and `conversation_usage_receipts` receipt-key limit.
+const MAX_RECEIPT_KEY_BYTES: usize = 128;
 
 /// Token counts for one model the session used.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -24,6 +30,19 @@ pub struct CopilotModelUsage {
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+}
+
+impl CopilotModelUsage {
+    fn has_any_tokens(&self) -> bool {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
 }
 
 /// Usage for one Copilot session.
@@ -36,6 +55,78 @@ pub struct CopilotUsage {
     pub ai_credits: Option<f64>,
     /// Per-model tokens from `providerModelMetrics`.
     pub models: Vec<CopilotModelUsage>,
+}
+
+impl CopilotUsage {
+    /// Converts each model entry with at least one token count into a
+    /// [`UsageReport`]. Unknown counts stay `None` and `cost` is always `None`
+    /// because Copilot reports premium requests and AI credits, never USD.
+    ///
+    /// Duplicate `model_id` entries keep separate receipts with `#2`, `#3`, ...
+    /// suffixes so no provider-reported counts are dropped or fabricated by
+    /// summing across unknown (`None`) buckets. A key is never reused, even when
+    /// a model id already ends in such a suffix.
+    pub fn to_reports(&self) -> Vec<UsageReport> {
+        let mut occurrences: HashMap<&str, usize> = HashMap::new();
+        let mut keys: HashSet<String> = HashSet::new();
+        let mut reports = Vec::new();
+        for model in &self.models {
+            if !model.has_any_tokens() {
+                continue;
+            }
+            let occurrence = occurrences.entry(model.model_id.as_str()).or_insert(0);
+            let receipt_key = loop {
+                *occurrence += 1;
+                let key = receipt_key_for(&model.model_id, *occurrence);
+                if keys.insert(key.clone()) {
+                    break key;
+                }
+            };
+            reports.push(UsageReport {
+                receipt_key,
+                model: Some(model.model_id.clone()),
+                input_tokens: model.input_tokens,
+                cache_read_tokens: model.cache_read_tokens,
+                cache_write_tokens: model.cache_write_tokens,
+                output_tokens: model.output_tokens,
+                reasoning_tokens: None,
+                cost: None,
+                occurred_at_ms: None,
+                api_calls: None,
+                first_prompt_tokens: None,
+                peak_prompt_tokens: None,
+            });
+        }
+        reports
+    }
+}
+
+fn receipt_key_for(model_id: &str, occurrence: usize) -> String {
+    let suffix = if occurrence > 1 {
+        format!("#{occurrence}")
+    } else {
+        String::new()
+    };
+    if RECEIPT_KEY_PREFIX.len() + model_id.len() + suffix.len() <= MAX_RECEIPT_KEY_BYTES {
+        return format!("{RECEIPT_KEY_PREFIX}{model_id}{suffix}");
+    }
+    let digest = format!("~{:016x}", fnv1a_64(model_id.as_bytes()));
+    let max_model_bytes = MAX_RECEIPT_KEY_BYTES
+        .saturating_sub(RECEIPT_KEY_PREFIX.len() + digest.len() + suffix.len());
+    let mut end = model_id.len().min(max_model_bytes);
+    while !model_id.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{RECEIPT_KEY_PREFIX}{}{digest}{suffix}", &model_id[..end])
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Parses usage JSON. `None` when the text is not usage JSON, or when it

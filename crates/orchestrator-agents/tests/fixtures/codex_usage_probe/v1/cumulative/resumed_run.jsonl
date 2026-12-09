@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000101"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"SYNTHETIC_FREE_TEXT_RESUMED_REASONING_CANARY"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"SYNTHETIC_FREE_TEXT_RESUMED_MESSAGE_CANARY"}}
+{"type":"turn.completed","usage":{"input_tokens":2800,"cached_input_tokens":1000,"cache_write_input_tokens":0,"output_tokens":340,"reasoning_output_tokens":110}}
