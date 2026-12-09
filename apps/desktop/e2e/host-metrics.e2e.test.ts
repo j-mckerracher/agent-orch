@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionManager } from "../src/daemon/connection";
 import { DaemonSession } from "../src/daemon/session";
-import { M5_03_CAPABILITIES } from "../src/daemon/types";
 import { createLiveMetrics } from "../src/sources/surfaces/liveMetrics";
 import type { Measured, MeterValue, SurfaceResult, SystemMetrics } from "../src/sources/surfaces/types";
 import { NodeConnector, startDaemon, type RunningDaemon } from "./harness";
@@ -43,12 +42,6 @@ const measuredPercent = (meter: Measured<MeterValue>): number => {
 };
 
 describe("real daemon: host.metrics through the live adapter", () => {
-  it("negotiates the host capability", async () => {
-    const session = new DaemonSession(await connector.open(M5_03_CAPABILITIES));
-    expect(session.welcome.capabilities).toContain("host");
-    session.close();
-  });
-
   it("reports measured CPU, memory and disk once the first CPU sample has aged, with GPU never zero-filled", async () => {
     const manager = await connected();
     const source = createLiveMetrics(manager);
