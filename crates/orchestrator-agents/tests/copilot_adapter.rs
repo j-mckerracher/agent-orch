@@ -13,11 +13,12 @@ use orchestrator_agents::copilot_parser::CopilotParser;
 use orchestrator_agents::copilot_sign_in::{classify_failure, CopilotSignIn};
 use orchestrator_agents::copilot_usage::parse_usage;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
+use orchestrator_agents::task_session::{self, TaskFlags, TaskSession};
 use orchestrator_agents::workflow_agent::{WorkflowAgent, AGENT_ID};
 use orchestrator_agents::{
     provider_of, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentLaunchRequest,
     CatalogState, CopilotAdapter, CopilotRun, RoutableAdapter, SignInRecord, SignInState,
-    TurnOutcome,
+    TurnOutcome, UsageReport,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
@@ -1319,6 +1320,366 @@ fn usage_keeps_premium_requests_and_credits_in_their_own_units() {
     assert_eq!(usage.models[0].model_id, "claude-haiku-4.5");
     assert_eq!(usage.models[0].input_tokens, Some(10));
     assert_eq!(usage.models[0].cache_write_tokens, Some(7));
+}
+
+#[test]
+fn copilot_usage_reports_emit_one_receipt_per_valid_model_without_cost() {
+    let usage = parse_usage(
+        r#"{"totalPremiumRequestCost":0.33,"totalNanoAiu":1500000000,
+            "providerModelMetrics":[
+                {"provider":{"id":"copilot"},"modelId":"claude-haiku-4.5",
+                 "metrics":{"usage":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":7}}},
+                {"provider":{"id":"copilot"},"modelId":"gpt-5.4",
+                 "metrics":{"usage":{"inputTokens":120,"outputTokens":35,"cacheReadTokens":40}}}
+            ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        usage.to_reports(),
+        vec![
+            UsageReport {
+                receipt_key: "copilot-usage:claude-haiku-4.5".to_owned(),
+                model: Some("claude-haiku-4.5".to_owned()),
+                input_tokens: Some(10),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(7),
+                output_tokens: Some(2),
+                reasoning_tokens: None,
+                cost: None,
+                occurred_at_ms: None,
+                api_calls: None,
+                first_prompt_tokens: None,
+                peak_prompt_tokens: None,
+            },
+            UsageReport {
+                receipt_key: "copilot-usage:gpt-5.4".to_owned(),
+                model: Some("gpt-5.4".to_owned()),
+                input_tokens: Some(120),
+                cache_read_tokens: Some(40),
+                cache_write_tokens: None,
+                output_tokens: Some(35),
+                reasoning_tokens: None,
+                cost: None,
+                occurred_at_ms: None,
+                api_calls: None,
+                first_prompt_tokens: None,
+                peak_prompt_tokens: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn copilot_usage_reports_keep_missing_and_invalid_counts_unknown() {
+    let credits_only =
+        parse_usage(r#"{"totalPremiumRequestCost":0.33,"totalNanoAiu":1500000000}"#).unwrap();
+    assert!(credits_only.to_reports().is_empty());
+
+    let usage = parse_usage(
+        r#"{"providerModelMetrics":[
+            {"modelId":"empty-model","metrics":{"usage":{}}},
+            {"modelId":"bad-counts","metrics":{"usage":{"inputTokens":-5,"outputTokens":"abc"}}},
+            {"modelId":"partial-model","metrics":{"usage":{"inputTokens":15,"outputTokens":null}}}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        usage.to_reports(),
+        vec![UsageReport {
+            receipt_key: "copilot-usage:partial-model".to_owned(),
+            model: Some("partial-model".to_owned()),
+            input_tokens: Some(15),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            cost: None,
+            occurred_at_ms: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
+        }]
+    );
+}
+
+#[test]
+fn copilot_usage_reports_disambiguate_duplicate_models_and_bound_receipt_keys() {
+    let long_a = format!("{}a", "m".repeat(130));
+    let long_b = format!("{}b", "m".repeat(130));
+    let payload = format!(
+        r#"{{"providerModelMetrics":[
+            {{"modelId":"claude-haiku-4.5","metrics":{{"usage":{{"inputTokens":10}}}}}},
+            {{"modelId":"claude-haiku-4.5","metrics":{{"usage":{{"outputTokens":4}}}}}},
+            {{"modelId":"{long_a}","metrics":{{"usage":{{"inputTokens":1}}}}}},
+            {{"modelId":"{long_b}","metrics":{{"usage":{{"inputTokens":2}}}}}}
+        ]}}"#
+    );
+    let reports = parse_usage(&payload).unwrap().to_reports();
+    assert_eq!(reports.len(), 4);
+    assert_eq!(reports[0].receipt_key, "copilot-usage:claude-haiku-4.5");
+    assert_eq!(reports[0].input_tokens, Some(10));
+    assert_eq!(reports[0].output_tokens, None);
+    assert_eq!(reports[1].receipt_key, "copilot-usage:claude-haiku-4.5#2");
+    assert_eq!(reports[1].input_tokens, None);
+    assert_eq!(reports[1].output_tokens, Some(4));
+
+    assert!(reports[2].receipt_key.len() <= 128);
+    assert!(reports[3].receipt_key.len() <= 128);
+    assert_ne!(reports[2].receipt_key, reports[3].receipt_key);
+    assert_eq!(reports[2].model.as_deref(), Some(long_a.as_str()));
+    assert_eq!(reports[3].model.as_deref(), Some(long_b.as_str()));
+    // Deterministic across repeated parses.
+    let again = parse_usage(&payload).unwrap().to_reports();
+    assert_eq!(reports, again);
+}
+
+#[cfg(unix)]
+fn write_usage_and_replay_body(stream: &Path, usage_source: &Path, exit_code: i32) -> String {
+    format!(
+        "usage_file=''\n\
+         while [ $# -gt 0 ]; do\n\
+           if [ \"$1\" = \"--usage-output-file\" ]; then\n\
+             usage_file=\"$2\"\n\
+             shift 2\n\
+           else\n\
+             shift\n\
+           fi\n\
+         done\n\
+         if [ -n \"$usage_file\" ]; then\n\
+           cp '{}' \"$usage_file\"\n\
+         fi\n\
+         cat '{}'\n\
+         exit {exit_code}\n",
+        usage_source.display(),
+        stream.display(),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fresh_copilot_run_reports_usage_once_after_exit_and_before_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let stream = dir.path().join("completed.jsonl");
+    std::fs::write(&stream, COMPLETED_STREAM.join("\n") + "\n").unwrap();
+    let usage_source = dir.path().join("usage-fixture.json");
+    std::fs::write(
+        &usage_source,
+        r#"{"totalPremiumRequestCost":0.33,"totalNanoAiu":1500000000,
+            "providerModelMetrics":[
+                {"provider":{"id":"copilot"},"modelId":"claude-haiku-4.5",
+                 "metrics":{"usage":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":7}}}
+            ]}"#,
+    )
+    .unwrap();
+    let program = fake_copilot(
+        dir.path(),
+        "copilot",
+        "1.0.109",
+        &write_usage_and_replay_body(&stream, &usage_source, 0),
+    );
+    let run = CopilotRun::create(dir.path()).unwrap();
+    let usage_path = run.usage_file();
+    let mut args = CopilotAdapter::task_args(
+        "hi",
+        &usage_path,
+        &run.cwd(),
+        PermissionLevel::Restricted,
+        false,
+        None,
+        &CliGuardProjection::default(),
+        TaskFlags::default(),
+        &[],
+    );
+    args.push(task_session::copilot_session_arg(TaskSession::New(
+        "00000000-0000-4000-8000-000000000001",
+    )));
+    let request = AgentLaunchRequest {
+        git_guard: orchestrator_runtime::GitGuard::None,
+        program,
+        args,
+        working_dir: run.cwd(),
+    };
+    let mut handle = CopilotAdapter::new()
+        .spawn_run(request, Some(run))
+        .await
+        .unwrap();
+    // Before exit, take_usage returns nothing.
+    assert!(handle.take_usage().is_empty());
+    let mut saw_exit = false;
+    while let Some(event) = handle.next_event().await.unwrap() {
+        if matches!(event, AgentEvent::SessionExited { .. }) {
+            saw_exit = true;
+            break;
+        }
+        assert!(handle.take_usage().is_empty());
+    }
+    assert!(saw_exit);
+    assert!(usage_path.exists());
+    let reports = handle.take_usage();
+    assert_eq!(
+        reports,
+        vec![UsageReport {
+            receipt_key: "copilot-usage:claude-haiku-4.5".to_owned(),
+            model: Some("claude-haiku-4.5".to_owned()),
+            input_tokens: Some(10),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(7),
+            output_tokens: Some(2),
+            reasoning_tokens: None,
+            cost: None,
+            occurred_at_ms: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
+        }]
+    );
+    // Second call returns nothing.
+    assert!(handle.take_usage().is_empty());
+    assert_eq!(
+        handle.wait().await.unwrap(),
+        AgentExit::Completed {
+            code: Some(0),
+            last_message: Some("PONG".to_owned()),
+        }
+    );
+    drop(handle);
+    assert!(!usage_path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fresh_copilot_run_with_missing_or_invalid_usage_file_still_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let stream = dir.path().join("completed.jsonl");
+    std::fs::write(&stream, COMPLETED_STREAM.join("\n") + "\n").unwrap();
+
+    // Missing usage file.
+    let missing_prog = fake_copilot(
+        dir.path(),
+        "copilot-missing",
+        "1.0.109",
+        &replay_body(&stream, 0),
+    );
+    let run = CopilotRun::create(dir.path()).unwrap();
+    let request = AgentLaunchRequest {
+        git_guard: orchestrator_runtime::GitGuard::None,
+        program: missing_prog,
+        args: CopilotAdapter::conversation_args(
+            &chat(PermissionLevel::Restricted),
+            "hi",
+            &run.usage_file(),
+            &run.cwd(),
+            false,
+            &CliGuardProjection::default(),
+        )
+        .unwrap(),
+        working_dir: run.cwd(),
+    };
+    let mut handle = CopilotAdapter::new()
+        .spawn_run(request, Some(run))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.wait().await.unwrap(),
+        AgentExit::Completed {
+            code: Some(0),
+            last_message: Some("PONG".to_owned()),
+        }
+    );
+    assert!(handle.take_usage().is_empty());
+
+    // Invalid usage file.
+    let invalid_usage = dir.path().join("invalid-usage.json");
+    std::fs::write(&invalid_usage, "not valid json").unwrap();
+    let invalid_prog = fake_copilot(
+        dir.path(),
+        "copilot-invalid",
+        "1.0.109",
+        &write_usage_and_replay_body(&stream, &invalid_usage, 0),
+    );
+    let run = CopilotRun::create(dir.path()).unwrap();
+    let request = AgentLaunchRequest {
+        git_guard: orchestrator_runtime::GitGuard::None,
+        program: invalid_prog,
+        args: CopilotAdapter::conversation_args(
+            &chat(PermissionLevel::Restricted),
+            "hi",
+            &run.usage_file(),
+            &run.cwd(),
+            false,
+            &CliGuardProjection::default(),
+        )
+        .unwrap(),
+        working_dir: run.cwd(),
+    };
+    let mut handle = CopilotAdapter::new()
+        .spawn_run(request, Some(run))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.wait().await.unwrap(),
+        AgentExit::Completed {
+            code: Some(0),
+            last_message: Some("PONG".to_owned()),
+        }
+    );
+    assert!(handle.take_usage().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_copilot_run_produces_no_usage_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let stream = dir.path().join("completed.jsonl");
+    std::fs::write(&stream, COMPLETED_STREAM.join("\n") + "\n").unwrap();
+    let usage_source = dir.path().join("usage-fixture.json");
+    std::fs::write(
+        &usage_source,
+        r#"{"providerModelMetrics":[
+            {"provider":{"id":"copilot"},"modelId":"claude-haiku-4.5",
+             "metrics":{"usage":{"inputTokens":99,"outputTokens":11}}}
+        ]}"#,
+    )
+    .unwrap();
+    let program = fake_copilot(
+        dir.path(),
+        "copilot",
+        "1.0.109",
+        &write_usage_and_replay_body(&stream, &usage_source, 0),
+    );
+    let run = CopilotRun::create(dir.path()).unwrap();
+    let mut args = CopilotAdapter::task_args(
+        "continue",
+        &run.usage_file(),
+        &run.cwd(),
+        PermissionLevel::Restricted,
+        false,
+        None,
+        &CliGuardProjection::default(),
+        TaskFlags::default(),
+        &[],
+    );
+    args.push(task_session::copilot_session_arg(TaskSession::Resume(
+        "00000000-0000-4000-8000-000000000001",
+    )));
+    let request = AgentLaunchRequest {
+        git_guard: orchestrator_runtime::GitGuard::None,
+        program,
+        args,
+        working_dir: run.cwd(),
+    };
+    let mut handle = CopilotAdapter::new()
+        .spawn_run(request, Some(run))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.wait().await.unwrap(),
+        AgentExit::Completed {
+            code: Some(0),
+            last_message: Some("PONG".to_owned()),
+        }
+    );
+    assert!(handle.take_usage().is_empty());
 }
 
 // --- explicit sign-in check and session state -----------------------------------
