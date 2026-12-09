@@ -266,7 +266,7 @@ fn read_reply(mut response: ureq::http::Response<ureq::Body>) -> Result<Reply> {
 const GOOGLE_ID_TOKEN_HEADER: &str = "X-Mcao-Google-Id-Token";
 
 /// The ID token a control call presents. A gcloud token also travels intact in `GOOGLE_ID_TOKEN_HEADER`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum IdToken<'a> {
     /// Minted for the invoker service account. Cloud Run keeps the signature of such a token in `Authorization`.
     Invoker(&'a str),
