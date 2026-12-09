@@ -389,9 +389,9 @@ impl CopilotAcpHandle {
         if self.prompt_id.is_some() {
             // Joins this turn's receipt when its prompt finishes, if the whole turn was observed.
             self.turn_cost_nanos = self.turn_cost_nanos.saturating_add(delta.nanos);
-        } else if self.turns == 0 || self.turn_is_whole() {
+        } else if self.turn_is_whole() {
             // Between prompts there is no receipt to join, so its token counts stay unknown. Spend
-            // that spans a silent turn is partial and is dropped; before any turn there is none.
+            // that spans a silent turn is partial, and spend before any turn is not a turn's.
             self.usage
                 .push(acp_cost_report(delta.receipt_key, delta.nanos));
         }
@@ -899,9 +899,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_frame_read_with_no_prompt_in_flight_is_spend_between_turns() {
+    async fn a_frame_read_between_whole_turns_is_spend_of_the_last_turn() {
         let mut handle = silent_handle("sess-1").await;
-        // No prompt is in flight, as for frames buffered between turns: the spend has no turn.
+        // One turn ended whole, set above the frames: no prompt is in flight for them.
+        handle.turns = 1;
+        handle.turn_spend_complete = true;
+        handle.turn_epoch = handle.cost_ledger.epoch();
         assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
         assert!(handle
             .translate(usage_update_frame(48_000, 0.125))
@@ -921,8 +924,24 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn spend_read_before_any_turn_is_not_attributed_to_one() {
+        let mut handle = silent_handle("sess-1").await;
+        // Setup samples only establish a baseline. No turn has run, so no receipt is written.
+        assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
+        assert!(handle
+            .translate(usage_update_frame(48_000, 0.125))
+            .is_none());
+        assert!(handle.take_usage().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_frame_read_after_the_last_prompt_waits_for_the_next_take() {
         let mut handle = silent_handle("sess-1").await;
+        // One turn ended whole: its baseline was continuous from its start.
+        handle.turns = 1;
+        handle.turn_spend_complete = true;
+        handle.turn_epoch = handle.cost_ledger.epoch();
         // The last prompt is answered first. The usage frames then arrive with no prompt in flight,
         // as they do before a session retires.
         handle.prompt_id = Some(4);
