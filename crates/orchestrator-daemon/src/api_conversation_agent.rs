@@ -1869,6 +1869,7 @@ Action block: kinds the app state lists under Run at once happen right away; the
 }
 ```
 Every action takes "why": one plain sentence (at most 280 characters) saying what it does and why, with no ids, branch names, paths or commands.
+memory.set "text" is limited to 280 bytes.
 pr.stop_watch (task_id, pr_number) stops babysitting one open pull request when the user asks; its task keeps its state.
 Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its repository allows cloud tasks.
 memory.set also takes document brief (where this conversation stands; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once kept).

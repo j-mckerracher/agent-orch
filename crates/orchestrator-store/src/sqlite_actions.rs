@@ -76,6 +76,8 @@ pub enum TurnBlock {
     Stripped,
     /// A block was present and refused. Nothing is stored.
     Rejected,
+    /// A block was present and refused, with a bounded diagnostic for the user and next turn.
+    RejectedWithReason(String),
     /// A block was present. Its kept actions become pending proposals and its refused ones are
     /// recorded on the turn. If every action was refused, or the kept ones would leave the
     /// conversation over its limit, nothing is stored and the turn records
