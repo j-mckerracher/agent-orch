@@ -1486,6 +1486,15 @@ impl Inner {
                     ("run_id", &run_id),
                 ],
             ),
+            Ok(Verified::NotRun { run_id }) => diag.info(
+                LOG,
+                "verification_not_run",
+                &[
+                    ("task_id", task_id),
+                    ("attempt_id", attempt_id),
+                    ("run_id", &run_id),
+                ],
+            ),
             Ok(Verified::Failed { run_id, reason }) => diag.info(
                 LOG,
                 "verification_failed",

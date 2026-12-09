@@ -41,6 +41,9 @@ const DETAIL_BUDGET: usize = 48 * 1024;
 pub enum Verified {
     /// Every check passed; the attempt succeeded and the task left `Verifying`.
     Passed { run_id: String },
+    /// The run executed no command: the attempt succeeded and the task left `Verifying`, but no
+    /// check passed.
+    NotRun { run_id: String },
     /// A check failed or the candidate was rejected; the attempt failed with `reason`.
     Failed { run_id: String, reason: String },
     /// The task or attempt was no longer `Verifying` and `CandidateReady`, for
@@ -539,6 +542,7 @@ fn settle(
                 .failure_reason
                 .unwrap_or_else(|| "verification failed".to_owned()),
         },
+        Settlement::NotRun => Verified::NotRun { run_id },
         Settlement::Superseded => Verified::Superseded,
     })
 }

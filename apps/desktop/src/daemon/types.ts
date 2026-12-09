@@ -644,7 +644,8 @@ export interface ReviewTestEvidenceWire {
   run_id: string;
   status: string;
   required: string[][] | null;
-  ran: string[];
+  /** Each command's stored status, raw: a status may be missing (null) or not a string. */
+  ran: unknown[];
   reason: string | null;
   decision: { task_id: string; policy_version: string; profile: string; digest: string } | null;
   admitted: boolean;

@@ -73,10 +73,10 @@ export function phaseOf(
   return "voided";
 }
 
-/** S3 cites the newest candidate run, the last one the store returns, and only when it passed. */
+/** S3 cites the newest candidate run, the last one the store returns, when it passed or ran no command. */
 function citationOf(newest: ReviewVerificationRun | null, tests: ReviewTestEvidenceWire | null): Citation {
   if (newest === null) return { kind: "none" };
-  if (newest.status !== "passed") return { kind: "not_passed" };
+  if (newest.status !== "passed" && newest.status !== "not_run") return { kind: "not_passed" };
   if (tests === null || tests.run_id !== newest.id) return { kind: "unavailable" };
   return {
     kind: "cited",
@@ -88,6 +88,17 @@ function citationOf(newest: ReviewVerificationRun | null, tests: ReviewTestEvide
   };
 }
 
+/** A run recorded as passed with no command is a legacy empty run: it ran no tests, so it is labelled not_run. */
+function statusLabelOf(run: ReviewVerificationRun): string {
+  if (run.status === "passed" && ranNoCommand(run.details)) return "not_run";
+  return WORD.test(run.status) ? run.status : "unknown";
+}
+
+function ranNoCommand(details: unknown): boolean {
+  if (typeof details !== "object" || details === null || !("commands" in details)) return false;
+  return Array.isArray(details.commands) && details.commands.length === 0;
+}
+
 export function factsOf(wire: ReviewEvidenceWire): PullRequestFacts {
   const candidateRuns = wire.verification.filter((run) => run.matches_candidate);
   const branch = wire.workspace?.branch ?? null;
@@ -95,7 +106,7 @@ export function factsOf(wire: ReviewEvidenceWire): PullRequestFacts {
     branch: branch !== null && BRANCH.test(branch) ? branch : null,
     checks: candidateRuns.map((run) => ({
       run: RUN_ID.test(run.id) ? run.id : null,
-      status: WORD.test(run.status) ? run.status : "unknown",
+      status: statusLabelOf(run),
     })),
     citation: citationOf(candidateRuns.at(-1) ?? null, wire.test_evidence ?? null),
     artifacts: wire.artifacts.length,

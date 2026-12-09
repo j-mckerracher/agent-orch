@@ -55,8 +55,8 @@ export interface ReviewEvidence {
 /** D7 test evidence for the verification run a delivery would cite. */
 export interface ReviewTestEvidence {
   runId: string;
-  /** Statuses of the commands that actually ran; empty when none ran. */
-  ran: string[];
+  /** Stored statuses of the commands that ran; empty when none ran. A status may be missing or not a string. */
+  ran: unknown[];
   /** Whether the delivery gate accepts this run. */
   admitted: boolean;
   reason: string | null;

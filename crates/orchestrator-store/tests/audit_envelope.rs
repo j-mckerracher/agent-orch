@@ -921,7 +921,7 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
     }
 }
 
-const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 15] = [
+const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 16] = [
     AuditEvent::TaskAdmitted,
     AuditEvent::ExecutionStarted,
     AuditEvent::CandidateRecorded,
@@ -937,6 +937,7 @@ const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 15] = [
     AuditEvent::ExecutionResumed,
     AuditEvent::FollowUpQueued,
     AuditEvent::PullRequestMerged,
+    AuditEvent::VerificationNotRun,
 ];
 
 /// Position of each audit event in `LIFECYCLE_AUDIT_EVENTS`. A new variant fails to compile here
@@ -958,6 +959,7 @@ fn listed_position(event: AuditEvent) -> usize {
         AuditEvent::ExecutionResumed => 12,
         AuditEvent::FollowUpQueued => 13,
         AuditEvent::PullRequestMerged => 14,
+        AuditEvent::VerificationNotRun => 15,
     }
 }
 
@@ -985,6 +987,14 @@ const VERIFICATION_PASSES_THEN_FOLLOW_UP: [TaskEvent; 5] = [
     TaskEvent::ExecutionStarted,
     TaskEvent::CandidateReady,
     TaskEvent::VerificationOutcome { passed: true },
+    TaskEvent::FollowUpRequested,
+];
+
+const VERIFICATION_NOT_RUN_THEN_FOLLOW_UP: [TaskEvent; 5] = [
+    TaskEvent::Admit,
+    TaskEvent::ExecutionStarted,
+    TaskEvent::CandidateReady,
+    TaskEvent::VerificationNotRun,
     TaskEvent::FollowUpRequested,
 ];
 
@@ -1059,12 +1069,14 @@ fn every_lifecycle_transition_journals_its_audit_event() {
     drive_lifecycle(&store, "task-wait", &WAITS_FAIL_FOLLOW_UP_THEN_CANCEL);
     drive_lifecycle(&store, "task-verify", &CANCELLED_DURING_VERIFICATION);
     drive_lifecycle(&store, "task-pr", &WAITS_FOR_PULL_REQUEST_THEN_MERGES);
+    drive_lifecycle(&store, "task-not-run", &VERIFICATION_NOT_RUN_THEN_FOLLOW_UP);
     let journaled: Vec<AuditEvent> = [
         "task-retry",
         "task-follow-up",
         "task-wait",
         "task-verify",
         "task-pr",
+        "task-not-run",
     ]
     .into_iter()
     .flat_map(|task| {

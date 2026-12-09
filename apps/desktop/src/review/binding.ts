@@ -43,15 +43,58 @@ export function reviewCandidateBlocker(candidateCommit: string): string | null {
     : null;
 }
 
-/** A pass needs evidence that at least one command started. */
-export function verificationOutcome(evidence: ReviewEvidence): "passed" | "failed" | "not_run" | "unknown" {
+/**
+ * Whether a stored command status started a command: `true` when it ran, `false` when it never
+ * started (`Skipped` and the like), `null` when the status is missing or unknown.
+ */
+export function commandStarted(status: unknown): boolean | null {
+  if (typeof status !== "string") return null;
+  switch (status.toLowerCase()) {
+    case "passed":
+    case "failed":
+    case "timedout":
+      return true;
+    case "skipped":
+    case "untrusted":
+    case "invalidtimeout":
+    case "spawnfailed":
+      return false;
+    default:
+      return null;
+  }
+}
+
+/** Commands that started in a status summary; null when a status is missing or unknown, so the run stays unknown. */
+function startedIn(statuses: readonly unknown[]): number | null {
+  let count = 0;
+  for (const status of statuses) {
+    const started = commandStarted(status);
+    if (started === null) return null;
+    if (started) count++;
+  }
+  return count;
+}
+
+/**
+ * Commands that started. A run whose details were dropped (`commandsRun` is null) keeps the same run's
+ * validated status summary, `testEvidence.ran`, which still lists the commands that ran.
+ */
+function commandsStarted(evidence: ReviewEvidence): number | null {
   const { verification, testEvidence } = evidence;
-  const count = testEvidence?.runId === verification.runId && testEvidence.ran.length === 0
-    ? 0
-    : verification.commandsRun === undefined ? verification.checks.length : verification.commandsRun;
-  if (verification.outcome === "not_run" || count === 0) return "not_run";
-  if (verification.outcome === "passed") return count === null ? "unknown" : "passed";
-  return verification.outcome;
+  if (testEvidence?.runId === verification.runId && (testEvidence.ran.length === 0 || verification.commandsRun === null)) {
+    return startedIn(testEvidence.ran);
+  }
+  return verification.commandsRun === undefined ? verification.checks.length : verification.commandsRun;
+}
+
+/** A pass needs evidence that at least one command started. Only a passed run with no command reads as not run. */
+export function verificationOutcome(evidence: ReviewEvidence): "passed" | "failed" | "not_run" | "unknown" {
+  const { outcome } = evidence.verification;
+  if (outcome === "not_run") return "not_run";
+  if (outcome !== "passed") return outcome;
+  const started = commandsStarted(evidence);
+  if (started === null) return "unknown";
+  return started === 0 ? "not_run" : "passed";
 }
 
 function commonBlockers(ctx: ActionContext): string[] {
