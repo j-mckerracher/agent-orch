@@ -507,15 +507,16 @@ pub fn slot_git_dirs(worktree: &Path, branch: &str) -> Result<SlotDirs, Error> {
 /// Whether the slot at `worktree` is still attached to the repository whose shared Git directory
 /// is `common`, and carries no per-worktree config. It reads the slot's files and runs no Git: an
 /// agent may have rewritten them, and a Git command would then read another repository's config,
-/// or a per-worktree config whose filter drivers run on `git add`.
+/// or a per-worktree config whose filter drivers run on `git add`. The paths are read the way Git
+/// reads them: only the line end is dropped, so a space that ends a gitfile path is part of it.
 pub fn slot_attached_to(worktree: &Path, common: &Path) -> bool {
     let Ok(pointer) = std::fs::read_to_string(worktree.join(".git")) else {
         return false;
     };
-    let Some(gitdir) = pointer.trim().strip_prefix("gitdir:") else {
+    let Some(gitdir) = pointer.strip_prefix("gitdir: ") else {
         return false;
     };
-    let gitdir = worktree.join(gitdir.trim());
+    let gitdir = worktree.join(gitdir.trim_end_matches(['\r', '\n']));
     if gitdir.join("config.worktree").exists() {
         return false;
     }
@@ -523,7 +524,7 @@ pub fn slot_attached_to(worktree: &Path, common: &Path) -> bool {
         return false;
     };
     match (
-        std::fs::canonicalize(gitdir.join(shared.trim())),
+        std::fs::canonicalize(gitdir.join(shared.trim_end_matches(['\r', '\n']))),
         std::fs::canonicalize(common),
     ) {
         (Ok(attached), Ok(expected)) => attached == expected,
@@ -1474,6 +1475,52 @@ mod tests {
         std::fs::write(
             gitdir.join("commondir"),
             other.join(".git").display().to_string(),
+        )
+        .unwrap();
+
+        assert!(!slot_attached_to(wt.path(), &common));
+    }
+
+    /// Git keeps a space that ends a gitfile path. `gitdir: <admin> ` names the directory with
+    /// that space, so the attached admin directory is not the one Git would open.
+    #[cfg(unix)]
+    #[test]
+    fn a_gitfile_path_keeps_its_trailing_space_as_git_does() {
+        let (tmp, wts, repo, treehouse) = fixture();
+        let wt = create_task_worktree(
+            &repo,
+            "spaced",
+            "HEAD",
+            &wts,
+            &BranchPrefix::default(),
+            &treehouse,
+            "spaced-workspace-1",
+        )
+        .unwrap();
+        let common = PathBuf::from(git(
+            wt.path(),
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ));
+        let gitdir = PathBuf::from(git(
+            wt.path(),
+            &["rev-parse", "--path-format=absolute", "--git-dir"],
+        ));
+        assert!(slot_attached_to(wt.path(), &common));
+
+        // A foreign admin directory whose name ends in a space, as Git would open it.
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        init_repo(&other);
+        let spaced = PathBuf::from(format!("{} ", gitdir.display()));
+        std::fs::create_dir_all(&spaced).unwrap();
+        std::fs::write(
+            spaced.join("commondir"),
+            other.join(".git").display().to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            wt.path().join(".git"),
+            format!("gitdir: {} \n", gitdir.display()),
         )
         .unwrap();
 
