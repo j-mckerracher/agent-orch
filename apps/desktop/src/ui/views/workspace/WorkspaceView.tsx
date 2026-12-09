@@ -10,6 +10,7 @@ import type {
   ActionProposal,
   ConversationEntry,
   ConversationTranscript,
+  ConversationTurnInfo,
   Measured,
   ModelChoice,
   ModelProvider,
@@ -78,6 +79,30 @@ const COMPOSER_PLACEHOLDER = "Ask a question, redirect work, or discuss the plan
 // as invalid-params because the prompt must fit a Windows command line.
 const MAX_MESSAGE_BYTES = 8 * 1024;
 const utf8 = new TextEncoder();
+const EMPTY_ENTRIES: readonly ConversationEntry[] = [];
+
+/**
+ * True when the turn named by a send/steer receipt has finished, even if a later turn
+ * (such as a wake turn) has already become the latest turn. Decided from the transcript
+ * entries of that turn (a terminal status entry or a finished coordinator reply with no
+ * streaming entries remaining for that turn), or directly from `latestTurn` when it matches.
+ */
+function isReceiptTurnFinished(
+  turnId: string,
+  latestTurn: ConversationTurnInfo | null,
+  entries: readonly ConversationEntry[],
+): boolean {
+  if (latestTurn?.id === turnId) return latestTurn.state !== "running";
+  let hasTerminal = false;
+  for (const entry of entries) {
+    if (entry.turnId !== turnId) continue;
+    if (entry.streaming) return false;
+    if (entry.kind === "status" || (entry.kind === "message" && entry.role === "coordinator")) {
+      hasTerminal = true;
+    }
+  }
+  return hasTerminal;
+}
 
 interface SimulatedEntry {
   id: string;
@@ -474,23 +499,26 @@ function Conversation({
   const wakeRunning = running && turn?.trigger === "wake";
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
+  const transcriptEntries = transcript.status === "ok" ? transcript.data.entries : EMPTY_ENTRIES;
   useEffect(() => {
     if (!running && !awaitingDaemon) return;
     const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
     return () => clearTimeout(timer);
   }, [running, awaitingDaemon, nonce]);
-  // Clear the "Waiting for the orchestrator's reply" receipt once its turn is no longer running.
+  // Clear the "Waiting for the orchestrator's reply" receipt once its named turn is finished,
+  // even when a later turn (such as a wake turn) has already become the latest turn.
   useEffect(() => {
-    if (!turn || turn.state === "running") return;
-    if (sendReceiptTurn.current[option.key] === turn.id) {
+    const sendId = sendReceiptTurn.current[option.key];
+    if (sendId && isReceiptTurnFinished(sendId, turn, transcriptEntries)) {
       sendReceiptTurn.current[option.key] = null;
       if (sendAction.state.phase === "done" && sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
     }
-    if (steerReceiptTurn.current[option.key] === turn.id) {
+    const steerId = steerReceiptTurn.current[option.key];
+    if (steerId && isReceiptTurnFinished(steerId, turn, transcriptEntries)) {
       steerReceiptTurn.current[option.key] = null;
       if (steerAction.state.phase === "done" && steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
     }
-  }, [option.key, turn?.id, turn?.state, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
+  }, [option.key, turn, transcriptEntries, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
 
   // Mark this conversation's updates seen once it is on screen and rendered (debounced 1 s), then read the counts again.
   const unseenHere = monitoring.supported ? unseenFor(monitoring.state, target) : 0;
@@ -1019,9 +1047,14 @@ function Conversation({
         </p>
       )}
       {wakeRunning && (
-        <p role="status" className="ws-note ws-runtime">
-          {WAKE_RUNNING_TEXT}
-        </p>
+        <div role="status" className="ws-note ws-runtime act-live">
+          <span>{WAKE_RUNNING_TEXT}</span>
+          {surfaces.conversation.cancel && (
+            <Button variant="quiet" pending={cancelAction.pending} onClick={() => void cancel()}>
+              {cancelAction.pending ? "Stopping…" : "Stop"}
+            </Button>
+          )}
+        </div>
       )}
       {(userRunning || cancelAction.state.phase !== "idle") && (
         <div className="ws-note ws-runtime act-live">

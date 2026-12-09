@@ -132,22 +132,24 @@ Repeat with the writing task message, so the task changes a file and its deliver
 
 **Reset:** release `HOLD-1` and cancel the task on the **Agents** page with **Actions** > **Cancel attempt**. On the **Limits** page, set **Check interval with one task running (minutes)** back to `10` and click **Save changes**.
 
-## TC-W-07 A user message cancels a running wake
+## TC-W-07 A user message or Stop cancels a running wake
 
-**Source:** `apps/desktop/src/ui/views/workspace/monitoringModel.ts` (`WAKE_RUNNING_TEXT`).
+**Source:** `apps/desktop/src/ui/views/workspace/monitoringModel.ts` (`WAKE_RUNNING_TEXT`); `apps/desktop/src/ui/views/workspace/WorkspaceView.tsx`.
 **Real agent:** Sonnet (alias), medium. Cost: medium.
 **Preconditions:** Mode **On**.
 
 1. Send the failing task message to **Global orchestrator** and click **Approve**. Stay on **Global orchestrator**.
 2. When the task has failed, watch the text near the message box. Read it as soon as it changes.
 3. While that text shows, type `Hello` and click **Send message to Global orchestrator**.
+4. Repeat steps 1 and 2, and while that text shows, click **Stop** inside the banner instead of sending a message.
 
 **Expected:**
 
-- Step 2: "The orchestrator is checking an update. Sending cancels it."
+- Step 2: "The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later." with a **Stop** button beside it.
 - Step 3: your message is handled first. The wake turn is cancelled. The wake notice does not show a reply from the cancelled turn.
+- Step 4: the button reads **Stopping…** while the request is in flight, the wake turn ends as cancelled, the banner disappears, and the check does not immediately rerun (it waits the configured check interval before checking again).
 
-**Timing:** a real wake turn may finish before you can send. If the text in step 2 is gone before step 3, count a miss and repeat from step 1 (RUNNER.md rule 8).
+**Timing:** a real wake turn may finish before you can send or press **Stop**. If the text in step 2 is gone before step 3 or 4, count a miss and repeat from step 1 (RUNNER.md rule 8).
 
 ## TC-W-08 Reply limit pauses monitoring
 

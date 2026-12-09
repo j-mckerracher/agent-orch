@@ -121,8 +121,61 @@ describe("Workspace monitoring", () => {
     const user = await mount(fake);
     await user.type(await composer(), "hello");
     expect(send()).toBeEnabled();
-    expect(screen.getByText("The orchestrator is checking an update. Sending cancels it.")).toBeInTheDocument();
+    expect(
+      screen.getByText("The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(screen.queryByText(/Sending is disabled/)).not.toBeInTheDocument();
+  });
+
+  it("workspace_monitoring_stop_button_cancels_the_running_wake_turn", async () => {
+    const { fake, state } = daemon({ turn: turn("w1", "wake"), entries: [entry(1, "w1", "user_message", "user", "Task t-1 failed.", "wake")] });
+    fake.stub("conversations.cancel", () => {
+      state.turn = { ...turn("w1", "wake"), state: "cancelled" };
+      state.entries = [...state.entries, entry(2, "w1", "turn_cancelled", "system", "user_stop")];
+      return { authority: "none", target: { kind: "global" }, turn: state.turn, cancel_applied: true, epoch: "epoch-2" };
+    });
+    const user = await mount(fake);
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    await user.click(stop);
+    await waitFor(() => expect(fake.callsTo("conversations.cancel")).toHaveLength(1));
+    const params = fake.callsTo("conversations.cancel")[0]!.params as Record<string, unknown>;
+    expect(params.turn_id).toBe("w1");
+    await waitFor(() =>
+      expect(
+        screen.queryByText("The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later."),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("workspace_monitoring_banner_hides_stop_without_cancel_surface", async () => {
+    const { fake } = daemon({ turn: turn("w1", "wake"), entries: [entry(1, "w1", "user_message", "user", "Task t-1 failed.", "wake")] });
+    const services = createServices({
+      connector: fake,
+      connection: { backoffMs: [5], requestTimeoutMs: 250 },
+      data: { coalesceMs: 10 },
+      sources: createFixtureSources(),
+    });
+    created.push(services);
+    const surfacesWithoutCancel = {
+      ...services.surfaces,
+      conversation: { ...services.surfaces.conversation, cancel: undefined },
+    };
+    const user = userEvent.setup();
+    render(
+      <ServicesProvider services={{ ...services, surfaces: surfacesWithoutCancel }}>
+        <WorkspaceView />
+      </ServicesProvider>,
+    );
+    services.connection.start();
+    await waitFor(() => expect(services.connection.getSnapshot().status).toBe("connected"));
+    const picker = await screen.findByRole("button", { name: /Choose conversation target/ });
+    await user.click(picker);
+    await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
+    expect(
+      await screen.findByText("The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
   });
 
   it("workspace_monitoring_composer_queues_while_a_user_turn_runs", async () => {

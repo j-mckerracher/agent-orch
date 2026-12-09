@@ -285,16 +285,20 @@ pub struct WakeRecord {
     pub updated_at: String,
     /// The task this record is about, when it is about one. `None` for a notice that names no task.
     pub task_id: Option<String>,
+    /// Earliest RFC 3339 UTC instant this pending record may run again after a user stop.
+    pub defer_until: Option<String>,
 }
 
 /// How a running batch ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settle {
     Handled(WakeOutcome),
     Failed,
     /// Back to pending with no batch. `count_attempt` adds one to the attempt count (at most 2).
+    /// `defer_until`, when set, holds the record out of the scheduler until that UTC instant.
     Requeue {
         count_attempt: bool,
+        defer_until: Option<String>,
     },
     Skipped(SkipReason),
 }
@@ -326,7 +330,7 @@ macro_rules! wake_columns {
     () => {
         "id, scope, event_kind, subject, dedupe_key, notice, needs_model, state, outcome, \
          skip_reason, batch_id, turn_id, attempts, anchor_sequence, notify_reply, seen, \
-         created_at, updated_at, task_id"
+         created_at, updated_at, task_id, defer_until"
     };
 }
 
@@ -392,6 +396,7 @@ fn decode_wake(row: SqliteRow) -> Result<WakeRecord, StoreError> {
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,
         task_id: row.try_get("task_id")?,
+        defer_until: crate::instant::opt_instant(&row, "defer_until")?,
     })
 }
 
@@ -411,7 +416,7 @@ async fn load_wake(connection: &mut SqliteConnection, id: &str) -> Result<WakeRe
 /// Every settle is one UPDATE whose only edge is `running`, so batch and record settles share it.
 async fn settle_running<'c, E>(
     executor: E,
-    settle: Settle,
+    settle: &Settle,
     column: &str,
     key: &str,
 ) -> Result<u64, StoreError>
@@ -423,7 +428,7 @@ where
         Settle::Failed => "state = 'failed', updated_at = CURRENT_TIMESTAMP",
         Settle::Requeue { .. } => {
             "state = 'pending', batch_id = NULL, turn_id = NULL, \
-             attempts = MIN(attempts + ?, 2), updated_at = CURRENT_TIMESTAMP"
+             attempts = MIN(attempts + ?, 2), defer_until = ?, updated_at = CURRENT_TIMESTAMP"
         }
         Settle::Skipped(_) => "state = 'skipped', skip_reason = ?, updated_at = CURRENT_TIMESTAMP",
     };
@@ -433,7 +438,12 @@ where
     let query = match settle {
         Settle::Handled(outcome) => query.bind(outcome.as_str()),
         Settle::Failed => query,
-        Settle::Requeue { count_attempt } => query.bind(i64::from(count_attempt)),
+        Settle::Requeue {
+            count_attempt,
+            defer_until,
+        } => query
+            .bind(i64::from(*count_attempt))
+            .bind(defer_until.as_deref()),
         Settle::Skipped(reason) => query.bind(reason.as_str()),
     };
     Ok(query.bind(key).execute(executor).await?.rows_affected())
@@ -569,6 +579,28 @@ impl SqliteStore {
         self.wake_records_in_state("pending")
     }
 
+    /// Pending records eligible to run at `now_rfc3339`: not deferred, or `defer_until <= now_rfc3339`.
+    pub fn eligible_pending_wake_records(
+        &self,
+        now_rfc3339: &str,
+    ) -> Result<Vec<WakeRecord>, StoreError> {
+        let now = now_rfc3339.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(concat!(
+                "SELECT ",
+                wake_columns!(),
+                " FROM wake_records WHERE state = 'pending' \
+                  AND (defer_until IS NULL OR defer_until <= ?) ORDER BY rowid"
+            ))
+            .bind(now)
+            .fetch_all(&pool)
+            .await?
+            .into_iter()
+            .map(decode_wake)
+            .collect()
+        })
+    }
+
     /// Records in a claimed batch, oldest first.
     pub fn running_wake_records(&self) -> Result<Vec<WakeRecord>, StoreError> {
         self.wake_records_in_state("running")
@@ -673,7 +705,7 @@ impl SqliteStore {
     pub fn settle_wake_batch(&self, batch_id: &str, settle: Settle) -> Result<usize, StoreError> {
         let batch_id = batch_id.to_owned();
         self.call(move |pool| async move {
-            let changed = settle_running(&pool, settle, "batch_id", &batch_id).await?;
+            let changed = settle_running(&pool, &settle, "batch_id", &batch_id).await?;
             Ok(usize::try_from(changed).unwrap_or(usize::MAX))
         })
     }
@@ -686,7 +718,7 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let mut changed = 0_u64;
             for id in &ids {
-                changed += settle_running(&mut *transaction, settle, "id", id).await?;
+                changed += settle_running(&mut *transaction, &settle, "id", id).await?;
             }
             transaction.commit().await?;
             Ok(usize::try_from(changed).unwrap_or(usize::MAX))
@@ -1627,6 +1659,7 @@ mod tests {
                 "batch-1",
                 Settle::Requeue {
                     count_attempt: true,
+                    defer_until: None,
                 },
             )
             .unwrap();
@@ -1682,6 +1715,7 @@ mod tests {
                     "batch-4",
                     Settle::Requeue {
                         count_attempt: true,
+                        defer_until: None,
                     },
                 )
                 .unwrap();

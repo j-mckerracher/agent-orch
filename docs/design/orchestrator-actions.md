@@ -92,7 +92,7 @@ Events the daemon records as wake candidates:
 
 Rules:
 
-- **Debounce.** Events coalesce per target for 60 seconds. One wake turn per target runs at a time. A user turn takes precedence and the wake waits until it ends.
+- **Debounce.** Events coalesce per target for 60 seconds. One wake turn per target runs at a time. A user turn takes precedence and the wake waits until it ends. A wake turn stopped explicitly with the banner's Stop button requeues its records as pending and waits the configured base check interval (default 10 minutes) before checking again, rather than rerunning after the 60 second debounce.
 - **Limits.** None by default (N9). The user may set hourly and daily wake-turn caps per target and a daily wake token budget, enforced from usage receipts that chat turns must start writing (phase 3 prerequisite). Debounce and one wake turn per target at a time still bound the rate. When a set cap is reached the loop falls back to deterministic notices and the header says "Monitoring paused: limit reached".
 - **Agent failures.** When the default agent fails three wake turns in a row, automatic updates pause. Pending records are skipped, and each scope with held work gets one notice that names the agent and the error code. The pause lifts 30 minutes after the newest failed turn started, or as soon as Settings change the default agent. A completed or cancelled wake turn ends the run.
 - **Level.** Wake turns run at Restricted, except a wake turn routed into a long-lived session (DPES-1220) while the chat is at Auto, which runs at Auto. Nobody watches a wake turn, and a one-shot wake turn needs no tools.
