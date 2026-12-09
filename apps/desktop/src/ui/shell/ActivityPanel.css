@@ -314,8 +314,32 @@
 .activity-row-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
   justify-content: flex-end;
+}
+
+.activity-agent-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin-right: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--blue);
+  font: 600 12px/1.4 var(--font-sans);
+  text-decoration: none;
+}
+
+.activity-agent-link:hover {
+  background: var(--soft-strong);
+}
+
+.activity-agent-link:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
 }
 
 .activity-panel .ui-empty {
