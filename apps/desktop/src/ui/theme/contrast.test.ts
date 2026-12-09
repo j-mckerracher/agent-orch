@@ -112,6 +112,63 @@ describe("design tokens", () => {
       for (const token of required) expect(tokens[`--${token}`], `${name} --${token}`).toBeTruthy();
     }
   });
+
+  it("matches the wireframe palette anchors", () => {
+    expect(light["--blue"]).toBe("#0057a8");
+    expect(themes.dark["--paper"]).toBe("#101a25");
+    expect(themes.dark["--panel"]).toBe("#172433");
+    expect(light["--font-sans"]).toMatch(/Avenir Next/);
+    expect(light["--font-sans"]).toMatch(/system-ui/);
+    expect(light["--font-sans"]).toMatch(/Segoe UI/);
+    expect(css).not.toMatch(/@font-face/);
+  });
+  it("matches effective wireframe roles and keeps accessibility overrides explicit", () => {
+    const expected: Record<string, Tokens> = {
+      light: {
+        success: "#0057a8",
+        "success-bg": "#edf5fd",
+        green: "#2f7052",
+        "green-bg": "#e8f1e8",
+        amber: "#765000",
+        "amber-bg": "#fff5db",
+        red: "#a32d34",
+        "red-bg": "#fff0f0",
+        "soft-strong": "#e4effb",
+        "component-muted": "#333333",
+        "control-ink": "#183c60",
+        "control-surface": "#f2f7fc",
+        "control-border": "#6b7f94",
+        "wireframe-search-border": "#bdcde0",
+        "wireframe-composer-border": "#b7cbe0",
+        "wireframe-picker-border": "#d4e0ed",
+      },
+      dark: {
+        success: "#a0ceff",
+        "success-bg": "#223f5b",
+        green: "#a3d6b3",
+        "green-bg": "#264638",
+        amber: "#ffdb95",
+        "amber-bg": "#4a3a20",
+        red: "#ffbdc2",
+        "red-bg": "#503137",
+        "soft-strong": "#304a65",
+        "component-muted": "#c2d2e3",
+        "control-ink": "#f2f6fb",
+        "control-surface": "#20364a",
+        "control-border": "#829ab0",
+        "wireframe-search-border": "#40576c",
+        "wireframe-composer-border": "#40576c",
+        "wireframe-picker-border": "#40576c",
+      },
+    };
+    for (const [themeName, roles] of Object.entries(expected)) {
+      for (const [name, value] of Object.entries(roles)) {
+        expect(themes[themeName][`--${name}`], `${themeName} --${name}`).toBe(value);
+      }
+    }
+    expect(light["--success"]).not.toBe(light["--green"]);
+    expect(themes.dark["--success"]).not.toBe(themes.dark["--green"]);
+  });
   it("keeps review diff text readable on translucent state fills", () => {
     for (const [themeName, tokens] of Object.entries(themes)) {
       for (const tint of ["success-bg", "red-bg"]) {
