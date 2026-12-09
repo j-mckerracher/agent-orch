@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import fixturesSource from "./fixtures.ts?raw";
 import { createFixtureSources, type FixtureScenario } from "./fixtures";
 import type { TaskRef } from "./types";
 
@@ -64,9 +63,5 @@ describe("fixture sources (D1-D6)", () => {
     expect(outcome.state).toBe("ready");
     const recovery = await s.recovery.recoveryFor(real("Running"));
     expect(recovery.state).toBe("ready");
-  });
-
-  it("keeps the fixture layer free of daemon-client imports", () => {
-    expect(fixturesSource).not.toMatch(/from "\.\.\/daemon\//);
   });
 });

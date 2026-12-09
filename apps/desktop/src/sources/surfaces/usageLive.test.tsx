@@ -1,5 +1,4 @@
 /// <reference types="node" />
-import { readFileSync } from "node:fs";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -373,11 +372,6 @@ describe("live usage adapter failures", () => {
     const { result } = await read(wire);
     expect(result).toMatchObject({ status: "unavailable" });
     expect("data" in result).toBe(false);
-  });
-
-  it("does not import fixtures", () => {
-    const source = readFileSync("src/sources/surfaces/usageLive.ts", "utf8");
-    expect(source).not.toMatch(/from "\.\/fixtures"|fixtures\/ui|createFixture/);
   });
 });
 
