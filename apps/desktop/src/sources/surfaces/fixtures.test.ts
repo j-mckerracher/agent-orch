@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
+import derivedSource from "./derived.ts?raw";
+import fixturesSource from "./fixtures.ts?raw";
+import resultSource from "./result.ts?raw";
+import searchSource from "./search.ts?raw";
 import { createFixtureSurfaces } from "./fixtures";
 import { clock } from "./testkit";
 import type { SurfaceFixtureScenario } from "./fixtures";
+
+/** Module specifiers of non-type imports; type-only imports are erased and reach nothing at runtime. */
+function runtimeImports(source: string): string[] {
+  return [...source.matchAll(/^import\s+(?!type\b)[^;]*?from\s+["']([^"']+)["']/gm)].map((match) => match[1]!);
+}
 
 describe("fixture surfaces (D9-D16)", () => {
   it("labels every source fixture and keeps wireframe sample numbers in fixture mode only", async () => {
@@ -175,5 +184,23 @@ describe("fixture surfaces (D9-D16)", () => {
       new Promise((resolve) => setTimeout(() => resolve("pending"), 30)),
     ]);
     expect(outcome).toBe("pending");
+  });
+
+  it("imports no daemon client at runtime", () => {
+    for (const source of [fixturesSource, searchSource, resultSource]) {
+      for (const specifier of runtimeImports(source)) {
+        if (specifier === "../../daemon/errors") continue; // Error class only, no client or requests.
+        expect(specifier).not.toMatch(/daemon/);
+      }
+    }
+  });
+
+  it("derived adapters import no fixtures at runtime", () => {
+    const specifiers = runtimeImports(derivedSource);
+    expect(specifiers.length).toBeGreaterThan(0);
+    for (const specifier of specifiers) {
+      expect(specifier).not.toMatch(/fixtures/);
+      expect(specifier).not.toMatch(/\.json$/);
+    }
   });
 });
