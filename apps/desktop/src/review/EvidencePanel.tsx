@@ -1,13 +1,18 @@
 import type { ReviewEvidence, ReviewEvidenceResult } from "./sources";
+import { verificationOutcome } from "./binding";
 import { escalationText } from "../ui/format";
 
 /** A run that executed no command is not a passing test run; say so instead of showing "passed". */
 function verificationLine(evidence: ReviewEvidence): string {
   const test = evidence.testEvidence;
-  if (test && test.ran.length === 0 && evidence.verification.outcome === "passed") {
+  if (test && test.runId === evidence.verification.runId && test.ran.length === 0
+      && (evidence.verification.outcome === "passed" || evidence.verification.outcome === "not_run")) {
     return test.admitted
       ? "No tests ran: tests are not required for this docs-only task."
       : "No tests ran, and no admitted decision allows delivery without them.";
+  }
+  if (evidence.verification.outcome === "passed" && verificationOutcome(evidence) !== "passed") {
+    return verificationOutcome(evidence) === "not_run" ? "No tests ran." : "Test outcome unknown.";
   }
   return `${evidence.verification.outcome}: ${evidence.verification.summary}`;
 }

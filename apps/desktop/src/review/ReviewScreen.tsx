@@ -10,7 +10,7 @@ import { basename } from "../ui/format";
 import { WsTabs } from "../ui/views/workstreams/WsTabs";
 import { Button, Disclosure } from "../ui/theme";
 import { Notice, failureText } from "../ui/widgets";
-import { digestHex, deliveryKindOf } from "./binding";
+import { digestHex, deliveryKindOf, verificationOutcome } from "./binding";
 import { isSafeRelativePath } from "./diff";
 import { ChangeRequestHistoryList, RequestChangesForm, useChangeRequests } from "./ChangeRequestPanel";
 import { EvidencePanel } from "./EvidencePanel";
@@ -73,8 +73,8 @@ function checksText(state: ReviewState): string {
   const evidence = state.evidence;
   if (evidence === null) return "checks loading";
   if (evidence.state !== "available") return "checks not available";
-  const outcome = evidence.evidence.verification.outcome;
-  return outcome === "passed" ? "checks passed" : outcome === "failed" ? "checks failed" : "checks outcome unknown";
+  const outcome = verificationOutcome(evidence.evidence);
+  return outcome === "passed" ? "checks passed" : outcome === "failed" ? "checks failed" : outcome === "not_run" ? "checks not run" : "checks outcome unknown";
 }
 
 export function ReviewScreen({

@@ -892,6 +892,11 @@ fn entry_wire(store: &SqliteStore, entry: &ConversationEntry) -> Result<Value, R
             if let (true, Some(block)) = (is_completed, turn.action_block) {
                 value["action_block"] = json!(block.as_str());
             }
+            if is_completed {
+                if let Some(rejections) = turn.action_rejections {
+                    value["action_rejections"] = json!(rejections);
+                }
+            }
             // The recorded pull requests of the tasks the turn acted on or reported (DPES-1108
             // phase 8). Absent when there are none.
             if is_completed {
@@ -946,6 +951,7 @@ fn turn_json(turn: &ConversationTurn) -> Value {
             .and_then(modes::choices_of_profile),
         // What became of the turn's action block (DPES-1105). Null when it had none.
         "action_block": turn.action_block.map(ActionBlockOutcome::as_str),
+        "action_rejections": turn.action_rejections,
         "trigger": turn.trigger.as_str(),
         "created_at": turn.created_at,
         "updated_at": turn.updated_at

@@ -5,6 +5,7 @@
 import type { Approval, DeliveryResult, TaskRecord } from "../../../daemon/types";
 import type { MutationView } from "../../../review/useReview";
 import type { ReviewEvidenceResult } from "../../../review/sources";
+import { verificationOutcome } from "../../../review/binding";
 import { Pill, type Tone } from "../../theme";
 import { stateLabel } from "../../format";
 
@@ -65,7 +66,12 @@ export function deriveFacts({ approval, task, evidence, delivery, evidenceProble
     const { verification } = evidence.evidence;
     const count = verification.checks.length;
     const detail = `Verification run ${verification.runId}${count > 0 ? `, ${count} check${count === 1 ? "" : "s"} listed` : ""}.`;
-    if (verification.outcome === "passed") {
+    const outcome = verificationOutcome(evidence.evidence);
+    if (outcome === "not_run") {
+      const reason = evidence.evidence.testEvidence?.runId === verification.runId ? evidence.evidence.testEvidence.reason : null;
+      return { ...base, tone: "warn", status: "Not run", detail: reason ? `${detail} ${reason}.` : detail };
+    }
+    if (outcome === "passed") {
       if (evidenceProblems.length > 0) {
         return {
           ...base,
@@ -76,7 +82,7 @@ export function deriveFacts({ approval, task, evidence, delivery, evidenceProble
       }
       return { ...base, tone: "ok", status: "Passed", detail };
     }
-    if (verification.outcome === "failed") return { ...base, tone: "bad", status: "Failed", detail };
+    if (outcome === "failed") return { ...base, tone: "bad", status: "Failed", detail };
     return { ...base, tone: "warn", status: "Outcome unknown", detail };
   })();
 

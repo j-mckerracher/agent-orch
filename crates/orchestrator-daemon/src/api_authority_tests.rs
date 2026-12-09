@@ -17,7 +17,7 @@ use super::actions_task_tests::{
     chat_contract, failed_task, proposed_task_id, register_project, running_task, submit_queued,
     ALPHA,
 };
-use super::actions_tests::{call, new_api, proposal};
+use super::actions_tests::{call, new_api, proposal, resolve};
 use super::authority::{AUTONOMOUS_ACTOR, WAKE_AUTONOMOUS_ACTOR};
 use super::conversation_runtime::level_may_act_unattended;
 use super::*;
@@ -1211,12 +1211,10 @@ fn assert_refused_back(api: &DaemonApi, id: &str, why: &str) {
     );
 }
 
-/// Under "always decide and log" every card the autonomy pass does not run is refused back to its
-/// orchestrator with a reason instead of waiting in Review: capped actions, `task.revise`,
-/// `workstream.update` archiving a workstream, pull-request tasks, and cards from a web-reading
-/// turn. None of them run automatically, and none stay pending for the user.
+/// Under "always decide and log" unrun cards that do not need the user's word are refused back;
+/// `task.revise` and workstream archival remain pending for the user.
 #[test]
-fn always_decide_refuses_back_every_unrun_card_and_leaves_nothing_in_review() {
+fn always_decide_refuses_unrun_cards_except_those_needing_the_users_word() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     let code = project_code(ALPHA);
@@ -1257,10 +1255,10 @@ fn always_decide_refuses_back_every_unrun_card_and_leaves_nothing_in_review() {
         ),
     );
     assert_eq!(run(&api, "wake-1", &ids), 0);
-    assert_refused_back(&api, &ids[0], "task.message");
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
     assert_refused_back(&api, &ids[1], "pull-request");
-    assert_refused_back(&api, &ids[2], "user's word");
-    // Archiving was refused, not executed.
+    assert_eq!(state(&api, &ids[2]), ProposalState::Pending);
+    // Archiving waits for the user, and has not executed.
     assert_eq!(
         api.store.get_workstream(&ws_id).unwrap().state,
         orchestrator_core::workstream::WorkstreamState::Active
@@ -1271,10 +1269,285 @@ fn always_decide_refuses_back_every_unrun_card_and_leaves_nothing_in_review() {
     assert_eq!(run(&api, "web-1", &web_ids), 0);
     assert_refused_back(&api, &web_ids[0], "web content");
 
-    assert!(
-        api.store.pending_action_proposals(10).unwrap().is_empty(),
-        "Always decide and log must leave no pending cards in Review"
+    let pending = api.store.pending_action_proposals(10).unwrap();
+    assert_eq!(pending.len(), 2, "{pending:?}");
+}
+
+#[test]
+fn always_decide_keeps_user_word_cards_for_review_and_approval() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    always_decide(&api);
+    let code = project_code(ALPHA);
+    let ids = turn(
+        &api,
+        "user-word",
+        Opened::User,
+        &format!(
+            r#"{{"kind":"memory.set","document":"shared","key":"pr-size","text":"Keep pull requests small."}}, {{"kind":"project.remove","project":"{code}"}}"#
+        ),
     );
+    assert_eq!(run(&api, "user-word", &ids), 0);
+    let pending = call(&api, "actions.pending", json!({})).unwrap();
+    for id in &ids {
+        assert_eq!(state(&api, id), ProposalState::Pending);
+        assert!(
+            pending["proposals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|card| card["id"] == *id),
+            "{pending}"
+        );
+    }
+
+    for (index, id) in ids.iter().enumerate() {
+        let result = resolve(&api, id, "approve", &format!("user-word-{index}")).unwrap();
+        assert_eq!(result["proposal"]["state"], "executed", "{result}");
+        assert_eq!(
+            api.store.proposal_approver(id).unwrap().as_deref(),
+            Some("user")
+        );
+    }
+    let memory = call(
+        &api,
+        "memory.list",
+        json!({"kind":"preference","scope":"global"}),
+    )
+    .unwrap();
+    assert!(
+        memory["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["key"] == "pr-size" && entry["text"] == "Keep pull requests small."),
+        "{memory}"
+    );
+    assert!(api.store.project_is_archived(ALPHA).unwrap());
+}
+
+#[test]
+fn always_decide_keeps_user_word_cards_when_paused_disabled_or_untrusted() {
+    for (autonomous_actions, work_paused, web) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                autonomous_actions: Some(autonomous_actions),
+                work_paused: Some(work_paused),
+                question_stance: Some(orchestrator_core::question::QuestionStance::AlwaysDecide),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let code = project_code(ALPHA);
+        let ids = turn(
+            &api,
+            "blocked-user-word",
+            Opened::User,
+            &format!(
+                r#"{{"kind":"memory.set","document":"shared","key":"pr-size","text":"Keep pull requests small."}}, {{"kind":"project.remove","project":"{code}"}}"#
+            ),
+        );
+        if web {
+            api.store.mark_turn_read_web("blocked-user-word").unwrap();
+        }
+        assert_eq!(run(&api, "blocked-user-word", &ids), 0);
+        for id in &ids {
+            assert_eq!(
+                state(&api, id),
+                ProposalState::Pending,
+                "{autonomous_actions} {work_paused} {web}"
+            );
+        }
+    }
+}
+
+#[test]
+fn always_decide_snapshot_describes_review_and_refusal_even_when_paused() {
+    let (_directory, api) = new_api();
+    always_decide(&api);
+    for paused in [false, true] {
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                work_paused: Some(paused),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let snap = super::conversation_snapshot::build_snapshot_from(
+            &api.store,
+            &crate::api::project_root::FakeRoots::new(),
+            &ConversationTarget::Global,
+            true,
+            &api.config.load.read(std::time::Instant::now()),
+            &[],
+            None,
+        );
+        assert!(
+            snap.contains("Cards needing the user's word and their prerequisites wait in Review"),
+            "{snap}"
+        );
+        assert!(
+            snap.contains("Other cards that cannot run on their own are refused back"),
+            "{snap}"
+        );
+    }
+}
+
+#[test]
+fn always_decide_preserves_user_word_prerequisites_in_each_refusal_path() {
+    for path in ["disabled", "paused", "web", "cap", "sweep"] {
+        let (_directory, api) = new_api();
+        always_decide(&api);
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                autonomous_actions: Some(path != "disabled"),
+                work_paused: Some(path == "paused"),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let mut actions = if path == "cap" {
+            (0..MAX_AUTONOMOUS_PER_TURN)
+                .map(|n| workstream(&format!("Other {n}")))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        actions.push(r#"{"kind":"workstream.create","ref":"w","title":"Docs"}"#.into());
+        actions.push(r#"{"kind":"knowledge.set","workstream_ref":"w","document":"instructions","key":"rules","title":"Rules","summary":"Rules.","body":"Follow the rules."}"#.into());
+        let ids = turn(&api, "prerequisites", Opened::User, &actions.join(", "));
+        let parent = &ids[ids.len() - 2];
+        let child = ids.last().unwrap();
+        assert_eq!(
+            proposal(&api, child).depends_on.as_deref(),
+            Some(parent.as_str())
+        );
+        if path == "web" {
+            api.store.mark_turn_read_web("prerequisites").unwrap();
+        }
+        if path != "sweep" {
+            run(&api, "prerequisites", &ids);
+        }
+        api.refuse_pending_proposals_for_always_decide();
+        assert_eq!(state(&api, parent), ProposalState::Pending, "{path}");
+        assert_eq!(state(&api, child), ProposalState::Pending, "{path}");
+    }
+}
+
+#[test]
+fn always_decide_sweep_refuses_legacy_unparseable_route() {
+    use sqlx::Connection;
+
+    let (directory, api) = new_api();
+    let ids = turn(
+        &api,
+        "legacy-route",
+        Opened::User,
+        r#"{"kind":"coordinator.route","workstream_id":"ws-legacy","work":"Fix the export."}"#,
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.path().join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("DROP TRIGGER action_proposals_fixed_parameters")
+            .execute(&mut *transaction).await.unwrap();
+        sqlx::query("UPDATE action_proposals SET params_json = ? WHERE id = ?")
+            .bind(r#"{"kind":"coordinator.route","project":"p-12345678","work":"Fix the export."}"#)
+            .bind(&ids[0]).execute(&mut *transaction).await.unwrap();
+        sqlx::query("CREATE TRIGGER action_proposals_fixed_parameters BEFORE UPDATE OF id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, created_at ON action_proposals BEGIN SELECT RAISE(ABORT, 'action proposal parameters never change'); END")
+            .execute(&mut *transaction).await.unwrap();
+        transaction.commit().await.unwrap();
+    });
+    always_decide(&api);
+    api.refuse_pending_proposals_for_always_decide();
+    assert_refused_back(&api, &ids[0], "Always decide and log");
+}
+
+#[test]
+fn always_decide_web_turn_cannot_use_grant_to_add_repository() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = api
+        .store
+        .create_workstream(
+            &Workstream::new("ws-grant", "Grant", "Test").unwrap(),
+            "user",
+        )
+        .unwrap()
+        .id;
+    always_decide(&api);
+    call(
+        &api,
+        "grants.create",
+        json!({
+            "scope": {"kind":"workstream", "id":workstream},
+            "kinds":["workstream.add_repository"],
+            "token_budget":5000,
+            "idempotency_key":"web-grant"
+        }),
+    )
+    .unwrap();
+    let ids = turn(
+        &api,
+        "web-grant",
+        Opened::User,
+        &json!({
+            "kind":"workstream.add_repository",
+            "workstream_id":workstream,
+            "project":project_code(ALPHA),
+            "expected_revision":1
+        })
+        .to_string(),
+    );
+    api.store.mark_turn_read_web("web-grant").unwrap();
+    assert_eq!(run(&api, "web-grant", &ids), 0);
+    assert_eq!(
+        api.grant_matcher_tick(crate::executor::unix_now_ms())
+            .approved,
+        0
+    );
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert!(api
+        .store
+        .get_workstream(&workstream)
+        .unwrap()
+        .repositories
+        .is_empty());
+}
+
+#[test]
+fn switching_to_always_decide_sweeps_questions_but_keeps_user_word_cards() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let task = submit_queued(&api, "sweep-task", "Queued work.");
+    let ids = turn(
+        &api,
+        "before-switch",
+        Opened::User,
+        &format!(
+            r#"{{"kind":"memory.set","document":"shared","key":"pr-size","text":"Keep pull requests small."}}, {{"kind":"project.remove","project":"{code}"}}, {{"kind":"decision.ask","task_id":"{task}","question":"Which cache layer?"}}"#
+        ),
+    );
+    call(
+        &api,
+        "settings.set",
+        json!({
+            "idempotency_key":"switch-user-word",
+            "question_stance":"always_decide"
+        }),
+    )
+    .unwrap();
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Pending);
+    assert_refused_back(&api, &ids[2], "Always decide and log");
 }
 
 /// Under "always decide and log" a standing grant still gets its try at a card the pass leaves,

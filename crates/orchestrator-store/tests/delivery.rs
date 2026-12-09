@@ -305,7 +305,7 @@ fn record_zero_check_run(store: &SqliteStore, task_id: &str, run_id: &str, detai
         id: run_id.into(),
         task_id: task_id.into(),
         commit: CANDIDATE.into(),
-        status: "passed".into(),
+        status: "not_run".into(),
         log_path: None,
     };
     store

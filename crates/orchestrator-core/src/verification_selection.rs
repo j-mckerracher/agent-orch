@@ -78,10 +78,10 @@ pub fn run_admits_delivery(
     assignment: Option<&TaskAssignment>,
     details: &Value,
 ) -> bool {
-    if details["commands"]
-        .as_array()
-        .is_some_and(|commands| !commands.is_empty())
-    {
+    let Some(commands) = details["commands"].as_array() else {
+        return false;
+    };
+    if !commands.is_empty() {
         return true;
     }
     let Some(assignment) = assignment else {
@@ -96,12 +96,41 @@ pub fn run_admits_delivery(
             .is_ok_and(|cited| cited == assignment.reference(task_id))
 }
 
+/// Whether the recorded status and evidence together admit delivery.
+pub fn status_admits_delivery(
+    status: &str,
+    task_id: &str,
+    assignment: Option<&TaskAssignment>,
+    details: &Value,
+) -> bool {
+    let commands = details["commands"].as_array();
+    match status {
+        "passed" => run_admits_delivery(task_id, assignment, details),
+        "not_run" if commands.is_some_and(Vec::is_empty) => {
+            run_admits_delivery(task_id, assignment, details)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn not_run_is_fail_closed_without_an_admitted_docs_decision() {
+        let empty = serde_json::json!({"commands": [], "selection": {"reason": "no verification gate configured"}});
+        assert!(!run_admits_delivery("task", None, &empty));
+        assert!(!status_admits_delivery("not_run", "task", None, &empty));
+        assert!(!status_admits_delivery("passed", "task", None, &empty));
+        assert!(!run_admits_delivery("task", None, &serde_json::json!({})));
+        let commands = serde_json::json!({"commands": [{"status": "Passed"}]});
+        assert!(!status_admits_delivery("not_run", "task", None, &commands));
+        assert!(status_admits_delivery("passed", "task", None, &commands));
     }
 
     #[test]

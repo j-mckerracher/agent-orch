@@ -4,7 +4,7 @@
 import { isFixtureId } from "../daemon/api";
 import { APPROVER_REQUIRED_NOTICE } from "../daemon/errors";
 import type { Approval, DeliveryActionName, TaskRecord } from "../daemon/types";
-import type { ReviewEvidenceResult } from "./sources";
+import type { ReviewEvidence, ReviewEvidenceResult } from "./sources";
 
 export type DiffState =
   | { status: "loading" }
@@ -41,6 +41,17 @@ export function reviewCandidateBlocker(candidateCommit: string): string | null {
   return isFixtureId(candidateCommit)
     ? "The candidate is PLACEHOLDER DATA; fixture-like commits cannot authorize real review actions."
     : null;
+}
+
+/** A pass needs evidence that at least one command started. */
+export function verificationOutcome(evidence: ReviewEvidence): "passed" | "failed" | "not_run" | "unknown" {
+  const { verification, testEvidence } = evidence;
+  const count = testEvidence?.runId === verification.runId && testEvidence.ran.length === 0
+    ? 0
+    : verification.commandsRun === undefined ? verification.checks.length : verification.commandsRun;
+  if (verification.outcome === "not_run" || count === 0) return "not_run";
+  if (verification.outcome === "passed") return count === null ? "unknown" : "passed";
+  return verification.outcome;
 }
 
 function commonBlockers(ctx: ActionContext): string[] {
@@ -92,7 +103,13 @@ export function evidenceBlockers(ctx: ActionContext): string[] {
   if (e.verification.commit !== a.candidate_commit) {
     problems.push("Verification run is for a different commit than the candidate.");
   }
-  if (e.verification.outcome !== "passed") problems.push("Verification did not pass.");
+  const outcome = verificationOutcome(e);
+  const admittedDocs = outcome === "not_run" && (e.verification.outcome === "not_run" || e.verification.outcome === "passed")
+    && e.testEvidence?.runId === e.verification.runId
+    && e.testEvidence.admitted && e.testEvidence.ran.length === 0;
+  if (outcome !== "passed" && !admittedDocs) {
+    problems.push(outcome === "not_run" ? "Verification checks were not run." : "Verification did not pass.");
+  }
   if (diff.status === "ok" || diff.status === "empty") {
     if (e.workspaceId !== diff.workspaceId) problems.push("Evidence workspace does not match the diff's workspace.");
   } else {
