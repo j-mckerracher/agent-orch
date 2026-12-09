@@ -200,7 +200,7 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
 #[test]
 fn a_local_only_project_with_checks_proposes_tasks_that_run_them() {
     let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
+    let _root = register_alpha_in_directory(&api);
     set_row(&api, "local-only");
     let code = project_code(ALPHA);
     let saved = VerificationPolicy::Commands {
