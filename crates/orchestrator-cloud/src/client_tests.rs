@@ -1,9 +1,11 @@
 //! Client behavior against loopback fake servers: no real service, credential, or gcloud is used.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Caller, Client, Endpoints};
+use crate::api::{Caller, Client, Endpoints, GcloudSignIn};
 use crate::auth::{self, AuthorizedUser};
 use crate::error::Error;
 use crate::fake::{self, Recorded, Response};
@@ -65,8 +67,11 @@ fn gcloud_client(
     control: &fake::Server,
     sign_in: fn() -> Result<String, Error>,
 ) -> Client {
-    Client::with_caller(endpoints_for(identity, control), Caller::Gcloud(sign_in))
-        .expect("the test bucket is valid")
+    Client::with_caller(
+        endpoints_for(identity, control),
+        Caller::Gcloud(GcloudSignIn::new(sign_in)),
+    )
+    .expect("the test bucket is valid")
 }
 
 fn gcloud_sign_in() -> Result<String, Error> {
@@ -303,9 +308,8 @@ fn a_non_https_control_origin_is_refused_before_the_credentials_are_read() {
     let missing = dir.path().join("application_default_credentials.json");
     let error = Client::new(
         "http://control.example.invalid",
-        Some(INVOKER),
+        Some((INVOKER, &missing)),
         Some("bucket-one"),
-        &missing,
     )
     .err()
     .expect("the origin is refused");
@@ -393,16 +397,9 @@ fn every_control_call_is_authorized_with_the_minted_id_token() {
 }
 
 #[test]
-fn a_client_without_an_invoker_is_built_without_application_default_credentials() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
-    let no_credentials_file = dir.path().join("application_default_credentials.json");
-    Client::new(
-        CONTROL_ORIGIN,
-        None,
-        Some("bucket-one"),
-        &no_credentials_file,
-    )
-    .expect("the gcloud client is built without reading credentials");
+fn a_client_without_an_invoker_needs_no_credential_file() {
+    Client::new(CONTROL_ORIGIN, None, Some("bucket-one"))
+        .expect("the gcloud client is built without reading credentials");
 }
 
 #[test]
@@ -411,13 +408,46 @@ fn an_invoker_client_still_needs_its_application_default_credentials() {
     let no_credentials_file = dir.path().join("application_default_credentials.json");
     let error = Client::new(
         CONTROL_ORIGIN,
-        Some(INVOKER),
+        Some((INVOKER, &no_credentials_file)),
         Some("bucket-one"),
-        &no_credentials_file,
     )
     .err()
     .expect("the invoker client needs its credentials");
     assert!(matches!(error, Error::Credentials(_)), "got {error:?}");
+}
+
+static GCLOUD_PRINTS: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_gcloud_sign_in() -> Result<String, Error> {
+    GCLOUD_PRINTS.fetch_add(1, Ordering::SeqCst);
+    Ok(GCLOUD_IDENTITY_TOKEN.to_owned())
+}
+
+#[test]
+fn a_printed_gcloud_token_is_reused_so_a_pass_of_reads_runs_gcloud_once() {
+    let identity = identity_server();
+    let control = fake::serve(
+        |request| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", target) if target == run_path("/status") => {
+                Response::json(200, run_view("running"))
+            }
+            _ => not_found(),
+        },
+    );
+    let client = Client::with_caller(
+        endpoints_for(&identity, &control),
+        Caller::Gcloud(GcloudSignIn::new(counting_gcloud_sign_in)),
+    )
+    .expect("the test bucket is valid");
+    submit::status(&client, RUN_ID).expect("the status is read");
+    submit::status(&client, RUN_ID).expect("the status is read");
+
+    assert_eq!(GCLOUD_PRINTS.load(Ordering::SeqCst), 1);
+    let seen = control.requests.lock().expect("recorded requests");
+    assert_eq!(seen.len(), 2, "both reads are control calls");
+    assert!(seen
+        .iter()
+        .all(|request| request.header("authorization") == Some(GCLOUD_BEARER)));
 }
 
 #[test]

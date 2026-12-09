@@ -101,7 +101,7 @@ The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user
 | `AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS` | Cloud runs in flight at once. Default 1000. Accepts 1 to 10000; any other value stops the daemon from starting. |
 | `AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS` | Cloud tasks waiting for a run slot. Default 100000. Accepts 1 to 1000000; any other value stops the daemon from starting. |
 
-With `AGENT_ORCH_CLOUD_INVOKER` set, the daemon signs in with Application Default Credentials and needs no `gcloud` binary. It reads the file named by `GOOGLE_APPLICATION_CREDENTIALS`, else the file that `gcloud auth application-default login` wrote. Only `authorized_user` credentials work; a `service_account` key file is refused. With it unset, each `cloud.*` call runs `gcloud auth print-identity-token --quiet` as the sign-in on this machine. gcloud refuses `--audiences` for a user account, so that token's audience is gcloud's own client ID, not the origin, and the control service must accept it.
+With `AGENT_ORCH_CLOUD_INVOKER` set, the daemon signs in with Application Default Credentials and needs no `gcloud` binary. It reads the file named by `GOOGLE_APPLICATION_CREDENTIALS`, else the file that `gcloud auth application-default login` wrote. Only `authorized_user` credentials work; a `service_account` key file is refused. With it unset, the daemon runs `gcloud auth print-identity-token --quiet` as the sign-in on this machine and reuses the token it prints for five minutes. gcloud refuses `--audiences` for a user account, so that token's audience is gcloud's own client ID, not the origin, and the control service must accept it. A missing or expired sign-in is reported as `cloud_sign_in_required`.
 
 ## Variables passed to agents
 

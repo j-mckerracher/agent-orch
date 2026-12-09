@@ -67,6 +67,9 @@ pub enum CloudRefusal {
     GithubSourceOff,
     /// GitHub or the controller could not answer the source check. Retryable.
     GithubUnreachable,
+    /// The owner's gcloud sign-in is missing or expired, so the controller cannot be reached as the owner. Retryable
+    /// once the owner signs in.
+    SignInRequired,
 }
 
 impl CloudRefusal {
@@ -78,6 +81,7 @@ impl CloudRefusal {
                 | Self::ConcurrencyFull { .. }
                 | Self::UploadInFlight
                 | Self::GithubUnreachable
+                | Self::SignInRequired
         )
     }
 }
@@ -269,6 +273,11 @@ mod tests {
             detail: String::new()
         }
         .retryable());
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_retryable_once_the_owner_signs_in() {
+        assert!(CloudRefusal::SignInRequired.retryable());
     }
 
     #[test]

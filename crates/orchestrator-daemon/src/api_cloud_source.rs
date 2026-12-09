@@ -15,6 +15,10 @@ use super::cloud_github::is_source_off;
 /// How long the overflow pass reuses the owner's GitHub source before it asks the controller again.
 const GITHUB_SOURCE_TTL: Duration = Duration::from_secs(15);
 
+/// How long a failed source read is not retried. Each read may start the gcloud sign-in, so a missing sign-in is not
+/// re-read on every pass.
+const GITHUB_SOURCE_RETRY: Duration = Duration::from_secs(60);
+
 /// The owner's GitHub source, as the controller reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GithubSource {
@@ -36,8 +40,8 @@ pub(crate) enum SourceChoice {
     Upload,
 }
 
-/// Maps the controller's answer to the owner's GitHub source. A failure other than the switched-off answer is
-/// `GithubUnreachable`, which is retried on a later pass.
+/// Maps the controller's answer to the owner's GitHub source. A missing or expired gcloud sign-in is `SignInRequired`,
+/// and any other failure is `GithubUnreachable`, which is retried on a later pass.
 pub(crate) fn github_source_of(
     answer: Result<GrantStatus, CloudError>,
 ) -> Result<GithubSource, CloudRefusal> {
@@ -45,6 +49,7 @@ pub(crate) fn github_source_of(
         Ok(GrantStatus::Disconnected) => Ok(GithubSource::Disconnected),
         Ok(GrantStatus::Connected(_)) => Ok(GithubSource::Connected),
         Err(error) if is_source_off(&error) => Ok(GithubSource::Off),
+        Err(CloudError::Credentials(_)) => Err(CloudRefusal::SignInRequired),
         Err(_) => Err(CloudRefusal::GithubUnreachable),
     }
 }
@@ -72,6 +77,7 @@ pub(crate) struct GithubSourceCache(Mutex<GithubSourceCacheState>);
 struct GithubSourceCacheState {
     entry: Option<(Instant, GithubSource)>,
     refreshing: bool,
+    failed_at: Option<Instant>,
 }
 
 impl GithubSourceCache {
@@ -101,6 +107,11 @@ impl GithubSourceCache {
                 return (Some(source), false);
             }
         }
+        if let Some(failed) = state.failed_at {
+            if failed.elapsed() < GITHUB_SOURCE_RETRY {
+                return (None, false);
+            }
+        }
         let start = !state.refreshing;
         if start {
             state.refreshing = true;
@@ -111,8 +122,12 @@ impl GithubSourceCache {
     /// Records the result of a background refresh and releases the in-flight flag.
     pub(crate) fn finish_refresh(&self, result: Result<GithubSource, CloudRefusal>) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(source) = result {
-            state.entry = Some((Instant::now(), source));
+        match result {
+            Ok(source) => {
+                state.entry = Some((Instant::now(), source));
+                state.failed_at = None;
+            }
+            Err(_) => state.failed_at = Some(Instant::now()),
         }
         state.refreshing = false;
     }
@@ -194,5 +209,23 @@ mod tests {
             assert_eq!(source, Ok(GithubSource::Connected));
         }
         assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn a_missing_gcloud_sign_in_is_sign_in_required_not_unreachable() {
+        let credentials =
+            CloudError::Credentials("gcloud did not issue an identity token".to_owned());
+        assert_eq!(
+            github_source_of(Err(credentials)),
+            Err(CloudRefusal::SignInRequired)
+        );
+    }
+
+    #[test]
+    fn a_failed_source_read_is_not_retried_inside_the_retry_window() {
+        let cache = GithubSourceCache::default();
+        assert_eq!(cache.read_cached(), (None, true));
+        cache.finish_refresh(Err(CloudRefusal::SignInRequired));
+        assert_eq!(cache.read_cached(), (None, false));
     }
 }

@@ -82,8 +82,8 @@ pub fn run_bounded(
     })
 }
 
-/// Kills a bounded child and the process group it leads, so the children it started stop with it. Off
-/// unix only the child is killed.
+/// Kills a bounded child and the children it started. Unix kills the child's process group; Windows runs `taskkill /T`,
+/// since a child such as `gcloud.cmd` runs its worker below `cmd.exe`.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child) {
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
@@ -93,7 +93,22 @@ fn kill_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn kill_tree(child: &mut Child) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID"])
+        .arg(child.id().to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(not(any(unix, windows)))]
 fn kill_tree(child: &mut Child) {
     let _ = child.kill();
 }

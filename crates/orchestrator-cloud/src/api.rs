@@ -3,6 +3,8 @@
 //! error.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -12,6 +14,9 @@ use crate::transport::{self, Method, Reply};
 
 /// The production storage origin. Signed upload and download URLs must sit under it.
 const STORAGE_ORIGIN: &str = "https://storage.googleapis.com";
+
+/// How long a printed gcloud token is reused. gcloud tokens last an hour, so a pass of status reads runs gcloud once.
+const GCLOUD_TOKEN_REUSE: Duration = Duration::from_secs(300);
 
 /// Where calls go. `control` is the approved origin and the ID token audience. Production fixes the
 /// token, IAM, and storage endpoints; tests point them at a fake server.
@@ -51,28 +56,53 @@ pub(crate) enum Caller {
         invoker: String,
         user: AuthorizedUser,
     },
-    /// The caller's own gcloud sign-in prints the ID token. A function pointer, so tests can supply a token
-    /// without running gcloud.
-    Gcloud(fn() -> Result<String>),
+    /// The caller's own gcloud sign-in prints the ID token, reused for `GCLOUD_TOKEN_REUSE`.
+    Gcloud(GcloudSignIn),
+}
+
+/// The caller's gcloud sign-in: the function that prints an ID token, and the token it printed last.
+pub(crate) struct GcloudSignIn {
+    sign_in: fn() -> Result<String>,
+    printed: Mutex<Option<(String, Instant)>>,
+}
+
+impl GcloudSignIn {
+    pub(crate) fn new(sign_in: fn() -> Result<String>) -> Self {
+        Self {
+            sign_in,
+            printed: Mutex::new(None),
+        }
+    }
+
+    /// The printed token while it is fresh, otherwise a new one from gcloud.
+    fn token(&self) -> Result<String> {
+        let mut printed = self.printed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((token, at)) = &*printed {
+            if at.elapsed() < GCLOUD_TOKEN_REUSE {
+                return Ok(token.clone());
+            }
+        }
+        let token = (self.sign_in)()?;
+        *printed = Some((token.clone(), Instant::now()));
+        Ok(token)
+    }
 }
 
 impl Client {
-    /// The production client. The origin must be an approved HTTPS origin. With an invoker, the ADC file is read
-    /// now, so a missing credential fails before any call. Without one, no credential file is read and each control
-    /// call runs gcloud. With no `bucket`, signed transfers are refused.
-    pub fn new(
-        origin: &str,
-        invoker: Option<&str>,
-        bucket: Option<&str>,
-        adc_path: &Path,
-    ) -> Result<Self> {
+    /// The production client. The origin must be an approved HTTPS origin. An invoker's ADC file is read now, so a
+    /// missing credential fails before any call. Without an invoker no credential file is read, and each control call
+    /// runs gcloud. With no `bucket`, signed transfers are refused.
+    pub fn new(origin: &str, invoker: Option<(&str, &Path)>, bucket: Option<&str>) -> Result<Self> {
         let control = transport::control_origin(origin)?;
         let endpoints = Endpoints::google(control, bucket.map(str::to_owned));
         match invoker {
-            Some(invoker) => {
+            Some((invoker, adc_path)) => {
                 Self::with_endpoints(endpoints, invoker, auth::load_authorized_user(adc_path)?)
             }
-            None => Self::with_caller(endpoints, Caller::Gcloud(auth::gcloud_identity_token)),
+            None => Self::with_caller(
+                endpoints,
+                Caller::Gcloud(GcloudSignIn::new(auth::gcloud_identity_token)),
+            ),
         }
     }
 
@@ -104,9 +134,9 @@ impl Client {
         })
     }
 
-    /// Every control call refreshes its credentials. Nothing is cached between calls.
-    /// shortcut: one token exchange and one IAM mint, or one gcloud run, per call; cache the ID token
-    /// until shortly before expiry if call volume grows.
+    /// Every invoker call mints its ID token afresh. A gcloud call reuses its printed token for `GCLOUD_TOKEN_REUSE`.
+    /// shortcut: one token exchange and one IAM mint per invoker call; cache the invoker ID token until shortly before
+    /// expiry if call volume grows.
     pub(crate) fn control(
         &self,
         method: Method,
@@ -125,7 +155,7 @@ impl Client {
                     invoker,
                 )?
             }
-            Caller::Gcloud(sign_in) => sign_in()?,
+            Caller::Gcloud(signed_in) => signed_in.token()?,
         };
         transport::control(
             &self.agent,

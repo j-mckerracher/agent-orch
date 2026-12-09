@@ -405,14 +405,19 @@ impl DaemonApi {
     }
 }
 
-/// The client for one call. With no configured origin the call is refused before any credential is read. Without an
-/// invoker it mints its token from the caller's gcloud sign-in, and `Client::new` checks the origin before it reads
-/// the credential file.
+/// The client for one call. With no configured origin the call is refused before any credential is read. Only an
+/// invoker reads the application default credentials; without one the client mints its token from the caller's gcloud
+/// sign-in.
 pub(super) fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
     let origin = cloud_origin(cloud)?;
-    let invoker = cloud.invoker.as_deref();
-    let adc = auth::default_adc_path().map_err(cloud_error)?;
-    Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
+    let adc = cloud
+        .invoker
+        .as_ref()
+        .map(|_| auth::default_adc_path())
+        .transpose()
+        .map_err(cloud_error)?;
+    let invoker = cloud.invoker.as_deref().zip(adc.as_deref());
+    Client::new(origin, invoker, cloud.bucket.as_deref()).map_err(cloud_error)
 }
 
 /// The control origin that every `cloud.*` call needs. An unset origin refuses the call before anything is read or
@@ -424,6 +429,10 @@ fn cloud_origin(cloud: &CloudConfig) -> Result<&str, RpcError> {
 /// The code for a daemon with no cloud origin, or a transfer with no storage bucket. It is the whole detail, so a client
 /// keys on the code and never on a sentence.
 const NOT_CONFIGURED: &str = "cloud_not_configured";
+
+/// The code for a caller whose Google sign-in is missing or expired. The fix is a sign-in on this machine, so the code
+/// is the whole detail.
+const SIGN_IN_REQUIRED: &str = "cloud_sign_in_required";
 
 pub(super) fn not_configured() -> RpcError {
     RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
@@ -539,6 +548,7 @@ pub(super) fn cloud_error(error: CloudError) -> RpcError {
             retryable: false,
             ..
         } => RpcError::InvalidParamsDetail(code.clone()),
+        CloudError::Credentials(_) => RpcError::InvalidParamsDetail(SIGN_IN_REQUIRED.to_owned()),
         _ => internal("cloud", &error),
     }
 }
@@ -595,6 +605,7 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::GithubUnreachable => {
             RpcError::InvalidParamsDetail("github_unreachable".to_owned())
         }
+        CloudRefusal::SignInRequired => RpcError::InvalidParamsDetail(SIGN_IN_REQUIRED.to_owned()),
     }
 }
 
@@ -1744,6 +1755,7 @@ fn refusal_code(refusal: &CloudRefusal) -> &'static str {
         CloudRefusal::GithubAuthorizationExpired => "github_authorization_expired",
         CloudRefusal::GithubSourceOff => "github_source_off",
         CloudRefusal::GithubUnreachable => "github_unreachable",
+        CloudRefusal::SignInRequired => SIGN_IN_REQUIRED,
     }
 }
 
