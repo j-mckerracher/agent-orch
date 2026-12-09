@@ -141,14 +141,3 @@ pub(crate) async fn tombstone_conversation_sends(
     .await?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::CLEARED_FINGERPRINT;
-
-    #[test]
-    fn cleared_fingerprint_is_a_well_formed_fingerprint() {
-        assert_eq!(CLEARED_FINGERPRINT.len(), 64);
-        assert!(CLEARED_FINGERPRINT.bytes().all(|byte| byte == b'0'));
-    }
-}

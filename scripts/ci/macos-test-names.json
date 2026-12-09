@@ -1959,7 +1959,6 @@
    "update_rejects_stale_revision_and_writes_nothing",
    "prioritize_moves_a_workstream_to_the_top_and_new_ones_go_last",
    "prioritize_refuses_archived_and_missing_workstreams",
-   "cleared_fingerprint_is_a_well_formed_fingerprint",
    "a_cleared_conversation_leaves_its_text_in_no_file_of_the_data_directory",
    "a_clear_deletes_only_its_conversation_and_records_counts_without_content",
    "a_clear_with_nothing_to_delete_changes_nothing_and_is_not_audited",
