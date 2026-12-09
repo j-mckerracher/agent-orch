@@ -1139,6 +1139,10 @@ fn reattached_worktree_is_rejected_before_running_git() {
     let sentinel = root.path().join("filter-ran");
     fs::create_dir_all(&foreign).expect("create foreign repo");
     git(&foreign, &["init", "--quiet", "-b", "main"]);
+    // Tracked in the foreign index, so an unguarded `git status` must hash the slot's copy through
+    // the filter. The add runs before the filter is configured, so only the status can fire it.
+    fs::write(foreign.join("candidate.rs"), "fn main() {}\n").expect("write foreign candidate");
+    git(&foreign, &["add", "--", "candidate.rs"]);
     #[cfg(unix)]
     {
         git(
@@ -1154,8 +1158,9 @@ fn reattached_worktree_is_rejected_before_running_git() {
             "candidate.rs filter=probe\n",
         )
         .expect("write .gitattributes");
-        fs::write(worktree.join("candidate.rs"), "fn main() { /* dirty */ }\n")
-            .expect("dirty candidate.rs");
+        // Same bytes, so the status is clean, but the stat data no longer matches the index: Git
+        // must hash the file, and the filter runs, to tell that it did not change.
+        fs::write(worktree.join("candidate.rs"), "fn main() {}\n").expect("rewrite candidate.rs");
     }
     fs::write(
         worktree.join(".git"),

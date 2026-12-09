@@ -1737,8 +1737,8 @@ mod tests {
             CheckOutcome::Passed
         );
 
-        // Clone primary into a foreign repository with the same branch and commit so Git
-        // checks alone would pass if attachment were not checked first.
+        // Clone primary into a foreign repository with the same branch and commit, so the slot's
+        // Git state would look valid if its attachment were not checked first.
         let foreign = temp.path().join("foreign");
         let foreign_wt = temp.path().join("foreign-wt");
         git(
@@ -1764,6 +1764,11 @@ mod tests {
         );
         let original_gitfile = fs::read_to_string(worktree.join(".git")).unwrap();
         let foreign_gitfile = fs::read_to_string(foreign_wt.join(".git")).unwrap();
+        // Malformed config makes every Git call in the re-attached slot fail. Without the
+        // attachment check, the first Git read would return that error instead of the rejection.
+        let mut config = fs::read_to_string(foreign.join(".git/config")).unwrap();
+        config.push_str("[core\n");
+        fs::write(foreign.join(".git/config"), config).unwrap();
         fs::write(worktree.join(".git"), &foreign_gitfile).unwrap();
 
         let reattached =

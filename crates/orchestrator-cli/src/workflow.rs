@@ -4128,6 +4128,7 @@ mod candidate_stamp_tests {
     };
     use orchestrator_core::records::Project;
     use orchestrator_core::task::{Attempt, AttemptState, TaskEvent};
+    use orchestrator_git::Repository;
     use orchestrator_store::audit_identity::home_requester;
     use orchestrator_store::siem_export::CONFIG_FILE;
     use orchestrator_store::{SqliteStore, Store};
@@ -4441,7 +4442,11 @@ mod candidate_stamp_tests {
     fn show_diff_and_cleanup_refuse_a_reattached_worktree() {
         let candidate = candidate(false);
         let mut meta = metadata(&candidate);
-        meta.repository = fs::canonicalize(&candidate.repository).unwrap();
+        // The spelling `Repository` reports, which `validated_metadata` compares as written.
+        meta.repository = Repository::new(&candidate.repository)
+            .unwrap()
+            .path()
+            .to_path_buf();
         meta.worktree = fs::canonicalize(&candidate.worktree).unwrap();
         let task_paths = paths(&candidate.data_dir, TASK);
         fs::create_dir_all(&task_paths.task_dir).unwrap();
