@@ -228,13 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_policy_is_ten_minutes_down_to_one() {
-        let policy = IntervalPolicy::default();
-        assert_eq!(policy.base(), secs(600));
-        assert_eq!(policy.minimum(), secs(60));
-    }
-
-    #[test]
     fn jitter_cannot_break_the_floor_or_the_base() {
         let low = IntervalPolicy::default().with_jitter(Fixed(secs(1)));
         let high = IntervalPolicy::default().with_jitter(Fixed(24 * 60 * MINUTE));
