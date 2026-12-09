@@ -1,0 +1,18 @@
+{
+  "fixture_version": "1",
+  "declared_scope": "cumulative",
+  "allowed_baseline_sources": ["synthetic_boundary_counter"],
+  "pre_resume_baseline": {
+    "source_id": "synthetic_boundary_counter",
+    "version": "1",
+    "captured_at_interrupted_boundary": true,
+    "survives_process_restart": true,
+    "counters": {
+      "input_tokens": 1100,
+      "cache_read_tokens": 600,
+      "cache_write_tokens": 0,
+      "output_tokens": 210,
+      "reasoning_tokens": 70
+    }
+  }
+}
