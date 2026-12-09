@@ -311,10 +311,19 @@ pub fn copilot_usage_update_cost(update: &Map<String, Value>) -> AcpCostSample {
     }
 }
 
-/// Tracks cumulative ACP session spend and emits reports only for proven positive deltas.
+/// A proven spend increase since the previous sample, under a receipt key that names its interval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpCostDelta {
+    pub nanos: u64,
+    pub receipt_key: String,
+}
+
+/// Tracks cumulative ACP session spend and reports only proven positive deltas. `epoch` counts
+/// interval starts, so a receipt key never repeats for a different interval.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AcpCostLedger {
     baseline: Option<(String, u64)>,
+    epoch: u64,
 }
 
 impl AcpCostLedger {
@@ -322,40 +331,58 @@ impl AcpCostLedger {
         Self::default()
     }
 
-    pub fn record(&mut self, session_id: &str, sample: AcpCostSample) -> Option<UsageReport> {
+    pub fn record(&mut self, session_id: &str, sample: AcpCostSample) -> Option<AcpCostDelta> {
         match sample {
             AcpCostSample::Absent => None,
             AcpCostSample::Unknown => {
                 self.baseline = None;
+                self.epoch += 1;
                 None
             }
             AcpCostSample::KnownUsdNanos(cumulative) => {
                 let delta = match &self.baseline {
-                    Some((prev_session, prev_nanos)) if prev_session == session_id => {
-                        cumulative.checked_sub(*prev_nanos).filter(|&d| d > 0)
+                    Some((prev_session, prev_nanos))
+                        if prev_session == session_id && cumulative >= *prev_nanos =>
+                    {
+                        Some(cumulative - *prev_nanos)
                     }
-                    _ => None,
+                    // A decrease or another session starts a new interval with no delta yet.
+                    Some(_) => {
+                        self.epoch += 1;
+                        None
+                    }
+                    None => None,
                 };
                 self.baseline = Some((session_id.to_owned(), cumulative));
-                delta.map(|nanos| UsageReport {
-                    receipt_key: format!("acp-cost:{session_id}:{cumulative}"),
-                    model: None,
-                    input_tokens: None,
-                    cache_read_tokens: None,
-                    cache_write_tokens: None,
-                    output_tokens: None,
-                    reasoning_tokens: None,
-                    cost: Some(ReportedCost {
+                delta
+                    .filter(|&nanos| nanos > 0)
+                    .map(|nanos| AcpCostDelta {
                         nanos,
-                        currency: "USD".to_owned(),
-                    }),
-                    occurred_at_ms: None,
-                    api_calls: None,
-                    first_prompt_tokens: None,
-                    peak_prompt_tokens: None,
-                })
+                        receipt_key: format!("acp-cost:{session_id}:{}:{cumulative}", self.epoch),
+                    })
             }
         }
+    }
+}
+
+/// A receipt that carries only ACP spend. Its token counts are unknown, so none are reported.
+pub fn acp_cost_report(receipt_key: String, nanos: u64) -> UsageReport {
+    UsageReport {
+        receipt_key,
+        model: None,
+        input_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        output_tokens: None,
+        reasoning_tokens: None,
+        cost: Some(ReportedCost {
+            nanos,
+            currency: "USD".to_owned(),
+        }),
+        occurred_at_ms: None,
+        api_calls: None,
+        first_prompt_tokens: None,
+        peak_prompt_tokens: None,
     }
 }
 
@@ -624,79 +651,66 @@ mod tests {
     }
 
     #[test]
-    fn acp_cost_ledger_emits_only_proven_deltas_and_preserves_receipt_keys() {
+    fn acp_cost_ledger_emits_only_proven_deltas_with_interval_keys() {
         let mut ledger = AcpCostLedger::new();
 
-        // First sample sets the baseline with no report.
+        // First sample sets the baseline with no delta.
         assert_eq!(
             ledger.record("sess-1", AcpCostSample::KnownUsdNanos(50_000_000)),
             None
         );
 
-        // Increase emits one report with the delta and receipt key.
+        // An increase emits the delta under its interval key.
         let increase = ledger
             .record("sess-1", AcpCostSample::KnownUsdNanos(125_000_000))
-            .expect("delta report");
-        assert_eq!(increase.receipt_key, "acp-cost:sess-1:125000000");
+            .expect("delta");
         assert_eq!(
-            increase.cost,
-            Some(ReportedCost {
+            increase,
+            AcpCostDelta {
                 nanos: 75_000_000,
-                currency: "USD".to_owned(),
-            })
+                receipt_key: "acp-cost:sess-1:0:125000000".to_owned(),
+            }
         );
-        assert_eq!(increase.input_tokens, None);
-        assert_eq!(increase.cache_read_tokens, None);
-        assert_eq!(increase.cache_write_tokens, None);
-        assert_eq!(increase.output_tokens, None);
-        assert_eq!(increase.reasoning_tokens, None);
 
-        // Duplicate yields no report.
+        // A duplicate yields nothing.
         assert_eq!(
             ledger.record("sess-1", AcpCostSample::KnownUsdNanos(125_000_000)),
             None
         );
 
-        // Absent keeps the baseline so the next increase still computes from 125_000_000.
+        // Absent keeps the baseline, so the next increase still computes from 125_000_000.
         assert_eq!(ledger.record("sess-1", AcpCostSample::Absent), None);
         let after_absent = ledger
             .record("sess-1", AcpCostSample::KnownUsdNanos(150_000_000))
             .expect("delta after absent");
-        assert_eq!(after_absent.receipt_key, "acp-cost:sess-1:150000000");
-        assert_eq!(
-            after_absent.cost,
-            Some(ReportedCost {
-                nanos: 25_000_000,
-                currency: "USD".to_owned(),
-            })
-        );
+        assert_eq!(after_absent.nanos, 25_000_000);
+        assert_eq!(after_absent.receipt_key, "acp-cost:sess-1:0:150000000");
 
-        // Decrease rebases with no report; a later increase to the same cumulative value
-        // produces the same receipt key.
+        // A decrease starts a new interval with no delta. The same cumulative value after it gets
+        // a new key, so the earlier interval's receipt is never replaced.
         assert_eq!(
             ledger.record("sess-1", AcpCostSample::KnownUsdNanos(100_000_000)),
             None
         );
-        let same_cumulative = ledger
+        let rebased = ledger
             .record("sess-1", AcpCostSample::KnownUsdNanos(150_000_000))
             .expect("delta after rebase");
-        assert_eq!(same_cumulative.receipt_key, "acp-cost:sess-1:150000000");
         assert_eq!(
-            same_cumulative.cost,
-            Some(ReportedCost {
+            rebased,
+            AcpCostDelta {
                 nanos: 50_000_000,
-                currency: "USD".to_owned(),
-            })
+                receipt_key: "acp-cost:sess-1:1:150000000".to_owned(),
+            }
         );
 
-        // Null/unknown clears the baseline so the next known sample only sets a new baseline.
+        // Unknown starts a new interval, so the next known sample only sets a baseline.
         assert_eq!(ledger.record("sess-1", AcpCostSample::Unknown), None);
         assert_eq!(
             ledger.record("sess-1", AcpCostSample::KnownUsdNanos(200_000_000)),
             None
         );
 
-        // Session change rebases with no report; an increase in the new session reports delta.
+        // A session change starts a new interval; increases in the new session report their delta.
         assert_eq!(
             ledger.record("sess-2", AcpCostSample::KnownUsdNanos(300_000_000)),
             None
@@ -704,13 +718,7 @@ mod tests {
         let sess2 = ledger
             .record("sess-2", AcpCostSample::KnownUsdNanos(320_000_000))
             .expect("delta in sess-2");
-        assert_eq!(sess2.receipt_key, "acp-cost:sess-2:320000000");
-        assert_eq!(
-            sess2.cost,
-            Some(ReportedCost {
-                nanos: 20_000_000,
-                currency: "USD".to_owned(),
-            })
-        );
+        assert_eq!(sess2.nanos, 20_000_000);
+        assert!(sess2.receipt_key.starts_with("acp-cost:sess-2:"));
     }
 }

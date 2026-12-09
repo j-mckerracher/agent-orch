@@ -173,6 +173,8 @@ struct Gauges {
     prompt_tokens: AtomicU64,
     /// The context window the agent named. 0 while it names none.
     window: AtomicU64,
+    /// Whether `prompt_tokens` and `window` are a valid occupancy reading: zero is then known.
+    occupancy_known: AtomicBool,
     /// Bytes sent and received by the current process: the estimate when no usage is reported.
     bytes: AtomicU64,
     /// When the session last started or finished a turn.
@@ -185,6 +187,7 @@ impl Gauges {
             busy: AtomicBool::new(false),
             prompt_tokens: AtomicU64::new(0),
             window: AtomicU64::new(0),
+            occupancy_known: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
             last_active: Mutex::new(Instant::now()),
         }
@@ -207,7 +210,7 @@ impl Gauges {
     /// exchanged pass the estimate. With no window named, the token ceiling stands.
     fn rotation_due(&self) -> bool {
         let tokens = self.prompt_tokens.load(Ordering::Acquire);
-        if tokens == 0 {
+        if tokens == 0 && !self.occupancy_known.load(Ordering::Acquire) {
             return self.bytes.load(Ordering::Acquire) >= ESTIMATE_BYTES;
         }
         let window = self.window.load(Ordering::Acquire);
@@ -240,6 +243,7 @@ impl Gauges {
         };
         self.prompt_tokens.store(used, Ordering::Release);
         self.window.store(size, Ordering::Release);
+        self.occupancy_known.store(reading.is_some(), Ordering::Release);
     }
 
     fn observe_turn(&self, source: Option<TurnGaugeSource>, state: &mut PumpState) {
@@ -261,6 +265,7 @@ impl Gauges {
         self.prompt_tokens.store(0, Ordering::Release);
         self.window.store(0, Ordering::Release);
         self.bytes.store(0, Ordering::Release);
+        self.occupancy_known.store(false, Ordering::Release);
     }
 }
 
@@ -1616,6 +1621,23 @@ mod tests {
             &mut state,
         );
         assert_eq!(state.window, Some(1000));
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn known_zero_occupancy_does_not_fall_back_to_bytes_at_threshold() {
+        let gauges = Gauges::new();
+        gauges.add_bytes(usize::try_from(ESTIMATE_BYTES).unwrap_or(usize::MAX));
+
+        // A valid reading of zero tokens is a known-empty context, not missing usage.
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 0,
+            size: 1000,
+        }));
+        assert!(!gauges.rotation_due());
+
+        // With no occupancy reported, the byte estimate applies again.
+        gauges.observe_occupancy(None);
         assert!(gauges.rotation_due());
     }
 }

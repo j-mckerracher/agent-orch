@@ -58,6 +58,8 @@ const USAGE_UPDATE_SYNTHETIC_OTHER_SESSION: &str =
     include_str!("fixtures/copilot_acp/usage_update_synthetic_other_session.json");
 const USAGE_UPDATE_SYNTHETIC_INVALID: &str =
     include_str!("fixtures/copilot_acp/usage_update_synthetic_invalid.json");
+const USAGE_UPDATE_SYNTHETIC_REBASE: &str =
+    include_str!("fixtures/copilot_acp/usage_update_synthetic_rebase.json");
 
 const SESSION: &str = "01a1b721-1f91-7393-ae1d-6aace8e4646a";
 const PLAN_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
@@ -767,8 +769,8 @@ async fn images_are_refused_before_any_write_when_the_session_does_not_advertise
     }
 }
 
-/// Synthetic usage_update frames (not captured from live Copilot CLI) update occupancy and emit
-/// only proven spend deltas without emitting AgentEvents or altering prompt-result receipts.
+/// Synthetic usage_update frames (not captured from live Copilot CLI) update occupancy and attach
+/// proven spend deltas to the turn's prompt receipt, without emitting AgentEvents.
 #[tokio::test]
 async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_prompt_receipts() {
     let dir = reactive(vec![
@@ -846,8 +848,10 @@ async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_promp
         })
     );
     let second = handle.take_usage();
-    assert_eq!(second.len(), 2, "{second:?}");
-    assert_eq!(second[0].receipt_key, format!("acp-cost:{SESSION}:125000000"));
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].receipt_key, "prompt:5");
+    assert_eq!(second[0].input_tokens, Some(40));
+    assert_eq!(second[0].output_tokens, Some(3));
     assert_eq!(
         second[0].cost,
         Some(ReportedCost {
@@ -855,12 +859,6 @@ async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_promp
             currency: "USD".to_owned(),
         })
     );
-    assert_eq!(second[0].input_tokens, None);
-    assert_eq!(second[0].output_tokens, None);
-    assert_eq!(second[1].receipt_key, "prompt:5");
-    assert_eq!(second[1].input_tokens, Some(40));
-    assert_eq!(second[1].output_tokens, Some(3));
-    assert_eq!(second[1].cost, None);
     finish(handle, &dir).await;
 }
 
@@ -912,5 +910,71 @@ async fn synthetic_usage_update_ignores_other_session_and_clears_on_invalid() {
     let second = handle.take_usage();
     assert_eq!(second.len(), 1, "{second:?}");
     assert_eq!(second[0].receipt_key, "prompt:5");
+    finish(handle, &dir).await;
+}
+
+/// A cost decrease starts a new interval. Each interval's spend joins the receipt of the turn that
+/// reported it, so the turns record every interval without reusing a receipt key.
+#[tokio::test]
+async fn usage_update_rebase_attaches_each_interval_to_its_turn() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_REBASE.to_owned(),
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("two"),
+            prompt_result(5, counts(40, 3, 0, 0)),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+
+    handle.send_turn("first", &[]).await.expect("first prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    let first = handle.take_usage();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].receipt_key, "prompt:4");
+    assert_eq!(first[0].input_tokens, Some(120));
+    assert_eq!(
+        first[0].cost,
+        Some(ReportedCost {
+            nanos: 75_000_000,
+            currency: "USD".to_owned(),
+        })
+    );
+
+    handle.send_turn("second", &[]).await.expect("second prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    let second = handle.take_usage();
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].receipt_key, "prompt:5");
+    assert_eq!(second[0].input_tokens, Some(40));
+    assert_eq!(
+        second[0].cost,
+        Some(ReportedCost {
+            nanos: 25_000_000,
+            currency: "USD".to_owned(),
+        })
+    );
+
+    // 50M to 125M, then 100M to 125M after the rebase.
+    let persisted: u64 = first
+        .iter()
+        .chain(&second)
+        .filter_map(|report| report.cost.as_ref())
+        .map(|cost| cost.nanos)
+        .sum();
+    assert_eq!(persisted, 100_000_000);
     finish(handle, &dir).await;
 }

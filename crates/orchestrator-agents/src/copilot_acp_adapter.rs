@@ -25,8 +25,8 @@ use crate::contract::{
 use crate::copilot_parser::sanitize;
 use crate::omp::transport::encode_base64;
 use crate::usage::{
-    copilot_prompt_usage, copilot_usage_update_cost, copilot_usage_update_occupancy, AcpCostLedger,
-    ContextOccupancy, UsageReport,
+    acp_cost_report, copilot_prompt_usage, copilot_usage_update_cost,
+    copilot_usage_update_occupancy, AcpCostLedger, ContextOccupancy, ReportedCost, UsageReport,
 };
 use orchestrator_runtime::process_tree::RunMarker;
 
@@ -168,6 +168,8 @@ pub struct CopilotAcpHandle {
     context_occupancy: Option<ContextOccupancy>,
     /// Cumulative spend ledger for `usage_update` notifications in this session.
     cost_ledger: AcpCostLedger,
+    /// Spend from `usage_update` during the in-flight prompt, not yet on its receipt.
+    turn_cost_nanos: u64,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -193,6 +195,7 @@ impl CopilotAcpHandle {
             usage: Vec::new(),
             context_occupancy: None,
             cost_ledger: AcpCostLedger::new(),
+            turn_cost_nanos: 0,
             violation: None,
             turn_outcome: None,
             turn_failure: None,
@@ -327,11 +330,18 @@ impl CopilotAcpHandle {
             return;
         };
         self.context_occupancy = copilot_usage_update_occupancy(update);
-        if let Some(report) = self
+        let Some(delta) = self
             .cost_ledger
             .record(session_id, copilot_usage_update_cost(update))
-        {
-            self.usage.push(report);
+        else {
+            return;
+        };
+        if self.prompt_id.is_some() {
+            // Joins this turn's receipt when its prompt finishes.
+            self.turn_cost_nanos = self.turn_cost_nanos.saturating_add(delta.nanos);
+        } else {
+            // Between prompts there is no receipt to join; its token counts stay unknown.
+            self.usage.push(acp_cost_report(delta.receipt_key, delta.nanos));
         }
     }
 
@@ -360,8 +370,20 @@ impl CopilotAcpHandle {
         }
         self.prompt_id = None;
         let receipt_key = format!("prompt:{prompt_id}");
-        if let Some(report) = copilot_prompt_usage(message, &receipt_key) {
-            self.usage.push(report);
+        // Spend reported during the turn joins its receipt, so the turn stays one complete receipt.
+        let spend = std::mem::take(&mut self.turn_cost_nanos);
+        match copilot_prompt_usage(message, &receipt_key) {
+            Some(mut report) => {
+                if spend > 0 {
+                    report.cost = Some(ReportedCost {
+                        nanos: spend,
+                        currency: "USD".to_owned(),
+                    });
+                }
+                self.usage.push(report);
+            }
+            None if spend > 0 => self.usage.push(acp_cost_report(receipt_key, spend)),
+            None => {}
         }
         // A JSON-RPC error has no result, so it fails the turn instead of hanging the caller.
         let outcome = match message
