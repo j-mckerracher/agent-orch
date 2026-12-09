@@ -120,17 +120,35 @@ export function WorkspaceView() {
 
   const stored = snapshot.workspace?.target ?? null;
   const known = stored !== null && options.some((option) => option.key === stored);
+  const [dismissedWorkstreamsAt, setDismissedWorkstreamsAt] = useState<string | null>(null);
   const workstreamsFailure = workstreams.status !== "ok" && workstreams.status !== "loading" ? workstreams : null;
+  const showWorkstreamsFailure =
+    workstreamsFailure !== null && dismissedWorkstreamsAt !== workstreamsFailure.observedAt;
   const resolved = resolveKey(stored, known, workstreams.status === "loading");
   const option = options.find((item) => item.key === resolved) ?? fallbackOption(resolved, live);
 
   return (
     <div className="ws-root">
       <h1 className="ws-visually-hidden">Orchestrator Workspace</h1>
-      {workstreamsFailure !== null && (
+      {showWorkstreamsFailure && (
         <p role="status" className="ws-note">
-          Conversations could not be listed: {workstreamsFailure.reason}
-          {" "}· observed <time dateTime={workstreamsFailure.observedAt}>{formatAge(workstreamsFailure.observedAt, workstreamsFailure.ageMs, Date.now())}</time>
+          Conversations could not be listed: {workstreamsFailure.reason}{" "}
+          · observed{" "}
+          <time dateTime={workstreamsFailure.observedAt}>
+            {formatAge(workstreamsFailure.observedAt, workstreamsFailure.ageMs, Date.now())}
+          </time>{" "}
+          <Button
+            variant="quiet"
+            onClick={() => {
+              setDismissedWorkstreamsAt(null);
+              reloadWorkstreams();
+            }}
+          >
+            Retry
+          </Button>{" "}
+          <Button variant="quiet" onClick={() => setDismissedWorkstreamsAt(workstreamsFailure.observedAt)}>
+            Dismiss
+          </Button>
         </p>
       )}
       <Conversation
@@ -1094,6 +1112,9 @@ function Conversation({
                 {failureText("Saving the chat settings", composerFailure.error)}{" "}
                 <Button variant="quiet" onClick={() => setComposerRetry((value) => value + 1)}>
                   Retry
+                </Button>{" "}
+                <Button variant="quiet" onClick={() => setComposerFailure(null)}>
+                  Dismiss
                 </Button>
               </Notice>
             )}

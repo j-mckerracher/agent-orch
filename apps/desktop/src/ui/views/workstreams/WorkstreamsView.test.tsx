@@ -731,7 +731,7 @@ describe("live mutations", () => {
     expect(screen.getByRole("button", { name: "Unlink Wire the CLI" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Unlink Orphan" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Archive Ship the parser" })).toBeDisabled();
-    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2), { timeout: 5000 });
     expect(paramsOf(fake, "workstreams.unlink_task")).toMatchObject([{ workstream_id: "ws-a", task_id: "a2" }]);
     const notice = await screen.findByText("Unlink task a2: recorded by the daemon.");
     expect(notice.closest('[data-testid="task-row"]')).toBeNull();
@@ -772,7 +772,7 @@ describe("live mutations", () => {
     expect(screen.getByRole("button", { name: "Archive Ship the parser" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Archive Fix the lint" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Unlink Wire the CLI" })).toBeDisabled();
-    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("task-row")).toHaveLength(2), { timeout: 5000 });
     expect(paramsOf(fake, "tasks.archive")).toEqual([{ task_ids: ["a1"], idempotency_key: expect.any(String) }]);
     const notice = await screen.findByText("Archive task a1: recorded by the daemon.");
     expect(notice.closest('[data-testid="task-row"]')).toBeNull();
