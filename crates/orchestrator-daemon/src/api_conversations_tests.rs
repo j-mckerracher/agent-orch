@@ -1659,10 +1659,18 @@ fn conversations_steer_delivers_natively_and_records_the_message() {
         assert!(!runtime.cancelled.load(Ordering::SeqCst));
         stop.store(true, Ordering::SeqCst);
         monitor.join().unwrap();
-        let restarted = api.dispatch("conversations.steer", json!({
+        // The monitor has closed the route and the turn still runs, so the steer is refused
+        // as transient and nothing restarts.
+        let refused = api.dispatch("conversations.steer", json!({
             "target": global(), "turn_id": turn_id, "text": "after exit", "idempotency_key": "native-3"
-        })).unwrap();
-        assert_ne!(restarted["turn"]["id"], turn_id);
+        }));
+        assert_eq!(
+            refused,
+            Err(RpcError::SteerRefused(
+                "the agent is not ready for a steer; send it again".to_owned()
+            ))
+        );
+        assert_eq!(runtime.started.load(Ordering::SeqCst), 1);
     }
 }
 
