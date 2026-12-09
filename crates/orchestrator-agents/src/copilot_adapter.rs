@@ -632,7 +632,8 @@ struct CopilotHandle {
     code: Option<i32>,
     /// True once `SessionExited` has been emitted.
     exited: bool,
-    /// True when the run's usage file should be read once after exit. False for
+    /// True when the run's usage file should be read once the process has stopped: after an
+    /// observed exit, or after a cancel, which stops the process before it returns. False for
     /// resumed runs, runs without a `CopilotRun`, or after the file was read.
     usage_pending: bool,
     /// Declared last, so the child is stopped before its directory is removed.
@@ -680,7 +681,8 @@ impl AgentHandle for CopilotHandle {
     }
 
     fn take_usage(&mut self) -> Vec<UsageReport> {
-        if !self.exited || !self.usage_pending {
+        // A cancel returns once the process is stopped, so its usage file is final by then.
+        if !(self.exited || self.cancelled) || !self.usage_pending {
             return Vec::new();
         }
         self.usage_pending = false;

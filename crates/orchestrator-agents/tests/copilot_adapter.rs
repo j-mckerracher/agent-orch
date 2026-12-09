@@ -1433,6 +1433,31 @@ fn copilot_usage_reports_disambiguate_duplicate_models_and_bound_receipt_keys() 
     assert_eq!(reports, again);
 }
 
+#[test]
+fn copilot_usage_reports_never_reuse_a_receipt_key() {
+    let usage = parse_usage(
+        r#"{"providerModelMetrics":[
+            {"modelId":"m","metrics":{"usage":{"inputTokens":1}}},
+            {"modelId":"m","metrics":{"usage":{"inputTokens":2}}},
+            {"modelId":"m#2","metrics":{"usage":{"inputTokens":3}}}
+        ]}"#,
+    )
+    .unwrap();
+    let keys: Vec<String> = usage
+        .to_reports()
+        .into_iter()
+        .map(|report| report.receipt_key)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "copilot-usage:m",
+            "copilot-usage:m#2",
+            "copilot-usage:m#2#2"
+        ]
+    );
+}
+
 #[cfg(unix)]
 fn write_usage_and_replay_body(stream: &Path, usage_source: &Path, exit_code: i32) -> String {
     format!(
@@ -1453,6 +1478,95 @@ fn write_usage_and_replay_body(stream: &Path, usage_source: &Path, exit_code: i3
         usage_source.display(),
         stream.display(),
     )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_fresh_copilot_run_still_reads_the_usage_file_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage_source = dir.path().join("usage-fixture.json");
+    std::fs::write(
+        &usage_source,
+        r#"{"providerModelMetrics":[
+            {"provider":{"id":"copilot"},"modelId":"claude-haiku-4.5",
+             "metrics":{"usage":{"inputTokens":10,"outputTokens":2}}}
+        ]}"#,
+    )
+    .unwrap();
+    // The fake CLI writes its usage file, marks itself ready, then runs until it is stopped.
+    let ready = dir.path().join("ready");
+    let program = fake_copilot(
+        dir.path(),
+        "copilot",
+        "1.0.109",
+        &format!(
+            "usage_file=''\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = \"--usage-output-file\" ]; then\n\
+                 usage_file=\"$2\"\n\
+                 shift 2\n\
+               else\n\
+                 shift\n\
+               fi\n\
+             done\n\
+             cp '{}' \"$usage_file\"\n\
+             touch '{}'\n\
+             sleep 30\n",
+            usage_source.display(),
+            ready.display(),
+        ),
+    );
+    let run = CopilotRun::create(dir.path()).unwrap();
+    let usage_path = run.usage_file();
+    let mut args = CopilotAdapter::task_args(
+        "hi",
+        &usage_path,
+        &run.cwd(),
+        PermissionLevel::Restricted,
+        false,
+        None,
+        &CliGuardProjection::default(),
+        TaskFlags::default(),
+        &[],
+    );
+    args.push(task_session::copilot_session_arg(TaskSession::New(
+        "00000000-0000-4000-8000-000000000002",
+    )));
+    let request = AgentLaunchRequest {
+        git_guard: orchestrator_runtime::GitGuard::None,
+        program,
+        args,
+        working_dir: run.cwd(),
+    };
+    let mut handle = CopilotAdapter::new()
+        .spawn_run(request, Some(run))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !ready.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    handle.cancel().await.unwrap();
+    assert_eq!(
+        handle.take_usage(),
+        vec![UsageReport {
+            receipt_key: "copilot-usage:claude-haiku-4.5".to_owned(),
+            model: Some("claude-haiku-4.5".to_owned()),
+            input_tokens: Some(10),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: Some(2),
+            reasoning_tokens: None,
+            cost: None,
+            occurred_at_ms: None,
+            api_calls: None,
+            first_prompt_tokens: None,
+            peak_prompt_tokens: None,
+        }]
+    );
 }
 
 #[cfg(unix)]

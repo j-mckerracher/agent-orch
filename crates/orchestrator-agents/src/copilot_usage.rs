@@ -8,7 +8,7 @@
 //!
 //! Shape verified against Copilot CLI 1.0.109 (`tests/fixtures/copilot/usage.json`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Serialize;
@@ -64,17 +64,24 @@ impl CopilotUsage {
     ///
     /// Duplicate `model_id` entries keep separate receipts with `#2`, `#3`, ...
     /// suffixes so no provider-reported counts are dropped or fabricated by
-    /// summing across unknown (`None`) buckets.
+    /// summing across unknown (`None`) buckets. A key is never reused, even when
+    /// a model id already ends in such a suffix.
     pub fn to_reports(&self) -> Vec<UsageReport> {
-        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut occurrences: HashMap<&str, usize> = HashMap::new();
+        let mut keys: HashSet<String> = HashSet::new();
         let mut reports = Vec::new();
         for model in &self.models {
             if !model.has_any_tokens() {
                 continue;
             }
-            let count = seen.entry(model.model_id.as_str()).or_insert(0);
-            *count += 1;
-            let receipt_key = receipt_key_for(&model.model_id, *count);
+            let occurrence = occurrences.entry(model.model_id.as_str()).or_insert(0);
+            let receipt_key = loop {
+                *occurrence += 1;
+                let key = receipt_key_for(&model.model_id, *occurrence);
+                if keys.insert(key.clone()) {
+                    break key;
+                }
+            };
             reports.push(UsageReport {
                 receipt_key,
                 model: Some(model.model_id.clone()),
