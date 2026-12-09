@@ -141,6 +141,7 @@ describe("Workspace monitoring", () => {
     await waitFor(() => expect(fake.callsTo("conversations.cancel")).toHaveLength(1));
     const params = fake.callsTo("conversations.cancel")[0]!.params as Record<string, unknown>;
     expect(params.turn_id).toBe("w1");
+    expect(await screen.findByText("Stopped the background check. It will check again later.")).toBeInTheDocument();
     await waitFor(() =>
       expect(
         screen.queryByText("The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later."),
@@ -173,7 +174,7 @@ describe("Workspace monitoring", () => {
     await user.click(picker);
     await user.click(screen.getByRole("radio", { name: /Global orchestrator/ }));
     expect(
-      await screen.findByText("The orchestrator is reviewing your work. Send a message or press Stop to interrupt it. It will check again later."),
+      await screen.findByText("The orchestrator is reviewing your work. Send a message to interrupt it. It will check again later."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
   });

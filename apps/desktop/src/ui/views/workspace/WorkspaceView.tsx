@@ -43,7 +43,7 @@ import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
 import { ModelPicker } from "./ModelPicker";
-import { NEW_UPDATE_TEXT, WAKE_RUNNING_TEXT, notifyingCount, placeWake, quietTurnIds, unseenFor } from "./monitoringModel";
+import { NEW_UPDATE_TEXT, WAKE_RUNNING_SEND_ONLY_TEXT, WAKE_RUNNING_TEXT, notifyingCount, placeWake, quietTurnIds, unseenFor } from "./monitoringModel";
 import { ModeDropdown, ModeNotes, type LastReplyMode } from "./ModeDropdown";
 import { ReturnBrief } from "./ReturnBrief";
 import { RoutedInStrip } from "./RoutedInStrip";
@@ -506,17 +506,18 @@ function Conversation({
     return () => clearTimeout(timer);
   }, [running, awaitingDaemon, nonce]);
   // Clear the "Waiting for the orchestrator's reply" receipt once its named turn is finished,
-  // even when a later turn (such as a wake turn) has already become the latest turn.
+  // even when a later turn (such as a wake turn) has already become the latest turn. The ID is kept
+  // until its action is done, so a turn that ends while the action is still pending still clears it.
   useEffect(() => {
     const sendId = sendReceiptTurn.current[option.key];
-    if (sendId && isReceiptTurnFinished(sendId, turn, transcriptEntries)) {
+    if (sendId && sendAction.state.phase === "done" && isReceiptTurnFinished(sendId, turn, transcriptEntries)) {
       sendReceiptTurn.current[option.key] = null;
-      if (sendAction.state.phase === "done" && sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
+      if (sendAction.state.outcome.kind === "saved") sendActions.clear(option.key);
     }
     const steerId = steerReceiptTurn.current[option.key];
-    if (steerId && isReceiptTurnFinished(steerId, turn, transcriptEntries)) {
+    if (steerId && steerAction.state.phase === "done" && isReceiptTurnFinished(steerId, turn, transcriptEntries)) {
       steerReceiptTurn.current[option.key] = null;
-      if (steerAction.state.phase === "done" && steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
+      if (steerAction.state.outcome.kind === "saved") steerActions.clear(option.key);
     }
   }, [option.key, turn, transcriptEntries, sendAction.state, steerAction.state, sendActions.clear, steerActions.clear]);
 
@@ -800,16 +801,28 @@ function Conversation({
     const cancelTurn = surfaces.conversation.cancel;
     if (!turn || !cancelTurn) return;
     const key = option.key;
-    await cancelActions.run(key, "Canceling…", async (): Promise<Outcome> => {
+    // A background check is stopped, not a reply. Its wording is chosen now, so the feedback stays
+    // accurate after the wake banner has gone.
+    const background = turn.trigger === "wake";
+    await cancelActions.run(key, background ? "Stopping…" : "Canceling…", async (): Promise<Outcome> => {
       try {
         const result = await cancelTurn(target, turn.id);
         setNonce((value) => value + 1);
+        if (background) {
+          return {
+            kind: "committed",
+            text: result.applied
+              ? "Stopped the background check. It will check again later."
+              : "The background check had already finished; nothing was stopped.",
+          };
+        }
         return {
           kind: "committed",
           text: result.applied ? "Canceled the reply." : "The reply had already finished; nothing was canceled.",
         };
       } catch (thrown) {
-        throw new Error(failureText("Canceling the reply", asDaemonError(thrown)));
+        const what = background ? "Stopping the background check" : "Canceling the reply";
+        throw new Error(failureText(what, asDaemonError(thrown)));
       }
     });
   };
@@ -1048,7 +1061,7 @@ function Conversation({
       )}
       {wakeRunning && (
         <div role="status" className="ws-note ws-runtime act-live">
-          <span>{WAKE_RUNNING_TEXT}</span>
+          <span>{surfaces.conversation.cancel ? WAKE_RUNNING_TEXT : WAKE_RUNNING_SEND_ONLY_TEXT}</span>
           {surfaces.conversation.cancel && (
             <Button variant="quiet" pending={cancelAction.pending} onClick={() => void cancel()}>
               {cancelAction.pending ? "Stopping…" : "Stop"}

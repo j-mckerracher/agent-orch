@@ -567,3 +567,60 @@ fn eligible_pending_wake_records_excludes_deferred_records_until_due() {
     assert_eq!(handled.state, WakeState::Handled);
     assert_eq!(handled.defer_until.as_deref(), Some(defer_until.as_str()));
 }
+
+#[test]
+fn each_claim_of_a_wake_record_takes_a_new_claim_generation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let recorded = store
+        .record_wake_events(
+            &[NewWakeRecord {
+                scope: "conversation:global".to_owned(),
+                kind: WakeKind::TaskFailed,
+                subject: "t-1".to_owned(),
+                dedupe_key: "failed:t-1:1".to_owned(),
+                notice: "Task t-1 failed.".to_owned(),
+                needs_model: true,
+                stalled_task_id: None,
+                task_id: Some("t-1".to_owned()),
+            }],
+            MonitoringMode::On,
+            0,
+        )
+        .unwrap();
+    let id = recorded[0].id.clone();
+    assert_eq!(recorded[0].claims, 0);
+
+    store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&id),
+            "batch-1",
+            "turn-1",
+            true,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(store.running_wake_records().unwrap()[0].claims, 1);
+
+    store
+        .settle_wake_batch(
+            "batch-1",
+            Settle::Requeue {
+                count_attempt: false,
+                defer_until: None,
+            },
+        )
+        .unwrap();
+    store
+        .claim_wake_batch(
+            "conversation:global",
+            std::slice::from_ref(&id),
+            "batch-2",
+            "turn-2",
+            true,
+            2_000,
+        )
+        .unwrap();
+    assert_eq!(store.running_wake_records().unwrap()[0].claims, 2);
+}

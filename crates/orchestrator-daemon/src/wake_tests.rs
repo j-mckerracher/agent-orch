@@ -950,6 +950,44 @@ fn a_user_message_cancel_sets_no_defer() {
 }
 
 #[test]
+fn a_restart_right_after_a_stop_keeps_the_deferral_and_spends_no_attempt() {
+    let f = fixture();
+    fail_task(&f, "t-1", "one");
+    tick(&f);
+    start_batch(&f);
+    let wake_turn = running_turn(&f).unwrap();
+    f.api
+        .dispatch(
+            "conversations.cancel",
+            json!({
+                "target": global(),
+                "turn_id": wake_turn.id,
+                "idempotency_key": "stop-restart-1"
+            }),
+        )
+        .unwrap();
+
+    // Recovery runs before any scheduler tick has settled the stopped turn.
+    let again = restarted(&f);
+
+    let record = records_of(&f, WakeKind::TaskFailed)[0].clone();
+    assert_eq!(record.state, WakeState::Pending);
+    assert_eq!(record.attempts, 0);
+    assert!(
+        record.defer_until.is_some(),
+        "the restart keeps the stop's deferral"
+    );
+
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(again.tick().unwrap().started, 0);
+    advance(&f, 10 * MINUTE);
+    again.tick().unwrap();
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(again.tick().unwrap().started, 1);
+    assert!(f.probe.last().wake);
+}
+
+#[test]
 fn a_wake_turn_cancelled_by_a_user_message_runs_again_after_the_user_turn() {
     let f = fixture();
     fail_task(&f, "t-1", "one");

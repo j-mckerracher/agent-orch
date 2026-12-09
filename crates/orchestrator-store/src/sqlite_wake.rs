@@ -287,6 +287,9 @@ pub struct WakeRecord {
     pub task_id: Option<String>,
     /// Earliest RFC 3339 UTC instant this pending record may run again after a user stop.
     pub defer_until: Option<String>,
+    /// Times this record has been claimed into a wake batch. Each claim is a new generation, so a
+    /// requeued record never reuses the batch and turn ids of an earlier claim.
+    pub claims: u32,
 }
 
 /// How a running batch ends.
@@ -330,7 +333,7 @@ macro_rules! wake_columns {
     () => {
         "id, scope, event_kind, subject, dedupe_key, notice, needs_model, state, outcome, \
          skip_reason, batch_id, turn_id, attempts, anchor_sequence, notify_reply, seen, \
-         created_at, updated_at, task_id, defer_until"
+         created_at, updated_at, task_id, defer_until, claims"
     };
 }
 
@@ -371,6 +374,7 @@ fn decode_wake(row: SqliteRow) -> Result<WakeRecord, StoreError> {
     let outcome: Option<String> = row.try_get("outcome")?;
     let skip_reason: Option<String> = row.try_get("skip_reason")?;
     let attempts: i64 = row.try_get("attempts")?;
+    let claims: i64 = row.try_get("claims")?;
     let bad = |what: &str, value: &str| corrupt(format!("unknown wake {what} {value}"));
     Ok(WakeRecord {
         id: row.try_get("id")?,
@@ -397,6 +401,7 @@ fn decode_wake(row: SqliteRow) -> Result<WakeRecord, StoreError> {
         updated_at: crate::instant::instant(&row, "updated_at")?,
         task_id: row.try_get("task_id")?,
         defer_until: crate::instant::opt_instant(&row, "defer_until")?,
+        claims: u32::try_from(claims).unwrap_or(0),
     })
 }
 
@@ -668,7 +673,7 @@ impl SqliteStore {
             for id in &ids {
                 claimed += sqlx::query(
                     "UPDATE wake_records SET state = 'running', batch_id = ?, turn_id = ?, \
-                     notify_reply = ?, updated_at = CURRENT_TIMESTAMP \
+                     notify_reply = ?, claims = claims + 1, updated_at = CURRENT_TIMESTAMP \
                      WHERE id = ? AND scope = ? AND state = 'pending'",
                 )
                 .bind(&batch_id)
