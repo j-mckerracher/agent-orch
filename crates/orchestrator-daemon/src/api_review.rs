@@ -6,7 +6,7 @@
 //! omit repository, worktree, log, and artifact paths.
 
 use orchestrator_core::approval::{ApprovalState, CandidateCommit};
-use orchestrator_core::verification_selection::run_admits_delivery;
+use orchestrator_core::verification_selection::status_admits_delivery;
 use orchestrator_store::ReviewError;
 
 use super::*;
@@ -95,7 +95,11 @@ impl DaemonApi {
             .into_iter()
             .find(|run| run.id == request.verification_run_id)
             .ok_or(RpcError::NotFound)?;
-        if verification.status != "passed" {
+        if !self
+            .store
+            .delivery_verification_matches(&request.task_id, &verification.id, &verification.commit)
+            .map_err(map_store_error)?
+        {
             return Err(RpcError::Conflict);
         }
         let head = worktree.resolve_base_ref("HEAD").map_err(map_git_error)?;
@@ -313,12 +317,12 @@ impl DaemonApi {
             .collect();
         // The run delivery would cite: a passed run that the admitted decision covers.
         let delivery_run = candidate_runs.iter().find(|(run, envelope)| {
-            run.status == "passed"
-                && run_admits_delivery(
-                    &task.contract.id,
-                    task.assignment.as_ref(),
-                    &envelope["details"],
-                )
+            status_admits_delivery(
+                &run.status,
+                &task.contract.id,
+                task.assignment.as_ref(),
+                &envelope["details"],
+            )
         });
         let test_evidence = delivery_run
             .or_else(|| candidate_runs.last())
@@ -364,7 +368,10 @@ impl DaemonApi {
                 }
                 if candidate_runs.is_empty() {
                     reasons.push("verification_commit_mismatch");
-                } else if !candidate_runs.iter().any(|(run, _)| run.status == "passed") {
+                } else if !candidate_runs
+                    .iter()
+                    .any(|(run, _)| matches!(run.status.as_str(), "passed" | "not_run"))
+                {
                     reasons.push("verification_not_passed");
                 } else if delivery_run.is_none() {
                     reasons.push("verification_tests_not_admitted");

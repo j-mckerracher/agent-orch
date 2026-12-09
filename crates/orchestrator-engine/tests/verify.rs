@@ -276,7 +276,7 @@ fn no_gate_candidate_succeeds_with_gate_none_evidence() {
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].0.commit, candidate.sha);
-    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["gate"], "none");
 }
 
@@ -416,7 +416,7 @@ fn in_place_project_records_a_synthetic_run() {
     assert_eq!(store.get(TASK).unwrap().state, TaskState::Succeeded);
     let runs = store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs[0].0.commit, "");
-    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["gate"], "none");
     assert_eq!(runs[0].1["details"]["reason"], "in_place");
 }
@@ -527,7 +527,7 @@ fn docs_only_task_runs_no_checks_and_records_why() {
 
     assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
-    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["gate"], "none");
     assert_eq!(runs[0].1["details"]["selection"]["commands"], json!([]));
     assert_eq!(
@@ -554,6 +554,7 @@ fn code_task_with_no_checks_verifies_but_its_run_is_not_delivery_evidence() {
 
     assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
+    assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["commands"], json!([]));
     assert_eq!(
         runs[0].1["details"]["selection"]["reason"],
@@ -713,7 +714,7 @@ fn docs_only_in_place_project_passes_without_running_its_gate() {
 
     assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
     let runs = store.verification_results_for_task(TASK).unwrap();
-    assert_eq!(runs[0].0.status, "passed");
+    assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(
         runs[0].1["details"]["selection"]["reason"],
         "tests not required"
@@ -977,10 +978,14 @@ fn profile_matrix_agrees_across_admission_selection_escalation_evidence_and_ci()
             "{name}: task state"
         );
 
-        // Evidence: one passed run that records the selection and cites the admitted decision.
+        // Evidence records the selection and cites the admitted decision.
         let runs = candidate.store.verification_results_for_task(TASK).unwrap();
         assert_eq!(runs.len(), 1, "{name}: one run");
-        assert_eq!(runs[0].0.status, "passed", "{name}: run status");
+        assert_eq!(
+            runs[0].0.status,
+            if row.commands == 0 { "not_run" } else { "passed" },
+            "{name}: run status"
+        );
         let details = &runs[0].1["details"];
         assert_eq!(
             details["candidate_commit"], candidate.sha,
@@ -1070,7 +1075,7 @@ fn docs_only_task_whose_diff_escalates_is_not_delivery_evidence_without_a_check(
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs.len(), 1, "one run");
     let (run, envelope) = &runs[0];
-    assert_eq!(run.status, "passed", "the zero-check run passed");
+    assert_eq!(run.status, "not_run", "the zero-check run did not run");
     let details = &envelope["details"];
     assert_eq!(
         details["selection"]["escalation"]["to"],

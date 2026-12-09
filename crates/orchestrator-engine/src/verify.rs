@@ -175,8 +175,11 @@ struct Evidence {
 
 impl Evidence {
     fn from_result(result: &VerificationResult, gate: &str, selection: &Value) -> Self {
-        let failure_reason =
-            (result.status != VerificationStatus::Passed).then(|| failed_check_reason(result));
+        let failure_reason = matches!(
+            result.status,
+            VerificationStatus::Failed | VerificationStatus::Rejected
+        )
+        .then(|| failed_check_reason(result));
         Self {
             commit: result.candidate_commit.clone().unwrap_or_default(),
             status: result.status.as_str().to_owned(),
@@ -197,7 +200,7 @@ fn in_place_evidence(selected: &Selected, started_at_ms: i64) -> Evidence {
             Some("verification commands cannot run in an in-place project"),
         )
     } else {
-        (VerificationStatus::Passed, None)
+        (VerificationStatus::NotRun, None)
     };
     Evidence {
         commit: String::new(),
@@ -208,6 +211,7 @@ fn in_place_evidence(selected: &Selected, started_at_ms: i64) -> Evidence {
             "gate": gate_name(&selected.verification),
             "reason": "in_place",
             "selection": selected.record,
+            "commands": [],
         }),
         failure_reason: failure_reason.map(str::to_owned),
     }
@@ -566,7 +570,7 @@ fn failed_check_reason(result: &VerificationResult) -> String {
     .into_iter()
     .find_map(|check| match check {
         CheckOutcome::Failed(detail) | CheckOutcome::Rejected(detail) => Some(redact(detail)),
-        CheckOutcome::Passed | CheckOutcome::Skipped(_) => None,
+        CheckOutcome::Passed | CheckOutcome::NotRun | CheckOutcome::Skipped(_) => None,
     })
     .unwrap_or_else(|| "verification failed".to_owned())
 }

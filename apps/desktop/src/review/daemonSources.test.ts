@@ -174,6 +174,27 @@ describe("toReviewEvidence (D7)", () => {
     expect(result).toMatchObject({ state: "available", evidence: { verification: { outcome: "failed", checks: [] } } });
   });
 
+  it.each([
+    ["not_run", { commands: [] }, "not_run", 0],
+    ["passed", { commands: [] }, "passed", 0],
+    ["passed", { commands: [{ status: "Passed", program: "node" }] }, "passed", 1],
+    ["failed", { commands: [{ status: "Skipped" }] }, "failed", 0],
+    ["passed", null, "passed", null],
+  ])("reads %s command evidence without inventing executed checks", (status, details, outcome, commandsRun) => {
+    const result = toReviewEvidence(wire({ verification: [{ ...run(details), status }] }), request);
+    expect(result).toMatchObject({ state: "available", evidence: { verification: { outcome, commandsRun } } });
+  });
+
+  it("uses the daemon's admitted run instead of an older empty passed run", () => {
+    const old = { ...run({ commands: [] }), id: "old" };
+    const selected = { ...run({ commands: [] }), id: "docs", status: "not_run" };
+    const result = toReviewEvidence(wire({
+      verification: [old, selected],
+      test_evidence: { run_id: "docs", status: "not_run", required: [], ran: [], reason: "tests not required", decision: null, admitted: true, markdown: "" },
+    }), request);
+    expect(result).toMatchObject({ state: "available", evidence: { verification: { runId: "docs", outcome: "not_run", commandsRun: 0 } } });
+  });
+
   it("carries the per-session attempts into the evidence and leaves them absent when the daemon omits them", () => {
     const attempts: ReviewAttemptWire[] = [
       {
