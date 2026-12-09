@@ -56,7 +56,7 @@ impl ProjectMode {
         }
     }
 
-    /// Whether the mode runs the project's checks before delivery.
+    /// Whether the mode requires the project's checks before delivery.
     pub const fn requires_checks(self) -> bool {
         !matches!(self, Self::LocalOnly)
     }
@@ -209,10 +209,9 @@ impl Default for ProjectDefaults {
     }
 }
 
-/// The verification a mode with these checks asks for: the checks when the mode runs them and
-/// some are set, otherwise none.
-pub fn verification_for(mode: ProjectMode, checks: &[Vec<String>]) -> VerificationPolicy {
-    if mode.requires_checks() && !checks.is_empty() {
+/// The verification a mode with these checks asks for: configured checks, otherwise none.
+pub fn verification_for(_mode: ProjectMode, checks: &[Vec<String>]) -> VerificationPolicy {
+    if !checks.is_empty() {
         VerificationPolicy::Commands {
             commands: checks.to_vec(),
         }
@@ -366,8 +365,9 @@ mod tests {
         let commands = VerificationPolicy::Commands { commands: checks() };
         assert_eq!(
             with(ProjectMode::LocalOnly, checks()).verification(),
-            VerificationPolicy::None
+            commands
         );
+        assert_eq!(with(ProjectMode::LocalOnly, checks()).validate(), Ok(()));
         assert_eq!(
             with(ProjectMode::DirectPr, Vec::new()).verification(),
             VerificationPolicy::None
@@ -467,10 +467,11 @@ mod tests {
         let bare = with(ProjectMode::DirectPr, Vec::new());
         assert_eq!(drops(&bare, pr, &none), vec![]);
         assert_eq!(drops(&bare, local, &none), vec![delivery(pr, local)]);
-        // A local-only project with checks set does not run them, so none to drop.
+        // Local-only checks are optional to configure, but cannot be dropped once configured.
         assert_eq!(
             drops(&with(ProjectMode::LocalOnly, checks()), local, &none),
-            vec![]
+            vec![Drop::Checks]
         );
+        assert!(drops(&with(ProjectMode::LocalOnly, checks()), local, &commands).is_empty());
     }
 }
