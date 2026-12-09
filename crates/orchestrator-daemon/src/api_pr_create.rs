@@ -45,7 +45,7 @@ use orchestrator_core::memory::looks_sensitive;
 use orchestrator_core::project_mode::ProjectMode;
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Attempt, TaskState};
-use orchestrator_core::verification_selection::{run_admits_delivery, TESTS_NOT_REQUIRED};
+use orchestrator_core::verification_selection::{status_admits_delivery, TESTS_NOT_REQUIRED};
 use orchestrator_core::work_item::SourceKind;
 use orchestrator_git::branch_prefix::{is_safe_branch_name, MAX_BRANCH_NAME_LEN};
 use orchestrator_git::branch_push::{self, PushError};
@@ -1078,7 +1078,9 @@ impl DaemonApi {
                 .newest_workspace_for_path(&candidate.path)
                 .map_err(|_| "internal")?
         };
-        if let Some(reason) = pr_hold::lease(newest.as_ref(), task_id).or_else(|| self.admission_hold()) {
+        if let Some(reason) =
+            pr_hold::lease(newest.as_ref(), task_id).or_else(|| self.admission_hold())
+        {
             self.set_hold(receipt, Some(reason))?;
             return Err(reason);
         }
@@ -1520,7 +1522,7 @@ fn verification_record(
         .rev()
         .find(|(run, _)| run.commit == commit)
         .ok_or("no_verification")?;
-    if run.status != "passed" {
+    if !matches!(run.status.as_str(), "passed" | "not_run") {
         return Err("verification_failed");
     }
     let details = envelope.get("details").ok_or("bad_verification")?;
@@ -1528,7 +1530,7 @@ fn verification_record(
         .get("commands")
         .and_then(Value::as_array)
         .ok_or("bad_verification")?;
-    if !run_admits_delivery(task_id, task.assignment.as_ref(), details) {
+    if !status_admits_delivery(&run.status, task_id, task.assignment.as_ref(), details) {
         return Err("not_admitted");
     }
     let outcomes = commands
@@ -1542,7 +1544,11 @@ fn verification_record(
     };
     Ok(VerificationRecord {
         commit: CommitSha::parse(commit).map_err(|_| "bad_candidate")?,
-        overall: VerificationStatus::Passed,
+        overall: if run.status == "not_run" {
+            VerificationStatus::NotRun
+        } else {
+            VerificationStatus::Passed
+        },
         outcomes,
         no_checks_reason,
     })

@@ -64,9 +64,9 @@ impl SqliteStore {
     }
 
     /// Records a verification run and settles its candidate in one `BEGIN IMMEDIATE`
-    /// transaction. A run whose `status` is `"passed"` succeeds the attempt and
-    /// applies a passing outcome. Any other status fails the attempt and stores
-    /// `failure_reason` on it.
+    /// transaction. A run whose `status` is `"passed"` or `"not_run"` succeeds
+    /// the attempt; delivery separately checks whether the evidence is admitted.
+    /// Any other status fails the attempt and stores `failure_reason` on it.
     ///
     /// Returns [`Settlement::Superseded`] and writes nothing unless the task is
     /// `Verifying` and the attempt is `CandidateReady`.
@@ -107,7 +107,7 @@ impl SqliteStore {
                 return Ok(Settlement::Superseded);
             }
 
-            let passed = run.status == "passed";
+            let passed = matches!(run.status.as_str(), "passed" | "not_run");
             let settled = if passed {
                 AttemptState::Succeeded
             } else {

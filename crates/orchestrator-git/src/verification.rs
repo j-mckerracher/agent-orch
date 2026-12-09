@@ -195,6 +195,8 @@ pub struct VerificationRequest<'a> {
 pub enum VerificationStatus {
     /// Every applicable check passed.
     Passed,
+    /// No validation command ran.
+    NotRun,
     /// A protected-path or validation check failed.
     Failed,
     /// The worktree or candidate does not belong to this recorded attempt.
@@ -206,6 +208,7 @@ impl VerificationStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Passed => "passed",
+            Self::NotRun => "not_run",
             Self::Failed => "failed",
             Self::Rejected => "rejected",
         }
@@ -217,6 +220,8 @@ impl VerificationStatus {
 pub enum CheckOutcome {
     /// The check passed.
     Passed,
+    /// No validation commands were configured.
+    NotRun,
     /// The check failed and includes evidence.
     Failed(String),
     /// The candidate was rejected and includes the reason.
@@ -377,6 +382,8 @@ pub fn verify(repository: &Repository, request: VerificationRequest<'_>) -> Veri
     }
     let validation = if !prerequisites_pass {
         CheckOutcome::Skipped("validation prerequisites failed".into())
+    } else if commands.is_empty() {
+        CheckOutcome::NotRun
     } else if commands
         .iter()
         .all(|command| command.status == CommandStatus::Passed)
@@ -1081,6 +1088,8 @@ fn overall_status(
     .any(|check| matches!(check, CheckOutcome::Failed(_) | CheckOutcome::Skipped(_)))
     {
         VerificationStatus::Failed
+    } else if matches!(validation, CheckOutcome::NotRun) {
+        VerificationStatus::NotRun
     } else {
         VerificationStatus::Passed
     }
