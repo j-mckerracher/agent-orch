@@ -422,6 +422,28 @@ fn work_check_notice(units: u32) -> String {
     format!("Checking on {units} active work {noun}.")
 }
 
+/// Detail recorded on a turn's `turn_cancelled` entry when the user stops it explicitly.
+const USER_STOP_DETAIL: &str = "user_stop";
+
+/// Formats a Unix millisecond timestamp as a fixed-width RFC 3339 UTC string for `defer_until`.
+fn format_ms_utc(ms: u64) -> String {
+    let millis = i64::try_from(ms).unwrap_or(i64::MAX);
+    jiff::Timestamp::from_millisecond(millis)
+        .unwrap_or(jiff::Timestamp::MAX)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// The settle for a wake turn the user stopped: its records wait the base check interval and spend
+/// no attempt, so the stop holds across a restart and is not counted as a failure.
+fn stopped_settle(settings: &OrchestratorSettings, now: u64) -> Settle {
+    let interval_ms = u64::from(settings.supervision.base_interval_secs).saturating_mul(1_000);
+    Settle::Requeue {
+        count_attempt: false,
+        defer_until: Some(format_ms_utc(now.saturating_add(interval_ms))),
+    }
+}
+
 /// The global heartbeat's wait in ms: the open-work interval while anything is open, else the
 /// idle one.
 fn global_interval_ms(settings: &OrchestratorSettings, has_open: bool) -> u64 {
@@ -571,15 +593,41 @@ impl WakeService {
         Ok(())
     }
 
-    /// Offers every pending record to the debounce. A read error leaves them to a later pass.
+    /// Offers every eligible pending record to the debounce. A read error leaves them to a later pass.
     fn reoffer_pending(&self) {
         let now = self.boot_ms;
-        if let Ok(pending) = self.store.pending_wake_records() {
+        let now_iso = format_ms_utc(now);
+        if let Ok(pending) = self.store.eligible_pending_wake_records(&now_iso) {
             let mut state = self.state();
             for record in &pending {
                 state.debounce.offer(&record.scope, &record.id, now);
             }
         }
+    }
+
+    /// Offers deferred pending records whose `defer_until` has passed to the debounce window.
+    fn offer_due_deferred(&self, now: u64) -> Result<(), String> {
+        let now_iso = format_ms_utc(now);
+        let eligible = self
+            .store
+            .eligible_pending_wake_records(&now_iso)
+            .map_err(|_| "cannot read wake records".to_owned())?;
+        let mut state = self.state();
+        for record in &eligible {
+            if record.defer_until.is_some() {
+                state.debounce.offer(&record.scope, &record.id, now);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a batch's turn is a wake turn the user stopped, as the store recorded it.
+    fn stopped_by_user(&self, batch: &Batch) -> bool {
+        matches!(
+            self.store.conversation_turn(&batch.turn_id),
+            Ok(Some(turn)) if turn.state == TurnState::Cancelled
+                && turn.detail.as_deref() == Some(USER_STOP_DETAIL)
+        )
     }
 
     fn recover_once(&self) -> Result<(), String> {
@@ -589,20 +637,22 @@ impl WakeService {
             .running_wake_records()
             .map_err(|_| "cannot read wake records".to_owned())?;
         for batch in batches(&running) {
-            let completed = self.completed_outcome(&batch);
-            let settle = match completed {
+            let settle = match self.completed_outcome(&batch) {
                 Some(Ok(settle)) => settle,
                 Some(Err(())) => continue,
+                None if self.stopped_by_user(&batch) => stopped_settle(&self.settings()?, now),
                 None if batch.records[0].attempts >= 1 => Settle::Failed,
                 None => Settle::Requeue {
                     count_attempt: true,
+                    defer_until: None,
                 },
             };
             self.settle(&batch.batch_id, settle)?;
         }
+        let now_iso = format_ms_utc(now);
         let pending = self
             .store
-            .pending_wake_records()
+            .eligible_pending_wake_records(&now_iso)
             .map_err(|_| "cannot read wake records".to_owned())?;
         {
             let mut state = self.state();
@@ -634,6 +684,7 @@ impl WakeService {
         let mut report = TickReport::default();
         let settings = self.settings()?;
         report.settled = self.settle_running(&settings, now)?;
+        self.offer_due_deferred(now)?;
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
         report.recorded += self.proposal_scan(&settings, now)?;
@@ -839,6 +890,7 @@ impl WakeService {
                 &[report],
                 Settle::Requeue {
                     count_attempt: true,
+                    defer_until: None,
                 },
             )?;
             // The window restarts, as it does for any requeued batch.
@@ -905,13 +957,23 @@ impl WakeService {
                 TurnState::Cancelled if !settings.mode.runs_wake_turns() => {
                     Settle::Skipped(SkipReason::ModeOff)
                 }
+                TurnState::Cancelled if turn.detail.as_deref() == Some(USER_STOP_DETAIL) => {
+                    stopped_settle(settings, now)
+                }
                 TurnState::Cancelled => Settle::Requeue {
                     count_attempt: false,
+                    defer_until: None,
                 },
             };
-            let requeue = matches!(settle, Settle::Requeue { .. });
+            let offer_now = matches!(
+                settle,
+                Settle::Requeue {
+                    defer_until: None,
+                    ..
+                }
+            );
             settled += self.settle(&batch.batch_id, settle)?;
-            if requeue {
+            if offer_now {
                 // The 60 second window restarts.
                 let mut state = self.state();
                 for record in &batch.records {
@@ -1001,20 +1063,22 @@ impl WakeService {
         }
     }
 
-    /// Whether a wait opens a question that no pending record and no earlier wait of this pass
-    /// already asks. The observer classifies with the task's latest note, so a worker that waits
+    /// Whether a wait opens a question that no eligible pending record and no earlier wait of this
+    /// pass already asks. The observer classifies with the task's latest note, so a worker that waits
     /// again on its note before the observer reads the first transition gives both transitions one
     /// question. A running record is not open: its turn read an earlier snapshot, so a re-wait
-    /// after it is a new question.
+    /// after it is a new question. A deferred record is not eligible until its deferral ends, so it
+    /// does not stop a worker that asks the question again during that wait.
     fn opens_question(
         &self,
         open: &mut Option<HashSet<OpenWait>>,
         key: OpenWait,
+        now: u64,
     ) -> Result<bool, String> {
         if open.is_none() {
             let pending = self
                 .store
-                .pending_wake_records()
+                .eligible_pending_wake_records(&format_ms_utc(now))
                 .map_err(|_| "cannot read wake records".to_owned())?;
             *open = Some(
                 pending
@@ -1105,7 +1169,7 @@ impl WakeService {
                     candidate.kind,
                     &candidate.dedupe_key,
                 ) {
-                    Some(key) => self.opens_question(&mut open_waits, key)?,
+                    Some(key) => self.opens_question(&mut open_waits, key, now)?,
                     None => true,
                 };
                 if fresh {
@@ -1821,9 +1885,10 @@ impl WakeService {
         if matches!(self.load.start_gate(Instant::now()), StartGate::Closed(_)) {
             return Ok(());
         }
+        let now_iso = format_ms_utc(now);
         let pending: HashMap<String, WakeRecord> = self
             .store
-            .pending_wake_records()
+            .eligible_pending_wake_records(&now_iso)
             .map_err(|_| "cannot read wake records".to_owned())?
             .into_iter()
             .map(|record| (record.id.clone(), record))
@@ -2021,12 +2086,12 @@ impl WakeService {
             } else {
                 Vec::new()
             };
-            // The turn count in the ledger joins the seed, so a batch that a user message
-            // cancelled and that is requeued unchanged still gets a new turn id. A replayed
-            // claim sees the same count, so a restart never makes a second turn for a record.
+            // The record's claim count joins the seed. Each claim raises it, so a batch that a user
+            // or a stop cancelled and requeued unchanged still gets a new turn id. Unlike the
+            // rolling ledger count, it never falls back to a value an earlier claim used.
             let batch_id = stable_id(
                 "wake-batch",
-                &format!("{}:{}:{}", first.id, first.attempts, usage.day_count),
+                &format!("{}:{}:{}", first.id, first.attempts, first.claims),
             );
             let turn_id = stable_id("wake-turn", &batch_id);
             let claimed = self.or_offer(
@@ -2075,6 +2140,7 @@ impl WakeService {
                         &batch_id,
                         Settle::Requeue {
                             count_attempt: false,
+                            defer_until: None,
                         },
                     )?;
                     self.offer_again(&scope, &ids, now);
