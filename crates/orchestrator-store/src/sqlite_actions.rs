@@ -130,7 +130,8 @@ pub struct ActionProposal {
     pub id: String,
     pub scope: String,
     pub turn_id: String,
-    /// Position of the action in its block, 0 to 9.
+    /// Slot of the card in its turn, 0 to 9: a turn's in-turn cards take the first slots
+    /// (DPES-1360).
     pub idx: u32,
     pub kind: ActionKind,
     /// Canonical JSON of the action, the text the digest binds.
@@ -185,6 +186,9 @@ pub const DEPENDENCY_NOT_EXECUTED: &str = "dependency_not_executed";
 /// them stay under the 1 MiB IPC body limit, and the user can always open the
 /// conversation and reject.
 const MAX_PENDING_PROPOSALS_PER_SCOPE: usize = 20;
+
+/// Cards one turn may hold. A card's `idx` is its slot in the turn, 0 to 9 (migration 0037).
+const MAX_PROPOSALS_PER_TURN: usize = 10;
 
 /// Why a resolve call was refused. A refused call writes nothing.
 #[derive(Debug)]
@@ -464,6 +468,24 @@ impl SqliteStore {
             .fetch_optional(&pool)
             .await?;
             Ok(actor)
+        })
+    }
+
+    /// How many cards of one turn the orchestrator approved on its own, by a turn or a wake (the
+    /// autonomous actors). The turn cap counts them, so a turn's in-turn cards and its trailing
+    /// block share one cap (DPES-1360).
+    pub fn turn_autonomous_approvals(&self, turn_id: &str) -> Result<usize, StoreError> {
+        let turn_id = turn_id.to_owned();
+        self.call(move |pool| async move {
+            let approved: i64 = sqlx::query_scalar(
+                "SELECT COUNT(DISTINCT e.proposal_id) FROM action_proposal_events e \
+                 JOIN action_proposals p ON p.id = e.proposal_id \
+                 WHERE p.turn_id = ? AND e.to_state = 'approved' AND e.actor IN ('agent', 'wake')",
+            )
+            .bind(turn_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(usize::try_from(approved).unwrap_or(usize::MAX))
         })
     }
 
@@ -900,6 +922,11 @@ async fn reload_proposal(
 /// supersedes, everything it wrote is undone (cards, supersedes and events) and the
 /// result is `None`. The transaction goes on, so the caller can still complete the
 /// turn and record the block as [`ActionBlockOutcome::Rejected`].
+///
+/// An action's card takes the slot of its position in the block, after the slots the turn's
+/// in-turn cards already hold (see [`MAX_PROPOSALS_PER_TURN`]). An action that matches a pending
+/// card keeps its position too, so a turn with no in-turn cards gets the ids it always had. A
+/// block whose action has no slot left is undone the same way as one over the cap.
 pub(crate) async fn insert_block_proposals(
     connection: &mut SqliteConnection,
     scope: &str,
@@ -911,6 +938,16 @@ pub(crate) async fn insert_block_proposals(
     sqlx::query("SAVEPOINT block_proposals")
         .execute(&mut *connection)
         .await?;
+    // The block's positions start after the slots the turn's in-turn cards hold, so an in-turn
+    // card and the block of the same turn never share one (DPES-1360).
+    let first_slot: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(idx) + 1, 0) FROM action_proposals WHERE turn_id = ?",
+    )
+    .bind(turn_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    let first_slot = usize::try_from(first_slot).unwrap_or(MAX_PROPOSALS_PER_TURN);
+    let mut slots_full = false;
     let mut effective: Vec<String> = Vec::with_capacity(block.actions().len());
     for (index, action) in block.actions().iter().enumerate() {
         let parent = block
@@ -980,7 +1017,12 @@ pub(crate) async fn insert_block_proposals(
                 supersede(connection, scope, &dependent_id, &dependent_digest).await?;
             }
         }
-        let id = proposal_id(turn_id, index);
+        let slot = first_slot + index;
+        if slot >= MAX_PROPOSALS_PER_TURN {
+            slots_full = true;
+            break;
+        }
+        let id = proposal_id(turn_id, slot);
         let (state, error_code) = match denial {
             Some(_) => (ProposalState::Failed, Some(ACTION_DENIED)),
             None => (ProposalState::Pending, None),
@@ -998,7 +1040,7 @@ pub(crate) async fn insert_block_proposals(
         .bind(&id)
         .bind(scope)
         .bind(turn_id)
-        .bind(i64::try_from(index).unwrap_or(i64::MAX))
+        .bind(i64::try_from(slot).unwrap_or(i64::MAX))
         .bind(kind.as_str())
         .bind(&canonical.json)
         .bind(&digest)
@@ -1041,7 +1083,8 @@ pub(crate) async fn insert_block_proposals(
     .bind(scope)
     .fetch_one(&mut *connection)
     .await?;
-    let over = usize::try_from(pending).unwrap_or(usize::MAX) > MAX_PENDING_PROPOSALS_PER_SCOPE;
+    let over = slots_full
+        || usize::try_from(pending).unwrap_or(usize::MAX) > MAX_PENDING_PROPOSALS_PER_SCOPE;
     if over {
         sqlx::query("ROLLBACK TO block_proposals")
             .execute(&mut *connection)

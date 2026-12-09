@@ -10,7 +10,9 @@ use orchestrator_core::orchestrator_action::{ActionBlock, BlockError};
 use serde::{Deserialize, Serialize};
 
 use crate::sqlite_actions::{ActionProposal, ProposalState, DEPENDENCY_NOT_EXECUTED};
-use crate::sqlite_conversations::{corrupt, ConversationTarget, ConversationTurn};
+use crate::sqlite_conversations::{
+    corrupt, ConversationError, ConversationTarget, ConversationTurn,
+};
 use crate::{SqliteStore, StoreError};
 
 /// The reason a block the store kept nothing from is recorded with, when no action was refused.
@@ -57,7 +59,8 @@ impl ActionDisposition {
 /// One entry of a turn's ledger, as the daemon reports it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnActionOutcome {
-    /// Where the action stood in the block as written. `None` for a line about the whole block.
+    /// Where the action stood in the block as written. `None` for a line about the whole block,
+    /// or for an action a turn proposed in-turn (DPES-1360), which stands in no block.
     pub position: Option<usize>,
     /// The action's kind. `None` for a line about the whole block.
     pub kind: Option<String>,
@@ -80,7 +83,7 @@ pub(crate) struct StoredOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    proposal_id: Option<String>,
+    pub(crate) proposal_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     disposition: Option<ActionDisposition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,10 +91,10 @@ pub(crate) struct StoredOutcome {
 }
 
 impl StoredOutcome {
-    /// The action at `position` that became the proposal `proposal_id`.
-    fn linked(position: usize, proposal_id: &str) -> Self {
+    /// The action at `position` (none if proposed in-turn) that became `proposal_id`.
+    pub(crate) fn linked(position: Option<usize>, proposal_id: &str) -> Self {
         Self {
-            position: Some(position),
+            position,
             kind: None,
             proposal_id: Some(proposal_id.to_owned()),
             disposition: None,
@@ -125,7 +128,7 @@ pub(crate) fn stored_ledger(block: &ActionBlock, proposals: &[String]) -> Vec<St
         .positions()
         .iter()
         .zip(proposals)
-        .map(|(&position, id)| StoredOutcome::linked(position, id));
+        .map(|(&position, id)| StoredOutcome::linked(Some(position), id));
     let mut ledger: Vec<StoredOutcome> = linked.chain(refusals(block)).collect();
     ledger.sort_by_key(|entry| entry.position);
     ledger
@@ -174,6 +177,35 @@ pub(crate) fn block_outcome(disposition: ActionDisposition, reason: &str) -> Sto
     StoredOutcome::unlinked(None, None, disposition, reason)
 }
 
+/// The most entries a turn's in-turn proposals may write to its ledger (DPES-1360). Each entry is
+/// small, so the ledger stays well inside its column with the entries its block adds.
+pub(crate) const MAX_IN_TURN_LEDGER_ENTRIES: usize = 16;
+
+/// The entries of an action a turn proposed in-turn (DPES-1360). It stands in no block, so it has
+/// no position, and its kind names it.
+pub(crate) fn unpositioned(entries: impl Iterator<Item = StoredOutcome>) -> Vec<StoredOutcome> {
+    entries
+        .map(|entry| StoredOutcome {
+            position: None,
+            ..entry
+        })
+        .collect()
+}
+
+/// The entries a turn's ledger stores so far, in order: those its in-turn proposals wrote, which
+/// the entries of its block follow when it completes. Empty when it has none.
+pub(crate) fn stored_entries(turn: &ConversationTurn) -> Result<Vec<StoredOutcome>, StoreError> {
+    let Some(stored) = turn.action_outcomes.as_deref() else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(stored).map_err(|error| {
+        corrupt(format!(
+            "turn {} has a malformed action ledger: {error}",
+            turn.id
+        ))
+    })
+}
+
 /// The ledger as its column stores it.
 pub(crate) fn encode_ledger(ledger: &[StoredOutcome]) -> Result<String, StoreError> {
     serde_json::to_string(ledger)
@@ -187,32 +219,47 @@ impl SqliteStore {
         &self,
         turn: &ConversationTurn,
     ) -> Result<Vec<TurnActionOutcome>, StoreError> {
-        let Some(stored) = turn.action_outcomes.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let entries: Vec<StoredOutcome> = serde_json::from_str(stored).map_err(|error| {
-            corrupt(format!(
-                "turn {} has a malformed action ledger: {error}",
-                turn.id
-            ))
-        })?;
+        let entries = stored_entries(turn)?;
         entries
             .into_iter()
             .map(|entry| self.read_outcome(&turn.id, entry))
             .collect()
     }
 
-    /// The ledgers of the newest `replies` completed turns of `target`, newest first. Each is empty
-    /// when its turn had no action block.
+    /// The ledgers of the newest `replies` turns of `target` that ended, newest first: completed,
+    /// failed or cancelled. Each is empty when its turn had no action block and no in-turn card. A
+    /// card that ran in a turn that later failed or was cancelled still shows there (DPES-1360).
     pub fn recent_reply_action_outcomes(
         &self,
         target: &ConversationTarget,
         replies: usize,
     ) -> Result<Vec<Vec<TurnActionOutcome>>, StoreError> {
-        self.recent_completed_turns(target, replies)?
+        self.recent_ended_turns(target, replies)?
             .iter()
             .map(|turn| self.turn_action_outcomes(turn))
             .collect()
+    }
+
+    /// The cards a turn proposed in-turn that are still pending, in ledger order (DPES-1360). The
+    /// completion pass checks them, so a card its admission left pending is checked once the turn's
+    /// trust state is final.
+    pub fn in_turn_pending_cards(&self, turn_id: &str) -> Result<Vec<String>, ConversationError> {
+        let Some(turn) = self.conversation_turn(turn_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut pending = Vec::new();
+        for entry in stored_entries(&turn)? {
+            let Some(proposal_id) = entry.proposal_id else {
+                continue;
+            };
+            let is_pending = self
+                .action_proposal(&proposal_id)?
+                .is_some_and(|proposal| proposal.state == ProposalState::Pending);
+            if is_pending {
+                pending.push(proposal_id);
+            }
+        }
+        Ok(pending)
     }
 
     /// One entry as it stands now. A link reads its proposal's state; a refusal is as it was stored.

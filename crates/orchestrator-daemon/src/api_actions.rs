@@ -1994,7 +1994,13 @@ impl DaemonApi {
                 return Ok(());
             }
         }
-        if autonomous {
+        // A claimed key means the execution began before. It is finished, not started anew, so the
+        // authority check, which is for a new execution only, does not apply to it.
+        let claimed = self
+            .store
+            .idempotency_claimed(&idempotency::stable_id("action", &proposal.id))
+            .map_err(map_store_error)?;
+        if autonomous && !claimed {
             if let Some(code) = self.autonomous_refusal(proposal)? {
                 let failed = self.record_failed(proposal, code, None, &approver);
                 // A depth or breadth refusal found only now is counted once, after the card failed.

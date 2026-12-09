@@ -51,8 +51,9 @@ use crate::sqlite_history::{
 use crate::sqlite_thinking::{tool_finished_body, tool_started_body, THINKING_TRUNCATED_MARKER};
 use crate::sqlite_turn_links::record_turn_links;
 use crate::sqlite_turn_outcomes::{
-    block_outcome, encode_ledger, limit_refusals, refusals, stored_ledger, ActionDisposition,
-    ACTIONS_NOT_NEGOTIATED, NO_ACTIONS_STORED, PROPOSAL_LIMIT_EXCEEDED, REJECTED_UNSPECIFIED,
+    block_outcome, encode_ledger, limit_refusals, refusals, stored_entries, stored_ledger,
+    unpositioned, ActionDisposition, StoredOutcome, ACTIONS_NOT_NEGOTIATED,
+    MAX_IN_TURN_LEDGER_ENTRIES, NO_ACTIONS_STORED, PROPOSAL_LIMIT_EXCEEDED, REJECTED_UNSPECIFIED,
 };
 use crate::sqlite_wake::delete_scope_wake_records;
 use crate::{SqliteStore, StoreError};
@@ -120,6 +121,20 @@ impl ConversationTarget {
             _ => Ok(()),
         }
     }
+}
+
+/// What storing the one action a running turn proposed in-turn came to (DPES-1360).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTurnStored {
+    /// The card's id: the new card, or the pending card an identical request matched.
+    Card(String),
+    /// The action was refused and stored no card. The reason it was refused with.
+    Refused(String),
+    /// The turn is no longer running, so nothing was stored.
+    TurnClosed,
+    /// The turn or its conversation already holds the most cards it may, or its ledger is full, so
+    /// nothing was stored.
+    Full,
 }
 
 /// Lifecycle of one turn.
@@ -1026,6 +1041,87 @@ impl SqliteStore {
         })
     }
 
+    /// Stores the one action a running turn proposed through its tool as a card of that turn
+    /// (DPES-1360). The turn keeps running: its reply and its trailing block come later. The card
+    /// is stored the way [`Self::complete_conversation_turn`] stores an action of a block: an
+    /// identical pending card is matched, a denied action is stored failed, and the slot and
+    /// pending caps apply.
+    pub fn store_in_turn_proposal(
+        &self,
+        turn_id: &str,
+        block: ActionBlock,
+    ) -> Result<InTurnStored, ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let turn = load_turn(&mut transaction, &turn_id)
+                .await?
+                .ok_or(ConversationError::TurnNotFound)?;
+            if turn.state != TurnState::Running {
+                transaction.commit().await?;
+                return Ok(InTurnStored::TurnClosed);
+            }
+            let mut ledger = stored_entries(&turn)?;
+            if ledger.len() >= MAX_IN_TURN_LEDGER_ENTRIES {
+                transaction.commit().await?;
+                return Ok(InTurnStored::Full);
+            }
+            let stored = if block.actions().is_empty() {
+                Some(Vec::new())
+            } else {
+                insert_block_proposals(&mut transaction, &turn.conversation_id, &turn_id, &block)
+                    .await?
+            };
+            let (result, entries) = match stored.as_deref() {
+                Some([card]) => {
+                    let mut entries = vec![StoredOutcome::linked(None, card)];
+                    entries.extend(unpositioned(refusals(&block)));
+                    (InTurnStored::Card(card.clone()), entries)
+                }
+                Some(_) => {
+                    let reason = match block.rejections().first() {
+                        Some(rejection) => rejection.line(),
+                        None => NO_ACTIONS_STORED.to_owned(),
+                    };
+                    let entries = if block.rejections().is_empty() {
+                        vec![block_outcome(ActionDisposition::ParseFailed, NO_ACTIONS_STORED)]
+                    } else {
+                        unpositioned(refusals(&block))
+                    };
+                    (InTurnStored::Refused(reason), entries)
+                }
+                None => (InTurnStored::Full, unpositioned(limit_refusals(&block).into_iter())),
+            };
+            ledger.extend(entries);
+            write_turn_ledger(&mut transaction, &turn_id, &ledger).await?;
+            transaction.commit().await?;
+            Ok(result)
+        })
+    }
+
+    /// Records why a running turn's in-turn proposal was not read (DPES-1360). Stores no card.
+    pub fn record_in_turn_parse_failure(
+        &self,
+        turn_id: &str,
+        reason: &str,
+    ) -> Result<(), ConversationError> {
+        let turn_id = turn_id.to_owned();
+        let reason = reason.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let turn = load_turn(&mut transaction, &turn_id)
+                .await?
+                .ok_or(ConversationError::TurnNotFound)?;
+            let mut ledger = stored_entries(&turn)?;
+            if turn.state == TurnState::Running && ledger.len() < MAX_IN_TURN_LEDGER_ENTRIES {
+                ledger.push(block_outcome(ActionDisposition::ParseFailed, &reason));
+                write_turn_ledger(&mut transaction, &turn_id, &ledger).await?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
     /// Completes a running turn and records what its reply's action block did, in one
     /// transaction (DPES-1105). The terminal state, the block outcome and any proposals
     /// commit together, so a turn never completes without the proposals it produced.
@@ -1060,10 +1156,13 @@ impl SqliteStore {
             let turn = load_turn(&mut transaction, &turn_id)
                 .await?
                 .ok_or(ConversationError::TurnNotFound)?;
-            let block_tasks = match &block {
+            let mut block_tasks = match &block {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
+            // A card the turn proposed in-turn names its tasks too, so a turn that only used tools keeps
+            // the pull requests of the tasks it acted on (DPES-1360).
+            block_tasks.extend(in_turn_task_ids(&mut transaction, &turn).await?);
             let (outcome, effective, rejections, ledger) = match block {
                 TurnBlock::None => (None, Vec::new(), None, Vec::new()),
                 TurnBlock::Stripped => (
@@ -1148,7 +1247,10 @@ impl SqliteStore {
                 }
             };
             if let Some(outcome) = outcome {
-                let outcomes = encode_ledger(&ledger)?;
+                // In-turn entries (DPES-1360) stay in front of the block's own.
+                let mut kept = stored_entries(&turn)?;
+                kept.extend(ledger);
+                let outcomes = encode_ledger(&kept)?;
                 sqlx::query(
                     "UPDATE conversation_turns SET action_block = ?, action_rejections = ?, \
                      action_outcomes = ? WHERE id = ?",
@@ -1225,8 +1327,8 @@ impl SqliteStore {
         })
     }
 
-    /// The newest `limit` completed turns of `target`, newest first.
-    pub(crate) fn recent_completed_turns(
+    /// The newest `limit` turns of `target` that ended (completed, failed or cancelled), newest first.
+    pub(crate) fn recent_ended_turns(
         &self,
         target: &ConversationTarget,
         limit: usize,
@@ -1237,8 +1339,8 @@ impl SqliteStore {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 turn_columns!(),
-                " FROM conversation_turns WHERE conversation_id = ? AND state = 'completed' \
-                 ORDER BY rowid DESC LIMIT ?"
+                " FROM conversation_turns WHERE conversation_id = ? \
+                 AND state IN ('completed', 'failed', 'cancelled') ORDER BY rowid DESC LIMIT ?"
             ))
             .bind(conversation_id)
             .bind(limit)
@@ -1734,17 +1836,41 @@ fn rejection_lines(block: &ActionBlock) -> Option<String> {
 }
 
 fn block_task_ids(block: &ActionBlock) -> Vec<String> {
-    block
-        .actions()
-        .iter()
-        .filter_map(|action| match action {
-            Action::WorkstreamLinkTask(link) => Some(link.task_id.clone()),
-            other => other
-                .target_task()
-                .or_else(|| other.routed_request())
-                .map(str::to_owned),
-        })
-        .collect()
+    block.actions().iter().filter_map(action_name).collect()
+}
+
+/// The task or routed request an action names, whose pull request links a turn keeps (DPES-1108).
+fn action_name(action: &Action) -> Option<String> {
+    match action {
+        Action::WorkstreamLinkTask(link) => Some(link.task_id.clone()),
+        other => other
+            .target_task()
+            .or_else(|| other.routed_request())
+            .map(str::to_owned),
+    }
+}
+
+/// The names of the cards a turn proposed in-turn (DPES-1360), read from the actions its ledger links.
+async fn in_turn_task_ids(
+    connection: &mut sqlx::SqliteConnection,
+    turn: &ConversationTurn,
+) -> Result<Vec<String>, ConversationError> {
+    let mut names = Vec::new();
+    for entry in stored_entries(turn)? {
+        let Some(proposal_id) = entry.proposal_id else {
+            continue;
+        };
+        let params: Option<String> =
+            sqlx::query_scalar("SELECT params_json FROM action_proposals WHERE id = ?")
+                .bind(&proposal_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if let Some(action) = params.and_then(|params| serde_json::from_str::<Action>(&params).ok())
+        {
+            names.extend(action_name(&action));
+        }
+    }
+    Ok(names)
 }
 
 pub(crate) fn corrupt(detail: String) -> StoreError {
@@ -1847,6 +1973,21 @@ async fn load_entry(
     .fetch_one(connection)
     .await?;
     decode_entry(row)
+}
+
+/// Writes a turn's ledger while it runs, for an action its in-turn proposal stored or refused
+/// (DPES-1360). The block's own columns are left as they are.
+async fn write_turn_ledger(
+    connection: &mut sqlx::SqliteConnection,
+    turn_id: &str,
+    entries: &[StoredOutcome],
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE conversation_turns SET action_outcomes = ? WHERE id = ?")
+        .bind(encode_ledger(entries)?)
+        .bind(turn_id)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 async fn load_turn(

@@ -885,6 +885,8 @@ impl Session {
                     cancelled,
                     commands: &mut *commands,
                     steers,
+                    // A session is never offered an MCP server, so it has no turn-owned tools.
+                    own_tools: None,
                 },
                 sink,
                 state,

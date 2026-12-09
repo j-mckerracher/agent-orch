@@ -1430,7 +1430,7 @@ impl ClaudeCodeAdapter {
             config,
             "--allowedTools".to_owned(),
         ];
-        args.extend(claude_mcp_allowed_tools(internal.is_some(), external));
+        args.extend(claude_mcp_allowed_tools(internal, external));
         args
     }
 
@@ -3042,6 +3042,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into(), "--port".into(), "4242".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+            propose: false,
         };
         assert_eq!(
             codex_mcp_args(Some(&wiring), &[]),
@@ -3062,6 +3063,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+            propose: false,
         };
         for level in [
             PermissionLevel::Restricted,
@@ -3117,6 +3119,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+            propose: false,
         };
         let plain = ClaudeCodeAdapter::args_for_conversation(
             &chat("claude-code", PermissionLevel::Restricted),

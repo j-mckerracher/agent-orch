@@ -23,9 +23,9 @@ export const CHAT_PR_LABEL = "Propose tasks that end in a pull request";
 export const CHAT_PR_CONSEQUENCE =
   "When this is off, chat can only propose a report or a review on this machine. When it is on, a task you approve from chat can end in a pull request, in a repository set to a pull request mode.";
 export const CHAT_PR_SAVED_TEXT = "Saved. New proposals follow this setting; proposals already waiting are checked again when you approve them.";
-export const MCP_LABEL = "Read-only task tools in chat";
+export const MCP_LABEL = "Chat looks up tasks and proposes actions";
 export const MCP_CONSEQUENCE =
-  "When on, the orchestrator chat can look up a task's state and its saved report while it answers. The tools only read; they cannot change anything. Applies from the next message.";
+  "When on, the orchestrator chat can look up a task's state and its saved report, and it can propose actions while it answers. A proposed action is checked the same way as a card from its reply: an action the autonomy settings allow runs at once, and any other waits in Review for your approval. Applies from the next message.";
 export const MCP_SAVED_TEXT = "Saved. The next message in the orchestrator chat follows this setting.";
 
 export const UNATTENDED_PR_LABEL = "Run pull-request tasks without asking";
@@ -92,7 +92,7 @@ interface SwitchSpec {
 const SWITCHES: readonly SwitchSpec[] = [
   { key: "autonomousActions", label: AUTONOMOUS_LABEL, hint: "Starts, retries and cancels tasks without asking.", detail: AUTONOMOUS_CONSEQUENCE, savedText: (on) => (on ? AUTONOMOUS_ON_SAVED_TEXT : AUTONOMOUS_OFF_SAVED_TEXT) },
   { key: "chatPrDelivery", label: CHAT_PR_LABEL, hint: "You still approve each one.", detail: CHAT_PR_CONSEQUENCE, savedText: CHAT_PR_SAVED_TEXT },
-  { key: "mcpEnabled", label: MCP_LABEL, hint: "Lets chat look up a task's state and report. Read only.", detail: MCP_CONSEQUENCE, savedText: MCP_SAVED_TEXT },
+  { key: "mcpEnabled", label: MCP_LABEL, hint: "Each proposed action is checked like a card in Review.", detail: MCP_CONSEQUENCE, savedText: MCP_SAVED_TEXT },
   { key: "unattendedPrTasks", label: UNATTENDED_PR_LABEL, hint: "Starts pull-request tasks without a card.", detail: UNATTENDED_PR_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
   { key: "unattendedFullPermission", label: UNATTENDED_FULL_LABEL, hint: "Starts Full tasks without a card.", detail: UNATTENDED_FULL_CONSEQUENCE, savedText: "Saved. New tasks follow this setting." },
   { key: "autoCreatePullRequests", label: AUTO_PR_LABEL, hint: "Opens pull requests for new tasks and for completed tasks already waiting in the backlog.", detail: AUTO_PR_CONSEQUENCE, savedText: (on) => (on ? AUTO_PR_SAVED_TEXT : "Saved. New local tasks follow this setting.") },

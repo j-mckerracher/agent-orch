@@ -150,6 +150,20 @@ impl SqliteStore {
         })
     }
 
+    /// Whether a claim exists under `key`, whichever method made it (DPES-1105). An action's claim is
+    /// made when its execution starts, so a claim means the execution began.
+    pub fn idempotency_claimed(&self, key: &str) -> Result<bool, StoreError> {
+        let key = key.to_owned();
+        self.call(move |pool| async move {
+            let found: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM idempotency_records WHERE key = ?")
+                    .bind(key)
+                    .fetch_optional(&pool)
+                    .await?;
+            Ok(found.is_some())
+        })
+    }
+
     /// Claims a key, or returns its completed result without repeating work.
     pub fn begin_idempotency(
         &self,

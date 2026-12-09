@@ -19,7 +19,7 @@ use super::actions_task_tests::{
 };
 use super::actions_tests::{call, new_api, proposal, resolve};
 use super::authority::{AUTONOMOUS_ACTOR, WAKE_AUTONOMOUS_ACTOR};
-use super::conversation_runtime::level_may_act_unattended;
+use super::conversation_runtime::{level_may_act_unattended, offers_action_tool, TurnControl};
 use super::*;
 use crate::mcp_relay::SECRET_ENV;
 use crate::mcp_server::{McpTurnServer, McpView, HELLO_KEY};
@@ -2028,4 +2028,149 @@ fn an_undeclared_repository_card_after_the_turn_cap_reports_undeclared_under_alw
             .is_some_and(|detail| detail.contains("does not declare that repository")),
         "{sixth:?}"
     );
+}
+
+/// The control of a running turn whose agent has applied every event it reported, so each sync a
+/// proposal asks for is answered at once (DPES-1360).
+struct AppliedTurn;
+
+impl TurnControl for AppliedTurn {
+    fn cancel(&self) {}
+
+    fn request_sync(&self) -> Option<std::sync::mpsc::Receiver<()>> {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        reply.send(()).ok()?;
+        Some(answer)
+    }
+}
+
+/// Proposes one action in-turn, as the turn's `propose_action` call does, and returns its
+/// disposition.
+fn in_turn(api: &DaemonApi, turn: &str, action: &str) -> crate::mcp_server::Disposition {
+    let action: Value = serde_json::from_str(action).unwrap();
+    // The turn's agent is running, so its pump answers the sync its proposals ask for.
+    api.conversations
+        .register_turn_control_for_tests(turn, Box::new(AppliedTurn));
+    api.conversations
+        .action_proposals()
+        .propose(turn, &ConversationTarget::Global, &action)
+}
+
+/// The API with its in-turn hook set, as the daemon sets it once the API is in an `Arc`.
+fn wired(api: DaemonApi) -> Arc<DaemonApi> {
+    let api = Arc::new(api);
+    api.wire_in_turn_actions();
+    api
+}
+
+/// A card an in-turn call runs is run at that call: the turn's block that follows never runs it
+/// again, and that block's own card takes the next slot of the turn (DPES-1360).
+#[test]
+fn an_in_turn_action_runs_at_the_call_and_the_turns_block_never_runs_it_again() {
+    let (_directory, api) = new_api();
+    let api = wired(api);
+    begin_turn_at(&api, "turn-run", Opened::User, PermissionLevel::Restricted);
+    let first = in_turn(&api, "turn-run", &workstream("Made in turn"));
+    assert_eq!(first.outcome, "executed");
+    assert!(first.result_ref.is_some());
+    let id = first.proposal_id.clone().unwrap();
+    assert_eq!(state(&api, &id), ProposalState::Executed);
+    let events = api.store.action_proposal_events(&id).unwrap().len();
+    let block = complete_turn(&api, "turn-run", &workstream("Made in block"));
+    assert_eq!(run(&api, "turn-run", &block), 1);
+    assert_ne!(block[0], id);
+    assert_eq!(state(&api, &id), ProposalState::Executed);
+    assert_eq!(api.store.action_proposal_events(&id).unwrap().len(), events);
+}
+
+/// A shared preference needs the user's word, so under "always decide" its card waits in Review
+/// instead of being refused (DPES-1354), and a later pass leaves it there.
+#[test]
+fn a_user_word_action_in_turn_waits_in_review_under_always_decide() {
+    let (_directory, api) = new_api();
+    let api = wired(api);
+    always_decide(&api);
+    begin_turn_at(&api, "turn-word", Opened::User, PermissionLevel::Restricted);
+    let pref = concat!(
+        r#"{"kind":"memory.set","document":"shared","key":"pr-size","#,
+        r#""text":"Keep PRs small."}"#
+    );
+    let disposition = in_turn(&api, "turn-word", pref);
+    assert_eq!(disposition.outcome, "pending_approval");
+    let id = disposition.proposal_id.unwrap();
+    assert_eq!(state(&api, &id), ProposalState::Pending);
+    assert_eq!(run(&api, "turn-word", std::slice::from_ref(&id)), 0);
+    assert_eq!(state(&api, &id), ProposalState::Pending);
+}
+
+/// A turn that read the web runs nothing on its own, in-turn or in its block (DPES-1105 part
+/// 3b): under "always decide" the card is refused back with the reason the pass gives.
+#[test]
+fn an_in_turn_action_after_a_web_read_is_refused_under_always_decide() {
+    let (_directory, api) = new_api();
+    let api = wired(api);
+    always_decide(&api);
+    begin_turn_at(&api, "turn-web", Opened::User, PermissionLevel::Restricted);
+    api.store.mark_turn_read_web("turn-web").unwrap();
+    let disposition = in_turn(&api, "turn-web", &workstream("Tainted"));
+    assert_eq!(disposition.outcome, "refused");
+    assert_eq!(
+        disposition.reason.as_deref(),
+        Some(super::authority::WEB_CONTENT_DETAIL)
+    );
+    let id = disposition.proposal_id.unwrap();
+    assert_eq!(state(&api, &id), ProposalState::Failed);
+}
+
+/// An action that does not parse, or fails a field's check, is refused with the reason its
+/// rejection line names, and stores no card.
+#[test]
+fn an_invalid_in_turn_action_is_refused_with_its_reason() {
+    let (_directory, api) = new_api();
+    let api = wired(api);
+    begin_turn_at(&api, "turn-bad", Opened::User, PermissionLevel::Restricted);
+    let blank = in_turn(&api, "turn-bad", r#"{"kind":"workstream.create","title":"  "}"#);
+    assert_eq!(blank.outcome, "refused");
+    assert_eq!(blank.proposal_id, None);
+    assert_eq!(
+        blank.reason.as_deref(),
+        Some("action 0 workstream.create: invalid_field:title")
+    );
+    let unknown = in_turn(&api, "turn-bad", r#"{"kind":"no.such.kind"}"#);
+    assert_eq!(unknown.outcome, "refused");
+    assert_eq!(unknown.reason.as_deref(), Some("malformed"));
+}
+
+/// The turn cap counts a turn's in-turn calls and its block together: once a reply has run its
+/// five actions on its own, a sixth in-turn call and the block after it are refused.
+#[test]
+fn the_turn_cap_counts_in_turn_calls_and_the_turns_block_together() {
+    let (_directory, api) = new_api();
+    let api = wired(api);
+    always_decide(&api);
+    begin_turn_at(&api, "turn-cap", Opened::User, PermissionLevel::Restricted);
+    for n in 0..MAX_AUTONOMOUS_PER_TURN {
+        let at_call = in_turn(&api, "turn-cap", &workstream(&format!("Cap {n}")));
+        assert_eq!(at_call.outcome, "executed", "call {n}");
+    }
+    let over = in_turn(&api, "turn-cap", &workstream("Over the cap"));
+    assert_eq!(over.outcome, "refused");
+    assert!(over
+        .reason
+        .unwrap()
+        .starts_with("Always decide and log: this reply already ran"));
+    let block = complete_turn(&api, "turn-cap", &workstream("Block after the cap"));
+    assert_eq!(run(&api, "turn-cap", &block), 0);
+    assert_eq!(state(&api, &block[0]), ProposalState::Failed);
+}
+
+/// Only a turn that may propose is offered the action tool: never a wake turn, never a turn that
+/// did not negotiate actions, and never OMP below Auto, whose approval list does not name it.
+#[test]
+fn only_a_turn_that_may_propose_is_offered_the_action_tool() {
+    assert!(offers_action_tool(true, false, false, PermissionLevel::Restricted));
+    assert!(offers_action_tool(true, false, true, PermissionLevel::Auto));
+    assert!(!offers_action_tool(true, true, false, PermissionLevel::Auto));
+    assert!(!offers_action_tool(false, false, false, PermissionLevel::Auto));
+    assert!(!offers_action_tool(true, false, true, PermissionLevel::Restricted));
 }

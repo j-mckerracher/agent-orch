@@ -294,20 +294,23 @@ function actionRejectionsOf(
   return rejections;
 }
 
+/** The entry kinds that end a turn. A completed, failed or cancelled turn keeps the outcomes of its actions (DPES-1360). */
+const ENDED_TURN_KINDS: Record<string, true> = { turn_completed: true, turn_failed: true, turn_cancelled: true };
+
 /** The action outcome ledger of each reply in the window, in block order (DPES-1359). A turn with none has no entry. */
 function actionOutcomesOf(entries: readonly ConversationWireEntry[]): Record<string, readonly ActionOutcome[]> {
   const outcomes: Record<string, readonly ActionOutcome[]> = {};
   for (const entry of entries) {
-    if (entry.kind === "turn_completed" && entry.action_outcomes && entry.action_outcomes.length > 0) {
+    if (ENDED_TURN_KINDS[entry.kind] === true && entry.action_outcomes && entry.action_outcomes.length > 0) {
       outcomes[entry.turn_id] = entry.action_outcomes.map(outcomeOf);
     }
   }
   return outcomes;
 }
 
-/** A completed turn with a card still awaiting the person or not yet run: its outcome changes after it is read. */
+/** An ended turn with a card still awaiting the person or not yet run: its outcome changes after it is read. */
 function hasOpenOutcome(entry: ConversationWireEntry): boolean {
-  if (entry.kind !== "turn_completed") return false;
+  if (ENDED_TURN_KINDS[entry.kind] !== true) return false;
   return (entry.action_outcomes ?? []).some(
     (outcome) => outcome.disposition === "pending_approval" || outcome.disposition === "approved",
   );

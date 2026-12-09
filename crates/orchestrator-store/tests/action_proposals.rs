@@ -17,9 +17,9 @@ use orchestrator_core::records::Project;
 use orchestrator_core::task_envelope::{chat_task_envelope, ACTION_DENIED};
 use orchestrator_core::workstream::Workstream;
 use orchestrator_store::{
-    ActionBlockOutcome, ActionDisposition, ActionOutcome, ConversationTarget, ProposalState,
-    ResolveError, SqliteStore, Store, TurnActionOutcome, TurnBlock, TurnOutcome, TurnState,
-    DEPENDENCY_NOT_EXECUTED,
+    ActionBlockOutcome, ActionDisposition, ActionOutcome, ConversationTarget, InTurnStored,
+    ProposalState, ResolveError, SqliteStore, Store, TurnActionOutcome, TurnBlock, TurnOutcome,
+    TurnState, DEPENDENCY_NOT_EXECUTED,
 };
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -2362,4 +2362,75 @@ fn routed_in_is_empty_after_the_global_history_is_cleared() {
 
     assert!(store.clear_conversation_history(&global).unwrap().cleared);
     assert!(store.routed_in("ws-1", 10).unwrap().is_empty());
+}
+
+#[test]
+fn an_in_turn_card_stays_in_the_ledger_when_the_turn_completes_with_a_block() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    let stored = store
+        .store_in_turn_proposal("t1", parsed(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    let card = match &stored {
+        InTurnStored::Card(card) => card.clone(),
+        other => panic!("the in-turn card was not stored: {other:?}"),
+    };
+    store
+        .complete_conversation_turn("t1", checked(BlockScope::Global, PROPOSE_PULL_REQUEST))
+        .unwrap();
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    // The in-turn card stands in no block and reads its proposal's live state.
+    assert_eq!(outcomes[0].position, None);
+    assert_eq!(outcomes[0].kind.as_deref(), Some("workstream.create"));
+    assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+    assert_eq!(outcomes[0].proposal_id.as_deref(), Some(card.as_str()));
+    // The trailing block's action keeps its own position.
+    assert_eq!(outcomes[1].position, Some(0));
+    assert_eq!(outcomes[1].kind.as_deref(), Some("task.propose"));
+    assert_eq!(outcomes[1].disposition, ActionDisposition::Refused);
+}
+
+#[test]
+fn an_in_turn_refusal_is_recorded_and_an_ended_turn_records_nothing_more() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    // The envelope denies this proposal, so it is stored as a failed card, which reads as refused.
+    let denied = parsed(BlockScope::Global, PROPOSE_PULL_REQUEST).checked(&chat_task_envelope());
+    let stored = store.store_in_turn_proposal("t1", denied).unwrap();
+    assert!(matches!(stored, InTurnStored::Card(_)), "{stored:?}");
+    store
+        .record_in_turn_parse_failure("t1", "invalid_field:key")
+        .unwrap();
+    store
+        .complete_conversation_turn("t1", TurnBlock::None)
+        .unwrap();
+
+    // Once the turn has ended, neither path records anything or stores a card.
+    store
+        .record_in_turn_parse_failure("t1", "too_late")
+        .unwrap();
+    let late = store
+        .store_in_turn_proposal("t1", parsed(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    assert_eq!(late, InTurnStored::TurnClosed);
+
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let outcomes = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert_eq!(outcomes[0].position, None);
+    assert_eq!(outcomes[0].kind.as_deref(), Some("task.propose"));
+    assert_eq!(outcomes[0].disposition, ActionDisposition::Refused);
+    assert_eq!(
+        outcomes[1],
+        unlinked(None, None, ActionDisposition::ParseFailed, "invalid_field:key")
+    );
 }

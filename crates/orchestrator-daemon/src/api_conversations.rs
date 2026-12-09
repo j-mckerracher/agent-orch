@@ -918,14 +918,16 @@ fn entry_json(entry: &ConversationEntry) -> Value {
 /// An entry as `conversations.get` returns it. A turn refused for its version
 /// also names the agent and version it refused (DPES-1106), so the desktop can
 /// say which one to pin. Both are read from the turn the daemon recorded. A
-/// completed turn's entry also names what became of its action block (DPES-1105),
-/// so the desktop keeps its notice after the next message.
+/// completed turn's entry also names what became of its action block (DPES-1105), so the desktop
+/// keeps its notice after the next message. Every ended turn's entry names the outcomes of its
+/// actions (DPES-1360), so an action that ran before the turn failed or was cancelled still shows.
 fn entry_wire(store: &SqliteStore, entry: &ConversationEntry) -> Result<Value, RpcError> {
     let mut value = entry_json(entry);
     let is_version_mismatch = entry.error_code.as_deref() == Some("version_mismatch");
     let is_completed = entry.kind == "turn_completed";
+    let is_ended = is_completed || entry.kind == "turn_failed" || entry.kind == "turn_cancelled";
     let is_opening = entry.kind == "user_message";
-    if is_version_mismatch || is_completed || is_opening {
+    if is_version_mismatch || is_ended || is_opening {
         let turn = store
             .conversation_turn(&entry.turn_id)
             .map_err(map_conversation_error)?;
@@ -937,12 +939,14 @@ fn entry_wire(store: &SqliteStore, entry: &ConversationEntry) -> Result<Value, R
             if let (true, Some(block)) = (is_completed, turn.action_block) {
                 value["action_block"] = json!(block.as_str());
             }
-            if is_completed {
+            if is_ended {
                 let outcomes = store.turn_action_outcomes(&turn).map_err(map_store_error)?;
                 if !outcomes.is_empty() {
                     value["action_outcomes"] =
                         Value::Array(outcomes.iter().map(action_outcome_json).collect());
                 }
+            }
+            if is_completed {
                 if let Some(rejections) = turn.action_rejections {
                     value["action_rejections"] = json!(rejections);
                 }

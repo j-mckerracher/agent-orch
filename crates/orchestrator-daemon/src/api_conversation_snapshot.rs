@@ -1253,6 +1253,8 @@ fn reply_outcomes(store: &SqliteStore, target: &ConversationTarget) -> Option<Bl
 fn outcome_line(outcome: &TurnActionOutcome) -> String {
     let subject = match (outcome.position, outcome.kind.as_deref()) {
         (Some(position), Some(kind)) => format!("action {position} {kind}"),
+        // An in-turn action stands in no block, so its kind names it (DPES-1360).
+        (None, Some(kind)) => format!("{kind} action"),
         _ => "the whole action block".to_owned(),
     };
     let mut line = format!("{subject} {}", outcome.disposition.as_str());
