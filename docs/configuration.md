@@ -90,7 +90,8 @@ The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user
 | Variable | Meaning |
 | --- | --- |
 | `AGENT_ORCH_CLOUD_ORIGIN` | The control API origin: `https://` and a host, with no path. Unset refuses every `cloud.*` call. |
-| `AGENT_ORCH_CLOUD_INVOKER` | The invoker service account that the daemon mints an ID token for. The token's audience is the origin. Unset refuses every `cloud.*` call. |
+| `AGENT_ORCH_CLOUD_INVOKER` | Optional. The invoker service account that the daemon mints an ID token for, with the origin as its audience. Set, each call mints the token as that account. Unset, each call mints the token from this machine's gcloud sign-in instead. |
+| `AGENT_ORCH_GCLOUD` | The `gcloud` program that mints that token when no invoker is set. Unset, the daemon looks for `gcloud` on `PATH` (`gcloud.cmd` on Windows), then in the standard Google Cloud SDK folders. |
 | `AGENT_ORCH_CLOUD_BUCKET` | The only storage bucket the daemon accepts in a signed upload or download URL. Unset refuses `cloud.submit`, `cloud.fetch`, `cloud.result_import` and `cloud.review_checkout` before anything is sent, so no run is created. |
 | `AGENT_ORCH_CLOUD_TARGET` | The target every cloud run names. Unset or invalid refuses every cloud launch before anything is uploaded. |
 | `AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE` | Optional. A set value is the toolchain profile every cloud run names, and an invalid value refuses every cloud launch before anything is uploaded. Unset, the daemon names `large` for a run whose commit has a `Cargo.toml`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `*.csproj` or `*.sln` file, and `standard` otherwise. |
@@ -100,7 +101,7 @@ The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user
 | `AGENT_ORCH_CLOUD_MAX_CONCURRENT_RUNS` | Cloud runs in flight at once. Default 1000. Accepts 1 to 10000; any other value stops the daemon from starting. |
 | `AGENT_ORCH_CLOUD_MAX_QUEUED_TASKS` | Cloud tasks waiting for a run slot. Default 100000. Accepts 1 to 1000000; any other value stops the daemon from starting. |
 
-The daemon signs in with Application Default Credentials and needs no `gcloud` binary. It reads the file named by `GOOGLE_APPLICATION_CREDENTIALS`, else the file that `gcloud auth application-default login` wrote. Only `authorized_user` credentials work; a `service_account` key file is refused.
+With `AGENT_ORCH_CLOUD_INVOKER` set, the daemon signs in with Application Default Credentials and needs no `gcloud` binary. It reads the file named by `GOOGLE_APPLICATION_CREDENTIALS`, else the file that `gcloud auth application-default login` wrote. Only `authorized_user` credentials work; a `service_account` key file is refused. With it unset, each `cloud.*` call runs `gcloud auth print-identity-token --quiet` as the sign-in on this machine. gcloud refuses `--audiences` for a user account, so that token's audience is gcloud's own client ID, not the origin, and the control service must accept it.
 
 ## Variables passed to agents
 

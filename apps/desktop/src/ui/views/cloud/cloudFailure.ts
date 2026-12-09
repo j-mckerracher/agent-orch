@@ -5,10 +5,10 @@ import {
   type DaemonError,
 } from "../../../daemon/errors";
 
-/** The typed code the daemon sends when it has no cloud origin, invoker or bucket configured. */
+/** The typed code the daemon sends when it has no cloud origin or storage bucket configured. */
 const NOT_CONFIGURED = "cloud_not_configured";
 const MISSING_CONFIG =
-  "this daemon has no cloud configuration. Set AGENT_ORCH_CLOUD_ORIGIN, AGENT_ORCH_CLOUD_INVOKER " +
+  "this daemon has no cloud configuration. Set AGENT_ORCH_CLOUD_ORIGIN " +
   "and AGENT_ORCH_CLOUD_BUCKET, then restart it.";
 
 /**

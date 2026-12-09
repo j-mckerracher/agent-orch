@@ -145,7 +145,7 @@ impl DaemonApi {
     pub(super) fn cloud_source_export(&self, params: Value) -> Result<Value, RpcError> {
         let params: ExportParams = parse_params(params)?;
         // Refused like every cloud.* call when unset, though it sends nothing.
-        origin_and_invoker(&self.config.cloud)?;
+        cloud_origin(&self.config.cloud)?;
         fs::create_dir_all(&params.out_dir).map_err(|error| internal("cloud", &error))?;
         let exported = source::export(
             &params.repo,
@@ -405,23 +405,23 @@ impl DaemonApi {
     }
 }
 
-/// The client for one call. With no configured origin or invoker the call is refused before any
-/// credential is read, and `Client::new` checks the origin before it reads the credential file.
+/// The client for one call. With no configured origin the call is refused before any credential is read. Without an
+/// invoker it mints its token from the caller's gcloud sign-in, and `Client::new` checks the origin before it reads
+/// the credential file.
 pub(super) fn connect(cloud: &CloudConfig) -> Result<Client, RpcError> {
-    let (origin, invoker) = origin_and_invoker(cloud)?;
+    let origin = cloud_origin(cloud)?;
+    let invoker = cloud.invoker.as_deref();
     let adc = auth::default_adc_path().map_err(cloud_error)?;
     Client::new(origin, invoker, cloud.bucket.as_deref(), &adc).map_err(cloud_error)
 }
 
-/// The control origin and invoker that every `cloud.*` call needs. Either one being unset
-/// refuses the call before anything is read or sent.
-fn origin_and_invoker(cloud: &CloudConfig) -> Result<(&str, &str), RpcError> {
-    let origin = cloud.origin.as_deref().ok_or_else(not_configured)?;
-    let invoker = cloud.invoker.as_deref().ok_or_else(not_configured)?;
-    Ok((origin, invoker))
+/// The control origin that every `cloud.*` call needs. An unset origin refuses the call before anything is read or
+/// sent.
+fn cloud_origin(cloud: &CloudConfig) -> Result<&str, RpcError> {
+    cloud.origin.as_deref().ok_or_else(not_configured)
 }
 
-/// The code for a daemon with no cloud origin, invoker or bucket configured. It is the whole detail, so a client
+/// The code for a daemon with no cloud origin, or a transfer with no storage bucket. It is the whole detail, so a client
 /// keys on the code and never on a sentence.
 const NOT_CONFIGURED: &str = "cloud_not_configured";
 
@@ -462,10 +462,9 @@ fn review_error(error: orchestrator_git::Error) -> RpcError {
     }
 }
 
-/// Refuses a call that moves an archive when the origin, invoker or bucket is unset, before
-/// anything is sent.
+/// Refuses a call that moves an archive when the origin or bucket is unset, before anything is sent.
 fn ensure_transfer_configured(cloud: &CloudConfig) -> Result<(), RpcError> {
-    origin_and_invoker(cloud)?;
+    cloud_origin(cloud)?;
     if cloud.bucket.is_none() {
         return Err(not_configured());
     }
@@ -2843,17 +2842,23 @@ mod tests {
     }
 
     #[test]
-    fn every_cloud_call_is_refused_when_no_origin_or_invoker_is_configured() {
-        let unset = CloudConfig::default();
-        let no_invoker = CloudConfig {
+    fn a_configured_origin_and_bucket_connect_without_an_invoker() {
+        let cloud = CloudConfig {
             invoker: None,
             ..configured("https://control.example.invalid")
         };
+        assert!(connect(&cloud).is_ok());
+        assert!(ensure_transfer_configured(&cloud).is_ok());
+    }
+
+    #[test]
+    fn every_cloud_call_is_refused_when_no_origin_is_configured() {
+        let unset = CloudConfig::default();
         let no_origin = CloudConfig {
             origin: None,
             ..configured("https://control.example.invalid")
         };
-        for cloud in [unset, no_invoker, no_origin] {
+        for cloud in [unset, no_origin] {
             let (directory, api) = new_api(cloud);
             for (name, error) in call_every_networked_method(&api, directory.path()) {
                 assert!(

@@ -41,20 +41,41 @@ impl Endpoints {
 pub struct Client {
     agent: ureq::Agent,
     endpoints: Endpoints,
-    invoker: String,
-    user: AuthorizedUser,
+    caller: Caller,
+}
+
+/// Who the control API sees as the caller. Each control call mints its ID token from this.
+pub(crate) enum Caller {
+    /// ADC refreshes into an access token, and IAM mints an ID token for the invoker service account.
+    Invoker {
+        invoker: String,
+        user: AuthorizedUser,
+    },
+    /// The caller's own gcloud sign-in prints the ID token. A function pointer, so tests can supply a token
+    /// without running gcloud.
+    Gcloud(fn() -> Result<String>),
 }
 
 impl Client {
-    /// The production client. The origin must be an approved HTTPS origin. The ADC file is read now,
-    /// so a missing credential fails before any call. With no `bucket`, signed transfers are refused.
-    pub fn new(origin: &str, invoker: &str, bucket: Option<&str>, adc_path: &Path) -> Result<Self> {
+    /// The production client. The origin must be an approved HTTPS origin. With an invoker, the ADC file is read
+    /// now, so a missing credential fails before any call. Without one, no credential file is read and each control
+    /// call runs gcloud. With no `bucket`, signed transfers are refused.
+    pub fn new(
+        origin: &str,
+        invoker: Option<&str>,
+        bucket: Option<&str>,
+        adc_path: &Path,
+    ) -> Result<Self> {
         let control = transport::control_origin(origin)?;
-        Self::with_endpoints(
-            Endpoints::google(control, bucket.map(str::to_owned)),
-            invoker,
-            auth::load_authorized_user(adc_path)?,
-        )
+        let endpoints = Endpoints::google(control, bucket.map(str::to_owned));
+        match invoker {
+            Some(invoker) => Self::with_endpoints(
+                endpoints,
+                invoker,
+                auth::load_authorized_user(adc_path)?,
+            ),
+            None => Self::with_caller(endpoints, Caller::Gcloud(auth::gcloud_identity_token)),
+        }
     }
 
     pub fn with_endpoints(
@@ -67,20 +88,27 @@ impl Client {
                 "the invoker must be a service account email".to_owned(),
             ));
         }
+        let caller = Caller::Invoker {
+            invoker: invoker.to_owned(),
+            user,
+        };
+        Self::with_caller(endpoints, caller)
+    }
+
+    pub(crate) fn with_caller(endpoints: Endpoints, caller: Caller) -> Result<Self> {
         if let Some(bucket) = &endpoints.bucket {
             transport::bucket_name(bucket)?;
         }
         Ok(Self {
             agent: transport::agent(),
             endpoints,
-            invoker: invoker.to_owned(),
-            user,
+            caller,
         })
     }
 
     /// Every control call refreshes its credentials. Nothing is cached between calls.
-    /// shortcut: one token exchange and one IAM mint per call; cache the ID token until shortly
-    /// before expiry if call volume grows.
+    /// shortcut: one token exchange and one IAM mint, or one gcloud run, per call; cache the ID token
+    /// until shortly before expiry if call volume grows.
     pub(crate) fn control(
         &self,
         method: Method,
@@ -88,14 +116,19 @@ impl Client {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Reply> {
-        let access = auth::access_token(&self.agent, &self.endpoints.token, &self.user)?;
-        let token = auth::id_token(
-            &self.agent,
-            &self.endpoints.iam,
-            &access,
-            &self.endpoints.control,
-            &self.invoker,
-        )?;
+        let token = match &self.caller {
+            Caller::Invoker { invoker, user } => {
+                let access = auth::access_token(&self.agent, &self.endpoints.token, user)?;
+                auth::id_token(
+                    &self.agent,
+                    &self.endpoints.iam,
+                    &access,
+                    &self.endpoints.control,
+                    invoker,
+                )?
+            }
+            Caller::Gcloud(sign_in) => sign_in()?,
+        };
         transport::control(
             &self.agent,
             &self.endpoints.control,

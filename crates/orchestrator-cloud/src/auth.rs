@@ -1,11 +1,16 @@
 //! Application Default Credentials and the ID token the control API verifies.
 //!
-//! An authorized_user credential refreshes into a cloud-platform access token. That token asks IAM
-//! Credentials for an ID token for the invoker service account, audience = the control origin. The
-//! ID token is the only bearer sent to the control API.
+//! With an invoker service account, an authorized_user credential refreshes into a cloud-platform access
+//! token, and IAM Credentials mints an ID token for the invoker, audience = the control origin. Without an
+//! invoker, the caller's own gcloud sign-in prints the ID token. The ID token is the only bearer sent to the
+//! control API.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
+use orchestrator_git::process::{run_bounded, RunError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -17,6 +22,13 @@ pub const IAM_URL: &str = "https://iamcredentials.googleapis.com";
 const ADC_FILE: &str = "application_default_credentials.json";
 const ADC_UNUSABLE: &str = "Application Default Credentials could not be used; sign in once with gcloud auth application-default login, or point GOOGLE_APPLICATION_CREDENTIALS at an authorized_user file";
 const SERVICE_ACCOUNT_KEYS: &str = "service account key files are not supported by this client yet; use an authorized_user credential";
+/// The gcloud program override. It names the executable outright, ahead of PATH and the SDK folders.
+const GCLOUD_OVERRIDE: &str = "AGENT_ORCH_GCLOUD";
+const GCLOUD_TIMEOUT: Duration = Duration::from_secs(30);
+/// A token is about a kilobyte, so a larger answer is not one. The cap keeps a misbehaving gcloud from filling memory.
+const GCLOUD_MAX_OUTPUT: usize = 16 * 1024;
+const GCLOUD_MISSING: &str = "gcloud was not found; install the Google Cloud SDK or set AGENT_ORCH_GCLOUD to its path, then run gcloud auth login";
+const NO_GCLOUD_TOKEN: &str = "gcloud did not issue an identity token; run gcloud auth login, then try again";
 
 /// The refresh grant from an authorized_user credential file. Debug output never shows its secrets.
 pub struct AuthorizedUser {
@@ -203,4 +215,84 @@ pub fn is_compact_jws(value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         })
+}
+
+/// The ID token of the caller's own gcloud sign-in, for the control API. gcloud refuses `--audiences` for a user
+/// account, so this token carries gcloud's own audience, not the control origin.
+pub fn gcloud_identity_token() -> Result<String> {
+    run_gcloud_identity_token(&gcloud_program())
+}
+
+pub(crate) fn run_gcloud_identity_token(program: &Path) -> Result<String> {
+    let mut command = Command::new(program);
+    command.args(["auth", "print-identity-token", "--quiet"]);
+    match run_bounded(&mut command, GCLOUD_TIMEOUT, GCLOUD_MAX_OUTPUT) {
+        Ok(output) if output.status.success() => parse_identity_token(&output.stdout),
+        Ok(_) | Err(RunError::Timeout | RunError::Failed(_)) => Err(no_gcloud_token()),
+        Err(RunError::Spawn(_)) => Err(Error::Credentials(GCLOUD_MISSING.to_owned())),
+    }
+}
+
+/// The token gcloud printed, with its surrounding whitespace trimmed. Anything that is not a compact JWS is
+/// refused, and the output is never echoed into the error.
+pub fn parse_identity_token(stdout: &[u8]) -> Result<String> {
+    std::str::from_utf8(stdout)
+        .ok()
+        .map(str::trim)
+        .filter(|token| is_compact_jws(token))
+        .map(str::to_owned)
+        .ok_or_else(no_gcloud_token)
+}
+
+fn no_gcloud_token() -> Error {
+    Error::Credentials(NO_GCLOUD_TOKEN.to_owned())
+}
+
+/// The gcloud program the direct sign-in path runs: `AGENT_ORCH_GCLOUD` when set, else the first `gcloud` on PATH,
+/// else the first one in the standard SDK folders. A desktop-launched daemon often inherits a PATH with neither.
+fn gcloud_program() -> PathBuf {
+    locate_gcloud(
+        std::env::var_os(GCLOUD_OVERRIDE).filter(|value| !value.is_empty()),
+        std::env::var_os("PATH").as_deref(),
+        &sdk_install_dirs(),
+        cfg!(windows),
+    )
+}
+
+/// The first existing gcloud in preference order. A bare name found nowhere is returned as it is, so the spawn
+/// reports it missing.
+pub(crate) fn locate_gcloud(
+    explicit: Option<OsString>,
+    path: Option<&OsStr>,
+    install_dirs: &[PathBuf],
+    windows: bool,
+) -> PathBuf {
+    if let Some(explicit) = explicit {
+        return PathBuf::from(explicit);
+    }
+    let name = if windows { "gcloud.cmd" } else { "gcloud" };
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .chain(install_dirs.iter().cloned())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+fn sdk_install_dirs() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        ["LOCALAPPDATA", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|base| !base.is_empty())
+            .map(|base| PathBuf::from(base).join(r"Google\Cloud SDK\google-cloud-sdk\bin"))
+            .collect()
+    } else {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join("google-cloud-sdk/bin"))
+            .into_iter()
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .collect()
+    }
 }
