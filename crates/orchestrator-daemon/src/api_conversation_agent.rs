@@ -3858,9 +3858,10 @@ mod tests {
         assert!(!toolless.iter().any(|arg| arg == OMP_MCP_CONFIG));
 
         let tool_enabled = omp_chat_argv(None, None, &mode, dir, true);
+        let overlay = dir.join(OMP_MCP_CONFIG).to_string_lossy().into_owned();
         assert!(tool_enabled
             .windows(2)
-            .any(|args| args == ["--config", "/scratch/turn-1/mcp-overlay.yml"]));
+            .any(|args| args == ["--config", overlay.as_str()]));
         assert!(tool_enabled.windows(2).any(|args| args == ["--only-mcp", "mcao"]));
     }
 
