@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptBlockers, deliveryPlan, digestHex, evidenceBlockers, rejectBlockers, type ActionContext } from "./binding";
+import { acceptBlockers, deliveryPlan, digestHex, evidenceBlockers, rejectBlockers, type ActionContext, verificationOutcome } from "./binding";
 import { approval, evidenceFor, taskRecord } from "./testing";
 import { APPROVER_REQUIRED_NOTICE } from "../daemon/errors";
 
@@ -196,5 +196,32 @@ describe("pull request approvals are decided in their card", () => {
     const pr = { ...base, action: { ...base.action, kind: { type: "delivery" as const, kind: "PullRequestCreate" as const } } };
     expect(rejectBlockers(ctx({ approval: pr })).join(" ")).toMatch(/approval card/);
     expect(acceptBlockers(ctx({ approval: pr })).join(" ")).toMatch(/approval card/);
+  });
+});
+
+describe("verification outcome", () => {
+  it("reads a passed run whose details were dropped from its same-run status summary", () => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome: "passed", commandsRun: null };
+    e.testEvidence = { runId: e.verification.runId, ran: ["Passed"], admitted: true, reason: null, markdown: "" };
+    expect(verificationOutcome(e)).toBe("passed");
+    expect(acceptBlockers(ctx({ evidence: { state: "available", evidence: e } }))).toEqual([]);
+  });
+
+  it("is unknown when a passed run's details were dropped and no same-run summary exists", () => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome: "passed", commandsRun: null };
+    expect(verificationOutcome(e)).toBe("unknown");
+  });
+
+  it.each(["failed", "unknown"] as const)("keeps a %s run that executed no command", (outcome) => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome, commandsRun: 0 };
+    e.testEvidence = { runId: e.verification.runId, ran: [], admitted: true, reason: "tests not required", markdown: "" };
+    expect(verificationOutcome(e)).toBe(outcome);
+    expect(evidenceBlockers(ctx({ evidence: { state: "available", evidence: e } }))).toEqual(["Verification did not pass."]);
   });
 });

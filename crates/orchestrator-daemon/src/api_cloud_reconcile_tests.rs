@@ -624,7 +624,7 @@ fn a_granted_candidate_is_reset_to_its_commit_and_only_then_checked() {
         None,
     );
     assert!(
-        matches!(verified, Ok(Verified::Passed { .. })),
+        matches!(verified, Ok(Verified::NotRun { .. })),
         "{verified:?}"
     );
     assert_eq!(c.store.get("task-1").unwrap().state, TaskState::Succeeded);

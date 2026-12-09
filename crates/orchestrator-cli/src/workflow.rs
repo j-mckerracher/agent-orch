@@ -803,7 +803,7 @@ pub async fn run_task(
                 })?;
                 println!("candidate: {commit}");
                 match verify_attempt(&store, &task_id, &attempt_id, &AtomicBool::new(false))? {
-                    Verified::Passed { .. } => {
+                    Verified::Passed { .. } | Verified::NotRun { .. } => {
                         println!("status: Succeeded");
                         println!("exit code: 0");
                         Ok(0)

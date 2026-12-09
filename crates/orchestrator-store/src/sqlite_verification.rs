@@ -29,6 +29,9 @@ pub enum Settlement {
     /// The run was recorded, the attempt was settled, and the task left
     /// `Verifying` with this outcome.
     Settled { passed: bool },
+    /// The run executed no command. The attempt and task succeeded, audited as
+    /// `VerificationNotRun`, so no check passed.
+    NotRun,
     /// The task or attempt was no longer `Verifying` and `CandidateReady`, for
     /// example because it was cancelled while the check ran. Nothing was written.
     Superseded,
@@ -66,6 +69,7 @@ impl SqliteStore {
     /// Records a verification run and settles its candidate in one `BEGIN IMMEDIATE`
     /// transaction. A run whose `status` is `"passed"` or `"not_run"` succeeds
     /// the attempt; delivery separately checks whether the evidence is admitted.
+    /// A `not_run` run is settled as [`Settlement::NotRun`], never as a pass.
     /// Any other status fails the attempt and stores `failure_reason` on it.
     ///
     /// Returns [`Settlement::Superseded`] and writes nothing unless the task is
@@ -107,11 +111,24 @@ impl SqliteStore {
                 return Ok(Settlement::Superseded);
             }
 
-            let passed = matches!(run.status.as_str(), "passed" | "not_run");
-            let settled = if passed {
-                AttemptState::Succeeded
-            } else {
-                AttemptState::Failed
+            // A run that executed no command succeeds the candidate, but no check passed, so it
+            // is audited as `VerificationNotRun` and never as a pass.
+            let (settled, event, settlement) = match run.status.as_str() {
+                "passed" => (
+                    AttemptState::Succeeded,
+                    TaskEvent::VerificationOutcome { passed: true },
+                    Settlement::Settled { passed: true },
+                ),
+                "not_run" => (
+                    AttemptState::Succeeded,
+                    TaskEvent::VerificationNotRun,
+                    Settlement::NotRun,
+                ),
+                _ => (
+                    AttemptState::Failed,
+                    TaskEvent::VerificationOutcome { passed: false },
+                    Settlement::Settled { passed: false },
+                ),
             };
             insert_verification_run_in(
                 &mut transaction,
@@ -144,14 +161,9 @@ impl SqliteStore {
                 &payload,
             )
             .await?;
-            apply_task_event_in(
-                &mut transaction,
-                &task_id,
-                TaskEvent::VerificationOutcome { passed },
-            )
-            .await?;
+            apply_task_event_in(&mut transaction, &task_id, event).await?;
             transaction.commit().await?;
-            Ok(Settlement::Settled { passed })
+            Ok(settlement)
         })
     }
 
