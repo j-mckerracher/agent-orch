@@ -1005,7 +1005,8 @@ describe("abortable and lightweight transcript paging (DPES-1314)", () => {
     const calls = fake.callsTo("conversations.get").map((c) => c.params as Record<string, unknown>);
     expect(calls.length).toBeLessThanOrEqual(6);
     expect(calls).toHaveLength(6);
-    expect(calls[0]).toMatchObject({ after_sequence: 0, limit: 1, metadata_on_last_page: true });
+    expect(calls[0]).toMatchObject({ limit: 1, metadata_on_last_page: true });
+    expect(calls[0]).not.toHaveProperty("after_sequence");
     expect(calls[1]).toMatchObject({ after_sequence: 75_000, limit: 1000, metadata_on_last_page: true });
     for (const call of calls.slice(1)) {
       expect(call).toMatchObject({ limit: 1000, metadata_on_last_page: true });

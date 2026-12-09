@@ -2041,7 +2041,7 @@ describe("transcript reload livelock and polling guards (DPES-1314)", () => {
     await advance(0);
 
     expect(screen.queryByText(/Loading conversation/)).toBeNull();
-    expect(screen.getByText("Follow-up transcript entry")).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByText("Follow-up transcript entry")).toBeInTheDocument());
     expect(transcriptMock).toHaveBeenCalledTimes(2);
   });
 
@@ -2063,6 +2063,8 @@ describe("transcript reload livelock and polling guards (DPES-1314)", () => {
         }),
     );
     services.surfaces.conversation.transcript = transcriptMock;
+    // No unseen records: a fixture count would reload when the first read settles, which this test does not measure.
+    services.surfaces.monitoring.get = vi.fn(async () => okMonitoring(0));
 
     render(
       <ServicesProvider services={services}>
