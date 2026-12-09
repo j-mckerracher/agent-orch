@@ -48,8 +48,9 @@
 }
 
 .shell-ws-note {
-  margin: 0;
-  padding: 2px 8px 6px 30px;
+  margin: 0 0 2px 20px;
+  padding: 2px 8px 4px 14px;
+  border-left: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
@@ -57,10 +58,11 @@
 
 .shell-ws-list {
   display: grid;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  margin: 0;
-  padding: 0 0 0 12px;
+  margin: 2px 0 4px 20px;
+  padding: 2px 0 2px 13px;
+  border-left: 1px solid var(--line);
   list-style: none;
 }
 .shell-ws-row {
@@ -76,14 +78,26 @@
   padding-left: 14px;
 }
 
+.shell-ws-row[data-nested="true"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 5px;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
 .shell-ws-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  padding: 6px 8px;
+  padding: 4px 7px;
   border-radius: 6px;
-  color: var(--blue);
-  font-size: 13px;
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.35;
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -91,36 +105,49 @@
 
 .shell-ws-title:hover {
   background: var(--soft-strong);
+  color: var(--ink);
 }
 
 .shell-ws-title[aria-current="page"] {
   background: var(--soft-strong);
+  box-shadow: inset 2px 0 0 var(--blue);
   color: var(--ink);
   font-weight: 650;
 }
 
 .shell-ws-row[data-state="suspended"] .shell-ws-title {
-  color: var(--muted);
+  color: var(--subtle);
   font-style: italic;
 }
 
 .shell-ws-suspended {
+  flex: 0 0 100%;
+  order: 1;
+  padding: 0 7px 3px;
   color: var(--muted);
   font-size: 11px;
+  line-height: 1.2;
 }
 
 .shell-ws-trigger {
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0 6px;
+  flex-shrink: 0;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 4px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
   font: inherit;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   opacity: 0;
+}
+
+.shell-ws-trigger:hover {
+  background: var(--soft-strong);
+  color: var(--ink);
 }
 
 /* Hidden until the row is hovered or has focus inside it; still in the tab order, so the keyboard reaches them. */
@@ -145,7 +172,7 @@
 .shell-ws-status {
   display: grid;
   flex: 0 0 100%;
-  order: 1;
+  order: 2;
   gap: 4px;
   font-size: 12px;
 }
@@ -167,12 +194,71 @@
 
 .shell-ws-more a {
   display: block;
-  padding: 6px 8px;
-  color: var(--muted);
+  padding: 4px 7px;
+  border-radius: 6px;
+  color: var(--subtle);
   font-size: 12px;
   text-decoration: none;
 }
 
 .shell-ws-more a:hover {
+  background: var(--soft-strong);
   color: var(--ink);
+}
+
+@media (max-width: 1150px) {
+  .shell-ws-note,
+  .shell-ws-list {
+    margin-left: 16px;
+    padding-left: 10px;
+  }
+
+  .shell-ws-row[data-nested="true"] {
+    padding-left: 11px;
+  }
+
+  .shell-ws-row[data-nested="true"]::before {
+    left: 4px;
+  }
+
+  .shell-ws-title,
+  .shell-ws-more a {
+    padding: 4px 6px;
+  }
+
+  .shell-ws-suspended {
+    padding: 0 6px 3px;
+  }
+
+  .shell-ws-trigger {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 3px;
+  }
+}
+
+@media (max-width: 760px) {
+  .shell-ws-group {
+    grid-column: 1 / -1;
+  }
+
+  .shell-ws-note,
+  .shell-ws-list {
+    margin-left: 18px;
+    padding-left: 12px;
+  }
+
+  .shell-ws-row[data-nested="true"] {
+    padding-left: 14px;
+  }
+
+  .shell-ws-row[data-nested="true"]::before {
+    left: 5px;
+  }
+
+  .shell-ws-trigger {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0 4px;
+  }
 }
