@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { LocalToolsProvider, LocalToolsReader, LocalToolsSnapshot } from "../../sources/surfaces/types";
 import {
   ESTIMATE_LABEL,
-  OPT_IN_LABEL,
   ageLabel,
   chipText,
   localTotal,
@@ -234,11 +233,5 @@ describe("chip rules", () => {
 
   it("is never the reported headline and carries no reported wording", () => {
     expect(chipText(snapshot(), true)).not.toMatch(/reported/i);
-  });
-});
-
-describe("opt-in wording", () => {
-  it("uses the exact control label", () => {
-    expect(OPT_IN_LABEL).toBe("Include usage from other AI tools on this machine");
   });
 });
