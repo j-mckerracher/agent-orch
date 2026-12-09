@@ -1053,6 +1053,8 @@ export interface ConversationWireEntry {
   error_code: string | null;
   /** Set on a `turn_completed` entry (DPES-1105). Absent from older daemons; null when the turn had no action block. */
   action_block?: ActionBlockWire | null;
+  /** Stored rejection details for the completed action block. Absent when none or on older daemons. */
+  action_rejections?: string | null;
   /**
    * Set on a `turn_completed` entry when the turn acted on or reported tasks with a recorded pull request (DPES-1108).
    * The daemon builds each URL from its own records, never from reply text. Absent otherwise and from older daemons.
@@ -1101,6 +1103,8 @@ export interface ConversationWireTurn {
   mode?: ModeSelectionWire | null;
   /** The outcome of the action block in this turn's reply (DPES-1105). Absent from older daemons. */
   action_block?: ActionBlockWire | null;
+  /** Stored rejection details for the action block. Absent when none or on older daemons. */
+  action_rejections?: string | null;
   /** `wake` for an automatic turn, `user` otherwise. Absent from older daemons. */
   trigger?: string;
 }

@@ -399,6 +399,8 @@ export interface ConversationTurnInfo {
   verified: boolean;
   /** The action block outcome of this turn's reply (DPES-1105). Absent when the daemon did not send it. */
   actionBlock?: ActionBlock | null;
+  /** Stored rejection details for the action block, if any. */
+  actionRejections?: string | null;
   /** `wake` for an automatic turn the user did not ask for. Absent from an older daemon (DPES-1105). */
   trigger?: "user" | "wake";
 }
@@ -416,6 +418,8 @@ export interface ConversationTranscript {
   proposals?: ActionProposal[];
   /** The action block outcome of each turn in the window, by turn id (DPES-1105). Absent when the daemon did not send it. */
   actionBlocks?: Readonly<Record<string, ActionBlock>>;
+  /** Stored rejection details for action blocks in the window, by turn id. */
+  actionRejections?: Readonly<Record<string, string>>;
   /**
    * True when the daemon held more decided proposals than it sent. Every pending proposal is always sent, so no
    * pending card is missing; only older executed, rejected or failed ones may be (DPES-1105).
