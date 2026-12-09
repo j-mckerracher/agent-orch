@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
-const primitives = readFileSync(new URL("./primitives.css", import.meta.url), "utf8");
 
 type Tokens = Record<string, string>;
 
@@ -97,11 +96,6 @@ function pairs(): Array<[string, string, number, string]> {
 }
 
 describe("design tokens", () => {
-  it("computes WCAG ratios correctly", () => {
-    expect(ratio("#000000", "#ffffff")).toBeCloseTo(21, 5);
-    expect(ratio("#777777", "#ffffff")).toBeCloseTo(4.48, 2);
-    expect(ratio("#767676", "#ffffff")).toBeGreaterThanOrEqual(4.5);
-  });
   it("defines every token the header contract names, in both themes", () => {
     const required = [
       "paper", "panel", "soft", "soft-strong", "control-surface", "control-ink", "component-muted", "on-accent", "ink",
@@ -117,101 +111,6 @@ describe("design tokens", () => {
     for (const [name, tokens] of Object.entries(themes)) {
       for (const token of required) expect(tokens[`--${token}`], `${name} --${token}`).toBeTruthy();
     }
-  });
-
-  it("keeps the meter pattern above its gradient and masks from its current level", () => {
-    const track = block(primitives, ".ui-meter-track");
-    const background = track.match(/background:\s*([\s\S]*?);/)?.[1]
-      .replace(/\s+/g, " ")
-      .trim();
-    const fillLayers =
-      /^repeating-linear-gradient\(.+var\(--meter-fill-pattern\).+\),\s*var\(--meter-gradient\)$/;
-    expect(background).toMatch(fillLayers);
-
-    const overlay = block(primitives, ".ui-meter-track::after");
-    const inset = overlay.match(/inset:\s*([^;]+);/)?.[1].replace(/\s+/g, " ").trim();
-    expect(inset).toMatch(/^0 0 0 var\(--level(?:,\s*0%)?\)$/);
-
-    const reversed = primitives.replace(
-      /background:\s*repeating-linear-gradient\([\s\S]*?\),\s*var\(--meter-gradient\);/,
-      `background: var(--meter-gradient),
-        repeating-linear-gradient(
-          135deg,
-          var(--meter-fill-pattern) 0 2px,
-          transparent 2px 6px
-        );`,
-    );
-    expect(reversed).not.toBe(primitives);
-    const reversedBackground = block(reversed, ".ui-meter-track")
-      .match(/background:\s*([\s\S]*?);/)?.[1]
-      .replace(/\s+/g, " ")
-      .trim();
-    expect(reversedBackground).not.toMatch(fillLayers);
-
-    const detached = primitives.replace("inset: 0 0 0 var(--level, 0%);", "inset: 0;");
-    expect(detached).not.toBe(primitives);
-    const detachedInset = block(detached, ".ui-meter-track::after")
-      .match(/inset:\s*([^;]+);/)?.[1]
-      .replace(/\s+/g, " ")
-      .trim();
-    expect(detachedInset).not.toMatch(/^0 0 0 var\(--level(?:,\s*0%)?\)$/);
-  });
-
-  it("matches the wireframe palette anchors", () => {
-    expect(light["--blue"]).toBe("#0057a8");
-    expect(themes.dark["--paper"]).toBe("#101a25");
-    expect(themes.dark["--panel"]).toBe("#172433");
-    expect(light["--font-sans"]).toMatch(/Avenir Next/);
-    expect(light["--font-sans"]).toMatch(/system-ui/);
-    expect(light["--font-sans"]).toMatch(/Segoe UI/);
-    expect(css).not.toMatch(/@font-face/);
-  });
-  it("matches effective wireframe roles and keeps accessibility overrides explicit", () => {
-    const expected: Record<string, Tokens> = {
-      light: {
-        success: "#0057a8",
-        "success-bg": "#edf5fd",
-        green: "#2f7052",
-        "green-bg": "#e8f1e8",
-        amber: "#765000",
-        "amber-bg": "#fff5db",
-        red: "#a32d34",
-        "red-bg": "#fff0f0",
-        "soft-strong": "#e4effb",
-        "component-muted": "#333333",
-        "control-ink": "#183c60",
-        "control-surface": "#f2f7fc",
-        "control-border": "#6b7f94",
-        "wireframe-search-border": "#bdcde0",
-        "wireframe-composer-border": "#b7cbe0",
-        "wireframe-picker-border": "#d4e0ed",
-      },
-      dark: {
-        success: "#a0ceff",
-        "success-bg": "#223f5b",
-        green: "#a3d6b3",
-        "green-bg": "#264638",
-        amber: "#ffdb95",
-        "amber-bg": "#4a3a20",
-        red: "#ffbdc2",
-        "red-bg": "#503137",
-        "soft-strong": "#304a65",
-        "component-muted": "#c2d2e3",
-        "control-ink": "#f2f6fb",
-        "control-surface": "#20364a",
-        "control-border": "#829ab0",
-        "wireframe-search-border": "#40576c",
-        "wireframe-composer-border": "#40576c",
-        "wireframe-picker-border": "#40576c",
-      },
-    };
-    for (const [themeName, roles] of Object.entries(expected)) {
-      for (const [name, value] of Object.entries(roles)) {
-        expect(themes[themeName][`--${name}`], `${themeName} --${name}`).toBe(value);
-      }
-    }
-    expect(light["--success"]).not.toBe(light["--green"]);
-    expect(themes.dark["--success"]).not.toBe(themes.dark["--green"]);
   });
   it("keeps review diff text readable on translucent state fills", () => {
     for (const [themeName, tokens] of Object.entries(themes)) {

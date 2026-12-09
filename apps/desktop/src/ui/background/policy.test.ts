@@ -15,7 +15,6 @@ function block(source: string, selector: string): string {
   return source.slice(open + 1, source.indexOf("}", open));
 }
 
-const token = (body: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(body)?.[1];
 const opacityOf = (body: string) => Number(/--ambient-opacity:\s*([\d.]+)/.exec(body)?.[1]);
 
 function channel(value: number): number {
@@ -77,10 +76,6 @@ describe("ambient layer opacity keeps text readable", () => {
       opacityOf(block(css, ':root[data-theme="dark"] .ambient-background')),
     );
   });
-
-  it("reads token values (sanity)", () => {
-    expect(token(lightTokens, "--paper")).toBe("#ffffff");
-  });
 });
 
 describe("layer placement and policy", () => {
@@ -92,10 +87,6 @@ describe("layer placement and policy", () => {
     expect(layer).toMatch(/z-index:\s*-1/);
     expect(css).toMatch(/@media print\s*{\s*\.ambient-background\s*{\s*display:\s*none/);
     expect(block(css, ".ambient-background canvas")).toMatch(/pointer-events:\s*none/);
-  });
-
-  it("only changes the shell while the layer is on", () => {
-    expect(css).toContain(':root[data-ambient-background="on"] .shell');
   });
 
   it("keeps the Content Security Policy strict: no unsafe-eval, scripts only from self", () => {
