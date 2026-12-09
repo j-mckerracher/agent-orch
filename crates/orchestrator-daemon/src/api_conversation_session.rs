@@ -73,8 +73,8 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a session process gets to end once its input closes, so its exit reason can be read.
 const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
 
-/// How long a dropped session may record its last usage before the conversation's turns are deleted.
-const DROP_WAIT: Duration = Duration::from_secs(10);
+/// How long a clear waits for a live session to record its usage, before it deletes the turns.
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
 
 /// The most handoff text a session keeps. The store refuses more.
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
@@ -162,12 +162,14 @@ pub(super) struct SessionTurn {
 enum Command {
     Turn(Box<SessionTurn>),
     /// Ends the session. With a timeout, a handoff turn runs first and `done` receives its text.
-    /// `recorded` is signalled once the session's usage is recorded, before its process stops.
     Retire {
         reason: &'static str,
         handoff: Option<Duration>,
         done: Option<Sender<Option<String>>>,
-        recorded: Option<Sender<()>>,
+    },
+    /// Records the usage the session holds, then signals `recorded`. The session keeps running.
+    Usage {
+        recorded: Sender<()>,
     },
 }
 
@@ -465,29 +467,33 @@ impl SessionManager {
             .collect()
     }
 
+    /// Records the usage a live session holds, before a clear deletes the turns it names. The
+    /// session keeps running. Returns once the usage is recorded, or after `FLUSH_WAIT`.
+    pub(crate) fn flush_usage(&self, target: &ConversationTarget) {
+        let scope = scope_of(target);
+        let waiting = lock(&self.registry).live.get(&scope).map(|live| {
+            let (recorded, waiting) = mpsc::channel();
+            let _ = live.commands.send(Command::Usage { recorded });
+            waiting
+        });
+        if let Some(waiting) = waiting {
+            let _ = waiting.recv_timeout(FLUSH_WAIT);
+        }
+    }
+
     /// Ends the target's session with no handoff. The record keeps what the next session needs. A
-    /// cleared conversation and a removed coordinator both end this way. A handoff still pending
-    /// for the scope is forgotten, so the next session never starts with cleared text. Returns
-    /// once the session has recorded its last usage, or after `DROP_WAIT`. The process is not
-    /// awaited.
+    /// cleared conversation ends this way. A handoff still pending for the scope is forgotten, so
+    /// the next session never starts with cleared text.
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         let scope = scope_of(target);
-        let recorded = {
-            let mut registry = lock(&self.registry);
-            registry.retiring.remove(&scope);
-            registry.live.remove(&scope).map(|live| {
-                let (recorded, waiting) = mpsc::channel();
-                let _ = live.commands.send(Command::Retire {
-                    reason: "dropped",
-                    handoff: None,
-                    done: None,
-                    recorded: Some(recorded),
-                });
-                waiting
-            })
-        };
-        if let Some(recorded) = recorded {
-            let _ = recorded.recv_timeout(DROP_WAIT);
+        let mut registry = lock(&self.registry);
+        registry.retiring.remove(&scope);
+        if let Some(live) = registry.live.remove(&scope) {
+            let _ = live.commands.send(Command::Retire {
+                reason: "dropped",
+                handoff: None,
+                done: None,
+            });
         }
     }
 
@@ -508,7 +514,6 @@ impl SessionManager {
                     reason: "shutdown",
                     handoff: Some(timeout),
                     done: Some(done),
-                    recorded: None,
                 });
                 waiting
             })
@@ -529,7 +534,7 @@ fn send_turn(live: &Live, turn: Box<SessionTurn>) -> Result<(), Box<SessionTurn>
             live.gauges.busy.store(false, Ordering::Release);
             Err(turn)
         }
-        Err(SendError(Command::Retire { .. })) => {
+        Err(SendError(Command::Retire { .. } | Command::Usage { .. })) => {
             unreachable!("send_turn only sends turns")
         }
     }
@@ -542,7 +547,6 @@ fn stop(live: &Live, reason: &'static str, handoff: Option<Duration>) -> Receive
         reason,
         handoff,
         done: Some(done),
-        recorded: None,
     });
     waiting
 }
@@ -889,12 +893,7 @@ impl Session {
 
     /// Ends the session: a handoff turn first when one is asked for, then the process and what it
     /// left. Returns the handoff text once it is stored.
-    async fn retire(
-        &mut self,
-        reason: &'static str,
-        handoff: Option<Duration>,
-        recorded: Option<Sender<()>>,
-    ) -> Option<String> {
+    async fn retire(&mut self, reason: &'static str, handoff: Option<Duration>) -> Option<String> {
         let summary = match handoff {
             Some(timeout) if !self.fresh && !self.child_gone() => {
                 let summary = self.handoff(timeout).await;
@@ -909,10 +908,6 @@ impl Session {
                 None
             }
         };
-        // Usage is recorded, so a caller that deletes the turns may go on. The process still runs.
-        if let Some(recorded) = recorded {
-            let _ = recorded.send(());
-        }
         if let Some(text) = summary.as_deref() {
             self.record_handoff(text, reason);
         }
@@ -1156,14 +1151,14 @@ fn run(
             let command = match tokio::time::timeout(idle, commands.recv()).await {
                 Ok(Some(command)) => command,
                 Ok(None) => {
-                    session.retire("closed", None, None).await;
+                    session.retire("closed", None).await;
                     break;
                 }
                 Err(_) => {
                     match leave_if_idle(&registry, &session.id, &session.scope, &mut commands) {
                         Ok(command) => command,
                         Err(done) => {
-                            let summary = session.retire("idle", Some(HANDOFF_TIMEOUT), None).await;
+                            let summary = session.retire("idle", Some(HANDOFF_TIMEOUT)).await;
                             let _ = done.send(summary);
                             break;
                         }
@@ -1176,13 +1171,16 @@ fn run(
                         break;
                     }
                 }
+                Command::Usage { recorded } => {
+                    session.record_late_usage();
+                    let _ = recorded.send(());
+                }
                 Command::Retire {
                     reason,
                     handoff,
                     done,
-                    recorded,
                 } => {
-                    let summary = session.retire(reason, handoff, recorded).await;
+                    let summary = session.retire(reason, handoff).await;
                     if let Some(done) = done {
                         let _ = done.send(summary);
                     }

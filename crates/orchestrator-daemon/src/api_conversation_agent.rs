@@ -881,6 +881,10 @@ impl ConversationRuntime for AgentRuntime {
         self.sessions.drop_session(target);
     }
 
+    fn flush_usage(&self, target: &ConversationTarget) {
+        self.sessions.flush_usage(target);
+    }
+
     fn identity(&self, choice: Option<&Choice>) -> RuntimeIdentity {
         match self.current(choice) {
             Some(Selection::Ready(selected)) => selected.identity,

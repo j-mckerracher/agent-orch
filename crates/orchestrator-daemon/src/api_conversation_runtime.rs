@@ -373,6 +373,10 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// coordinator is removed: the store no longer holds the exchanges a handoff would summarize.
     fn drop_session(&self, _target: &ConversationTarget) {}
 
+    /// Records the usage a live session holds, so a clear can delete the turns it names. The
+    /// session keeps running.
+    fn flush_usage(&self, _target: &ConversationTarget) {}
+
     /// True while a started turn has not finished.
     fn has_active_turns(&self) -> bool {
         false
@@ -1367,6 +1371,11 @@ impl ConversationService {
     /// See [`ConversationRuntime::drop_session`].
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         self.runtime.drop_session(target);
+    }
+
+    /// See [`ConversationRuntime::flush_usage`].
+    pub(crate) fn flush_usage(&self, target: &ConversationTarget) {
+        self.runtime.flush_usage(target);
     }
 
     /// See [`ConversationRuntime::has_active_turns`].

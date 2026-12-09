@@ -476,13 +476,15 @@ impl DaemonApi {
                 if !cancelled {
                     return Err(RpcError::ConversationBusy);
                 }
-                // The session records its last usage against this conversation's turns, so it ends
-                // before they are deleted.
-                self.conversations.drop_session(&target);
+                // Usage the session holds is recorded against this conversation's turns first. The
+                // session keeps running, so a clear that is refused leaves its context alone.
+                self.conversations.flush_usage(&target);
                 let outcome = self
                     .store
                     .clear_conversation_history(&target)
                     .map_err(map_clear_error)?;
+                // The session ends only once the clear has succeeded.
+                self.conversations.drop_session(&target);
                 Ok(json!({
                     "authority": "none",
                     "target": request.target,
