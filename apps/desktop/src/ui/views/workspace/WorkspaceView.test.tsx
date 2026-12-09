@@ -1632,6 +1632,37 @@ describe("suspended workstream targets", () => {
     act(() => reloadWorkstreams());
     expect(await screen.findByRole("heading", { name: "Talking to: Global orchestrator" })).toBeInTheDocument();
   });
+
+  it("lets the user dismiss a workstreams list failure, shows it again on a newer observation, and retries on Retry", async () => {
+    const fake = liveDaemon();
+    fake.failNext("workstreams.get", { code: -32603, message: "boom" }, 2);
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+
+    const notice = await screen.findByText(/Conversations could not be listed:/);
+    const firstObservedAt = notice.querySelector("time")?.getAttribute("dateTime");
+    expect(firstObservedAt).toBeTruthy();
+    expect(within(notice).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+
+    const callsBeforeDismiss = fake.callsTo("workstreams.get").length;
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/Conversations could not be listed:/)).toBeNull();
+    expect(fake.callsTo("workstreams.get")).toHaveLength(callsBeforeDismiss);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    fake.failNext("workstreams.get", { code: -32603, message: "boom" }, 2);
+    act(() => reloadWorkstreams());
+
+    const reappeared = await screen.findByText(/Conversations could not be listed:/);
+    expect(reappeared.querySelector("time")?.getAttribute("dateTime")).not.toBe(firstObservedAt);
+
+    const callsBeforeRetry = fake.callsTo("workstreams.get").length;
+    await user.click(within(reappeared).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(fake.callsTo("workstreams.get").length).toBeGreaterThan(callsBeforeRetry));
+    await waitFor(() => expect(screen.queryByText(/Conversations could not be listed:/)).toBeNull());
+  });
 });
 
 describe("workspace header and composer, redesigned", () => {

@@ -202,6 +202,9 @@ export function ActionStatus({ action, className }: { action: Action; className?
           {failed.text}{" "}
           <Button variant="quiet" onClick={action.retry}>
             Retry
+          </Button>{" "}
+          <Button variant="quiet" onClick={action.clear}>
+            Dismiss
           </Button>
         </Notice>
       )}

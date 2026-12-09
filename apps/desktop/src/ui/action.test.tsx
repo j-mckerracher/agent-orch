@@ -58,6 +58,23 @@ describe("useAction", () => {
     expect(screen.getByText("Saved. Done.")).toBeInTheDocument();
   });
 
+  it("Dismiss clears a failure alert without success text, and a repeat failure shows it again", async () => {
+    const fn = vi.fn<() => Promise<Outcome>>().mockRejectedValue(new Error("Disk is full."));
+    await act(async () => { void action.run("Saving…", fn); await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Disk is full.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+
+    act(() => { within(alert).getByRole("button", { name: "Dismiss" }).click(); });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+    await act(async () => { void action.run("Saving…", fn); await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Disk is full.");
+  });
+
   it("ignores a second run while one is pending, and clear() removes a result", async () => {
     const fn = vi.fn(async () => saved);
     await act(async () => { void action.run("Saving…", fn); void action.run("Saving…", fn); await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });

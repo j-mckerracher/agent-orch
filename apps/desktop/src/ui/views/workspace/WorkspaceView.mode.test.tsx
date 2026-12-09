@@ -404,6 +404,36 @@ describe("composer selection sent to the daemon, live daemon", () => {
     expect(lastComposer(fake)).toMatchObject({ mode: { permission: "read-only" } });
   });
 
+  it("hides the composer failure alert on Dismiss without an RPC, and shows it again on a repeat failure", async () => {
+    const fake = codexDaemon();
+    fake.stub("conversations.set_composer", { ok: true, scope: "conversation:global" });
+    restoreCodex();
+    const services = track(build({ fake }));
+    const { user } = await mountView(services, false);
+    await waitLive(services);
+    await pickGlobal(user);
+    await waitFor(() => expect(lastComposer(fake)).toMatchObject({ selection: { agent: "codex" } }));
+
+    fake.failNext("conversations.set_composer", { code: -32603, message: "boom" });
+    await chooseMode(user, "Permission", "Read only");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Saving the chat settings failed/);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+
+    const callsBeforeDismiss = fake.callsTo("conversations.set_composer").length;
+    await user.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fake.callsTo("conversations.set_composer")).toHaveLength(callsBeforeDismiss);
+
+    fake.failNext("conversations.set_composer", { code: -32603, message: "boom" });
+    await chooseMode(user, "Permission", "Auto");
+    const reappeared = await screen.findByRole("alert");
+    expect(reappeared).toHaveTextContent(/Saving the chat settings failed/);
+    expect(within(reappeared).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(reappeared).getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+  });
+
   it("sends the model the user picks as the composer selection", async () => {
     const fake = codexDaemon();
     stubValidate(fake, [CODEX_CATALOG]);
