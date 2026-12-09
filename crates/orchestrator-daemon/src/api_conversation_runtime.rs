@@ -36,8 +36,9 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, TurnBlock,
-    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SnapshotDigest,
+    SqliteStore, TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
+    MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
@@ -543,20 +544,14 @@ impl Shared {
         target: &ConversationTarget,
         block: TurnBlock,
         hits: Vec<orchestrator_store::WorkstreamCapHit>,
-        snapshot_event_sequence: Option<i64>,
+        snapshot_mark: Option<SnapshotMark>,
         made_live_read: bool,
     ) {
-        if !made_live_read {
-            let note = match (
-                snapshot_event_sequence,
-                self.store.latest_event_sequence(),
-            ) {
-                (Some(start), Ok(end)) => state_delta_note(start, end),
-                _ => Some(
-                    "\n\n[MCAO state metadata: durable event sequence could not be checked; no successful live read was recorded, so the snapshot may be stale.]".to_owned(),
-                ),
-            };
-            if let Some(note) = note {
+        // Only a real answer takes the note. An empty or quiet reply stays as it is: the wake
+        // pipeline counts it as quiet, and a note would turn it into a reply.
+        if !made_live_read && self.reply_takes_note(turn_id) {
+            let end = SnapshotMark::read(&self.store);
+            if let Some(note) = state_delta_note(snapshot_mark.as_ref(), end.as_ref()) {
                 let _ = self.store.append_reply_chunk(turn_id, &note);
             }
         }
@@ -605,14 +600,71 @@ impl Shared {
             }
         }
     }
+
+    /// Whether the stored reply of `turn_id` is a real answer, which a freshness note may follow.
+    fn reply_takes_note(&self, turn_id: &str) -> bool {
+        self.store
+            .turn_reply_text(turn_id, REPLY_PROBE_BYTES)
+            .is_ok_and(|reply| reply_is_answer(&reply))
+    }
 }
 
-fn state_delta_note(start: i64, end: i64) -> Option<String> {
-    (end > start).then(|| {
-        format!(
-            "\n\n[MCAO state metadata: durable event sequence advanced from {start} to {end}; no successful live read was recorded, so the snapshot may be stale.]"
-        )
-    })
+/// Where a snapshot's state was when it was read: the durable event sequence, and the digest of the
+/// rows the events do not record. A toolless turn compares the mark it started with to the one it
+/// ends with (see [`state_delta_note`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SnapshotMark {
+    events: i64,
+    digest: SnapshotDigest,
+}
+
+impl SnapshotMark {
+    /// The mark now, or `None` when either read fails.
+    pub(crate) fn read(store: &SqliteStore) -> Option<Self> {
+        Some(Self {
+            events: store.latest_event_sequence().ok()?,
+            digest: store.snapshot_digest().ok()?,
+        })
+    }
+}
+
+/// The freshness note a reply takes when no read tool ran. `None` when the state is unchanged; a
+/// state that cannot be read on either side is said to be unchecked, so it is never taken as fresh.
+fn state_delta_note(start: Option<&SnapshotMark>, end: Option<&SnapshotMark>) -> Option<String> {
+    let note = match (start, end) {
+        (Some(start), Some(end)) if start == end => return None,
+        (Some(start), Some(end)) => format!(
+            "durable state changed during the turn (event sequence from {} to {}); no successful live read was recorded, so the snapshot may be stale.",
+            start.events, end.events
+        ),
+        _ => "durable state could not be checked; no successful live read was recorded, so the snapshot may be stale.".to_owned(),
+    };
+    Some(state_note(&note))
+}
+
+/// Opens the freshness note. It is metadata for the user, so a history or a session's record leaves
+/// it out (see [`without_state_note`]).
+const STATE_NOTE_OPEN: &str = "\n\n[MCAO state metadata: ";
+
+fn state_note(body: &str) -> String {
+    format!("{STATE_NOTE_OPEN}{body}]")
+}
+
+/// The reply without its trailing freshness note, if it has one.
+fn without_state_note(reply: &str) -> &str {
+    match reply.rfind(STATE_NOTE_OPEN) {
+        Some(at) if reply.ends_with(']') => &reply[..at],
+        _ => reply,
+    }
+}
+
+/// Bytes of a reply read for the quiet check: the same probe the wake pipeline reads its outcome with.
+const REPLY_PROBE_BYTES: usize = 64;
+
+/// Whether a reply is a real answer. An empty reply and the quiet token are not.
+fn reply_is_answer(reply: &str) -> bool {
+    let trimmed = reply.trim();
+    !trimmed.is_empty() && trimmed != QUIET_TOKEN
 }
 
 /// Whether a turn may carry action proposals (DPES-1105). A session that negotiated
@@ -764,7 +816,8 @@ pub(crate) struct ReplySink {
     #[allow(dead_code)]
     level: PermissionLevel,
     trigger: TurnTrigger,
-    snapshot_event_sequence: Option<i64>,
+    /// Where the turn's snapshot state was read, for the freshness note at its end.
+    snapshot_mark: Option<SnapshotMark>,
     mcp_read_calls: Arc<Mutex<Option<Arc<AtomicUsize>>>>,
     /// Holds back an action block as it streams in. Shared by clones, so the
     /// order of output is the order of the lock.
@@ -946,7 +999,7 @@ impl ReplySink {
             &self.target,
             block,
             hits,
-            self.snapshot_event_sequence,
+            self.snapshot_mark.clone(),
             made_live_read,
         );
     }
@@ -1302,7 +1355,7 @@ fn exchanges(
                 turn: HistoryTurn {
                     user,
                     images: images.get(&turn.user_entry).copied().unwrap_or(0),
-                    reply: truncate_to(&turn.reply, MAX_HISTORY_REPLY_BYTES),
+                    reply: truncate_to(without_state_note(&turn.reply), MAX_HISTORY_REPLY_BYTES),
                 },
             })
         })
@@ -1941,7 +1994,7 @@ impl ConversationService {
             return Some(RuntimeFailure::Failed);
         };
         let mcp = self.mcp_view(turn_id, wake.is_some(), relay.is_some());
-        let snapshot_event_sequence = self.shared.store.latest_event_sequence().ok();
+        let snapshot_mark = SnapshotMark::read(&self.shared.store);
         let snapshot = build_turn_snapshot(
             &self.shared.store,
             self.shared.project_roots.as_ref(),
@@ -2027,7 +2080,7 @@ impl ConversationService {
             actions,
             level: tier,
             trigger: wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake),
-            snapshot_event_sequence,
+            snapshot_mark,
             mcp_read_calls: Arc::new(Mutex::new(None)),
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
@@ -2380,13 +2433,50 @@ mod mcp_gate_tests {
         assert!(!turn_mcp(false, true));
     }
 
+    fn mark(events: i64, workstreams: i64) -> SnapshotMark {
+        SnapshotMark {
+            events,
+            digest: SnapshotDigest {
+                workstreams,
+                revisions: 0,
+                priorities: 0,
+                snapshots: 0,
+                objective_revisions: 0,
+                links: 0,
+                repositories: 0,
+                proposals: 0,
+                proposal_updates: String::new(),
+            },
+        }
+    }
+
     #[test]
-    fn toolless_state_metadata_is_emitted_only_when_the_event_cursor_advances() {
-        assert_eq!(state_delta_note(42, 42), None);
-        assert_eq!(
-            state_delta_note(42, 45).as_deref(),
-            Some("\n\n[MCAO state metadata: durable event sequence advanced from 42 to 45; no successful live read was recorded, so the snapshot may be stale.]")
-        );
+    fn toolless_state_metadata_is_emitted_only_when_the_durable_state_changes() {
+        let start = mark(42, 7);
+        assert_eq!(state_delta_note(Some(&start), Some(&mark(42, 7))), None);
+        // A workstream rename moves no event, but it moves the digest.
+        assert!(state_delta_note(Some(&start), Some(&mark(42, 8)))
+            .is_some_and(|note| note.contains("event sequence from 42 to 42")));
+        assert!(state_delta_note(Some(&start), Some(&mark(45, 7)))
+            .is_some_and(|note| note.contains("from 42 to 45")));
+        assert!(state_delta_note(None, Some(&start))
+            .is_some_and(|note| note.contains("could not be checked")));
+    }
+
+    #[test]
+    fn a_freshness_note_never_takes_an_empty_or_quiet_reply() {
+        assert!(!reply_is_answer(""));
+        assert!(!reply_is_answer(" \n\t"));
+        assert!(!reply_is_answer(&format!(" {QUIET_TOKEN}\n")));
+        assert!(reply_is_answer("The task is done."));
+    }
+
+    #[test]
+    fn the_freshness_note_is_stripped_back_off_a_reply() {
+        let note = state_note("durable state changed");
+        let reply = format!("The task is done.{note}");
+        assert_eq!(without_state_note(&reply), "The task is done.");
+        assert_eq!(without_state_note("The task is done."), "The task is done.");
     }
 
     #[test]
@@ -2515,5 +2605,20 @@ mod history_image_tests {
             .map(|exchange| (exchange.turn.user.as_str(), exchange.turn.images))
             .collect();
         assert_eq!(seen, [("look", 2), ("again", 0)]);
+    }
+
+    #[test]
+    fn a_freshness_note_is_not_part_of_the_reply_the_next_turn_sees() {
+        // The session's record holds the reply as the agent wrote it, so catch-up can match it.
+        let note = state_note("durable state changed");
+        let entries = [
+            entry(1, "m1", "t1", "user_message", "look"),
+            entry(2, "r1", "t1", "reply_chunk", "a cat"),
+            entry(3, "n1", "t1", "reply_chunk", &note),
+            entry(4, "c1", "t1", "turn_completed", ""),
+        ];
+        let kept = exchanges(&entries, &HashMap::new(), false, "t2", 6);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].turn.reply, "a cat");
     }
 }

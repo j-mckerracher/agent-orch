@@ -84,8 +84,12 @@ pub(crate) const GITHUB_COPILOT: &str = "github-copilot";
 pub(crate) const OMP: &str = "omp";
 /// The Auto config an OMP process reads, written into that process's own directory.
 const OMP_AUTO_CONFIG: &str = "auto-v1.yml";
+/// The overlay of an MCP turn's OMP process: project MCP config on, and the turn's read tools allowed.
 const OMP_MCP_CONFIG: &str = "mcp-overlay.yml";
-const OMP_MCP_PROJECT_CONFIG: &str = "mcp:\n  enableProjectConfig: true\n";
+/// OMP's project directory and the MCP file in it. A project's own file is read before the user's
+/// definitions, so the turn's server is not shadowed by one of the same name.
+const OMP_PROJECT_DIR: &str = ".omp";
+const OMP_MCP_FILE: &str = "mcp.json";
 /// How long an OMP process may take to exit once its turn has ended, before it is cancelled.
 const OMP_CLOSE_GRACE: Duration = Duration::from_secs(10);
 
@@ -1181,16 +1185,23 @@ impl ConversationRuntime for AgentRuntime {
             (launch, Some(run), None, None)
         } else if selected.agent == OMP {
             // OMP keeps its session state and Auto config in the turn directory, which stays private
-            // even at Full; a Full turn's repo is only its working directory.
-            let dir = TurnDir::create(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
+            // even at Full; a Full turn's repo is only its working directory. The path is absolute,
+            // because OMP is started inside it and resolves the overlay's path there.
+            let scratch =
+                std::path::absolute(&self.config.scratch).map_err(|_| RuntimeFailure::Failed)?;
+            let dir = TurnDir::create(&scratch).map_err(|_| RuntimeFailure::Failed)?;
+            // The turn's server has a name of its own, which no user definition can shadow or disable.
+            let server = mcp.as_ref().map(|_| omp_mcp_server_name());
             let wiring = mcp.as_ref().map(|(_, wiring)| wiring);
-            stage_omp_dir(&mode, dir.path(), wiring).map_err(|_| RuntimeFailure::Failed)?;
+            stage_omp_dir(&mode, dir.path(), server.as_deref().zip(wiring))
+                .map_err(|_| RuntimeFailure::Failed)?;
             let args = omp_chat_argv(
                 selected.model.as_deref(),
                 selected.effort.as_deref(),
                 &mode,
                 dir.path(),
-                wiring.is_some(),
+                server.as_deref(),
+                help.offers("--only-mcp"),
             );
             let working_dir = custom_dir.unwrap_or_else(|| dir.path().to_path_buf());
             let launch = AgentLaunchRequest {
@@ -1254,10 +1265,16 @@ impl ConversationRuntime for AgentRuntime {
         } else {
             String::new()
         };
+        // An OMP process takes the turn's secret in its environment; its config names it only by `${NAME}`.
+        let omp_env = match (selected.agent == OMP, mcp.as_ref()) {
+            (true, Some((_, wiring))) => wiring.env.clone(),
+            _ => Vec::new(),
+        };
         let turn = Turn {
             agent: selected.agent,
             launch,
             executable: executable.clone(),
+            omp_env,
             timeout: self.config.turn_timeout,
             cancelled: cancelled.clone(),
             cmd_rx,
@@ -1648,7 +1665,7 @@ pub(super) async fn check_chat_provider(
                     config.copilot_credit_cap,
                     &CliGuardProjection::default(),
                 ),
-                OMP => Some(omp_chat_argv(None, None, &mode, Path::new("."), false)),
+                OMP => Some(omp_chat_argv(None, None, &mode, Path::new("."), None, false)),
                 _ => None,
             };
             if let Some(args) = args {
@@ -2134,7 +2151,8 @@ fn mcp_offered(agent: &str, help: &CliHelp) -> bool {
         CLAUDE => help.offers(MCP_CONFIG_FLAG) && help.offers("--allowedTools"),
         CODEX => help.offers("--config"),
         GITHUB_COPILOT => help.offers("--additional-mcp-config") && help.offers("--allow-tool"),
-        OMP => help.offers("--config") && help.offers("--only-mcp"),
+        // `--only-mcp` is not in every supported OMP: the turn passes it only when the help lists it.
+        OMP => help.offers("--config"),
         _ => false,
     }
 }
@@ -2292,6 +2310,8 @@ struct Turn {
     agent: &'static str,
     launch: AgentLaunchRequest,
     executable: Arc<Executable>,
+    /// Environment values an OMP process is started with: the turn's MCP secret. Never in its argv or files.
+    omp_env: Vec<(String, String)>,
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
     cmd_rx: tokio::sync::mpsc::Receiver<TurnCommand>,
@@ -2794,7 +2814,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
         let started = tokio::select! {
             started = tokio::time::timeout(
                 turn.timeout,
-                spawn_omp_turn(turn.launch, &turn.message, &turn.images),
+                spawn_omp_turn(turn.launch, &turn.message, &turn.images, &turn.omp_env),
             ) => started,
             () = wait_for_cancel(&turn.cancelled) => return,
         };
@@ -2939,20 +2959,23 @@ pub(super) fn session_argv(
         // The app-server's argv is fixed by its protocol, so its session takes no flags. The
         // profile is the level's sandbox and approval policy, applied when the session starts.
         CODEX => CodexSessionProfile::for_level(mode.tier).map(|_| Vec::new()),
-        OMP => Some(omp_chat_argv(model, effort, mode, working_dir, false)),
+        OMP => Some(omp_chat_argv(model, effort, mode, working_dir, None, false)),
         _ => None,
     }
 }
 
 /// The argv of one OMP chat process at `mode`, with its state kept in `dir`. The message is not in
 /// argv: OMP takes it over its RPC channel. `build_argv` reads neither the program nor where it came
-/// from, so neither is set here; the caller launches the program.
+/// from, so neither is set here; the caller launches the program. `mcp` names the turn's MCP server
+/// when the turn has one: its overlay is passed, and `only_mcp` (set only where OMP's help lists the
+/// flag) makes that server the only one OMP loads.
 fn omp_chat_argv(
     model: Option<&str>,
     effort: Option<&str>,
     mode: &ResolvedMode,
     dir: &Path,
-    mcp: bool,
+    mcp: Option<&str>,
+    only_mcp: bool,
 ) -> Vec<String> {
     build_omp_argv(&OmpLaunch {
         program: PathBuf::new(),
@@ -2966,56 +2989,85 @@ fn omp_chat_argv(
             resume_session_id: None,
         }),
         auto_config_path: (mode.tier == PermissionLevel::Auto).then(|| dir.join(OMP_AUTO_CONFIG)),
-        extra_config_paths: mcp.then(|| dir.join(OMP_MCP_CONFIG)).into_iter().collect(),
-        only_mcp: mcp.then(|| "mcao".to_owned()),
+        extra_config_paths: mcp.map(|_| dir.join(OMP_MCP_CONFIG)).into_iter().collect(),
+        only_mcp: mcp.filter(|_| only_mcp).map(str::to_owned),
         append_system_prompt: None,
     })
 }
 
-/// Stages OMP config and read-only MCP wiring only in the per-turn scratch directory. Full-tier
-/// turns do not receive MCP because their working directory is the user's project or home.
+/// Stages OMP config in the per-turn scratch directory only: the Auto config, and for a turn with
+/// `mcp` (the server's name and wiring) the server's definition in the project directory and the
+/// overlay. Full-tier turns get no MCP, because their working directory is the user's project or home.
 pub(super) fn stage_omp_dir(
     mode: &ResolvedMode,
     dir: &Path,
-    mcp: Option<&McpWiring>,
+    mcp: Option<(&str, &McpWiring)>,
 ) -> std::io::Result<()> {
     if mode.tier == PermissionLevel::Auto {
         std::fs::write(dir.join(OMP_AUTO_CONFIG), AUTO_V1_CONFIG_YAML)?;
     }
-    if let Some(mcp) = mcp.filter(|_| mode.tier != PermissionLevel::Full) {
-        std::fs::write(dir.join(".mcp.json"), omp_mcp_project_config(mcp))?;
-        std::fs::write(dir.join(OMP_MCP_CONFIG), OMP_MCP_PROJECT_CONFIG)?;
+    if let Some((server, wiring)) = mcp.filter(|_| mode.tier != PermissionLevel::Full) {
+        let project = dir.join(OMP_PROJECT_DIR);
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(
+            project.join(OMP_MCP_FILE),
+            omp_mcp_project_config(server, wiring),
+        )?;
+        std::fs::write(dir.join(OMP_MCP_CONFIG), omp_mcp_overlay(server))?;
     }
     Ok(())
 }
 
-fn omp_mcp_project_config(mcp: &McpWiring) -> Vec<u8> {
-    let env = mcp
+/// The project MCP file for the turn's server. The secret is named, never written: OMP expands each
+/// `${NAME}` from the environment its process is started with, which carries the value.
+fn omp_mcp_project_config(server: &str, mcp: &McpWiring) -> Vec<u8> {
+    let env: serde_json::Map<String, serde_json::Value> = mcp
         .env
         .iter()
-        .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
-        .collect::<serde_json::Map<_, _>>();
-    serde_json::to_vec(&serde_json::json!({
-        "mcpServers": {
-            "mcao": {
-                "command": &mcp.command,
-                "args": &mcp.args,
-                "env": env
-            }
-        }
-    }))
-    .expect("OMP MCP config is JSON-serializable")
+        .map(|(name, _)| {
+            (
+                name.clone(),
+                serde_json::Value::String(format!("${{{name}}}")),
+            )
+        })
+        .collect();
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        server.to_owned(),
+        serde_json::json!({ "command": &mcp.command, "args": &mcp.args, "env": env }),
+    );
+    serde_json::to_vec(&serde_json::json!({ "mcpServers": servers }))
+        .expect("OMP MCP config is JSON-serializable")
 }
 
-/// Starts an OMP chat process and sends it the turn's message, which OMP reads from its RPC channel.
-/// The caller bounds this with the turn's deadline: dropping the handle kills the process.
+/// The overlay of an MCP turn: project MCP config on, and the turn's read-only tools allowed. OMP asks
+/// before a write-tier tool, and an MCP tool is one, so Restricted would refuse every read. Only these
+/// names are allowed; every other tool keeps its policy. OMP names an MCP tool `mcp__<server>_<tool>`.
+fn omp_mcp_overlay(server: &str) -> String {
+    MCP_TOOLS.iter().fold(
+        String::from("mcp:\n  enableProjectConfig: true\ntools:\n  approval:\n"),
+        |yaml, tool| format!("{yaml}    mcp__{server}_{tool}: allow\n"),
+    )
+}
+
+/// A name for one turn's MCP server in OMP. It is unique, so no user definition can shadow it or sit in
+/// the user's disabled list. It is lowercase letters, digits and underscores, as OMP's tool names need.
+fn omp_mcp_server_name() -> String {
+    let id = Uuid::new_v4().simple().to_string();
+    format!("mcao_{}", &id[..8])
+}
+
+/// Starts an OMP chat process with `env` in its environment, and sends it the turn's message, which
+/// OMP reads from its RPC channel. The caller bounds this with the turn's deadline: dropping the
+/// handle kills the process.
 async fn spawn_omp_turn(
     launch: AgentLaunchRequest,
     message: &str,
     images: &[ImageInput],
+    env: &[(String, String)],
 ) -> Result<OmpHandle, AgentError> {
     let mut handle = OmpAdapter::with_program(launch.program.clone())
-        .spawn_interactive(launch)
+        .spawn_interactive_with_env(launch, env)
         .await?;
     handle.send_turn(message, images).await?;
     Ok(handle)
@@ -3501,7 +3553,6 @@ mod tests {
             (CLAUDE, Some(listing(&["--tools"]))),
             (CLAUDE, None),
             (OMP, Some(listing(&["--only-mcp"]))),
-            (OMP, Some(listing(&["--config"]))),
         ] {
             let selected = claude_selected(dir.path(), agent, help);
             assert!(runtime.start_mcp(&asked, &selected).is_none(), "{agent}");
@@ -3526,14 +3577,17 @@ mod tests {
                 "{agent}"
             );
         }
-        let omp_flags = ["--config", "--only-mcp"];
-        let selected = claude_selected(dir.path(), OMP, Some(listing(&omp_flags)));
-        let (server, wiring) = runtime
-            .start_mcp(&asked, &selected)
-            .expect("OMP supports the MCP flags");
-        assert_eq!(wiring.args[..2], ["--mcp-relay", "--port"]);
-        drop(server);
+        // OMP's gate is `--config`: `--only-mcp` is passed only where its help lists it.
+        for omp_flags in [&["--config"][..], &["--config", "--only-mcp"][..]] {
+            let selected = claude_selected(dir.path(), OMP, Some(listing(omp_flags)));
+            let (server, wiring) = runtime
+                .start_mcp(&asked, &selected)
+                .expect("OMP supports the MCP flags");
+            assert_eq!(wiring.args[..2], ["--mcp-relay", "--port"]);
+            drop(server);
+        }
 
+        let selected = claude_selected(dir.path(), OMP, Some(listing(&["--config"])));
         asked.mode = Some(omp_level(PermissionLevel::Full));
         assert!(runtime.start_mcp(&asked, &selected).is_none());
     }
@@ -3799,7 +3853,7 @@ mod tests {
         let dir = Path::new("/scratch/session-1");
         let state = dir.to_string_lossy().into_owned();
         let config = dir.join(OMP_AUTO_CONFIG).to_string_lossy().into_owned();
-        let argv = |level| omp_chat_argv(None, None, &omp_level(level), dir, false);
+        let argv = |level| omp_chat_argv(None, None, &omp_level(level), dir, None, false);
         assert_eq!(
             argv(PermissionLevel::Restricted),
             [
@@ -3854,16 +3908,27 @@ mod tests {
     fn omp_chat_argv_adds_mcp_overlay_and_server_filter_only_for_mcp_turns() {
         let dir = Path::new("/scratch/turn-1");
         let mode = omp_level(PermissionLevel::Restricted);
-        let toolless = omp_chat_argv(None, None, &mode, dir, false);
-        assert!(!toolless.iter().any(|arg| arg == "--only-mcp"));
-        assert!(!toolless.iter().any(|arg| arg == OMP_MCP_CONFIG));
-
-        let tool_enabled = omp_chat_argv(None, None, &mode, dir, true);
         let overlay = dir.join(OMP_MCP_CONFIG).to_string_lossy().into_owned();
+        let toolless = omp_chat_argv(None, None, &mode, dir, None, false);
+        assert!(!toolless
+            .iter()
+            .any(|arg| arg == "--config" || arg == "--only-mcp" || arg == &overlay));
+
+        let server = "mcao_1a2b3c4d";
+        let tool_enabled = omp_chat_argv(None, None, &mode, dir, Some(server), true);
         assert!(tool_enabled
             .windows(2)
             .any(|args| args == ["--config", overlay.as_str()]));
-        assert!(tool_enabled.windows(2).any(|args| args == ["--only-mcp", "mcao"]));
+        assert!(tool_enabled
+            .windows(2)
+            .any(|args| args == ["--only-mcp", server]));
+
+        // Where OMP lacks `--only-mcp`, the overlay still enables the turn's server.
+        let unfiltered = omp_chat_argv(None, None, &mode, dir, Some(server), false);
+        assert!(unfiltered
+            .windows(2)
+            .any(|args| args == ["--config", overlay.as_str()]));
+        assert!(!unfiltered.iter().any(|arg| arg == "--only-mcp"));
     }
 
     #[test]
@@ -3879,6 +3944,7 @@ mod tests {
             Some("medium"),
             &mode,
             dir,
+            None,
             false,
         );
         let config = dir.join(OMP_AUTO_CONFIG).to_string_lossy().into_owned();
@@ -3906,9 +3972,10 @@ mod tests {
     #[test]
     fn stage_omp_dir_writes_auto_and_mcp_configs_only_when_requested() {
         let dir = tempfile::tempdir().unwrap();
+        let definition = dir.path().join(OMP_PROJECT_DIR).join(OMP_MCP_FILE);
         stage_omp_dir(&omp_level(PermissionLevel::Restricted), dir.path(), None).unwrap();
         assert!(!dir.path().join(OMP_AUTO_CONFIG).exists());
-        assert!(!dir.path().join(".mcp.json").exists());
+        assert!(!definition.exists());
         stage_omp_dir(&omp_level(PermissionLevel::Auto), dir.path(), None).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join(OMP_AUTO_CONFIG)).unwrap(),
@@ -3919,29 +3986,41 @@ mod tests {
             args: vec!["--mcp-relay".into(), "--port".into(), "4321".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "turn-secret".into())],
         };
+        let server = "mcao_1a2b3c4d";
         stage_omp_dir(
             &omp_level(PermissionLevel::Restricted),
             dir.path(),
-            Some(&wiring),
+            Some((server, &wiring)),
         )
         .unwrap();
-        let config: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.path().join(".mcp.json")).unwrap()).unwrap();
-        assert_eq!(config["mcpServers"]["mcao"]["command"], "/daemon");
+        // The secret is named, never written: OMP reads it from the environment its process has.
+        let text = std::fs::read_to_string(&definition).unwrap();
+        assert!(!text.contains("turn-secret"));
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(config["mcpServers"][server]["command"], "/daemon");
         assert_eq!(
-            config["mcpServers"]["mcao"]["args"],
+            config["mcpServers"][server]["args"],
             serde_json::json!(["--mcp-relay", "--port", "4321"])
         );
         assert_eq!(
-            config["mcpServers"]["mcao"]["env"]["MCAO_MCP_SECRET"],
-            "turn-secret"
+            config["mcpServers"][server]["env"]["MCAO_MCP_SECRET"],
+            "${MCAO_MCP_SECRET}"
         );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(OMP_MCP_CONFIG)).unwrap(),
-            OMP_MCP_PROJECT_CONFIG
-        );
+        let overlay = std::fs::read_to_string(dir.path().join(OMP_MCP_CONFIG)).unwrap();
+        assert!(overlay.starts_with("mcp:\n  enableProjectConfig: true\n"));
+        for tool in MCP_TOOLS {
+            assert!(
+                overlay.contains(&format!("mcp__{server}_{tool}: allow\n")),
+                "{tool}"
+            );
+        }
         let full = tempfile::tempdir().unwrap();
-        stage_omp_dir(&omp_level(PermissionLevel::Full), full.path(), Some(&wiring)).unwrap();
+        stage_omp_dir(
+            &omp_level(PermissionLevel::Full),
+            full.path(),
+            Some((server, &wiring)),
+        )
+        .unwrap();
         assert_eq!(std::fs::read_dir(full.path()).unwrap().count(), 0);
     }
 
