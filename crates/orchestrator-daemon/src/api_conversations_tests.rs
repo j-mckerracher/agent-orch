@@ -60,6 +60,13 @@ impl TestRuntime {
         Self::with_refusal(version, mode, None, false)
     }
 
+    /// A runtime that answers as OMP, the harness that steers a running turn in place.
+    fn omp(mode: Mode) -> Arc<Self> {
+        let mut runtime = Self::new(mode);
+        Arc::get_mut(&mut runtime).unwrap().identity.name = "omp".into();
+        runtime
+    }
+
     /// A runtime whose agent cannot take images, for `reason`. Its turns reply with text.
     fn refusing_images(reason: &'static str) -> Arc<Self> {
         Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason), false)
@@ -1440,9 +1447,279 @@ fn conversations_steer_interrupts_active_turn_and_starts_followup() {
     assert_eq!(steered["turn"]["state"], "running");
     assert_eq!(steered["entry"]["body"], "change course");
     assert_eq!(
+        api.store
+            .conversation_turn(&first_turn_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        orchestrator_store::TurnState::Cancelled
+    );
+    assert_eq!(
         runtime.seen.lock().unwrap().as_slice(),
         ["initial", "change course"]
     );
+}
+
+#[test]
+fn conversations_steer_delivers_natively_and_records_the_message() {
+    use super::super::conversation_agent::{pump, Ends, PumpState, Run, OMP};
+    use orchestrator_agents::{AgentEvent, AgentHandle, SteerDisposition};
+    use std::future::{pending, ready, Future};
+    use std::pin::Pin;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct SteerHandle {
+        ready: Option<mpsc::Sender<()>>,
+        messages: mpsc::Sender<String>,
+        disposition: Option<SteerDisposition>,
+    }
+
+    fn exercise_live_omp_rpc_child() {
+        use super::super::conversation_agent::{pump, Ends, PumpState, Run, OMP};
+        use orchestrator_agents::{
+            AgentHandle, AgentLaunchRequest, InteractiveAgentHandle, OmpAdapter,
+        };
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let child_dir = tempfile::tempdir().unwrap();
+        let source = child_dir.path().join("fake_omp_child.rs");
+        let program = child_dir
+            .path()
+            .join(format!("fake_omp_child{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(
+            &source,
+            include_str!("../../orchestrator-agents/tests/fixtures/omp/fake_omp_child.rs"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("rustc")
+            .args(["--edition=2021", "-o"])
+            .arg(&program)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        let runtime = TestRuntime::omp(Mode::Hold);
+        let (_dir, api) = pinned(runtime.clone());
+        let first = send(&api, global(), "initial", "omp-rpc-1").unwrap();
+        let turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
+        let sink = runtime.sink();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let working_dir = child_dir.path().to_owned();
+        let monitor = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut handle = OmpAdapter::with_program(&program)
+                        .spawn_interactive(AgentLaunchRequest {
+                            program,
+                            args: Vec::new(),
+                            working_dir,
+                            git_guard: orchestrator_runtime::GitGuard::None,
+                        })
+                        .await
+                        .unwrap();
+                    handle.send_turn("initial", &[]).await.unwrap();
+                    let route = sink.steer_route(OMP, handle.accepts_steer());
+                    let (_tx, mut commands) = tokio::sync::mpsc::channel(1);
+                    let mut state = PumpState::new();
+                    ready_tx.send(()).unwrap();
+                    pump(
+                        &mut handle,
+                        Run {
+                            agent: OMP,
+                            ends: Ends::AtTurnEnd,
+                            timeout: Duration::from_secs(30),
+                            cancelled: &stop,
+                            commands: &mut commands,
+                            steers: route.as_ref(),
+                        },
+                        &sink,
+                        &mut state,
+                    )
+                    .await;
+                });
+        });
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let steered = api.dispatch("conversations.steer", json!({
+            "target": global(), "turn_id": turn_id, "text": "change course", "idempotency_key": "omp-rpc-2"
+        })).unwrap();
+        assert_eq!(steered["turn"]["id"], turn_id);
+        assert_eq!(steered["entry"]["body"], "change course");
+        let log = std::fs::read_to_string(child_dir.path().join("stdin.log")).unwrap();
+        let frames: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(frames
+            .iter()
+            .any(|frame| frame["type"] == "steer" && frame["message"] == "change course"));
+        assert_eq!(
+            kinds(&get(&api, global(), 0)),
+            ["user_message", "user_message"]
+        );
+        assert_eq!(runtime.started.load(Ordering::SeqCst), 1);
+        assert!(!runtime.cancelled.load(Ordering::SeqCst));
+        cancelled.store(true, Ordering::SeqCst);
+        monitor.join().unwrap();
+    }
+
+    impl AgentHandle for SteerHandle {
+        fn pid(&self) -> u32 {
+            0
+        }
+        fn run_marker(&self) -> Option<orchestrator_runtime::process_tree::RunMarker> {
+            None
+        }
+        fn try_exited(&self) -> std::io::Result<bool> {
+            Ok(false)
+        }
+        fn next_event<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<
+            Box<dyn Future<Output = orchestrator_agents::Result<Option<AgentEvent>>> + Send + 'b>,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            if let Some(ready) = self.ready.take() {
+                ready.send(()).unwrap();
+            }
+            Box::pin(pending())
+        }
+        fn cancel<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<()>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(ready(Ok(())))
+        }
+        fn wait<'a, 'b>(
+            &'a mut self,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<AgentExit>> + Send + 'b>>
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            Box::pin(ready(Ok(AgentExit::Cancelled {
+                code: None,
+                last_message: None,
+            })))
+        }
+        fn accepts_steer(&self) -> bool {
+            true
+        }
+        fn steer<'a, 'b, 'c>(
+            &'a mut self,
+            message: &'b str,
+        ) -> Pin<Box<dyn Future<Output = orchestrator_agents::Result<SteerDisposition>> + Send + 'c>>
+        where
+            'a: 'c,
+            'b: 'c,
+            Self: 'c,
+        {
+            self.messages.send(message.to_owned()).unwrap();
+            Box::pin(ready(self.disposition.ok_or_else(|| {
+                orchestrator_agents::AgentError::Protocol("answer lost".to_owned())
+            })))
+        }
+    }
+
+    exercise_live_omp_rpc_child();
+    for disposition in [
+        Some(SteerDisposition::Handled),
+        Some(SteerDisposition::Queued),
+        None,
+    ] {
+        let runtime = TestRuntime::omp(Mode::Hold);
+        let (_dir, api) = pinned(runtime.clone());
+        let first = send(&api, global(), "initial", "native-1").unwrap();
+        let turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
+        let sink = runtime.sink();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (messages_tx, messages_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_pump = stop.clone();
+        let monitor = std::thread::spawn(move || {
+            let mut handle = SteerHandle {
+                ready: Some(ready_tx),
+                messages: messages_tx,
+                disposition,
+            };
+            let (_tx, mut commands) = tokio::sync::mpsc::channel(1);
+            let mut state = PumpState::new();
+            let steers = sink.steer_route(OMP, handle.accepts_steer());
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(pump(
+                    &mut handle,
+                    Run {
+                        agent: OMP,
+                        ends: Ends::AtTurnEnd,
+                        timeout: Duration::from_secs(30),
+                        cancelled: &stop_pump,
+                        commands: &mut commands,
+                        steers: steers.as_ref(),
+                    },
+                    &sink,
+                    &mut state,
+                ));
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let params = json!({"target": global(), "turn_id": turn_id, "text": "change course", "idempotency_key": "native-2"});
+        let result = api.dispatch("conversations.steer", params.clone());
+        assert_eq!(
+            messages_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "change course"
+        );
+        if disposition.is_some() {
+            let steered = result.unwrap();
+            assert_eq!(steered["turn"]["id"], turn_id);
+            assert_eq!(steered["entry"]["body"], "change course");
+            assert_eq!(
+                api.dispatch("conversations.steer", params).unwrap(),
+                steered
+            );
+            assert_eq!(
+                kinds(&get(&api, global(), 0)),
+                ["user_message", "user_message"]
+            );
+        } else {
+            assert_eq!(result, Err(RpcError::SteerUnconfirmed));
+            assert_eq!(
+                api.dispatch("conversations.steer", params),
+                Err(RpcError::SteerUnconfirmed)
+            );
+            assert_eq!(kinds(&get(&api, global(), 0)), ["user_message"]);
+        }
+        assert!(messages_rx.try_recv().is_err());
+        assert_eq!(runtime.started.load(Ordering::SeqCst), 1);
+        assert!(!runtime.cancelled.load(Ordering::SeqCst));
+        stop.store(true, Ordering::SeqCst);
+        monitor.join().unwrap();
+        // The monitor has closed the route and the turn still runs, so the steer is refused
+        // as transient and nothing restarts.
+        let refused = api.dispatch("conversations.steer", json!({
+            "target": global(), "turn_id": turn_id, "text": "after exit", "idempotency_key": "native-3"
+        }));
+        assert_eq!(
+            refused,
+            Err(RpcError::SteerRefused(
+                "the agent is not ready for a steer; send it again".to_owned()
+            ))
+        );
+        assert_eq!(runtime.started.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]
@@ -1579,6 +1856,241 @@ fn a_conversation_that_lost_old_messages_says_so_on_its_page() {
         json!({"pruned_count": 15, "retention_days": 90}),
         "{page}"
     );
+}
+
+#[test]
+fn conversations_get_light_pages_omits_metadata_on_intermediate_pages_and_includes_on_final_page() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, mut api) = api_with(runtime.clone(), true, Arc::new(Directory(&[])));
+    super::super::actions_task_tests::register_project(&api, super::super::actions_task_tests::ALPHA);
+    let ws_id = super::super::actions_tests::create_workstream(&api, "Light pages", "w-light");
+    // Re-wire workstream directory to recognize the created workstream.
+    struct SingleWorkstream(String);
+    impl WorkstreamDirectory for SingleWorkstream {
+        fn exists(&self, workstream_id: &str) -> Result<bool, RpcError> {
+            Ok(workstream_id == self.0)
+        }
+    }
+    api.conversations = ConversationService::new(
+        api.store.clone(),
+        api.project_roots.clone(),
+        runtime,
+        Arc::new(SingleWorkstream(ws_id.clone())),
+        true,
+        api.config.load.clone(),
+        api.config.provider_limits.clone(),
+    );
+
+    let ws_target = ConversationTarget::Workstream(ws_id.clone());
+    let ws_wire = json!({"kind": "workstream", "workstream_id": ws_id});
+
+    // 1. Seed routed_in via a global task.propose targeting this workstream.
+    let route_json = format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "Routed work", "agent": "codex", "workstream_id": "{ws_id}"}}"#,
+        super::super::actions::project_code(super::super::actions_task_tests::ALPHA)
+    );
+    let routed_ids = super::super::actions_tests::propose(&api, "route-turn", &route_json);
+    super::super::actions_tests::resolve(&api, &routed_ids[0], "approve", "k-route").unwrap();
+
+    // 2. Seed a pending action proposal in the workstream conversation.
+    let ws_proposal_json = format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "Workstream task", "agent": "codex", "workstream_id": "{ws_id}"}}"#,
+        super::super::actions::project_code(super::super::actions_task_tests::ALPHA)
+    );
+    let _ws_proposals = super::super::actions_tests::propose_in(
+        &api,
+        &ws_target,
+        "ws-prop-turn",
+        PermissionLevel::Restricted,
+        &ws_proposal_json,
+    );
+
+    // 3. Seed a wake record for the workstream conversation.
+    let wake = orchestrator_store::NewWakeRecord {
+        scope: format!("conversation:workstream:{ws_id}"),
+        kind: orchestrator_store::WakeKind::TaskFailed,
+        subject: "t-wake".to_owned(),
+        dedupe_key: "light-pages-wake-1".to_owned(),
+        notice: "Task failed.".to_owned(),
+        needs_model: false,
+        stalled_task_id: None,
+        task_id: Some("t-wake".to_owned()),
+    };
+    api.store
+        .record_wake_events(
+            &[wake],
+            orchestrator_core::supervision::MonitoringMode::On,
+            1,
+        )
+        .unwrap();
+
+    // 4. Seed 25 completed turns and run storage_cleanup so retention_notice is populated,
+    //    plus > 1,000 reply chunks on the latest completed turn so page 1 has 1,000 entries and more == true.
+    for n in 0..25 {
+        let turn = format!("ws-hist-{n:02}");
+        api.store
+            .begin_conversation_turn(&ws_target, &turn, "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        if n == 24 {
+            for c in 0..1020 {
+                api.store
+                    .append_reply_chunk(&turn, &format!("chunk-{c}"))
+                    .unwrap();
+            }
+        } else {
+            api.store.append_reply_chunk(&turn, "ok").unwrap();
+        }
+        api.store
+            .finish_conversation_turn(&turn, &TurnOutcome::Completed)
+            .unwrap();
+    }
+    api.store
+        .storage_cleanup(crate::executor::unix_now_ms() + 100 * DAY_MS, &[])
+        .unwrap();
+
+    // 5. Start a running turn and queue a message so `queued` is populated.
+    api.dispatch(
+        "conversations.send",
+        json!({"target": ws_wire, "text": "active", "idempotency_key": "lp-1"}),
+    )
+    .unwrap();
+    api.dispatch(
+        "conversations.send",
+        json!({"target": ws_wire, "text": "queued-msg", "idempotency_key": "lp-2", "delivery": "queue"}),
+    )
+    .unwrap();
+
+    let ctx = CallContext::new(&[
+        Capability::OrchestratorActions,
+        Capability::ConversationLightPages,
+    ]);
+
+    // Intermediate page: limit 1000, metadata_on_last_page: true -> more == true, metadata omitted.
+    let first = api
+        .dispatch_in(
+            "conversations.get",
+            json!({
+                "target": ws_wire,
+                "after_sequence": 0,
+                "limit": 1000,
+                "metadata_on_last_page": true
+            }),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(first["entries"].as_array().unwrap().len(), 1000);
+    assert_eq!(first["more"], true);
+    assert!(first["proposals"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["proposals_more"], false);
+    assert!(first["wake_records"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["wake_records_more"], false);
+    assert!(first["queued"].as_array().unwrap().is_empty(), "{first}");
+    assert!(first.get("retention_notice").is_none(), "{first}");
+    assert!(first.get("routed_in").is_none(), "{first}");
+    assert!(first.get("coordinator").is_none(), "{first}");
+
+    // Final page: more == false -> full metadata included.
+    let next_after = first["next_after_sequence"].as_i64().unwrap();
+    let last = api
+        .dispatch_in(
+            "conversations.get",
+            json!({
+                "target": ws_wire,
+                "after_sequence": next_after,
+                "limit": 1000,
+                "metadata_on_last_page": true
+            }),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(last["more"], false);
+    assert!(!last["proposals"].as_array().unwrap().is_empty(), "{last}");
+    assert!(!last["wake_records"].as_array().unwrap().is_empty(), "{last}");
+    assert!(!last["queued"].as_array().unwrap().is_empty(), "{last}");
+    assert!(last.get("retention_notice").is_some(), "{last}");
+    assert!(!last["routed_in"].as_array().unwrap().is_empty(), "{last}");
+    assert!(last.get("coordinator").is_some(), "{last}");
+}
+
+#[test]
+fn conversations_get_rejects_invalid_limit_bounds() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime);
+
+    let zero = api
+        .dispatch(
+            "conversations.get",
+            json!({"target": global(), "after_sequence": 0, "limit": 0}),
+        )
+        .unwrap_err();
+    assert_eq!(zero, RpcError::InvalidParams);
+
+    let too_large = api
+        .dispatch(
+            "conversations.get",
+            json!({"target": global(), "after_sequence": 0, "limit": 1001}),
+        )
+        .unwrap_err();
+    assert_eq!(too_large, RpcError::InvalidParams);
+}
+
+#[test]
+fn conversations_get_omitted_limit_and_metadata_flag_keeps_100_row_full_metadata_behavior() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = pinned(runtime);
+
+    api.store
+        .begin_conversation_turn(
+            &ConversationTarget::Global,
+            "t-default",
+            "hi",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    for n in 0..120 {
+        api.store
+            .append_reply_chunk("t-default", &format!("c-{n}"))
+            .unwrap();
+    }
+    api.store
+        .finish_conversation_turn("t-default", &TurnOutcome::Completed)
+        .unwrap();
+
+    let wake = orchestrator_store::NewWakeRecord {
+        scope: "conversation:global".to_owned(),
+        kind: orchestrator_store::WakeKind::TaskFailed,
+        subject: "t-wake".to_owned(),
+        dedupe_key: "paging:wake-1".to_owned(),
+        notice: "Task failed.".to_owned(),
+        needs_model: false,
+        stalled_task_id: None,
+        task_id: Some("t-wake".to_owned()),
+    };
+    api.store
+        .record_wake_events(
+            &[wake],
+            orchestrator_core::supervision::MonitoringMode::On,
+            1,
+        )
+        .unwrap();
+
+    api.dispatch(
+        "conversations.send",
+        json!({"target": global(), "text": "active", "idempotency_key": "dp-1"}),
+    )
+    .unwrap();
+    api.dispatch(
+        "conversations.send",
+        json!({"target": global(), "text": "queued", "idempotency_key": "dp-2", "delivery": "queue"}),
+    )
+    .unwrap();
+
+    let page = get(&api, global(), 0);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 100);
+    assert_eq!(page["more"], true);
+    assert!(!page["wake_records"].as_array().unwrap().is_empty(), "{page}");
+    assert!(!page["queued"].as_array().unwrap().is_empty(), "{page}");
 }
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
@@ -1735,7 +2247,9 @@ fn invalid_images_are_refused_as_invalid_params_and_nothing_runs() {
         .unwrap_err();
     assert_eq!(
         wrong_type,
-        RpcError::InvalidParamsDetail("images_invalid: image 1 is not png, jpeg, gif or webp.".to_owned())
+        RpcError::InvalidParamsDetail(
+            "images_invalid: image 1 is not png, jpeg, gif or webp.".to_owned()
+        )
     );
     // Text is still required when no images travel with it.
     let empty_text = api

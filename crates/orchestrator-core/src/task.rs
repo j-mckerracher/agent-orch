@@ -92,6 +92,9 @@ pub enum TaskEvent {
     /// Origin: engine (supervisor), after independent verification of the
     /// recorded candidate. `passed` carries the verified outcome.
     VerificationOutcome { passed: bool },
+    /// Origin: engine (supervisor), after independent verification recorded a run that executed no
+    /// command. Succeeds the task like a pass, but is audited as `VerificationNotRun`.
+    VerificationNotRun,
     /// Origin: engine (supervisor), on an uncaught execution failure.
     ExecutionFailed,
     /// Origin: engine (cloud dispatch), when a queued cloud run is refused before its upload starts.
@@ -152,6 +155,9 @@ pub enum AuditEvent {
     CandidateRecorded,
     /// `Verifying -> Succeeded` on a passing [`TaskEvent::VerificationOutcome`].
     VerificationPassed,
+    /// `Verifying -> Succeeded` on [`TaskEvent::VerificationNotRun`]: the candidate was accepted,
+    /// but no command ran, so no check passed.
+    VerificationNotRun,
     /// `Verifying -> VerificationFailed` on a failing
     /// [`TaskEvent::VerificationOutcome`] with no repair allowance left.
     VerificationFailed,
@@ -230,6 +236,12 @@ const MOVE: &[(TaskState, TaskEvent, TaskState, AuditEvent)] = &[
         TaskEvent::VerificationOutcome { passed: false },
         TaskState::VerificationFailed,
         AuditEvent::VerificationFailed,
+    ),
+    (
+        TaskState::Verifying,
+        TaskEvent::VerificationNotRun,
+        TaskState::Succeeded,
+        AuditEvent::VerificationNotRun,
     ),
     (
         TaskState::Running,
@@ -564,13 +576,14 @@ mod tests {
         ]
     }
 
-    fn all_events() -> [TaskEvent; 16] {
+    fn all_events() -> [TaskEvent; 17] {
         [
             TaskEvent::Admit,
             TaskEvent::ExecutionStarted,
             TaskEvent::CandidateReady,
             TaskEvent::VerificationOutcome { passed: true },
             TaskEvent::VerificationOutcome { passed: false },
+            TaskEvent::VerificationNotRun,
             TaskEvent::ExecutionFailed,
             TaskEvent::CloudLaunchFailed,
             TaskEvent::RetryRequested,
@@ -737,6 +750,21 @@ mod tests {
         }
         assert_eq!(state, TaskState::Succeeded);
         assert!(state.is_terminal());
+    }
+
+    #[test]
+    fn a_run_that_executed_nothing_succeeds_without_a_pass() {
+        assert_eq!(
+            transition(TaskState::Verifying, TaskEvent::VerificationNotRun),
+            Ok((TaskState::Succeeded, AuditEvent::VerificationNotRun))
+        );
+        assert_eq!(
+            transition(
+                TaskState::Verifying,
+                TaskEvent::VerificationOutcome { passed: true }
+            ),
+            Ok((TaskState::Succeeded, AuditEvent::VerificationPassed))
+        );
     }
 
     #[test]

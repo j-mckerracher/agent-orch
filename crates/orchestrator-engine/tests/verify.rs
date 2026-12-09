@@ -268,7 +268,7 @@ fn no_gate_candidate_succeeds_with_gate_none_evidence() {
 
     let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
 
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     assert_eq!(
         candidate.store.get(TASK).unwrap().state,
         TaskState::Succeeded
@@ -412,7 +412,7 @@ fn in_place_project_records_a_synthetic_run() {
 
     let verified = verify_attempt(&store, TASK, ATTEMPT, &cancel).expect("verify");
 
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     assert_eq!(store.get(TASK).unwrap().state, TaskState::Succeeded);
     let runs = store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs[0].0.commit, "");
@@ -525,7 +525,7 @@ fn docs_only_task_runs_no_checks_and_records_why() {
 
     let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
 
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["gate"], "none");
@@ -552,7 +552,7 @@ fn code_task_with_no_checks_verifies_but_its_run_is_not_delivery_evidence() {
 
     let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
 
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(runs[0].1["details"]["commands"], json!([]));
@@ -712,7 +712,7 @@ fn docs_only_in_place_project_passes_without_running_its_gate() {
 
     let verified = verify_attempt(&store, TASK, ATTEMPT, &cancel).expect("verify");
 
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     let runs = store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs[0].0.status, "not_run");
     assert_eq!(
@@ -968,8 +968,13 @@ fn profile_matrix_agrees_across_admission_selection_escalation_evidence_and_ci()
         // Verification: every contract check passes, so the attempt succeeds and the task completes.
         let cancel = AtomicBool::new(false);
         let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
+        let ran_nothing = row.commands == 0;
         assert!(
-            matches!(verified, Verified::Passed { .. }),
+            if ran_nothing {
+                matches!(verified, Verified::NotRun { .. })
+            } else {
+                matches!(verified, Verified::Passed { .. })
+            },
             "{name}: {verified:?}"
         );
         assert_eq!(
@@ -1071,7 +1076,7 @@ fn docs_only_task_whose_diff_escalates_is_not_delivery_evidence_without_a_check(
     );
     let cancel = AtomicBool::new(false);
     let verified = verify_attempt(&candidate.store, TASK, ATTEMPT, &cancel).expect("verify");
-    assert!(matches!(verified, Verified::Passed { .. }), "{verified:?}");
+    assert!(matches!(verified, Verified::NotRun { .. }), "{verified:?}");
     let runs = candidate.store.verification_results_for_task(TASK).unwrap();
     assert_eq!(runs.len(), 1, "one run");
     let (run, envelope) = &runs[0];

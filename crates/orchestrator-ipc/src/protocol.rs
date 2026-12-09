@@ -66,6 +66,9 @@ pub enum Capability {
     /// Images and files attached to `conversations.send` and the `conversations.attachment` read
     /// (DPES-1250). An older daemon rejects the unknown `images` and `files` fields.
     ConversationImages,
+    /// Optional `limit` (1..=1000) and `metadata_on_last_page` on `conversations.get` (DPES-1314).
+    /// An older daemon rejects those unknown fields.
+    ConversationLightPages,
     /// Pictures on a task message, sent as `tasks.message`'s `images` (DPES-1250). An older daemon rejects the field.
     TaskImages,
     /// A permission level chosen for one `conversations.send` (DPES-1105). Not
@@ -115,7 +118,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -133,6 +136,7 @@ impl Capability {
         Self::ConversationHistory,
         Self::ConversationSelection,
         Self::ConversationImages,
+        Self::ConversationLightPages,
         Self::TaskImages,
         Self::PermissionLevels,
         Self::ChatModes,
@@ -167,6 +171,7 @@ impl Capability {
             Self::ConversationHistory => "conversation_history",
             Self::ConversationSelection => "conversation_selection",
             Self::ConversationImages => "conversation_images",
+            Self::ConversationLightPages => "conversation_light_pages",
             Self::TaskImages => "task_images",
             Self::PermissionLevels => "permission_levels",
             Self::ChatModes => "chat_modes",

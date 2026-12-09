@@ -7,7 +7,7 @@ import type { DaemonApi } from "../daemon/api";
 import { asDaemonError, DaemonError } from "../daemon/errors";
 import { IdempotencyTracker } from "../daemon/idempotency";
 import { isAssignmentProfile, type ReviewEvidenceWire, type ReviewTestEvidenceWire, type ReviewVerificationRun } from "../daemon/types";
-import { reviewCandidateBlocker } from "./binding";
+import { commandStarted, reviewCandidateBlocker } from "./binding";
 import type {
   ChangeRequestHistory,
   ChangeRequestInput,
@@ -36,26 +36,15 @@ function outcomeOf(status: unknown): Outcome {
 }
 
 function commandsRunOf(details: unknown): number | null {
-  if (typeof details !== "object" || details === null) return null;
-  const commands = (details as { commands?: unknown }).commands;
+  if (typeof details !== "object" || details === null || !("commands" in details)) return null;
+  const commands = details.commands;
   if (!Array.isArray(commands)) return null;
   let count = 0;
   for (const command of commands) {
-    if (typeof command !== "object" || command === null || typeof command.status !== "string") return null;
-    switch (command.status.toLowerCase()) {
-      case "passed":
-      case "failed":
-      case "timedout":
-        count++;
-        break;
-      case "skipped":
-      case "untrusted":
-      case "invalidtimeout":
-      case "spawnfailed":
-        break;
-      default:
-        return null;
-    }
+    if (typeof command !== "object" || command === null) return null;
+    const started = commandStarted(command.status);
+    if (started === null) return null;
+    if (started) count++;
   }
   return count;
 }

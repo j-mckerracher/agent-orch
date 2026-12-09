@@ -43,7 +43,7 @@ const SUCCEEDED: [AuditEvent; 4] = [
     AuditEvent::TaskAdmitted,
     AuditEvent::ExecutionStarted,
     AuditEvent::CandidateRecorded,
-    AuditEvent::VerificationPassed,
+    AuditEvent::VerificationNotRun,
 ];
 const RUNNING: [AuditEvent; 2] = [AuditEvent::TaskAdmitted, AuditEvent::ExecutionStarted];
 const FAILED: [AuditEvent; 3] = [
@@ -400,7 +400,7 @@ fn wait_tree_gone(guard: &mut OwnedProcesses, live: &Live) {
     }
 }
 
-/// Releases `live`, requires a clean exit with a passed verification, and returns the candidate.
+/// Releases `live`, requires a clean exit that reports Succeeded, and returns the candidate.
 fn complete(guard: &mut OwnedProcesses, live: &mut Live) -> String {
     release(&live.run);
     let status = wait_exit(guard, &mut live.run);

@@ -271,6 +271,10 @@ pub enum ConversationError {
         turn_id: String,
     },
     TurnNotFound,
+    /// A native steer may have reached the agent but was not confirmed.
+    SteerUnconfirmed,
+    /// The agent refused a native steer, so the message was not delivered. Carries the agent's reason.
+    SteerRefused(String),
     /// The turn is no longer running, so it accepts no more output.
     TurnNotRunning(TurnState),
     /// The reply would exceed the per-turn or per-chunk bound.
@@ -299,6 +303,8 @@ impl fmt::Display for ConversationError {
                 write!(formatter, "conversation already has running turn {turn_id}")
             }
             Self::TurnNotFound => formatter.write_str("conversation turn not found"),
+            Self::SteerUnconfirmed => formatter.write_str("steer delivery is unconfirmed"),
+            Self::SteerRefused(reason) => write!(formatter, "steer refused: {reason}"),
             Self::TurnNotRunning(state) => {
                 write!(
                     formatter,
@@ -477,6 +483,85 @@ impl SqliteStore {
                 user_entry,
                 created: true,
             })
+        })
+    }
+
+    /// Record a delivered steer on its original turn, even if the turn finished while the
+    /// agent's acknowledgement was in flight. The entry id makes retries idempotent.
+    pub fn append_conversation_steer(
+        &self,
+        turn_id: &str,
+        entry_id: &str,
+        text: &str,
+    ) -> Result<ConversationEntry, ConversationError> {
+        if entry_id.is_empty()
+            || text.trim().is_empty()
+            || text.len() > MAX_CONVERSATION_MESSAGE_BYTES
+        {
+            return Err(ConversationError::InvalidInput("message"));
+        }
+        let (turn_id, entry_id, text) = (turn_id.to_owned(), entry_id.to_owned(), text.to_owned());
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let turn = load_turn(&mut transaction, &turn_id)
+                .await?
+                .ok_or(ConversationError::TurnNotFound)?;
+            if let Some(entry) = sqlx::query(concat!(
+                "SELECT ",
+                entry_columns!(),
+                " FROM conversation_entries WHERE id = ?"
+            ))
+            .bind(&entry_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            {
+                let entry = decode_entry(entry)?;
+                if entry.turn_id != turn_id || entry.kind != "user_message" || entry.body != text {
+                    return Err(ConversationError::InvalidInput("steer id"));
+                }
+                transaction.commit().await?;
+                return Ok(entry);
+            }
+            let entry = insert_entry(
+                &mut transaction,
+                &entry_id,
+                &turn.conversation_id,
+                &turn_id,
+                "user_message",
+                "user",
+                &text,
+                None,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(entry)
+        })
+    }
+
+    /// The user side of an exchange: the messages a turn holds, in the order they were sent, one
+    /// paragraph apart. An empty message adds no words, so an image-only opening adds none. The
+    /// history a later turn is shown, approval evidence and task provenance all read a turn this way.
+    pub fn joined_user_words<'a>(bodies: impl IntoIterator<Item = &'a str>) -> String {
+        bodies
+            .into_iter()
+            .filter(|body| !body.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The words of every user message a turn holds, joined as [`SqliteStore::joined_user_words`]
+    /// joins them. `None` when the turn holds no user message, or once a history clear deleted them.
+    pub fn turn_user_words(&self, turn_id: &str) -> Result<Option<String>, StoreError> {
+        let turn_id = turn_id.to_owned();
+        self.call(move |pool| async move {
+            let bodies: Vec<String> = sqlx::query_scalar(
+                "SELECT body FROM conversation_entries \
+                 WHERE turn_id = ? AND kind = 'user_message' ORDER BY sequence",
+            )
+            .bind(turn_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok((!bodies.is_empty()).then(|| Self::joined_user_words(bodies.iter().map(String::as_str))))
         })
     }
 
@@ -794,7 +879,7 @@ impl SqliteStore {
                  AND kind IN ('user_message', 'reply_chunk', 'turn_completed') \
                  AND turn_id IN (SELECT e.turn_id FROM conversation_entries e \
                  JOIN conversation_turns t ON t.id = e.turn_id \
-                 WHERE e.conversation_id = ?1 AND e.kind = 'user_message' \
+                 WHERE e.conversation_id = ?1 AND e.id = t.id || ':user' \
                  AND t.trigger_kind = ?2 ORDER BY e.sequence DESC LIMIT ?3) \
                  ORDER BY sequence"
             ))
@@ -1860,6 +1945,61 @@ mod tests {
         store
             .call(move |pool| async move { Ok(sqlx::query(sql).execute(&pool).await.map(|_| ())) })
             .unwrap()
+    }
+
+    #[test]
+    fn steers_are_idempotent_and_do_not_displace_turns_from_history() {
+        let (_directory, store) = open();
+        let target = ConversationTarget::Global;
+        store
+            .begin_conversation_turn(&target, "t1", "original", "omp", "1")
+            .unwrap();
+        let entry = store
+            .append_conversation_steer("t1", "s1", "first")
+            .unwrap();
+        assert_eq!(
+            store
+                .append_conversation_steer("t1", "s1", "first")
+                .unwrap(),
+            entry
+        );
+        assert!(store
+            .append_conversation_steer("t1", "s1", "different")
+            .is_err());
+        store
+            .append_conversation_steer("t1", "s2", "second")
+            .unwrap();
+        store
+            .finish_conversation_turn("t1", &TurnOutcome::Completed)
+            .unwrap();
+        store
+            .begin_conversation_turn(&target, "t2", "next", "omp", "1")
+            .unwrap();
+        let history = store
+            .conversation_history_by_trigger(&target, TurnTrigger::User, 2)
+            .unwrap();
+        let messages: Vec<_> = history
+            .iter()
+            .filter(|entry| entry.kind == "user_message")
+            .map(|entry| entry.body.as_str())
+            .collect();
+        assert_eq!(messages, ["original", "first", "second", "next"]);
+    }
+
+    #[test]
+    fn a_turns_user_words_hold_the_opening_message_and_each_steer_in_order() {
+        let (_directory, store) = open();
+        let target = ConversationTarget::Global;
+        store
+            .begin_conversation_turn(&target, "t1", "first", "omp", "1")
+            .unwrap();
+        store.append_conversation_steer("t1", "s1", "second").unwrap();
+        store.append_conversation_steer("t1", "s2", "third").unwrap();
+        assert_eq!(
+            store.turn_user_words("t1").unwrap().as_deref(),
+            Some("first\n\nsecond\n\nthird")
+        );
+        assert_eq!(store.turn_user_words("unknown").unwrap(), None);
     }
 
     #[test]

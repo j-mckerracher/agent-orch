@@ -850,6 +850,10 @@ impl AgentHandle for OmpHandle {
             Ok(SteerDisposition::Queued)
         }
     }
+
+    fn take_buffered_events(&mut self) -> Vec<AgentEvent> {
+        self.queued_events.drain(..).collect()
+    }
 }
 
 #[async_trait]

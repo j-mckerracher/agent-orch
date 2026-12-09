@@ -43,6 +43,7 @@ use super::monitoring::{quiet_turn_ids, wake_record_wire};
 use super::*;
 
 const CONVERSATION_PAGE_SIZE: usize = 100;
+const MAX_CONVERSATION_PAGE_SIZE: usize = 1000;
 const MAX_CHOICE_AGENT_BYTES: usize = 64;
 /// Tasks the global orchestrator routed to a workstream, listed on `conversations.get`.
 const ROUTED_IN_ROWS: usize = 5;
@@ -144,6 +145,10 @@ struct ConversationGetParams {
     target: TargetParam,
     after_sequence: Option<i64>,
     epoch: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    metadata_on_last_page: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -279,7 +284,7 @@ impl DaemonApi {
         let (has_images, has_files) = (!images.is_empty(), !files.is_empty());
         // The idempotency record keeps references only, never the message text
         // (DPES-1105). Every reply, the first one included, is read back from the store.
-        let reference = idempotency::run_guarded(
+        let reference = idempotency::run_released(
             &self.store,
             &self.idempotency_gate,
             "conversations.send",
@@ -361,8 +366,11 @@ impl DaemonApi {
                             )
                             .map_err(map_conversation_error)?
                         {
-                            SteerResult::Native(turn) => Ok(json!({
+                            SteerResult::Native(turn, entry) => Ok(json!({
                                 "steered": true,
+                                "entry_id": entry.id,
+                                "entry_sequence": entry.sequence,
+                                "entry_created_at": entry.created_at,
                                 "turn_id": turn.id,
                                 "epoch": epoch
                             })),
@@ -505,6 +513,15 @@ impl DaemonApi {
         if cursor < 0 {
             return Err(RpcError::InvalidParams);
         }
+        let page_size = match request.limit {
+            None => CONVERSATION_PAGE_SIZE,
+            Some(0) => return Err(RpcError::InvalidParams),
+            Some(limit) if limit > MAX_CONVERSATION_PAGE_SIZE => {
+                return Err(RpcError::InvalidParams)
+            }
+            Some(limit) => limit,
+        };
+        let metadata_on_last_page = request.metadata_on_last_page.unwrap_or(false);
         let target = request.target.to_store();
         self.conversations.require_target(&target)?;
         // The page (and with it the latest turn) is read FIRST. A turn and its proposals commit in
@@ -513,20 +530,30 @@ impl DaemonApi {
         // proposals read just before it committed.
         let mut page = self
             .store
-            .conversation_page(&target, cursor, CONVERSATION_PAGE_SIZE + 1)
+            .conversation_page(&target, cursor, page_size + 1)
             .map_err(map_conversation_error)?;
-        let (proposals, proposals_more) = self.proposals_page(&target)?;
-        let (records, wake_records_more) = self.wake_records(&target)?;
-        // A quiet wake turn replied with the quiet token alone: its reply and activity entries stay out of
-        // the wire and the record carries the collapsed line instead.
-        let quiet_turns = quiet_turn_ids(&records);
-        let wake_records: Vec<Value> = records.iter().map(wake_record_wire).collect();
         if cursor > page.latest_sequence {
             return Err(RpcError::ReplayGap);
         }
-        let more = page.entries.len() > CONVERSATION_PAGE_SIZE;
-        page.entries.truncate(CONVERSATION_PAGE_SIZE);
+        let more = page.entries.len() > page_size;
+        page.entries.truncate(page_size);
         let next_after_sequence = page.entries.last().map_or(cursor, |entry| entry.sequence);
+        let skip_metadata = metadata_on_last_page && more;
+        let (proposals, proposals_more) = if skip_metadata {
+            (Vec::new(), false)
+        } else {
+            self.proposals_page(&target)?
+        };
+        // A quiet wake turn replied with the quiet token alone: its reply and activity entries stay out of
+        // the wire and the record carries the collapsed line instead. Every page filters them, so the records
+        // are read on every page; only their wire form waits for the last page.
+        let (records, records_more) = self.wake_records(&target)?;
+        let quiet_turns = quiet_turn_ids(&records);
+        let (wake_records, wake_records_more): (Vec<Value>, bool) = if skip_metadata {
+            (Vec::new(), false)
+        } else {
+            (records.iter().map(wake_record_wire).collect(), records_more)
+        };
         // The attachments of every user message on the page, read in one store call.
         let mut attachments = attachments_by_entry(&self.store, &page.entries)?;
         let entries = page
@@ -546,19 +573,22 @@ impl DaemonApi {
                 Ok(value)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let queued: Vec<Value> = self
-            .store
-            .list_queued_conversation_messages(&target)
-            .map_err(map_conversation_error)?
-            .into_iter()
-            .map(|msg| {
-                json!({
-                    "id": msg.id,
-                    "text": msg.text,
-                    "created_at": msg.created_at,
+        let queued: Vec<Value> = if skip_metadata {
+            Vec::new()
+        } else {
+            self.store
+                .list_queued_conversation_messages(&target)
+                .map_err(map_conversation_error)?
+                .into_iter()
+                .map(|msg| {
+                    json!({
+                        "id": msg.id,
+                        "text": msg.text,
+                        "created_at": msg.created_at,
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let mut result = json!({
             "authority": "none",
             "target": request.target,
@@ -585,25 +615,27 @@ impl DaemonApi {
                 result["activity"] = activity;
             }
         }
-        if let Some(notice) = self
-            .store
-            .conversation_retention_status(&target)
-            .map_err(map_store_error)?
-            .filter(|status| status.pruned_count > 0)
-        {
-            result["retention_notice"] = json!({
-                "pruned_count": notice.pruned_count,
-                "retention_days": notice.retention_days,
-            });
-        }
-        if let ConversationTarget::Workstream(workstream_id) = &target {
-            if actions {
-                let routed = self.routed_in_wire(workstream_id)?;
-                if !routed.is_empty() {
-                    result["routed_in"] = Value::Array(routed);
-                }
+        if !skip_metadata {
+            if let Some(notice) = self
+                .store
+                .conversation_retention_status(&target)
+                .map_err(map_store_error)?
+                .filter(|status| status.pruned_count > 0)
+            {
+                result["retention_notice"] = json!({
+                    "pruned_count": notice.pruned_count,
+                    "retention_days": notice.retention_days,
+                });
             }
-            result["coordinator"] = self.workstream_coordinator_wire(workstream_id)?;
+            if let ConversationTarget::Workstream(workstream_id) = &target {
+                if actions {
+                    let routed = self.routed_in_wire(workstream_id)?;
+                    if !routed.is_empty() {
+                        result["routed_in"] = Value::Array(routed);
+                    }
+                }
+                result["coordinator"] = self.workstream_coordinator_wire(workstream_id)?;
+            }
         }
         Ok(result)
     }
@@ -718,12 +750,13 @@ impl DaemonApi {
         };
         let key = request.idempotency_key.clone();
         self.conversations.prepare(choice.as_ref())?;
-        let reference = idempotency::run(
+        let reference = idempotency::run_released(
             &self.store,
             &self.idempotency_gate,
             "conversations.steer",
             &key,
             &request,
+            || Ok(()),
             || {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
@@ -743,8 +776,11 @@ impl DaemonApi {
                     )
                     .map_err(map_conversation_error)?
                 {
-                    SteerResult::Native(turn) => Ok(json!({
+                    SteerResult::Native(turn, entry) => Ok(json!({
                         "steered": true,
+                        "entry_id": entry.id,
+                        "entry_sequence": entry.sequence,
+                        "entry_created_at": entry.created_at,
                         "turn_id": turn.id,
                         "epoch": epoch
                     })),
@@ -810,6 +846,8 @@ pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
         ConversationError::TurnRunning { .. }
         | ConversationError::TurnNotRunning(_)
         | ConversationError::QueueFull => RpcError::Conflict,
+        ConversationError::SteerUnconfirmed => RpcError::SteerUnconfirmed,
+        ConversationError::SteerRefused(reason) => RpcError::SteerRefused(reason),
         ConversationError::TurnNotFound => RpcError::NotFound,
         ConversationError::ReplyTooLarge
         | ConversationError::ThinkingFull

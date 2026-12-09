@@ -48,6 +48,23 @@ describe("mapEntries", () => {
     ]);
   });
 
+  it("starts a new reply below a same-turn steer, so output after the steer does not join the reply above it", () => {
+    const entries = mapEntries([
+      wire(1, "t1", "user_message", "hi"),
+      wire(2, "t1", "reply_chunk", "First."),
+      wire(3, "t1", "user_message", "change course"),
+      wire(4, "t1", "reply_chunk", "Second."),
+      wire(5, "t1", "turn_completed"),
+    ]);
+    expect(entries.map((entry) => [entry.kind, entry.role, entry.text])).toEqual([
+      ["message", "user", "hi"],
+      ["message", "coordinator", "First."],
+      ["message", "user", "change course"],
+      ["message", "coordinator", "Second."],
+    ]);
+    expect(entries[1]!.streaming).toBe(false);
+  });
+
   const pr = (number: number, url = `https://github.com/octo/demo/pull/${number}`) => ({ task_id: `t-${number}`, number, url });
 
   it("puts the daemon's pull request links on the reply its turn completed", () => {
@@ -317,13 +334,14 @@ function stubPagedLog(fake: FakeDaemon, turns: number, options: { gap?: number; 
   const lastTurn = turnFor(`t${turns}`, options.lastRunning ? "running" : "completed");
   fake.stub("conversations.get", (params: Record<string, unknown>) => {
     const after = typeof params.after_sequence === "number" ? params.after_sequence : 0;
+    const size = typeof params.limit === "number" ? params.limit : 100;
     const rest = log.filter((entry) => entry.sequence > after);
-    const entries = rest.slice(0, 100);
+    const entries = rest.slice(0, size);
     return {
       authority: "none",
       target: { kind: "global" },
       entries,
-      more: rest.length > 100,
+      more: rest.length > size,
       next_after_sequence: entries.at(-1)?.sequence ?? after,
       latest_sequence: latest,
       turn: lastTurn,
@@ -384,6 +402,37 @@ describe("live transcript of a very long log", () => {
     expect(result.data.entries.some((e) => e.text === "m1")).toBe(false);
     expect(result.data.entries.at(-1)).toMatchObject({ role: "coordinator", text: "r200", streaming: false });
     expect(result.data.entries.filter((e) => e.role === "user").at(-1)!.text).toBe("m200");
+  });
+
+  it("keeps the early turns of a sparse log that fits in the first page (DPES-1314)", async () => {
+    const fake = populate(new FakeDaemon());
+    const log = [
+      wire(1, "t1", "user_message", "early"),
+      wire(2, "t1", "turn_completed"),
+      wire(10_001, "t2", "user_message", "late"),
+      wire(10_002, "t2", "turn_completed"),
+    ];
+    fake.stub("conversations.get", (params: Record<string, unknown>) => {
+      const after = typeof params.after_sequence === "number" ? params.after_sequence : 0;
+      const size = typeof params.limit === "number" ? params.limit : 100;
+      const rest = log.filter((entry) => entry.sequence > after);
+      const entries = rest.slice(0, size);
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        entries,
+        more: rest.length > size,
+        next_after_sequence: entries.at(-1)?.sequence ?? after,
+        latest_sequence: 10_002,
+        turn: null,
+        epoch: "epoch-1",
+      };
+    });
+    const result = await (await live(fake)).conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.data.truncated).toBe(false);
+    expect(result.data.entries.filter((e) => e.role === "user").map((e) => e.text)).toEqual(["early", "late"]);
   });
 });
 
@@ -884,5 +933,205 @@ describe("message images", () => {
     expect(refusal("invalid-params", "bad input: images_unsupported: nested")).toBeNull();
     expect(refusal("invalid-params", "bad input: files_unsupported: nested")).toBeNull();
     expect(refusal("conflict", "files_unsupported: a conflict is not a refusal")).toBeNull();
+  });
+});
+
+describe("abortable and lightweight transcript paging (DPES-1314)", () => {
+  it("stops issuing pages when signal aborts between pages (AC2)", async () => {
+    const fake = populate(new FakeDaemon());
+    const controller = new AbortController();
+    fake.stub("conversations.get", (params: unknown) => {
+      const after = (params as { after_sequence?: number }).after_sequence ?? 0;
+      if (after === 0) {
+        controller.abort();
+        return {
+          authority: "none",
+          target: { kind: "global" },
+          entries: [wire(1, "t1", "user_message", "first")],
+          more: true,
+          next_after_sequence: 1,
+          latest_sequence: 5_000,
+          clear_generation: 0,
+          turn: null,
+          epoch: "e1",
+          proposals: [],
+          wake_records: [],
+          queued: [],
+        };
+      }
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        entries: [wire(after + 1, "t2", "user_message", "second")],
+        more: false,
+        next_after_sequence: after + 1,
+        latest_sequence: 5_000,
+        clear_generation: 0,
+        turn: null,
+        epoch: "e1",
+        proposals: [],
+        wake_records: [],
+        queued: [],
+      };
+    });
+
+    const s = await live(fake);
+    await expect(s.conversation.transcript({ kind: "global" }, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(fake.callsTo("conversations.get")).toHaveLength(1);
+  });
+
+  it("cold-loads a 5,000-sequence window in at most 6 RPCs with conversation_light_pages and applies final-page metadata (AC5)", async () => {
+    const fake = populate(new FakeDaemon());
+    const latest = 80_000;
+    const finalProposal = {
+      id: "prop-1",
+      turn_id: "t-80000",
+      target: { kind: "global" },
+      kind: "create_task",
+      title: "Create follow-up task",
+      summary: "Summary",
+      digest: "d-1",
+      state: "pending",
+      created_at: "2026-12-07T00:00:00Z",
+      resolved_at: null,
+      resolved_by: null,
+      result_summary: null,
+      task_id: null,
+      workstream_id: null,
+      payload: {},
+    };
+    const finalWake = {
+      id: "wake-1",
+      event: "task_failed",
+      subject: "t-1",
+      notice: "Task t-1 failed.",
+      state: "handled",
+      outcome: "replied",
+      skip_reason: null,
+      turn_id: null,
+      anchor_sequence: 79_500,
+      notify: true,
+      seen: false,
+      created_at: "2026-12-07T00:00:00Z",
+    };
+
+    fake.stub("conversations.get", (raw: unknown) => {
+      const params = raw as { after_sequence?: number; limit?: number; metadata_on_last_page?: boolean };
+      const after = params.after_sequence ?? 0;
+      const limit = params.limit ?? 100;
+      const start = after + 1;
+      const end = Math.min(after + limit, latest);
+      const more = end < latest;
+      const entries: ConversationWireEntry[] = [
+        wire(start, `t-${start}`, "user_message", `msg-${start}`),
+        ...(end > start ? [wire(end, `t-${end}`, "user_message", `msg-${end}`)] : []),
+      ];
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        entries,
+        more,
+        next_after_sequence: end,
+        latest_sequence: latest,
+        clear_generation: 0,
+        turn: null,
+        epoch: "e1",
+        proposals: more ? [] : [finalProposal],
+        proposals_more: false,
+        wake_records: more ? [] : [finalWake],
+        wake_records_more: false,
+        queued: more ? [] : [{ id: "q-1", text: "queued msg", created_at: "2026-12-07T00:00:00Z" }],
+        ...(more ? {} : { retention_notice: { pruned_count: 10, retention_days: 90 } }),
+      };
+    });
+
+    const s = await live(fake);
+    const result = await s.conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+
+    const calls = fake.callsTo("conversations.get").map((c) => c.params as Record<string, unknown>);
+    expect(calls.length).toBeLessThanOrEqual(6);
+    expect(calls).toHaveLength(6);
+    expect(calls[0]).toMatchObject({ limit: 100, metadata_on_last_page: true });
+    expect(calls[0]).not.toHaveProperty("after_sequence");
+    expect(calls[1]).toMatchObject({ after_sequence: 75_000, limit: 1000, metadata_on_last_page: true });
+    for (const call of calls.slice(1)) {
+      expect(call).toMatchObject({ limit: 1000, metadata_on_last_page: true });
+    }
+
+    if (result.status === "ok") {
+      expect(result.data.entries[0]?.sequence).toBe(75_001);
+      expect(result.data.entries.at(-1)?.sequence).toBe(80_000);
+      expect(result.data.proposals).toHaveLength(1);
+      expect(result.data.proposals?.[0]?.id).toBe("prop-1");
+      expect(result.data.wake).toHaveLength(1);
+      expect(result.data.wake?.[0]?.id).toBe("wake-1");
+      expect(result.data.queued).toHaveLength(1);
+      expect(result.data.retentionNotice).toEqual({ prunedCount: 10, retentionDays: 90 });
+    }
+  });
+
+  it("asks again with half the page when the daemon refuses a page as too large (DPES-1314)", async () => {
+    const fake = populate(new FakeDaemon());
+    stubPagedLog(fake, 3, { lastRunning: true });
+    const session = await live(fake);
+    // The first read leaves its turn running, so the next read resumes from the cursor with a 1,000-entry page.
+    expect((await session.conversation.transcript({ kind: "global" })).status).toBe("ok");
+    fake.failNext("conversations.get", { code: -32016, message: "result exceeds size limit" });
+    const result = await session.conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+    const limits = fake.callsTo("conversations.get").map((c) => (c.params as Record<string, unknown>).limit);
+    expect(limits.slice(-2)).toEqual([1000, 500]);
+  });
+
+  it("omits limit and metadata_on_last_page when daemon does not advertise conversation_light_pages (AC7)", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.capabilitiesOverride = ALL_CAPABILITIES.filter((cap) => cap !== "conversation_light_pages");
+    fake.stub("conversations.get", (raw: unknown) => {
+      const after = (raw as { after_sequence?: number }).after_sequence ?? 0;
+      if (after === 0) {
+        return {
+          authority: "none",
+          target: { kind: "global" },
+          entries: [wire(1, "t1", "user_message", "first")],
+          more: true,
+          next_after_sequence: 1,
+          latest_sequence: 2,
+          clear_generation: 0,
+          turn: null,
+          epoch: "e1",
+          proposals: [],
+          wake_records: [],
+          queued: [],
+        };
+      }
+      return {
+        authority: "none",
+        target: { kind: "global" },
+        entries: [wire(2, "t2", "user_message", "second")],
+        more: false,
+        next_after_sequence: 2,
+        latest_sequence: 2,
+        clear_generation: 0,
+        turn: null,
+        epoch: "e1",
+        proposals: [],
+        wake_records: [],
+        queued: [],
+      };
+    });
+
+    const s = await live(fake);
+    const result = await s.conversation.transcript({ kind: "global" });
+    expect(result.status).toBe("ok");
+    const calls = fake.callsTo("conversations.get");
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      const params = call.params as Record<string, unknown>;
+      expect(params).not.toHaveProperty("limit");
+      expect(params).not.toHaveProperty("metadata_on_last_page");
+    }
   });
 });

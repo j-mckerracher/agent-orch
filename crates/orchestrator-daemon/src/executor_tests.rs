@@ -419,7 +419,7 @@ fn submitted_task_runs_to_succeeded_with_every_transition_journaled() {
         .iter()
         .filter(|kind| kind.as_str() == "task.transition")
         .count();
-    // Admit, ExecutionStarted, CandidateReady, VerificationPassed.
+    // Admit, ExecutionStarted, CandidateReady, VerificationNotRun.
     assert_eq!(transitions, 4, "{kinds:?}");
     for expected in ["task.created", "workspace.added"] {
         assert!(

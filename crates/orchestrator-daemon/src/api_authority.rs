@@ -940,9 +940,10 @@ impl DaemonApi {
         }
     }
 
-    /// The message of the user turn `turn_id`, verbatim, when a user message opened it and it
-    /// fetched no web content, at any level: the user's words are what a card the user approves
-    /// cites. A wake has no user words. `None` otherwise, or once a history clear deleted it.
+    /// The user messages of the user turn `turn_id`, verbatim and in the order sent (the opening
+    /// message, then each steer), when a user message opened it and it fetched no web content, at
+    /// any level: the user's words are what a card the user approves cites. A wake has no user
+    /// words. `None` otherwise, or once a history clear deleted it.
     pub(super) fn user_words(&self, turn_id: &str) -> Result<Option<String>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
@@ -952,10 +953,9 @@ impl DaemonApi {
         }
         Ok(self
             .store
-            .conversation_entry(&format!("{turn_id}:user"))
+            .turn_user_words(turn_id)
             .map_err(|_| ())?
-            .map(|entry| entry.body)
-            .filter(|body| !body.is_empty()))
+            .filter(|words| !words.is_empty()))
     }
 
     /// The one-task override a task proposed from the user turn `turn_id` carries: its delivery
