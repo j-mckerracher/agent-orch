@@ -1344,7 +1344,7 @@
    "api::cloud::tests::a_run_id_outside_the_protocol_pattern_never_reaches_a_url",
    "api::cloud::tests::source_export_refuses_a_branch_name_as_the_commit",
    "api::cloud::tests::a_configured_origin_that_is_not_https_refuses_every_cloud_call",
-   "api::cloud::tests::every_cloud_call_is_refused_when_no_origin_or_invoker_is_configured",
+   "api::cloud::tests::every_cloud_call_is_refused_when_no_origin_is_configured",
    "api::cloud::tests::a_refused_upload_url_stays_forbidden_so_the_same_request_id_is_retried",
    "api::cloud::tests::a_submit_the_same_request_id_cannot_complete_is_named_by_its_code_whatever_the_status",
    "api::cloud::tests::a_start_not_accepted_refusal_reports_the_services_failure_to_diagnostics",
