@@ -2124,7 +2124,7 @@ fn proposal_target_ids(params_json: &str) -> (Option<String>, Option<String>) {
 
 /// Redacts credential-shaped values in `result_ref` (such as a `memory.set` key like `sk-...`)
 /// while preserving ordinary record IDs (`task-...`, `workstream-...`, `question-...`, etc.).
-fn safe_result_ref(result_ref: &str) -> String {
+pub(crate) fn safe_result_ref(result_ref: &str) -> String {
     let clean = sanitize(result_ref);
     if let Some((kind, key)) = clean.split_once(':') {
         if matches!(

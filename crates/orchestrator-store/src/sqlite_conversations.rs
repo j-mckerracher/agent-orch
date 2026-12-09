@@ -51,7 +51,7 @@ use crate::sqlite_history::{
 use crate::sqlite_thinking::{tool_finished_body, tool_started_body, THINKING_TRUNCATED_MARKER};
 use crate::sqlite_turn_links::record_turn_links;
 use crate::sqlite_turn_outcomes::{
-    block_outcome, encode_ledger, refusals, stored_ledger, ActionDisposition, StoredOutcome,
+    block_outcome, encode_ledger, limit_refusals, refusals, stored_ledger, ActionDisposition,
     ACTIONS_NOT_NEGOTIATED, NO_ACTIONS_STORED, PROPOSAL_LIMIT_EXCEEDED, REJECTED_UNSPECIFIED,
 };
 use crate::sqlite_wake::delete_scope_wake_records;
@@ -1052,16 +1052,11 @@ impl SqliteStore {
                                 reasons.push('\n');
                             }
                             reasons.push_str(PROPOSAL_LIMIT_EXCEEDED);
-                            let mut ledger: Vec<StoredOutcome> = refusals(&action_block).collect();
-                            ledger.push(block_outcome(
-                                ActionDisposition::ParseFailed,
-                                PROPOSAL_LIMIT_EXCEEDED,
-                            ));
                             (
                                 Some(ActionBlockOutcome::Rejected),
                                 Vec::new(),
                                 Some(reasons),
-                                ledger,
+                                limit_refusals(&action_block),
                             )
                         }
                     }

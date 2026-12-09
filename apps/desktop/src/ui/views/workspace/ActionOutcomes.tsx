@@ -6,6 +6,7 @@ const LABELS: Record<string, string> = {
   pending_approval: "Waiting for your approval",
   approved: "Approved, not run yet",
   refused: "Refused",
+  failed: "Failed",
   parse_failed: "Not read",
 };
 

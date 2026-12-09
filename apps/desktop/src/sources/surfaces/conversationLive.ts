@@ -283,6 +283,14 @@ function actionOutcomesOf(entries: readonly ConversationWireEntry[]): Record<str
   return outcomes;
 }
 
+/** A completed turn with a card still awaiting the person or not yet run: its outcome changes after it is read. */
+function hasOpenOutcome(entry: ConversationWireEntry): boolean {
+  if (entry.kind !== "turn_completed") return false;
+  return (entry.action_outcomes ?? []).some(
+    (outcome) => outcome.disposition === "pending_approval" || outcome.disposition === "approved",
+  );
+}
+
 function outcomeOf(wire: ActionOutcomeWire): ActionOutcome {
   return {
     disposition: wire.disposition,
@@ -655,10 +663,11 @@ export function createLiveConversation(
           };
       };
       // While the latest turn runs, continue from the last cursor. A clear or a cursor the daemon no longer knows
-      // means what was read is stale, so the read starts over from the beginning.
+      // means what was read is stale, so the read starts over from the beginning. An open outcome changes after it
+      // is read and the cursor never reads it again, so a resume holding one starts over too.
       const read = async () => {
         const resume = resumes.get(scope);
-        if (resume) {
+        if (resume && !resume.entries.some(hasOpenOutcome)) {
           try {
             return await readOnce(resume);
           } catch (error) {

@@ -289,7 +289,7 @@ export type Decision = "approve" | "reject";
 export type ActionBlock = "accepted" | "rejected" | "stripped";
 
 /** What became of one action of a reply's block (DPES-1359), as the daemon's ledger records it. */
-export type ActionDisposition = "executed" | "pending_approval" | "approved" | "refused" | "parse_failed";
+export type ActionDisposition = "executed" | "pending_approval" | "approved" | "refused" | "failed" | "parse_failed";
 
 /** One entry of a reply's action outcome ledger, in block order (DPES-1359). `reason` is the daemon's exact reason. */
 export interface ActionOutcome {

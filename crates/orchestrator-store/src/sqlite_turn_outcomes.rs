@@ -6,10 +6,10 @@
 //! later approval or execution shows. An action the daemon refused at once, and a whole block it could
 //! not keep, carry their disposition and reason in the ledger itself.
 
-use orchestrator_core::orchestrator_action::ActionBlock;
+use orchestrator_core::orchestrator_action::{ActionBlock, BlockError};
 use serde::{Deserialize, Serialize};
 
-use crate::sqlite_actions::{ActionProposal, ProposalState};
+use crate::sqlite_actions::{ActionProposal, ProposalState, DEPENDENCY_NOT_EXECUTED};
 use crate::sqlite_conversations::{corrupt, ConversationTarget, ConversationTurn};
 use crate::{SqliteStore, StoreError};
 
@@ -34,6 +34,8 @@ pub enum ActionDisposition {
     Approved,
     /// The action will not run. Its reason says why.
     Refused,
+    /// The action was approved, then ended in an error. Its reason says why.
+    Failed,
     /// The block, or this action in it, could not be read. Its reason says why.
     ParseFailed,
 }
@@ -46,6 +48,7 @@ impl ActionDisposition {
             Self::PendingApproval => "pending_approval",
             Self::Approved => "approved",
             Self::Refused => "refused",
+            Self::Failed => "failed",
             Self::ParseFailed => "parse_failed",
         }
     }
@@ -128,16 +131,42 @@ pub(crate) fn stored_ledger(block: &ActionBlock, proposals: &[String]) -> Vec<St
     ledger
 }
 
-/// The actions of `block` the block refused, in block order, each a parse failure with its code.
+/// The actions of `block` the block refused, in block order, each with its code. A policy refusal
+/// (out of scope, at the depth cap) is `refused`; an unreadable action is `parse_failed`.
 pub(crate) fn refusals(block: &ActionBlock) -> impl Iterator<Item = StoredOutcome> + '_ {
     block.rejections().iter().map(|rejection| {
+        let disposition = match rejection.error {
+            BlockError::OutOfScope | BlockError::DepthCapReached => ActionDisposition::Refused,
+            _ => ActionDisposition::ParseFailed,
+        };
         StoredOutcome::unlinked(
             Some(rejection.index),
             Some(rejection.kind.as_str()),
-            ActionDisposition::ParseFailed,
+            disposition,
             &rejection.code(),
         )
     })
+}
+
+/// The ledger of a block the proposal limit turned away: each action it read, refused with the
+/// limit's reason, and each refusal it carries, in block order.
+pub(crate) fn limit_refusals(block: &ActionBlock) -> Vec<StoredOutcome> {
+    let mut ledger: Vec<StoredOutcome> = block
+        .positions()
+        .iter()
+        .zip(block.actions())
+        .map(|(&position, action)| {
+            StoredOutcome::unlinked(
+                Some(position),
+                Some(action.kind().as_str()),
+                ActionDisposition::Refused,
+                PROPOSAL_LIMIT_EXCEEDED,
+            )
+        })
+        .chain(refusals(block))
+        .collect();
+    ledger.sort_by_key(|entry| entry.position);
+    ledger
 }
 
 /// A line about a whole block the store kept nothing from.
@@ -230,7 +259,14 @@ fn proposal_disposition(proposal: &ActionProposal) -> (ActionDisposition, Option
         ProposalState::Pending => (ActionDisposition::PendingApproval, None),
         ProposalState::Approved => (ActionDisposition::Approved, None),
         ProposalState::Executed => (ActionDisposition::Executed, None),
-        ProposalState::Failed => (ActionDisposition::Refused, failure_reason(proposal)),
+        // Refused at creation, or never run because a dependency did not: no attempt was made.
+        ProposalState::Failed
+            if proposal.denial.is_some()
+                || proposal.error_code.as_deref() == Some(DEPENDENCY_NOT_EXECUTED) =>
+        {
+            (ActionDisposition::Refused, failure_reason(proposal))
+        }
+        ProposalState::Failed => (ActionDisposition::Failed, failure_reason(proposal)),
         ProposalState::Rejected | ProposalState::Superseded | ProposalState::Expired => (
             ActionDisposition::Refused,
             Some(proposal.state.as_str().to_owned()),

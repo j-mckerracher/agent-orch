@@ -1199,8 +1199,8 @@ export type ProposalStateWire = "pending" | "approved" | "executed" | "failed" |
 /** What the orchestrator's action block in one reply became (DPES-1105). */
 export type ActionBlockWire = "accepted" | "rejected" | "stripped";
 
-/** What became of one action of a turn's block (DPES-1359). `approved` is an approved action that has not run yet. */
-export type ActionDispositionWire = "executed" | "pending_approval" | "approved" | "refused" | "parse_failed";
+/** What became of one action of a turn's block (DPES-1359). `approved` has not run yet, `failed` ended in an error after approval, and `refused` was turned away before it ran. */
+export type ActionDispositionWire = "executed" | "pending_approval" | "approved" | "refused" | "failed" | "parse_failed";
 
 /** One entry of a turn's action outcome ledger, in block order (DPES-1359). Fields an entry does not have are absent. */
 export interface ActionOutcomeWire {

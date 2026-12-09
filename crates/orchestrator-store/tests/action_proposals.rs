@@ -562,6 +562,35 @@ fn a_linked_outcome_follows_its_proposal_through_approval_and_execution() {
 }
 
 #[test]
+fn an_approved_action_that_fails_reads_as_failed_not_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let target = ConversationTarget::Global;
+
+    begin(&store, &target, "t1");
+    store
+        .complete_conversation_turn("t1", accepted(BlockScope::Global, CREATE_ALPHA))
+        .unwrap();
+    let turn = store.conversation_turn("t1").unwrap().unwrap();
+    let id = store.action_proposals(&target, 10).unwrap()[0].id.clone();
+
+    store.approve_action_proposal(&id, "user").unwrap();
+    store
+        .record_action_outcome(
+            &id,
+            ActionOutcome::Failed {
+                error_code: "stale_revision",
+                error_detail: Some("the workstream moved on"),
+            },
+            "agent",
+        )
+        .unwrap();
+    let failed = store.turn_action_outcomes(&turn).unwrap();
+    assert_eq!(failed[0].disposition, ActionDisposition::Failed);
+    assert_eq!(failed[0].reason.as_deref(), Some("stale_revision: the workstream moved on"));
+}
+
+#[test]
 fn a_card_the_person_rejects_is_refused_with_its_state_as_the_reason() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());

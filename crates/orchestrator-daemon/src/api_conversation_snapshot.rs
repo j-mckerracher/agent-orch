@@ -622,13 +622,27 @@ fn model_entry(model: &ModelOption, adapter_efforts: &[String]) -> String {
 /// important ones keep their items when the budget runs out.
 fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     let fixed: usize = blocks.iter().map(|block| block.head.len() + 1).sum();
-    let mut budget = max_bytes.saturating_sub(fixed);
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by_key(|&index| blocks[index].rank);
-    let mut shown = vec![0; blocks.len()];
-    for index in order {
-        shown[index] = fit(&blocks[index].items, blocks[index].total, &mut budget);
-    }
+    // A cut list needs room for its "and N more" line, which rank order can leave short. The first
+    // such shortfall is set aside, and the layout runs again, so every line fits.
+    let mut set_aside = 0;
+    let shown = loop {
+        let mut budget = max_bytes.saturating_sub(fixed + set_aside);
+        let mut shown = vec![0; blocks.len()];
+        let mut short = 0;
+        for &index in &order {
+            let (count, owed) = fit(&blocks[index].items, blocks[index].total, &mut budget);
+            shown[index] = count;
+            if short == 0 {
+                short = owed;
+            }
+        }
+        if short == 0 || fixed + set_aside >= max_bytes {
+            break shown;
+        }
+        set_aside += short;
+    };
     let mut lines = Vec::new();
     for (block, count) in blocks.into_iter().zip(shown) {
         let hidden = block.total.saturating_sub(count);
@@ -641,16 +655,17 @@ fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     lines.join("\n")
 }
 
-/// Counts the leading items that fit in `budget` together with the "and N
-/// more" line for the rest, and takes that space from `budget`. The line's
-/// space is reserved up front, so it always fits.
-fn fit(items: &[String], total: usize, budget: &mut usize) -> usize {
+/// Counts the leading items that fit in `budget` together with the "and N more" line for the rest,
+/// and takes that space from `budget`. Also returns how many bytes short that line is when items are
+/// left out and the budget cannot hold it; `lay_out` sets that aside and lays out again.
+fn fit(items: &[String], total: usize, budget: &mut usize) -> (usize, usize) {
     let whole: usize = items.iter().map(|item| item.len() + 1).sum();
     if items.len() == total && whole <= *budget {
         *budget -= whole;
-        return total;
+        return (total, 0);
     }
-    let mut used = more_len(total);
+    let reserve = more_len(total);
+    let mut used = reserve;
     let mut shown = 0;
     for item in items {
         if used + item.len() + 1 > *budget {
@@ -659,8 +674,13 @@ fn fit(items: &[String], total: usize, budget: &mut usize) -> usize {
         used += item.len() + 1;
         shown += 1;
     }
+    let short = if shown < total {
+        reserve.saturating_sub(*budget)
+    } else {
+        0
+    };
     *budget = budget.saturating_sub(used);
-    shown
+    (shown, short)
 }
 
 fn more_line(hidden: usize) -> String {
@@ -1203,7 +1223,7 @@ fn outcome_line(outcome: &TurnActionOutcome) -> String {
     }
     if let Some(result_ref) = outcome.result_ref.as_deref() {
         line.push_str(" -> ");
-        line.push_str(&field(result_ref, TEXT_BYTES));
+        line.push_str(&field(&crate::mcp_server::safe_result_ref(result_ref), TEXT_BYTES));
     }
     line
 }

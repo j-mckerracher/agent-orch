@@ -72,6 +72,8 @@ const globalOption = (live: boolean): TargetOption => ({
 // crates/orchestrator-daemon/src/api_workstreams.rs, stable by design. It is not a target; Global is.
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
+// Reads after a running turn ends, while one of its outcomes is still open. See the poll effect.
+const SETTLE_READS = 5;
 const FLASH_CLASS = "ws-action-card--flash";
 const FLASH_MS = 2000;
 const ATTACHMENTS_READING = "Attachments are still being read. Send once they appear under the message.";
@@ -520,11 +522,27 @@ function Conversation({
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
   const transcriptEntries = transcript.status === "ok" ? transcript.data.entries : EMPTY_ENTRIES;
+  // A turn's decisions can settle after it ends (the autonomy pass runs then), so a few reads follow the end
+  // while one of its outcomes is still open. The count is bounded: a card nobody decides never polls forever.
+  const settleOutcomes = transcript.status === "ok" && turn ? (transcript.data.actionOutcomes?.[turn.id] ?? []) : [];
+  const settleOpen = settleOutcomes.some(
+    (outcome) => outcome.disposition === "pending_approval" || outcome.disposition === "approved",
+  );
+  const [settleReads, setSettleReads] = useState(0);
+  const turnWasRunning = useRef(running);
   useEffect(() => {
-    if (!running && !awaitingDaemon) return;
-    const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
+    if (turnWasRunning.current && !running) setSettleReads(settleOpen ? SETTLE_READS : 0);
+    turnWasRunning.current = running;
+  }, [running, settleOpen]);
+  useEffect(() => {
+    const settling = !running && settleReads > 0;
+    if (!running && !awaitingDaemon && !settling) return;
+    const timer = setTimeout(() => {
+      setSettleReads((value) => Math.max(0, value - 1));
+      setNonce((value) => value + 1);
+    }, POLL_MS);
     return () => clearTimeout(timer);
-  }, [running, awaitingDaemon, nonce]);
+  }, [running, awaitingDaemon, nonce, settleReads]);
   // Clear the "Waiting for the orchestrator's reply" receipt once its named turn is finished,
   // even when a later turn (such as a wake turn) has already become the latest turn. The ID is kept
   // until its action is done, so a turn that ends while the action is still pending still clears it.

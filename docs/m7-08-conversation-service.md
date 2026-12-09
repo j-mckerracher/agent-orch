@@ -96,7 +96,7 @@ Names are proposals so concurrent daemon work does not collide; no new
   next turns' snapshots show the outcomes of the three newest replies under "Outcomes of
   your recent replies". Each turn that had an action carries `action_outcomes` on its
   `turn_completed` entry (DPES-1359): one object per action, in block order, with
-  `disposition` (`executed`, `pending_approval`, `approved`, `refused` or `parse_failed`)
+  `disposition` (`executed`, `pending_approval`, `approved`, `refused`, `failed` or `parse_failed`)
   and `position`, `kind`, `reason`, `proposal_id` and `result_ref` where they apply. An
   action that became a proposal reads its current state, so an approval or an execution
   shows on the next read. A `turn_completed` entry carries the same `action_block` when
