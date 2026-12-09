@@ -791,7 +791,13 @@ impl Shared {
         };
         let block = match parse_block(&held, block_scope(target, level.as_ref())) {
             Ok(block) => block,
-            Err(error) => return Disposition::refused(error.code()),
+            Err(error) => {
+                let reason = error.code();
+                if let Err(record) = self.store.record_in_turn_parse_failure(turn_id, &reason) {
+                    eprintln!("orchestrator-daemon: cannot record an in-turn action: {record}");
+                }
+                return Disposition::refused(reason);
+            }
         };
         let mut hits = Vec::new();
         let block = self.checked_block(target, turn_id, level.as_ref(), block, &mut hits);
@@ -800,9 +806,6 @@ impl Shared {
                 eprintln!("orchestrator-daemon: cannot record a depth cap hit: {error}");
             }
         }
-        if let Some(rejection) = block.rejections().first() {
-            return Disposition::refused(rejection.line());
-        }
         // A split is settled as a reply that proposed one settles it, so its nudge is not shown again.
         let splits = block
             .actions()
@@ -810,6 +813,7 @@ impl Shared {
             .any(|action| action.kind() == ActionKind::WorkstreamCreate);
         let card = match self.store.store_in_turn_proposal(turn_id, block) {
             Ok(InTurnStored::Card(card)) => card,
+            Ok(InTurnStored::Refused(reason)) => return Disposition::refused(reason),
             Ok(InTurnStored::TurnClosed) => return Disposition::refused(TURN_CLOSED_REASON),
             Ok(InTurnStored::Full) => return Disposition::refused(PROPOSAL_LIMIT_REASON),
             Err(_) => return failed(STORE_FAILED_REASON),

@@ -57,7 +57,8 @@ impl ActionDisposition {
 /// One entry of a turn's ledger, as the daemon reports it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnActionOutcome {
-    /// Where the action stood in the block as written. `None` for a line about the whole block.
+    /// Where the action stood in the block as written. `None` for a line about the whole block,
+    /// or for an action a turn proposed in-turn (DPES-1360), which stands in no block.
     pub position: Option<usize>,
     /// The action's kind. `None` for a line about the whole block.
     pub kind: Option<String>,
@@ -88,10 +89,10 @@ pub(crate) struct StoredOutcome {
 }
 
 impl StoredOutcome {
-    /// The action at `position` that became the proposal `proposal_id`.
-    fn linked(position: usize, proposal_id: &str) -> Self {
+    /// The action at `position` (none if proposed in-turn) that became `proposal_id`.
+    pub(crate) fn linked(position: Option<usize>, proposal_id: &str) -> Self {
         Self {
-            position: Some(position),
+            position,
             kind: None,
             proposal_id: Some(proposal_id.to_owned()),
             disposition: None,
@@ -125,7 +126,7 @@ pub(crate) fn stored_ledger(block: &ActionBlock, proposals: &[String]) -> Vec<St
         .positions()
         .iter()
         .zip(proposals)
-        .map(|(&position, id)| StoredOutcome::linked(position, id));
+        .map(|(&position, id)| StoredOutcome::linked(Some(position), id));
     let mut ledger: Vec<StoredOutcome> = linked.chain(refusals(block)).collect();
     ledger.sort_by_key(|entry| entry.position);
     ledger
@@ -174,6 +175,35 @@ pub(crate) fn block_outcome(disposition: ActionDisposition, reason: &str) -> Sto
     StoredOutcome::unlinked(None, None, disposition, reason)
 }
 
+/// The most entries a turn's in-turn proposals may write to its ledger (DPES-1360). Each entry is
+/// small, so the ledger stays well inside its column with the entries its block adds.
+pub(crate) const MAX_IN_TURN_LEDGER_ENTRIES: usize = 16;
+
+/// The entries of an action a turn proposed in-turn (DPES-1360). It stands in no block, so it has
+/// no position, and its kind names it.
+pub(crate) fn unpositioned(entries: impl Iterator<Item = StoredOutcome>) -> Vec<StoredOutcome> {
+    entries
+        .map(|entry| StoredOutcome {
+            position: None,
+            ..entry
+        })
+        .collect()
+}
+
+/// The entries a turn's ledger stores so far, in order: those its in-turn proposals wrote, which
+/// the entries of its block follow when it completes. Empty when it has none.
+pub(crate) fn stored_entries(turn: &ConversationTurn) -> Result<Vec<StoredOutcome>, StoreError> {
+    let Some(stored) = turn.action_outcomes.as_deref() else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(stored).map_err(|error| {
+        corrupt(format!(
+            "turn {} has a malformed action ledger: {error}",
+            turn.id
+        ))
+    })
+}
+
 /// The ledger as its column stores it.
 pub(crate) fn encode_ledger(ledger: &[StoredOutcome]) -> Result<String, StoreError> {
     serde_json::to_string(ledger)
@@ -187,15 +217,7 @@ impl SqliteStore {
         &self,
         turn: &ConversationTurn,
     ) -> Result<Vec<TurnActionOutcome>, StoreError> {
-        let Some(stored) = turn.action_outcomes.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let entries: Vec<StoredOutcome> = serde_json::from_str(stored).map_err(|error| {
-            corrupt(format!(
-                "turn {} has a malformed action ledger: {error}",
-                turn.id
-            ))
-        })?;
+        let entries = stored_entries(turn)?;
         entries
             .into_iter()
             .map(|entry| self.read_outcome(&turn.id, entry))
