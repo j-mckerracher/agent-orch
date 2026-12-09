@@ -2,7 +2,8 @@ name: linux trial
 
 # A trial, not a gate: do the Rust workspace's tests build and pass on Linux? If they do, the Windows and macOS legs
 # that only repeat portable tests can move to Linux, which costs a fraction per minute. No branch protection rule
-# requires this check. It runs nightly, on demand, and on a pull request that edits this file. See docs/release-ci.md.
+# requires this check, and a failing test does not fail it: the job lists the failed tests in its summary and warns.
+# It runs nightly, on demand, and on a pull request that edits this file. See docs/release-ci.md.
 
 on:
   pull_request:
@@ -22,7 +23,8 @@ jobs:
   tests:
     name: "linux trial: ${{ matrix.leg.name }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # The daemon leg took 100 minutes on its first run.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -84,7 +86,25 @@ jobs:
 
       - name: Tests
         env:
+          LEG: ${{ matrix.leg.name }}
           LEG_ARGS: ${{ matrix.leg.args }}
         run: |
           read -ra leg_args <<< "$LEG_ARGS"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-fail-fast "${leg_args[@]}"
+          log="$RUNNER_TEMP/cargo-test.log"
+          set +e
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-fail-fast "${leg_args[@]}" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          failed=$(sed -nE 's/^test (.+) \.\.\. FAILED$/\1/p' "$log" | sort -u)
+          {
+            echo "## Linux trial: $LEG"
+            echo
+            echo "cargo test exit code: $status"
+            if [ -n "$failed" ]; then
+              echo
+              echo "Failed tests:"
+              echo
+              while read -r name; do echo "- \`$name\`"; done <<< "$failed"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then echo "::warning title=linux trial ($LEG)::cargo test exited $status; the job summary lists the failed tests"; fi
