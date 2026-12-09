@@ -316,7 +316,8 @@ pub(crate) trait ActionProposals: Send + Sync {
 }
 
 /// What became of one action a turn proposed, as the model reads it. `outcome` is `executed`,
-/// `pending_approval`, `refused` or `failed`.
+/// `approved`, `pending_approval`, `refused`, `failed`, or `unknown`: stored as `proposal_id`, its
+/// state unreadable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Disposition {
     pub(crate) outcome: &'static str,
@@ -324,6 +325,13 @@ pub(crate) struct Disposition {
     pub(crate) reason: Option<String>,
     pub(crate) result_ref: Option<String>,
 }
+
+/// The most bytes of a disposition's reason and of its result_ref the model reads (DPES-1360).
+const MAX_DISPOSITION_REASON_BYTES: usize = 300;
+const MAX_DISPOSITION_REF_BYTES: usize = 200;
+/// The room a disposition's reply line takes at most, reserved before the action runs. The bounds
+/// above fit it with JSON escaping, the ids and the JSON-RPC frame.
+const DISPOSITION_BYTES: usize = 4 * 1024;
 
 impl Disposition {
     /// An action the daemon did not store, for the reason it names.
@@ -337,11 +345,20 @@ impl Disposition {
     }
 
     fn json(&self) -> Value {
+        // Read as recent_proposals reads its rows: redacted, and bounded.
+        let reason = self
+            .reason
+            .as_deref()
+            .map(|reason| field(&redact_text(reason), MAX_DISPOSITION_REASON_BYTES));
+        let result_ref = self
+            .result_ref
+            .as_deref()
+            .map(|result_ref| field(&safe_result_ref(result_ref), MAX_DISPOSITION_REF_BYTES));
         json!({
             "disposition": self.outcome,
             "proposal_id": self.proposal_id,
-            "reason": self.reason,
-            "result_ref": self.result_ref,
+            "reason": reason,
+            "result_ref": result_ref,
         })
     }
 }
@@ -622,7 +639,10 @@ impl Turn<'_> {
             "tools/list" => Ok(json!({ "tools": tools_for(self.view.proposes()) })),
             "tools/call" => {
                 let result = self.call(params);
-                successful_read = result.is_ok();
+                // An action is a write, so a call that proposes one is not the turn's live read.
+                let proposes = params.and_then(|params| params.get("name")).and_then(Value::as_str)
+                    == Some(PROPOSE_TOOL);
+                successful_read = result.is_ok() && !proposes;
                 result
             }
             _ => Err(Fail::MethodNotFound),
@@ -732,10 +752,16 @@ impl Turn<'_> {
 
     /// One action proposed through `propose_action` (DPES-1360): the turn's proposer checks it,
     /// stores its card, and runs it at once when its bounds allow. A turn not offered the tool has
-    /// no proposer, so the call is the unknown tool it would be.
+    /// no proposer, so the call is the unknown tool it would be. The reply's room is reserved before
+    /// the proposer runs, so an action that ran is never answered with `limit reached`.
     fn propose_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
         let action = arguments.get("action").ok_or(Fail::Invalid)?;
+        if DISPOSITION_BYTES > self.limits.max_response
+            || self.sent + DISPOSITION_BYTES > self.limits.max_total
+        {
+            return Err(Fail::Limit);
+        }
         Ok(proposals
             .propose(&self.view.turn_id, self.target, action)
             .json())
@@ -1996,8 +2022,10 @@ fn propose_tool() -> Value {
         "description": "Propose one orchestrator action now, as one action of an action \
             block: kind, its fields and why. The daemon checks it, stores its card and runs it \
             when its bounds allow, then returns its disposition: executed (with result_ref), \
-            pending_approval (it waits in Review for the user), refused (with reason) or failed \
-            (with reason). Say only what the disposition says.",
+            approved (the user approved it; it runs when work resumes), pending_approval (it \
+            waits in Review for the user), refused (with reason), failed (with reason) or unknown \
+            (stored as proposal_id, its state unreadable: do not propose it again). Say only what \
+            the disposition says.",
         "annotations": {"readOnlyHint": false},
         "inputSchema": {
             "type": "object",

@@ -1163,6 +1163,7 @@ impl ConversationRuntime for AgentRuntime {
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
+        let mut own_tools: Option<String> = None;
         let (launch, run, turn_dir, stdin) = if selected.agent == GITHUB_COPILOT {
             // A private directory per turn holds the usage file (never in a repository).
             // Non-Full turns also run in that empty directory; a Full turn with a repo or home
@@ -1198,6 +1199,7 @@ impl ConversationRuntime for AgentRuntime {
             let dir = TurnDir::create(&scratch).map_err(|_| RuntimeFailure::Failed)?;
             // The turn's server has a name of its own, which no user definition can shadow or disable.
             let server = mcp.as_ref().map(|_| omp_mcp_server_name());
+            own_tools = server.as_deref().map(omp_tool_prefix);
             let wiring = mcp.as_ref().map(|(_, wiring)| wiring);
             stage_omp_dir(&mode, dir.path(), server.as_deref().zip(wiring))
                 .map_err(|_| RuntimeFailure::Failed)?;
@@ -1284,6 +1286,7 @@ impl ConversationRuntime for AgentRuntime {
             timeout: self.config.turn_timeout,
             cancelled: cancelled.clone(),
             cmd_rx,
+            own_tools,
             agents: self.config.agents.clone(),
             run,
             _turn_dir: turn_dir,
@@ -1537,6 +1540,10 @@ impl TurnControl for Control {
     fn interrupt(&self) {
         self.cancelled.store(true, Ordering::Release);
         let _ = self.cmd_tx.try_send(TurnCommand::Interrupt);
+    }
+
+    fn request_sync(&self) -> Option<std::sync::mpsc::Receiver<()>> {
+        crate::turn_command::request_sync(&self.cmd_tx)
     }
 }
 
@@ -1934,8 +1941,10 @@ const ACTION_RULE_FENCE: &str = concat!(
     "happened until a later snapshot shows it."
 );
 const ACTION_RULE_TOOL: &str = concat!(
-    "To act, call propose_action once for each action. ",
-    "Say only what its returned disposition says, and do not also write that action in a block."
+    "To act, call propose_action once for each standalone action. ",
+    "Say only what its returned disposition says, and do not also write that action in a block. ",
+    "A create and the actions linked to it by workstream_ref go in the reply's one action block ",
+    "instead, because each call is checked on its own.",
 );
 
 /// [`INSTRUCTIONS_WITH_ACTIONS`] for a turn offered `propose_action` (DPES-1360): the same text
@@ -2342,6 +2351,9 @@ struct Turn {
     timeout: Duration,
     cancelled: Arc<AtomicBool>,
     cmd_rx: tokio::sync::mpsc::Receiver<TurnCommand>,
+    /// The name prefix of the turn's own MCP tools, as its agent names them (OMP's per-turn server).
+    /// A call to one of them is the app's own, never a web read.
+    own_tools: Option<String>,
     /// Registry of running agents; see `api_conversation_orphans`.
     agents: PathBuf,
     /// The Copilot run directory, held until the turn's handle drops.
@@ -2527,6 +2539,8 @@ pub(crate) struct Run<'a> {
     pub(crate) cancelled: &'a AtomicBool,
     pub(crate) commands: &'a mut tokio::sync::mpsc::Receiver<TurnCommand>,
     pub(crate) steers: Option<&'a ConversationSteerRoute>,
+    /// The name prefix of the turn's own MCP tools (see [`Turn::own_tools`]).
+    pub(crate) own_tools: Option<&'a str>,
 }
 
 /// State a turn keeps while its events are pumped: what the reply says, and what it cost. A
@@ -2589,6 +2603,7 @@ pub(crate) async fn pump(
         cancelled,
         commands,
         steers,
+        own_tools,
     } = run;
     let mut deadline = Instant::now() + timeout;
     let mut cmd_open = true;
@@ -2616,6 +2631,7 @@ pub(crate) async fn pump(
                 &mut deadline,
                 out,
                 state,
+                own_tools,
             )
             .await
             {
@@ -2629,6 +2645,17 @@ pub(crate) async fn pump(
                     let _ = handle.cancel().await;
                     drain(handle, out, state);
                     return Ended::Stopped;
+                }
+                Some(TurnCommand::Sync(reply)) => {
+                    let ended = sync_events(
+                        handle, agent, ends, timeout, &mut deadline, out, state, own_tools,
+                    )
+                    .await;
+                    let _ = reply.send(());
+                    if let Some(ended) = ended {
+                        return ended;
+                    }
+                    continue;
                 }
                 None => {
                     cmd_open = false;
@@ -2665,6 +2692,7 @@ pub(crate) async fn pump(
             &mut deadline,
             out,
             state,
+            own_tools,
         )
         .await
         {
@@ -2687,6 +2715,7 @@ async fn deliver_steer(
     deadline: &mut Instant,
     out: &dyn TurnOutput,
     state: &mut PumpState,
+    own_tools: Option<&str>,
 ) -> Option<Ended> {
     let mut ended = None;
     let answer = match tokio::time::timeout(STEER_ANSWER_TIMEOUT, handle.steer(&request.message))
@@ -2694,8 +2723,10 @@ async fn deliver_steer(
     {
         Ok(Ok(disposition)) => {
             for event in handle.take_buffered_events() {
-                if let Some(stop) = apply(event, handle, agent, ends, timeout, deadline, out, state)
-                    .await
+                if let Some(stop) = apply(
+                    event, handle, agent, ends, timeout, deadline, out, state, own_tools,
+                )
+                .await
                 {
                     ended = Some(stop);
                     break;
@@ -2727,6 +2758,7 @@ async fn apply(
     deadline: &mut Instant,
     out: &dyn TurnOutput,
     state: &mut PumpState,
+    own_tools: Option<&str>,
 ) -> Option<Ended> {
     // Diagnostic stderr neither changes the turn nor drains usage.
     if matches!(event, AgentEvent::StderrLine { .. }) {
@@ -2784,7 +2816,7 @@ async fn apply(
             summary,
         } => {
             // Marked before the tool row is stored, which the event cap can refuse.
-            if is_web_tool(&name) && out.mark_web_read().is_err() {
+            if is_untrusted_tool(&name, own_tools) && out.mark_web_read().is_err() {
                 out.fail(RuntimeFailure::Failed);
                 let _ = handle.cancel().await;
                 drain(handle, out, state);
@@ -2842,6 +2874,52 @@ fn drain(handle: &mut dyn AgentHandle, out: &dyn TurnOutput, state: &mut PumpSta
     if !reports.is_empty() {
         out.usage(reports);
     }
+}
+
+/// Applies the agent events the turn has read and not yet applied, in order (DPES-1360), so a
+/// proposal checked after this sees the trust state they set. `Some` ends the pump, as [`apply`] does.
+#[allow(clippy::too_many_arguments)]
+async fn sync_events(
+    handle: &mut dyn AgentHandle,
+    agent: &'static str,
+    ends: Ends,
+    timeout: Duration,
+    deadline: &mut Instant,
+    out: &dyn TurnOutput,
+    state: &mut PumpState,
+    own_tools: Option<&str>,
+) -> Option<Ended> {
+    loop {
+        let event = match tokio::time::timeout(Duration::ZERO, handle.next_event()).await {
+            Err(_) => return None,
+            Ok(Ok(Some(event))) => event,
+            Ok(Ok(None)) => {
+                flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                return Some(Ended::Exited);
+            }
+            Ok(Err(error)) => {
+                flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                let _ = handle.cancel().await;
+                drain(handle, out, state);
+                out.fail_turn(agent, Some(&error.to_string()));
+                return Some(Ended::Stopped);
+            }
+        };
+        if let Some(ended) = apply(
+            event, handle, agent, ends, timeout, deadline, out, state, own_tools,
+        )
+        .await
+        {
+            return Some(ended);
+        }
+    }
+}
+
+/// Whether a tool the agent started reads web or external content ([`is_web_tool`]), except one of
+/// the turn's own MCP tools, which only the app answers (DPES-1360).
+fn is_untrusted_tool(name: &str, own_tools: Option<&str>) -> bool {
+    is_web_tool(name)
+        && !own_tools.is_some_and(|prefix| name.to_ascii_lowercase().starts_with(prefix))
 }
 
 /// The prompt size a usage report names: its input plus the cached input it read or wrote. `None`
@@ -3003,6 +3081,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
                 cancelled: &turn.cancelled,
                 commands: &mut turn.cmd_rx,
                 steers: steers.as_ref(),
+                own_tools: turn.own_tools.as_deref(),
             },
             sink,
             &mut state,
@@ -3181,6 +3260,11 @@ fn omp_mcp_overlay(server: &str, propose: bool) -> String {
 fn omp_mcp_server_name() -> String {
     let id = Uuid::new_v4().simple().to_string();
     format!("mcao_{}", &id[..8])
+}
+
+/// The name prefix OMP gives the tools of a turn's MCP server: `mcp__<server>_`, then the tool name.
+fn omp_tool_prefix(server: &str) -> String {
+    format!("mcp__{server}_")
 }
 
 /// Starts an OMP chat process with `env` in its environment, and sends it the turn's message, which
@@ -4428,6 +4512,7 @@ mod tests {
                 cancelled: &cancelled,
                 commands: &mut commands,
                 steers: None,
+                own_tools: None,
             },
             &one_shot,
             &mut state,
@@ -4453,6 +4538,7 @@ mod tests {
                 cancelled: &cancelled,
                 commands: &mut commands,
                 steers: None,
+                own_tools: None,
             },
             &session,
             &mut state,

@@ -1156,10 +1156,13 @@ impl SqliteStore {
             let turn = load_turn(&mut transaction, &turn_id)
                 .await?
                 .ok_or(ConversationError::TurnNotFound)?;
-            let block_tasks = match &block {
+            let mut block_tasks = match &block {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
+            // A card the turn proposed in-turn names its tasks too, so a turn that only used tools keeps
+            // the pull requests of the tasks it acted on (DPES-1360).
+            block_tasks.extend(in_turn_task_ids(&mut transaction, &turn).await?);
             let (outcome, effective, rejections, ledger) = match block {
                 TurnBlock::None => (None, Vec::new(), None, Vec::new()),
                 TurnBlock::Stripped => (
@@ -1324,8 +1327,8 @@ impl SqliteStore {
         })
     }
 
-    /// The newest `limit` completed turns of `target`, newest first.
-    pub(crate) fn recent_completed_turns(
+    /// The newest `limit` turns of `target` that ended (completed, failed or cancelled), newest first.
+    pub(crate) fn recent_ended_turns(
         &self,
         target: &ConversationTarget,
         limit: usize,
@@ -1336,8 +1339,8 @@ impl SqliteStore {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 turn_columns!(),
-                " FROM conversation_turns WHERE conversation_id = ? AND state = 'completed' \
-                 ORDER BY rowid DESC LIMIT ?"
+                " FROM conversation_turns WHERE conversation_id = ? \
+                 AND state IN ('completed', 'failed', 'cancelled') ORDER BY rowid DESC LIMIT ?"
             ))
             .bind(conversation_id)
             .bind(limit)
@@ -1833,17 +1836,41 @@ fn rejection_lines(block: &ActionBlock) -> Option<String> {
 }
 
 fn block_task_ids(block: &ActionBlock) -> Vec<String> {
-    block
-        .actions()
-        .iter()
-        .filter_map(|action| match action {
-            Action::WorkstreamLinkTask(link) => Some(link.task_id.clone()),
-            other => other
-                .target_task()
-                .or_else(|| other.routed_request())
-                .map(str::to_owned),
-        })
-        .collect()
+    block.actions().iter().filter_map(action_name).collect()
+}
+
+/// The task or routed request an action names, whose pull request links a turn keeps (DPES-1108).
+fn action_name(action: &Action) -> Option<String> {
+    match action {
+        Action::WorkstreamLinkTask(link) => Some(link.task_id.clone()),
+        other => other
+            .target_task()
+            .or_else(|| other.routed_request())
+            .map(str::to_owned),
+    }
+}
+
+/// The names of the cards a turn proposed in-turn (DPES-1360), read from the actions its ledger links.
+async fn in_turn_task_ids(
+    connection: &mut sqlx::SqliteConnection,
+    turn: &ConversationTurn,
+) -> Result<Vec<String>, ConversationError> {
+    let mut names = Vec::new();
+    for entry in stored_entries(turn)? {
+        let Some(proposal_id) = entry.proposal_id else {
+            continue;
+        };
+        let params: Option<String> =
+            sqlx::query_scalar("SELECT params_json FROM action_proposals WHERE id = ?")
+                .bind(&proposal_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if let Some(action) = params.and_then(|params| serde_json::from_str::<Action>(&params).ok())
+        {
+            names.extend(action_name(&action));
+        }
+    }
+    Ok(names)
 }
 
 pub(crate) fn corrupt(detail: String) -> StoreError {

@@ -231,4 +231,13 @@ describe("Autonomy switches", () => {
     expect(fake.callsTo("settings.set")).toEqual([{ method: "settings.set", params: { idempotency_key: expect.any(String), question_stance: "always_decide" } }]);
     expect(screen.getByRole("radio", { name: "Always decide and log" })).toBeChecked();
   });
+
+  it("autonomy_chat_tools_switch_describes_proposed_actions_and_their_bounds_not_read_only_tools", async () => {
+    const { services } = await connected(ALL);
+    renderSettingsPage(services, "permissions");
+    const row = (await screen.findByRole("switch", { name: MCP_LABEL })).closest<HTMLElement>(".settings-switch");
+    expect(row).toHaveTextContent("it can propose actions while it answers");
+    expect(row).toHaveTextContent("waits in Review for your approval");
+    expect(row).not.toHaveTextContent("cannot change anything");
+  });
 });

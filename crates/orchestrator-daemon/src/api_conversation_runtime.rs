@@ -284,6 +284,13 @@ pub(crate) trait TurnControl: Send {
     fn interrupt(&self) {
         self.cancel();
     }
+
+    /// Asks the turn to apply the agent events it has read so far (DPES-1360). The receiver is
+    /// answered once they are applied. `None` for a turn that cannot be asked: a session is never
+    /// offered the action tool, so it is never asked.
+    fn request_sync(&self) -> Option<std::sync::mpsc::Receiver<()>> {
+        None
+    }
 }
 pub(crate) enum SteerResult {
     Native(ConversationTurn, ConversationEntry),
@@ -604,6 +611,14 @@ impl Shared {
                     );
                 }
                 self.controls().remove(turn_id);
+                let mut proposals = proposals;
+                // In-turn cards still pending were not run at admission, so they are checked here,
+                // when the turn's trust state is final (DPES-1360).
+                for id in self.store.in_turn_pending_cards(turn_id).unwrap_or_default() {
+                    if !proposals.contains(&id) {
+                        proposals.push(id);
+                    }
+                }
                 if !proposals.is_empty() {
                     self.queue_completed(turn_id, proposals);
                 }
@@ -823,13 +838,33 @@ impl Shared {
             self.split_nudges
                 .settle(id, turn_id, true, unix_now_ms());
         }
-        if let Some(run) = self.on_in_turn_card.get() {
-            run(turn_id, &card);
+        // The autonomy pass reads the trust state the agent events of the turn set, so it runs only
+        // once those events are applied. A turn that cannot confirm that leaves the card pending.
+        if self.sync_turn(turn_id) {
+            if let Some(run) = self.on_in_turn_card.get() {
+                run(turn_id, &card);
+            }
         }
         match self.store.action_proposal(&card) {
             Ok(Some(proposal)) => disposition_of(&proposal),
-            _ => failed(STORE_FAILED_REASON),
+            // The card is stored, so its id is known. Only its state could not be read.
+            _ => Disposition {
+                outcome: "unknown",
+                proposal_id: Some(card),
+                reason: Some(STATE_UNREADABLE_REASON.to_owned()),
+                result_ref: None,
+            },
         }
+    }
+
+    /// Whether the turn applied the agent events it had read before this call (DPES-1360). A card's
+    /// autonomy check reads what those events set, so a turn that cannot confirm it answers `false`.
+    fn sync_turn(&self, turn_id: &str) -> bool {
+        let answer = self
+            .controls()
+            .get(turn_id)
+            .and_then(|control| control.request_sync());
+        answer.is_some_and(|answer| answer.recv_timeout(SYNC_TIMEOUT).is_ok())
     }
 }
 
@@ -860,6 +895,13 @@ const PROPOSAL_LIMIT_REASON: &str =
     "proposal_limit_exceeded: the turn or its conversation holds the most cards it may.";
 const STORE_FAILED_REASON: &str =
     "store_unavailable: the action could not be stored, so it did not run.";
+/// What a stored card that could not be read back says. The reply names the card, so it is not proposed again.
+const STATE_UNREADABLE_REASON: &str = concat!(
+    "state_unreadable: the action was stored as this proposal, but its state could not be read. ",
+    "Do not propose it again.",
+);
+/// How long a proposal waits for its turn to apply the agent events it has read (DPES-1360).
+const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// What a card waiting in Review says in its disposition.
 const PENDING_REASON: &str = "Waiting in Review: the user must approve this card before it runs.";
 /// An approved card whose pass deferred its run, which the daemon finishes when work resumes.
@@ -887,7 +929,7 @@ fn disposition_of(proposal: &ActionProposal) -> Disposition {
             }
         }
         ProposalState::Pending => ("pending_approval", Some(PENDING_REASON.to_owned())),
-        ProposalState::Approved => ("failed", Some(DEFERRED_REASON.to_owned())),
+        ProposalState::Approved => ("approved", Some(DEFERRED_REASON.to_owned())),
         ProposalState::Failed if proposal.denial.is_some() => ("refused", failure_words(proposal)),
         ProposalState::Failed => ("failed", failure_words(proposal)),
         ProposalState::Rejected | ProposalState::Superseded | ProposalState::Expired => {
@@ -1706,6 +1748,17 @@ impl ConversationService {
         self.shared.clone()
     }
 
+    /// Registers `control` as the running turn's control, as a launch does, so a test can answer the
+    /// sync requests of that turn's in-turn proposals (DPES-1360).
+    #[cfg(test)]
+    pub(crate) fn register_turn_control_for_tests(
+        &self,
+        turn_id: &str,
+        control: Box<dyn TurnControl>,
+    ) {
+        self.shared.controls().insert(turn_id.to_owned(), control);
+    }
+
     /// See [`ConversationRuntime::prepare`].
     pub(crate) fn prepare(&self, choice: Option<&Choice>) -> Result<(), RpcError> {
         self.runtime.prepare(choice)
@@ -2247,11 +2300,16 @@ impl ConversationService {
             _ if unmarked => Some(RuntimeFailure::Failed),
             Err(failure) => Some(failure),
             Ok(launched) => {
-                self.launch(
-                    &identity, choice, launched, target, turn_id, text, actions, wake, block,
-                    routed, images, files,
-                )
-                .or_else(|| record.and_then(|permission| self.record_launched(turn_id, permission)))
+                // The permission is recorded before the agent starts, so a proposal it makes at once
+                // finds the turn's authority (DPES-1360).
+                record
+                    .and_then(|permission| self.record_launched(turn_id, permission))
+                    .or_else(|| {
+                        self.launch(
+                            &identity, choice, launched, target, turn_id, text, actions, wake,
+                            block, routed, images, files,
+                        )
+                    })
             }
         };
         if let Some(failure) = failure {
@@ -2530,9 +2588,9 @@ impl ConversationService {
         Some(counts)
     }
 
-    /// Record the level of a turn whose agent has just started. A store error
-    /// stops the agent and fails the turn, so nothing runs unrecorded. Returns
-    /// the failure code, or `None` when the level was recorded.
+    /// Record the level of a turn before its agent starts, so a proposal the agent makes at once
+    /// finds the turn's authority (DPES-1360). A store error fails the turn before anything runs.
+    /// Returns the failure code, or `None` when the level was recorded.
     fn record_launched(&self, turn_id: &str, permission: TurnPermission) -> Option<RuntimeFailure> {
         if self
             .shared

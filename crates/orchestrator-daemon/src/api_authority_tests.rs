@@ -19,7 +19,7 @@ use super::actions_task_tests::{
 };
 use super::actions_tests::{call, new_api, proposal, resolve};
 use super::authority::{AUTONOMOUS_ACTOR, WAKE_AUTONOMOUS_ACTOR};
-use super::conversation_runtime::{level_may_act_unattended, offers_action_tool};
+use super::conversation_runtime::{level_may_act_unattended, offers_action_tool, TurnControl};
 use super::*;
 use crate::mcp_relay::SECRET_ENV;
 use crate::mcp_server::{McpTurnServer, McpView, HELLO_KEY};
@@ -2030,10 +2030,27 @@ fn an_undeclared_repository_card_after_the_turn_cap_reports_undeclared_under_alw
     );
 }
 
+/// The control of a running turn whose agent has applied every event it reported, so each sync a
+/// proposal asks for is answered at once (DPES-1360).
+struct AppliedTurn;
+
+impl TurnControl for AppliedTurn {
+    fn cancel(&self) {}
+
+    fn request_sync(&self) -> Option<std::sync::mpsc::Receiver<()>> {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        reply.send(()).ok()?;
+        Some(answer)
+    }
+}
+
 /// Proposes one action in-turn, as the turn's `propose_action` call does, and returns its
 /// disposition.
 fn in_turn(api: &DaemonApi, turn: &str, action: &str) -> crate::mcp_server::Disposition {
     let action: Value = serde_json::from_str(action).unwrap();
+    // The turn's agent is running, so its pump answers the sync its proposals ask for.
+    api.conversations
+        .register_turn_control_for_tests(turn, Box::new(AppliedTurn));
     api.conversations
         .action_proposals()
         .propose(turn, &ConversationTarget::Global, &action)

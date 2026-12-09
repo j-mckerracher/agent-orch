@@ -1059,7 +1059,7 @@ export interface ConversationWireEntry {
   action_block?: ActionBlockWire | null;
   /** Stored rejection details for the completed action block. Absent when none or on older daemons. */
   action_rejections?: string | null;
-  /** The outcome of each action in the completed block, in block order (DPES-1359). Absent when it had none or on older daemons. */
+  /** The outcome of each action in the turn's ledger, in block order (DPES-1359). Set on each ended turn: completed, failed or cancelled (DPES-1360). Absent when it had none or on older daemons. */
   action_outcomes?: ActionOutcomeWire[];
   /**
    * Set on a `turn_completed` entry when the turn acted on or reported tasks with a recorded pull request (DPES-1108).

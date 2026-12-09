@@ -10,7 +10,9 @@ use orchestrator_core::orchestrator_action::{ActionBlock, BlockError};
 use serde::{Deserialize, Serialize};
 
 use crate::sqlite_actions::{ActionProposal, ProposalState, DEPENDENCY_NOT_EXECUTED};
-use crate::sqlite_conversations::{corrupt, ConversationTarget, ConversationTurn};
+use crate::sqlite_conversations::{
+    corrupt, ConversationError, ConversationTarget, ConversationTurn,
+};
 use crate::{SqliteStore, StoreError};
 
 /// The reason a block the store kept nothing from is recorded with, when no action was refused.
@@ -81,7 +83,7 @@ pub(crate) struct StoredOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    proposal_id: Option<String>,
+    pub(crate) proposal_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     disposition: Option<ActionDisposition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,17 +226,40 @@ impl SqliteStore {
             .collect()
     }
 
-    /// The ledgers of the newest `replies` completed turns of `target`, newest first. Each is empty
-    /// when its turn had no action block.
+    /// The ledgers of the newest `replies` turns of `target` that ended, newest first: completed,
+    /// failed or cancelled. Each is empty when its turn had no action block and no in-turn card. A
+    /// card that ran in a turn that later failed or was cancelled still shows there (DPES-1360).
     pub fn recent_reply_action_outcomes(
         &self,
         target: &ConversationTarget,
         replies: usize,
     ) -> Result<Vec<Vec<TurnActionOutcome>>, StoreError> {
-        self.recent_completed_turns(target, replies)?
+        self.recent_ended_turns(target, replies)?
             .iter()
             .map(|turn| self.turn_action_outcomes(turn))
             .collect()
+    }
+
+    /// The cards a turn proposed in-turn that are still pending, in ledger order (DPES-1360). The
+    /// completion pass checks them, so a card its admission left pending is checked once the turn's
+    /// trust state is final.
+    pub fn in_turn_pending_cards(&self, turn_id: &str) -> Result<Vec<String>, ConversationError> {
+        let Some(turn) = self.conversation_turn(turn_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut pending = Vec::new();
+        for entry in stored_entries(&turn)? {
+            let Some(proposal_id) = entry.proposal_id else {
+                continue;
+            };
+            let is_pending = self
+                .action_proposal(&proposal_id)?
+                .is_some_and(|proposal| proposal.state == ProposalState::Pending);
+            if is_pending {
+                pending.push(proposal_id);
+            }
+        }
+        Ok(pending)
     }
 
     /// One entry as it stands now. A link reads its proposal's state; a refusal is as it was stored.
