@@ -1369,6 +1369,15 @@ impl WakeService {
             )
         };
         let subject = String::from(if open.is_empty() { "idle" } else { "open_work" });
+        // A usage read that fails skips this check only, as a scope's check does. A quiet check is
+        // capped too.
+        let admitted = self
+            .store
+            .wake_usage(GLOBAL_SCOPE, now)
+            .is_ok_and(|usage| admits_heartbeat(&settings.wake_limits, &usage));
+        if !admitted {
+            return Ok(None);
+        }
         if seen && !attention {
             return Ok(Some(NewWakeRecord {
                 scope: GLOBAL_SCOPE.to_owned(),
@@ -1380,14 +1389,6 @@ impl WakeService {
                 stalled_task_id: None,
                 task_id: None,
             }));
-        }
-        // A usage read that fails skips this check only, as a scope's check does.
-        let admitted = self
-            .store
-            .wake_usage(GLOBAL_SCOPE, now)
-            .is_ok_and(|usage| admits_heartbeat(&settings.wake_limits, &usage));
-        if !admitted {
-            return Ok(None);
         }
         {
             let mut state = self.state();

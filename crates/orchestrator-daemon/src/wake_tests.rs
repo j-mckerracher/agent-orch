@@ -1996,7 +1996,19 @@ fn a_wake_turn_runs_at_the_wake_tier_and_a_user_turn_keeps_the_composer_effort()
     tick(&f);
     start_batch(&f);
     assert_eq!(effort(&f).as_deref(), Some("medium"));
-    user_send(&f, "u-1").unwrap();
+    // The UI sends the composer's choice with each message; the stored composer drives only
+    // automatic replies.
+    f.api
+        .dispatch(
+            "conversations.send",
+            json!({
+                "target": global(),
+                "text": "hello",
+                "idempotency_key": "u-1",
+                "selection": {"agent": "codex", "model": "gpt-5", "effort": "max"},
+            }),
+        )
+        .unwrap();
     assert_eq!(effort(&f).as_deref(), Some("max"));
 }
 
