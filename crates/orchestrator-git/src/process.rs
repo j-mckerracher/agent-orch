@@ -95,12 +95,12 @@ fn kill_tree(child: &mut Child) {
 
 #[cfg(windows)]
 fn kill_tree(child: &mut Child) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = Command::new("taskkill")
+    let mut taskkill = Command::new("taskkill");
+    taskkill
         .args(["/T", "/F", "/PID"])
-        .arg(child.id().to_string())
-        .creation_flags(CREATE_NO_WINDOW)
+        .arg(child.id().to_string());
+    std::os::windows::process::CommandExt::creation_flags(&mut taskkill, 0x0800_0000);
+    let _ = taskkill
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
