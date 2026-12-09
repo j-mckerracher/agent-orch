@@ -8,6 +8,7 @@ import { createServices } from "../../createServices";
 import { ALPHA, WORKSTREAM_STATE, populate } from "../../../sources/surfaces/testkit";
 import { createFixtureSources } from "../../../sources/fixtures";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
+import type { ConversationTranscript, MonitoringState, SurfaceResult } from "../../../sources/surfaces/types";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import {
   CLAUDE_CATALOG,
@@ -1942,5 +1943,153 @@ describe("pictures in the composer", () => {
     const image = await screen.findByRole("img", { name: "Attached image 1" }, { timeout: 3000 });
     expect(image).toHaveAttribute("src", `data:image/png;base64,${PNG_BASE64}`);
     expect(fake.callsTo("conversations.attachment").length).toBeGreaterThan(fetchesBeforeRestart);
+  });
+});
+
+describe("transcript reload livelock and polling guards (DPES-1314)", () => {
+  const provenance = { kind: "daemon" as const, id: "D12" as const, methods: ["conversations.get"] };
+  const monitoringProvenance = { kind: "daemon" as const, id: "D12" as const, methods: ["monitoring.get"] };
+  const okTranscript = (
+    text: string,
+    turn: ConversationTranscript["turn"] = null,
+  ): SurfaceResult<ConversationTranscript> => ({
+    status: "ok",
+    data: {
+      target: { kind: "global" },
+      entries: [
+        {
+          id: `msg-${text}`,
+          kind: "message",
+          role: "user",
+          text,
+          at: "2026-12-07T00:00:00Z",
+          turnId: "t-1",
+        },
+      ],
+      truncated: false,
+      turn,
+      proposalsMore: false,
+    },
+    provenance,
+    observedAt: new Date(0).toISOString(),
+    ageMs: 0,
+  });
+
+  const okMonitoring = (unseenCount: number): SurfaceResult<MonitoringState> => ({
+    status: "ok",
+    data: {
+      mode: "on",
+      paused: [],
+      unseen: unseenCount > 0 ? [{ target: { kind: "global" }, count: unseenCount }] : [],
+    },
+    provenance: monitoringProvenance,
+    observedAt: new Date(0).toISOString(),
+    ageMs: 0,
+  });
+
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  it("does not cancel an in-flight initial transcript when unseenHere rises twice, and runs one follow-up reload after settle (AC1)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    const services = track(build());
+    let unseenCount = 0;
+    const signals: Array<AbortSignal | undefined> = [];
+    let resolveInitial: ((value: SurfaceResult<ConversationTranscript>) => void) | null = null;
+
+    services.surfaces.monitoring.get = vi.fn(async () => okMonitoring(unseenCount));
+    services.surfaces.monitoring.ack = vi.fn(async () => {});
+    const transcriptMock = vi.fn((_target, signal?: AbortSignal) => {
+      signals.push(signal);
+      if (signals.length === 1) {
+        return new Promise<SurfaceResult<ConversationTranscript>>((resolve) => {
+          resolveInitial = resolve;
+        });
+      }
+      return Promise.resolve(okTranscript("Follow-up transcript entry"));
+    });
+    services.surfaces.conversation.transcript = transcriptMock;
+
+    render(
+      <ServicesProvider services={services}>
+        <WorkspaceView />
+      </ServicesProvider>,
+    );
+    await advance(0);
+
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(screen.getByText(/Loading conversation/)).toBeInTheDocument();
+
+    // Raise unseenHere twice via monitoring refreshes while the initial transcript load is still in flight.
+    unseenCount = 1;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await advance(0);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+
+    unseenCount = 2;
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await advance(0);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+
+    // Settle the initial load: entries render and exactly one follow-up reload runs afterward.
+    await act(async () => {
+      resolveInitial!(okTranscript("Initial transcript entry"));
+      await Promise.resolve();
+    });
+    await advance(0);
+
+    expect(screen.queryByText(/Loading conversation/)).toBeNull();
+    expect(screen.getByText("Follow-up transcript entry")).toBeInTheDocument();
+    expect(transcriptMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not start overlapping 1 s polls while a 2.5 s running transcript read is in flight (AC4)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+    const services = track(build());
+    const runningTurn: NonNullable<ConversationTranscript["turn"]> = {
+      id: "turn-running",
+      state: "running",
+      errorCode: null,
+      runtime: { name: "codex", version: "1.0.0" },
+      verified: true,
+    };
+
+    const transcriptMock = vi.fn(
+      () =>
+        new Promise<SurfaceResult<ConversationTranscript>>((resolve) => {
+          setTimeout(() => resolve(okTranscript("Streaming reply", runningTurn)), 2_500);
+        }),
+    );
+    services.surfaces.conversation.transcript = transcriptMock;
+
+    render(
+      <ServicesProvider services={services}>
+        <WorkspaceView />
+      </ServicesProvider>,
+    );
+    await advance(0);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+
+    // 1 s and 2 s elapse while the first 2.5 s read is still in flight: no overlapping poll starts.
+    await advance(1_000);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+    await advance(1_000);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+
+    // At 2.5 s the first read settles; the next poll waits a full POLL_MS (1 s) after settlement.
+    await advance(500);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+    await advance(900);
+    expect(transcriptMock).toHaveBeenCalledTimes(1);
+
+    // At 3.5 s (1 s after the first read settled), the second poll starts.
+    await advance(100);
+    expect(transcriptMock).toHaveBeenCalledTimes(2);
+
+    // While the second 2.5 s read is in flight, no third poll starts.
+    await advance(1_000);
+    expect(transcriptMock).toHaveBeenCalledTimes(2);
   });
 });

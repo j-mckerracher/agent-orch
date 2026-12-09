@@ -740,6 +740,7 @@ impl RpcHandler for DaemonApi {
             Capability::ConversationHistory,
             Capability::ConversationSelection,
             Capability::ConversationImages,
+            Capability::ConversationLightPages,
             Capability::TaskImages,
             Capability::PermissionLevels,
             Capability::ChatModes,

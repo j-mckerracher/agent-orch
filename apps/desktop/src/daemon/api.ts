@@ -810,11 +810,14 @@ export class DaemonApi {
     target: ConversationWireTarget,
     afterSequence?: number,
     epoch?: string,
+    options?: { limit?: number; metadataOnLastPage?: boolean },
   ): Promise<ConversationWirePage> {
     return this.session.request("conversations.get", {
       target: realTarget(target),
       ...(afterSequence === undefined ? {} : { after_sequence: afterSequence }),
       ...(epoch === undefined ? {} : { epoch }),
+      ...(options?.limit === undefined ? {} : { limit: options.limit }),
+      ...(options?.metadataOnLastPage === undefined ? {} : { metadata_on_last_page: options.metadataOnLastPage }),
     });
   }
 

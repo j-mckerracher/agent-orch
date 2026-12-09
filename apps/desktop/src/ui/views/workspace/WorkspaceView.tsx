@@ -334,10 +334,35 @@ function Conversation({
   const { target } = option;
   // Hidden until the tasks are listed, and at 0: no count is better than a made-up one.
 
+  const [loadingTranscript, setLoadingTranscript] = useState(false);
+  const transcriptInFlight = useRef(false);
+  const deferredReload = useRef(false);
+  const loadSeq = useRef(0);
+  useEffect(() => () => {
+    loadSeq.current += 1;
+  }, []);
+  useEffect(() => {
+    deferredReload.current = false;
+  }, [option.key]);
+
   const loaded = useSurface(
-    () => surfaces.conversation.transcript(target),
-    `${option.key}#${nonce}`,
+    (signal) => {
+      const seq = ++loadSeq.current;
+      transcriptInFlight.current = true;
+      setLoadingTranscript(true);
+      return surfaces.conversation.transcript(target, signal).finally(() => {
+        if (loadSeq.current !== seq) return;
+        transcriptInFlight.current = false;
+        setLoadingTranscript(false);
+        if (deferredReload.current) {
+          deferredReload.current = false;
+          setNonce((value) => value + 1);
+        }
+      });
+    },
+    option.key,
     surfaces.conversation.provenance,
+    { reloadOn: nonce },
   );
   // The skills a message can invoke with `/name`, read each time a draft starts with `/` and again when the daemon
   // connects, so a skill added since still shows up. An older daemon or a fixture target has none.
@@ -475,10 +500,10 @@ function Conversation({
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
   useEffect(() => {
-    if (!running && !awaitingDaemon) return;
+    if ((!running && !awaitingDaemon) || loadingTranscript) return;
     const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
     return () => clearTimeout(timer);
-  }, [running, awaitingDaemon, nonce]);
+  }, [running, awaitingDaemon, loadingTranscript, nonce]);
   // Clear the "Waiting for the orchestrator's reply" receipt once its turn is no longer running.
   useEffect(() => {
     if (!turn || turn.state === "running") return;
@@ -511,9 +536,16 @@ function Conversation({
   }, [option.key, unseenHere, transcriptShown, ack]);
 
   // The daemon pushes nothing: a rise in this conversation's unseen count means a record arrived, so read it now.
+  // Defer while a transcript load is already in flight so rapid wake arrivals never cancel and livelock it.
   const lastUnseen = useRef(unseenHere);
   useEffect(() => {
-    if (unseenHere > lastUnseen.current) setNonce((value) => value + 1);
+    if (unseenHere > lastUnseen.current) {
+      if (transcriptInFlight.current) {
+        deferredReload.current = true;
+      } else {
+        setNonce((value) => value + 1);
+      }
+    }
     lastUnseen.current = unseenHere;
   }, [unseenHere]);
 
@@ -1004,7 +1036,7 @@ function Conversation({
           label={option.label}
           simulated={simulated}
           onRetry={() => setNonce((value) => value + 1)}
-          retrying={loaded.status === "loading"}
+          retrying={loaded.status === "loading" || loadingTranscript}
           afterTurn={afterTurn}
           leading={leading}
           taskRoute={taskRoute}

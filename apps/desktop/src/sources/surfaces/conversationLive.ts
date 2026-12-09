@@ -61,22 +61,38 @@ import type {
 
 export const MAX_LIVE_CONVERSATION_PAGES = 50;
 
+/** Page size requested when the daemon advertises `conversation_light_pages` (DPES-1314). */
+const LIGHT_CONVERSATION_PAGE_SIZE = 1000;
+
 /** Restarts of one transcript read after a clear lands mid-read. */
 const MAX_HISTORY_RESTARTS = 3;
 
 /** A clear landed between two pages of one read, so the pages read so far are stale (DPES-1105). */
 export class HistoryChanged extends Error {}
 
+function abortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal);
+}
+
 /**
  * Runs one read again when a clear invalidated it: a page reported a new `clear_generation`, or the
  * cursor ran past the end of a log that was cleared (`replay-gap`). The reload starts from the
  * beginning, so a cleared log reads as empty rather than as an error.
  */
-export async function restartOnHistoryChange<T>(read: () => Promise<T>): Promise<T> {
+export async function restartOnHistoryChange<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
+    throwIfAborted(signal);
     try {
       return await read();
     } catch (error) {
+      if (signal?.aborted) throw abortError(signal);
       const restart =
         error instanceof HistoryChanged || (error instanceof DaemonError && error.kind === "replay-gap");
       if (!restart || attempt >= MAX_HISTORY_RESTARTS) throw error;
@@ -522,13 +538,16 @@ export function createLiveConversation(
   const shown = new Map<string, ConversationEntry[]>();
 
   return {
-    async transcript(target) {
+    async transcript(target, signal) {
+      throwIfAborted(signal);
       if (fixtureTarget(target)) {
         return notOk(provenance, "unsupported", "Fixture ids have no daemon conversation.", observation(now()));
       }
       const scope = scopeOf(target);
       const readOnce = async (resume?: Resume) => {
+          throwIfAborted(signal);
           const api = connection.api();
+          const lightPages = connection.getSnapshot().capabilities.includes("conversation_light_pages");
           const wire = toWireTarget(target);
           // A copy, so two overlapping reads never append to the same array.
           let entries: ConversationWireEntry[] = resume ? resume.entries.slice() : [];
@@ -554,7 +573,12 @@ export function createLiveConversation(
           // latest turn are always the ones shown. Sequences are shared by every conversation, so
           // this is a bound on the span, not an exact entry count.
           for (let page = 0; page <= MAX_LIVE_CONVERSATION_PAGES; page++) {
-            const result = await api.conversationsGet(wire, after, epoch);
+            throwIfAborted(signal);
+            const pageOptions = lightPages
+              ? { limit: page === 0 && !resume ? 1 : LIGHT_CONVERSATION_PAGE_SIZE, metadataOnLastPage: true }
+              : undefined;
+            const result = await api.conversationsGet(wire, after, epoch, pageOptions);
+            throwIfAborted(signal);
             epoch ??= result.epoch;
             // A clear between pages changes the generation: this read mixes two logs, so it starts over.
             generation ??= result.clear_generation;
@@ -619,13 +643,16 @@ export function createLiveConversation(
           try {
             return await readOnce(resume);
           } catch (error) {
+            if (signal?.aborted) throw abortError(signal);
             resumes.delete(scope);
             if (!(error instanceof HistoryChanged || (error instanceof DaemonError && error.kind === "replay-gap"))) throw error;
           }
         }
-        return restartOnHistoryChange(() => readOnce());
+        return restartOnHistoryChange(() => readOnce(), signal);
       };
-      return liveRead(provenance, now, read, describeNotFound(target));
+      const result = await liveRead(provenance, now, read, describeNotFound(target));
+      throwIfAborted(signal);
+      return result;
     },
 
     async send(target, text, selection, permission, mode, delivery, images, files) {
