@@ -779,9 +779,11 @@ async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_promp
         vec![SESSION_NEW.to_owned()],
         vec![SET_CONFIG_ACK.to_owned()],
         vec![
-            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
             chunk("one"),
             prompt_result(4, counts(120, 9, 80, 5)),
+            // Sent between prompts, so it bounds the spend of the next turn.
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("gap"),
         ],
         vec![
             USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
@@ -804,6 +806,13 @@ async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_promp
         expect_event(&mut handle).await,
         AgentEvent::TurnFinished {
             outcome: TurnOutcome::Success,
+        }
+    );
+    // The gap chunk is read after the baseline, so the occupancy below is the baseline's.
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "gap".to_owned(),
         }
     );
     assert_eq!(
@@ -1042,7 +1051,7 @@ async fn exit_mid_turn_drops_the_spend_of_a_partial_turn() {
     );
 }
 
-/// A cancelled turn keeps its spend as a cost-only receipt when the whole turn was observed.
+/// Cancelling a whole turn flushes its spend, so `take_usage` straight after `cancel` sees it.
 #[tokio::test]
 async fn cancel_mid_turn_reports_the_spend_of_a_whole_turn() {
     let dir = reactive(vec![
@@ -1074,7 +1083,6 @@ async fn cancel_mid_turn_reports_the_spend_of_a_whole_turn() {
         }
     );
     handle.cancel().await.expect("cancel");
-    handle.wait().await.expect("wait");
     let reports = handle.take_usage();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert_eq!(reports[0].receipt_key, "prompt:4:cost");
@@ -1137,6 +1145,46 @@ async fn a_delta_read_between_prompts_is_dropped_when_it_spans_a_silent_turn() {
         .map(|report| report.receipt_key.as_str())
         .collect();
     assert_eq!(keys, ["prompt:4", "prompt:5", "prompt:6"]);
+    assert!(
+        reports.iter().all(|report| report.cost.is_none()),
+        "{reports:?}"
+    );
+    finish(handle, &dir).await;
+}
+
+/// A sample taken mid-turn does not bound the next turn: its delta may span spend the first turn
+/// made after that sample. Turn two is partial, so its delta is dropped.
+#[tokio::test]
+async fn a_mid_turn_sample_does_not_bound_the_next_turn() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("two"),
+            prompt_result(5, counts(40, 3, 0, 0)),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    for prompt in ["first", "second"] {
+        handle.send_turn(prompt, &[]).await.expect("send_turn");
+        expect_event(&mut handle).await;
+        expect_event(&mut handle).await;
+    }
+    let reports = handle.take_usage();
+    let keys: Vec<&str> = reports
+        .iter()
+        .map(|report| report.receipt_key.as_str())
+        .collect();
+    assert_eq!(keys, ["prompt:4", "prompt:5"]);
     assert!(
         reports.iter().all(|report| report.cost.is_none()),
         "{reports:?}"

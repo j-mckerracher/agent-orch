@@ -15,6 +15,7 @@ use orchestrator_runtime::{
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::contract::{
@@ -30,6 +31,9 @@ use crate::usage::{
     UsageReport,
 };
 use orchestrator_runtime::process_tree::RunMarker;
+
+/// How long `cancel` reads on for the process exit, which carries the turn's last spend.
+const EXIT_READ_WAIT: Duration = Duration::from_secs(10);
 
 /// Starts Copilot in ACP mode. Stateless; each spawn owns its own child.
 #[derive(Debug, Default, Clone, Copy)]
@@ -183,16 +187,17 @@ pub struct CopilotAcpHandle {
     cost_ledger: AcpCostLedger,
     /// Spend from `usage_update` during the in-flight prompt, not yet on its receipt.
     turn_cost_nanos: u64,
-    /// Whether the cost baseline was continuous, and from the previous turn or its gap, when the
-    /// in-flight prompt started.
+    /// Whether the cost baseline was continuous, and bounded by a sample taken between prompts,
+    /// when the in-flight prompt started.
     turn_spend_complete: bool,
     /// The ledger epoch when the in-flight prompt started. A change means spend was not continuous.
     turn_epoch: u64,
     /// Supervisor events the drain held back, in order, for the request loop or the pump.
     held: VecDeque<Held>,
-    /// Turns started on this session, and the turn count when a known cost sample last arrived.
+    /// Turns started on this session, and the turn count when a known cost sample last arrived
+    /// between prompts. Only such a sample bounds the spend of the turn before it.
     turns: u64,
-    sample_turn: u64,
+    boundary_turn: u64,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -223,7 +228,7 @@ impl CopilotAcpHandle {
             turn_epoch: 0,
             held: VecDeque::new(),
             turns: 0,
-            sample_turn: 0,
+            boundary_turn: 0,
             violation: None,
             turn_outcome: None,
             turn_failure: None,
@@ -374,8 +379,9 @@ impl CopilotAcpHandle {
         };
         self.context_occupancy = copilot_usage_update_occupancy(update);
         let sample = copilot_usage_update_cost(update);
-        if matches!(sample, AcpCostSample::KnownUsdNanos(_)) {
-            self.sample_turn = self.turns;
+        // Only a sample taken between prompts bounds the spend of the turn before it.
+        if matches!(sample, AcpCostSample::KnownUsdNanos(_)) && self.prompt_id.is_none() {
+            self.boundary_turn = self.turns;
         }
         let Some(delta) = self.cost_ledger.record(session_id, sample) else {
             return;
@@ -619,6 +625,21 @@ impl AgentHandle for CopilotAcpHandle {
         self.cancelled = true;
         self.stdin.close();
         self.supervisor.cancel().await;
+        // The exit event flushes the turn's spend, so it is read here, before take_usage can run.
+        let mut read = Vec::new();
+        let _ = tokio::time::timeout(EXIT_READ_WAIT, async {
+            while !self.exited {
+                match self.next_event().await {
+                    Ok(Some(event)) => read.push(event),
+                    _ => break,
+                }
+            }
+        })
+        .await;
+        // The events read here stay ahead of any read later, in the order they arrived.
+        for event in read.into_iter().rev() {
+            self.events.push_front(event);
+        }
         Ok(())
     }
 
@@ -668,8 +689,9 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         self.send(frame).await?;
         self.prompt_id = Some(id);
         self.turns += 1;
-        // The baseline must be from the previous turn or its gap: an older one spans a silent turn.
-        let fresh = self.sample_turn + 1 >= self.turns;
+        // The baseline must be a sample taken between the previous turn and this one. A sample taken
+        // during an older turn does not bound it, so this turn would span that turn's spend.
+        let fresh = self.boundary_turn + 1 >= self.turns;
         self.turn_spend_complete = self.cost_ledger.is_continuous(&self.session_id) && fresh;
         self.turn_epoch = self.cost_ledger.epoch();
         self.context_occupancy = None;
