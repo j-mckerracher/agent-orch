@@ -2020,16 +2020,14 @@ describe("transcript reload livelock and polling guards (DPES-1314)", () => {
     expect(signals[0]?.aborted).toBe(false);
     expect(screen.getByText(/Loading conversation/)).toBeInTheDocument();
 
-    // Raise unseenHere twice via monitoring refreshes while the initial transcript load is still in flight.
+    // Raise unseenHere twice on the 5 s monitoring poll while the initial transcript load is still in flight.
     unseenCount = 1;
-    act(() => void window.dispatchEvent(new Event("focus")));
-    await advance(0);
+    await advance(5_000);
     expect(signals[0]?.aborted).toBe(false);
     expect(transcriptMock).toHaveBeenCalledTimes(1);
 
     unseenCount = 2;
-    act(() => void window.dispatchEvent(new Event("focus")));
-    await advance(0);
+    await advance(5_000);
     expect(signals[0]?.aborted).toBe(false);
     expect(transcriptMock).toHaveBeenCalledTimes(1);
 
@@ -2062,7 +2060,8 @@ describe("transcript reload livelock and polling guards (DPES-1314)", () => {
           setTimeout(() => resolve(okTranscript("Streaming reply", runningTurn)), 2_500);
         }),
     );
-    services.surfaces.conversation.transcript = transcriptMock;
+    // Daemon provenance makes the latest turn drive the poll; the fixture provenance never runs one.
+    services.surfaces.conversation = { ...services.surfaces.conversation, provenance, transcript: transcriptMock };
     // No unseen records: a fixture count would reload when the first read settles, which this test does not measure.
     services.surfaces.monitoring.get = vi.fn(async () => okMonitoring(0));
 
