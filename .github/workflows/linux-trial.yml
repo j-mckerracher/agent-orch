@@ -42,6 +42,12 @@ jobs:
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
     steps:
+      # Tests commit into scratch repositories, and git on the hosted Linux image has no identity: "Author identity unknown".
+      - name: Configure git
+        run: |
+          git config --global user.name "linux trial"
+          git config --global user.email "linux-trial@users.noreply.github.com"
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
