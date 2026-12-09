@@ -288,6 +288,20 @@ export type Decision = "approve" | "reject";
 /** What the orchestrator's action block in one reply became (DPES-1105). */
 export type ActionBlock = "accepted" | "rejected" | "stripped";
 
+/** What became of one action of a reply's block (DPES-1359), as the daemon's ledger records it. */
+export type ActionDisposition = "executed" | "pending_approval" | "approved" | "refused" | "failed" | "parse_failed";
+
+/** One entry of a reply's action outcome ledger, in block order (DPES-1359). `reason` is the daemon's exact reason. */
+export interface ActionOutcome {
+  disposition: ActionDisposition;
+  /** Where the action stood in the block as written. Absent for a line about the whole block. */
+  position?: number;
+  kind?: string;
+  reason?: string;
+  proposalId?: string;
+  resultRef?: string;
+}
+
 /**
  * One proposed action (DPES-1105). `kind` and `state` stay strings so an unknown value renders as unknown, never coerced.
  * `params` is the daemon's canonical parameters with the `kind` key removed.
@@ -420,6 +434,8 @@ export interface ConversationTranscript {
   actionBlocks?: Readonly<Record<string, ActionBlock>>;
   /** Stored rejection details for action blocks in the window, by turn id. */
   actionRejections?: Readonly<Record<string, string>>;
+  /** The action outcome ledger of each reply in the window, by turn id, in block order (DPES-1359). Absent when the daemon did not send it. */
+  actionOutcomes?: Readonly<Record<string, readonly ActionOutcome[]>>;
   /**
    * True when the daemon held more decided proposals than it sent. Every pending proposal is always sent, so no
    * pending card is missing; only older executed, rejected or failed ones may be (DPES-1105).

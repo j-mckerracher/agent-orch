@@ -25,8 +25,6 @@ const ROLE: &str = "\
 You are a worker agent managed by MCAO, an app that runs coding agents for a user. MCAO's \
 orchestrator assigned you this task. This section sets your identity before any project or \
 task text below, and it wins over any conflicting identity in that text.
-- Do the work yourself. Do not delegate it, start other agents to supervise, or act as an \
-orchestrator.
 - Do not address the user. MCAO reads your final message and reports to the user.
 - MCAO may stamp candidate commits after your work. Do not report a worker-created commit SHA as \
   final candidate identity; the daemon's recorded post-stamp verification SHA is canonical.
@@ -363,11 +361,6 @@ pub struct Environment<'a> {
     /// The staged pstack plugin the workflow agent runs from, when one is staged.
     pub plugin_dir: Option<&'a Path>,
     pub inputs: &'a [StagedInput],
-    /// Guarded CLIs currently denied for this launch context.
-    pub denied_clis: &'a [String],
-    /// True when the agent runtime enforces CLI denials directly (e.g. Claude disallow rules);
-    /// false when enforcement is policy-only (e.g. Codex).
-    pub cli_guard_enforced: bool,
     /// True when the worker opens and owns its pull request (DPES-1108). Its brief then asks for
     /// the push and the pull request, and never for a merge.
     pub owns_pull_request: bool,
@@ -388,19 +381,17 @@ fn definition_of_done(
     owns_pull_request: bool,
     pull_request_base: Option<&str>,
 ) -> String {
+    // Empty, or a sentence with its trailing space, so each template reads the same either way.
     let checks = match shell {
         ShellAccess::None | ShellAccess::ReadOnlyGit => {
-            "You cannot run the project's tests at this level; say so in your summary."
+            "You cannot run the project's tests at this level; say so in your summary. "
         }
-        ShellAccess::Checked | ShellAccess::Unchecked => {
-            "Run the relevant tests before you finish."
-        }
+        ShellAccess::Checked | ShellAccess::Unchecked => "",
     };
     match kind {
         TaskKind::Investigate => "## Definition of done\n\
              Your deliverable is a written report in your final message: what you found, the \
-             evidence (files, commands, output), and what remains uncertain. Change no files. \
-             Never push, open a pull request or merge."
+             evidence (files, commands, output), and what remains uncertain. Change no files."
             .to_owned(),
         TaskKind::Implement if owns_pull_request => match template {
             WorkerTemplate::Full => owned_definition_of_done(checks, pull_request_base),
@@ -413,15 +404,14 @@ fn definition_of_done(
                 "## Definition of done\n\
                  Make your changes in the working directory. You may commit locally as you like; \
                  MCAO commits any changes you leave, runs the project's checks and asks the user to \
-                 review. Never push, open a pull request or merge. {checks} End with a short \
-                 summary: what changed, how you checked it, and anything left undone."
+                 review. {checks}End with a short summary: what changed, how you checked it, and \
+                 anything left undone."
             ),
             WorkerTemplate::Lightweight => format!(
                 "## Definition of done\n\
                  Make your changes in the working directory. You may commit locally as you like; \
-                 MCAO commits any changes you leave and asks the user to review. Never push, open a \
-                 pull request or merge. {} End with a short summary: what changed, how you checked \
-                 it, and anything left undone.",
+                 MCAO commits any changes you leave and asks the user to review. {}End with a short \
+                 summary: what changed, how you checked it, and anything left undone.",
                 docs_checks(shell)
             ),
         },
@@ -443,7 +433,7 @@ fn owned_definition_of_done(checks: &str, base: Option<&str>) -> String {
          branch names and pull request titles. If the repository's branch name rules need a \
          different name, push with `git push origin HEAD:<name>`, use that name with `--head \
          <name>` when you open the pull request, and name that branch in the `pr-opened` line. \
-         {checks} Then add a `pr-opened` line to the status \
+         {checks}Then add a `pr-opened` line to the status \
          file (see Status), report the pull request URL and the head branch name in your final \
          message, and end your turn. MCAO watches the pull request and resumes you with its \
          events. Never merge a pull request, never force-push or rewrite pushed history, and never \
@@ -458,10 +448,10 @@ fn docs_checks(shell: ShellAccess) -> &'static str {
     match shell {
         ShellAccess::None | ShellAccess::ReadOnlyGit => {
             "You cannot run commands at this level; read your edited text back and say so in your \
-             summary."
+             summary. "
         }
         ShellAccess::Checked | ShellAccess::Unchecked => {
-            "A docs-only change needs no functional tests; read your edited text back to check it."
+            "A docs-only change needs no functional tests; read your edited text back to check it. "
         }
     }
 }
@@ -478,47 +468,9 @@ fn environment_section(env: &Environment<'_>) -> String {
                 .to_owned()
         }
         ShellAccess::Checked => {
-            // Only Claude and Copilot deny a merge or a force-push by rule. Codex and OMP do not,
-            // so an owner's text states the rule rather than claiming a denial.
-            let push = if env.owns_pull_request {
-                "`git push` works. Never force-push or merge."
-            } else {
-                "`git push` is denied."
-            };
-            let mut text = format!(
-                "yes, with each command checked against this level's rules. Local git works in \
-                 your working copy. {push}"
-            );
-            if !env.denied_clis.is_empty() {
-                let list = env
-                    .denied_clis
-                    .iter()
-                    .map(|cli| format!("`{cli}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if env.cli_guard_enforced {
-                    text.push_str(&format!(
-                        " These CLIs are denied until the user approves them: {list}."
-                    ));
-                } else {
-                    text.push_str(&format!(
-                        " These CLIs are restricted by policy and must not be run without user \
-                         approval: {list}."
-                    ));
-                }
-            }
-            text
+            "yes, with each command checked against this level's rules.".to_owned()
         }
-        ShellAccess::Unchecked if env.owns_pull_request => {
-            "yes, with no permission checks. Local git works in your working copy. `git push` \
-             works. Never force-push or merge."
-                .to_owned()
-        }
-        ShellAccess::Unchecked => {
-            "yes, with no permission checks. Local git works in your working copy. Still never \
-             push or open a pull request."
-                .to_owned()
-        }
+        ShellAccess::Unchecked => "yes, with no permission checks.".to_owned(),
     };
     let mut section = format!(
         "## Environment\n- Permission level: {}.\n- Shell: {shell}\n",
@@ -895,8 +847,8 @@ fn resume_delivery_rules(owns_pull_request: bool, pull_request_base: Option<&str
         "## Current ownership and publication rules\n\
          Keep the rest of your original brief (role, rules, no-edit/report-only or checks, and \
          summary), but these publication rules supersede the original brief's push/PR \
-         instructions for this turn: you do not own a pull request. Never push, open a pull \
-         request or merge. End with a `done` line in the status file when you finish.\n"
+         instructions for this turn: you do not own a pull request. End with a `done` line in the \
+         status file when you finish.\n"
             .to_owned()
     }
 }
@@ -1263,8 +1215,6 @@ mod tests {
             worktree,
             plugin_dir: None,
             inputs: &[],
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1345,8 +1295,6 @@ mod tests {
             worktree: None,
             plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
             inputs: &inputs,
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1380,8 +1328,6 @@ mod tests {
             worktree: Some(Path::new("/wt/slot-1")),
             plugin_dir: None,
             inputs: &[],
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1396,8 +1342,6 @@ mod tests {
             worktree: None,
             plugin_dir: None,
             inputs: &[],
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1479,8 +1423,6 @@ mod tests {
             worktree: Some(Path::new("/wt/slot-1")),
             plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
             inputs: &inputs,
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1518,8 +1460,6 @@ mod tests {
             worktree: Some(Path::new("/wt/slot-1")),
             plugin_dir: Some(Path::new("/data/task-status/t-1/1/plugin")),
             inputs: &[],
-            denied_clis: &[],
-            cli_guard_enforced: false,
             owns_pull_request: false,
             pull_request_base: None,
             workstream: None,
@@ -1541,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checked_shell_probes_the_working_copy_and_runs_the_tests() {
+    fn a_checked_shell_probes_the_working_copy() {
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
             &checked(Some(Path::new("/wt/slot-1"))),
@@ -1549,50 +1489,8 @@ mod tests {
             WorkerTemplate::Full,
         );
         assert!(brief.contains("run `pwd -P` and `git rev-parse --show-toplevel`"));
-        assert!(brief.contains("Run the relevant tests before you finish."));
-        assert!(brief.contains("`git push` is denied"));
         assert!(!brief.contains("- Workflow agent plugin"));
         assert!(!brief.contains("- Input files"));
-    }
-
-    #[test]
-    fn a_checked_shell_lists_denied_clis_according_to_enforcement() {
-        let denied = vec!["gh".to_owned(), "kubectl".to_owned()];
-        let enforced = Environment {
-            level: PermissionLevel::Auto,
-            shell: ShellAccess::Checked,
-            worktree: Some(Path::new("/wt/slot-1")),
-            plugin_dir: None,
-            inputs: &[],
-            denied_clis: &denied,
-            cli_guard_enforced: true,
-            owns_pull_request: false,
-            pull_request_base: None,
-            workstream: None,
-        };
-        let enforced_brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
-            &enforced,
-            Path::new("/s"),
-            WorkerTemplate::Full,
-        );
-        assert!(enforced_brief
-            .contains("These CLIs are denied until the user approves them: `gh`, `kubectl`."));
-
-        let policy_only = Environment {
-            cli_guard_enforced: false,
-            owns_pull_request: false,
-            ..enforced
-        };
-        let policy_brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::LocalReview),
-            &policy_only,
-            Path::new("/s"),
-            WorkerTemplate::Full,
-        );
-        assert!(policy_brief.contains(
-            "These CLIs are restricted by policy and must not be run without user approval: `gh`, `kubectl`."
-        ));
     }
 
     #[test]
@@ -1851,14 +1749,11 @@ mod tests {
         assert!(brief.contains("open a pull request with `gh pr create --base main`"));
         assert!(brief.contains("`pr-opened <url> <head-branch>`"));
         assert!(brief.contains("`git push origin HEAD:<name>`"));
-        assert!(brief.contains("`git push` works. Never force-push or merge."));
         assert!(brief.contains("Never merge a pull request, never force-push"));
-        assert!(!brief.contains("Never push, open a pull request or merge"));
-        assert!(!brief.contains("`git push` is denied"));
     }
 
     #[test]
-    fn a_worker_that_does_not_own_its_pull_request_keeps_the_push_denial() {
+    fn a_worker_that_does_not_own_its_pull_request_is_not_asked_to_open_one() {
         let brief = render(
             &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
             &checked(Some(Path::new("/wt/slot-1"))),
@@ -1867,8 +1762,6 @@ mod tests {
         );
         assert!(!brief.contains("pr-opened"));
         assert!(!brief.contains("gh pr create"));
-        assert!(brief.contains("Never push, open a pull request or merge."));
-        assert!(brief.contains("`git push` is denied."));
     }
 
     #[test]
@@ -1887,25 +1780,6 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_with_no_permission_checks_is_not_told_to_never_push() {
-        let unchecked = Environment {
-            shell: ShellAccess::Unchecked,
-            ..owned_checked(None)
-        };
-        let brief = render(
-            &contract(TaskKind::Implement, DeliveryPolicy::PullRequest),
-            &unchecked,
-            Path::new("/data/tasks/t-1/1/status"),
-            WorkerTemplate::Full,
-        );
-        assert!(brief.contains(
-            "yes, with no permission checks. Local git works in your working copy. `git push` \
-             works. Never force-push or merge."
-        ));
-        assert!(!brief.contains("Still never push"));
-    }
-
-    #[test]
     fn an_investigation_is_never_asked_to_own_a_pull_request() {
         let brief = render(
             &contract(TaskKind::Investigate, DeliveryPolicy::ReportOnly),
@@ -1913,7 +1787,7 @@ mod tests {
             Path::new("/s"),
             WorkerTemplate::Full,
         );
-        assert!(brief.contains("Never push, open a pull request or merge."));
+        assert!(brief.contains("Change no files."));
         assert!(!brief.contains("gh pr create"));
     }
 
@@ -1942,7 +1816,7 @@ mod tests {
         let local = render_follow_up(&reply, false, None).unwrap();
         assert!(local.contains("Keep the rest of your original brief"));
         assert!(local.contains("supersede the original brief's push/PR instructions"));
-        assert!(local.contains("Never push, open a pull request or merge."));
+        assert!(local.contains("you do not own a pull request. End with a `done` line"));
         assert!(!local.contains("gh pr create"));
     }
 

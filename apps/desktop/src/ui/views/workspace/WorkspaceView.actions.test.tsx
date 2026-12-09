@@ -456,6 +456,36 @@ describe("orchestrator action cards over the daemon stub", () => {
     expect(screen.queryByRole("article", { name: /^Proposed:/ })).toBeNull();
   });
 
+  it("lists what the daemon recorded for each action of a reply, whatever the reply says about them", async () => {
+    const fake = liveDaemon();
+    const state = stubConversation(fake, "running");
+    const services = track(build({ fake }));
+    const user = await mountLive(services);
+    await pickGlobal(user);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    await screen.findByText(/Waiting for the orchestrator.s reply…/);
+
+    state.finishRunning(null, "I created the workstream and proposed the rest.");
+    const completed = state.entries.find((entry) => entry.kind === "turn_completed")!;
+    completed.action_outcomes = [
+      { disposition: "executed", position: 0, kind: "workstream.create", result_ref: "workstream-alpha" },
+      { disposition: "pending_approval", position: 1, kind: "task.propose", proposal_id: "p-1" },
+      { disposition: "refused", position: 2, kind: "task.propose", reason: "action_denied: delivery_not_authorized" },
+      { disposition: "parse_failed", position: 3, kind: "memory.set", reason: "invalid_field:key" },
+    ];
+    const recorded = await screen.findByRole(
+      "region",
+      { name: "What the daemon recorded for this reply" },
+      { timeout: 5000 },
+    );
+    expect(recorded).toHaveTextContent("Done: workstream.create");
+    expect(recorded).toHaveTextContent("Waiting for your approval: task.propose");
+    expect(recorded).toHaveTextContent("Refused: task.propose — action_denied: delivery_not_authorized");
+    expect(recorded).toHaveTextContent("Not read: memory.set — invalid_field:key");
+    expect(screen.queryByText(/action block in this reply was rejected/)).toBeNull();
+  });
+
   it("shows no card or notice when the daemon lacks orchestrator_actions, and chat still works", async () => {
     const fake = liveDaemon();
     fake.capabilitiesOverride = ALL_CAPABILITIES.filter((capability) => capability !== "orchestrator_actions");

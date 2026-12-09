@@ -6,6 +6,7 @@ import { notOk, observation } from "../../../sources/surfaces/result";
 import type { SkillSummary } from "../../../daemon/types";
 import type {
   ActionBlock,
+  ActionOutcome,
   CliGrantsSnapshot,
   ActionProposal,
   ConversationEntry,
@@ -35,6 +36,7 @@ import { Notice, failureText } from "../../widgets";
 import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { nameDirectoryOf, nestUnderParents } from "../workstreams/tree";
 import { ActionCard } from "./ActionCard";
+import { ActionOutcomes } from "./ActionOutcomes";
 import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard, useGrantHold } from "./CliPermissionCard";
@@ -70,6 +72,8 @@ const globalOption = (live: boolean): TargetOption => ({
 // crates/orchestrator-daemon/src/api_workstreams.rs, stable by design. It is not a target; Global is.
 export const GLOBAL_TASKS_WORKSTREAM_ID = "workstream-5818152acb87dfc515296cfdcaf4a3d3e40116e6cdab78c5ed1a0ff0a84d3e80";
 const POLL_MS = 1000;
+// Reads after a running turn ends, while one of its outcomes is still open. See the poll effect.
+const SETTLE_READS = 5;
 const FLASH_CLASS = "ws-action-card--flash";
 const FLASH_MS = 2000;
 const ATTACHMENTS_READING = "Attachments are still being read. Send once they appear under the message.";
@@ -543,11 +547,27 @@ function Conversation({
   const userRunning = running && !wakeRunning;
   const queuedMessages = transcript.status === "ok" ? (transcript.data.queued ?? []) : [];
   const transcriptEntries = transcript.status === "ok" ? transcript.data.entries : EMPTY_ENTRIES;
+  // A turn's decisions can settle after it ends (the autonomy pass runs then), so a few reads follow the end
+  // while one of its outcomes is still open. The count is bounded: a card nobody decides never polls forever.
+  const settleOutcomes = transcript.status === "ok" && turn ? (transcript.data.actionOutcomes?.[turn.id] ?? []) : [];
+  const settleOpen = settleOutcomes.some(
+    (outcome) => outcome.disposition === "pending_approval" || outcome.disposition === "approved",
+  );
+  const [settleReads, setSettleReads] = useState(0);
+  const turnWasRunning = useRef(running);
   useEffect(() => {
-    if ((!running && !awaitingDaemon) || loadingTranscript) return;
-    const timer = setTimeout(() => setNonce((value) => value + 1), POLL_MS);
+    if (turnWasRunning.current && !running) setSettleReads(settleOpen ? SETTLE_READS : 0);
+    turnWasRunning.current = running;
+  }, [running, settleOpen]);
+  useEffect(() => {
+    const settling = !running && settleReads > 0;
+    if ((!running && !awaitingDaemon && !settling) || loadingTranscript) return;
+    const timer = setTimeout(() => {
+      setSettleReads((value) => Math.max(0, value - 1));
+      setNonce((value) => value + 1);
+    }, POLL_MS);
     return () => clearTimeout(timer);
-  }, [running, awaitingDaemon, loadingTranscript, nonce]);
+  }, [running, awaitingDaemon, loadingTranscript, nonce, settleReads]);
   // Clear the "Waiting for the orchestrator's reply" receipt once its named turn is finished,
   // even when a later turn (such as a wake turn) has already become the latest turn. The ID is kept
   // until its action is done, so a turn that ends while the action is still pending still clears it.
@@ -956,6 +976,10 @@ function Conversation({
     const { actionRejections, turn: latest } = transcript.data;
     return actionRejections?.[turnId] ?? (latest?.id === turnId ? (latest.actionRejections ?? null) : null);
   };
+  const outcomesOf = (turnId: string): readonly ActionOutcome[] | null => {
+    if (transcript.status !== "ok") return null;
+    return transcript.data.actionOutcomes?.[turnId] ?? null;
+  };
   // The cards of one turn follow its last entry. A reply the daemon could not read says so, once, above them.
   const sendContinuation = async (cli: string) => {
     if (blocked !== null || busy) return;
@@ -1020,9 +1044,11 @@ function Conversation({
       .filter((key) => key.startsWith(`${turnId}:`))
       .map((key) => key.slice(turnId.length + 1));
     const cardClis = [...new Set([...blockedClis, ...heldClis])].filter((cli) => !dismissedCliCards.has(`${turnId}:${cli}`));
+    const outcomes = outcomesOf(turnId);
     return (
       <>
-        {blockOf(turnId) === "rejected" && (
+        {outcomes && <ActionOutcomes outcomes={outcomes} />}
+        {!outcomes && blockOf(turnId) === "rejected" && (
           <Notice tone="warn">
             The orchestrator&apos;s action block in this reply was rejected. No action was proposed. Nothing was changed.
             {rejectionOf(turnId) && (
@@ -1032,7 +1058,7 @@ function Conversation({
             )}
           </Notice>
         )}
-        {blockOf(turnId) !== "rejected" && rejectionOf(turnId) && (
+        {!outcomes && blockOf(turnId) !== "rejected" && rejectionOf(turnId) && (
           <Notice tone="warn">
             The orchestrator&apos;s reply included refused actions:
             {" "}<span style={{ whiteSpace: "pre-wrap" }}>{rejectionOf(turnId)}</span>

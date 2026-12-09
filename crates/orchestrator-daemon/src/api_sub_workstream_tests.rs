@@ -722,11 +722,11 @@ fn a_sub_workstream_cannot_split_and_each_refused_action_writes_one_depth_cap_hi
         &api.config.load.read(std::time::Instant::now()),
     );
     assert!(
-        text.contains("action 0 workstream.create: depth_cap_reached"),
+        text.contains("action 0 workstream.create refused: depth_cap_reached"),
         "{text}"
     );
     assert!(
-        text.contains("action 2 coordinator.route: depth_cap_reached"),
+        text.contains("action 2 coordinator.route refused: depth_cap_reached"),
         "{text}"
     );
     assert!(text.contains("split sideways"), "{text}");
