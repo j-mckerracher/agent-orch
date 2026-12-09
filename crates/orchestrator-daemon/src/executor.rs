@@ -2404,7 +2404,6 @@ impl Inner {
                 return Err(reason.to_owned());
             }
         };
-        let cli_guard = cli_guard_for_task_launch(store, &job);
         let pull_request_base = job
             .owns_pull_request
             .then(|| worker_environment::pull_request_base_for(store, &job.project_id))
@@ -2419,8 +2418,6 @@ impl Inner {
                     worktree: (!in_place).then_some(checkout.path.as_path()),
                     plugin_dir: Some(&plugin_dir),
                     inputs: &launch.inputs,
-                    denied_clis: &cli_guard.denied_clis,
-                    cli_guard_enforced: job.agent != CODEX_AGENT,
                     owns_pull_request: job.owns_pull_request,
                     pull_request_base: pull_request_base.as_deref(),
                     workstream,
