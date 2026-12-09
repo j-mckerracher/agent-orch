@@ -12,6 +12,7 @@ use probe::{
     RunKind, SanitizedCounters, PROBE_VERSION, RULE_BASELINE_ABSENT,
     RULE_BASELINE_NOT_APPLICABLE_FRESH, RULE_BASELINE_TRUSTED,
     RULE_BASELINE_UNTRUSTED_COUNTERS_INVALID, RULE_BASELINE_UNTRUSTED_NOT_BOUNDARY,
+    RULE_BASELINE_UNTRUSTED_BELOW_PRIOR_READING,
     RULE_BASELINE_UNTRUSTED_NO_RESTART_PERSISTENCE, RULE_BASELINE_UNTRUSTED_SOURCE_NOT_ALLOWED,
     RULE_BASELINE_UNTRUSTED_VERSION, RULE_PARSE_PROTOCOL_VIOLATION, RULE_SCOPE_CUMULATIVE_FRESH,
     RULE_SCOPE_CUMULATIVE_MONOTONIC, RULE_SCOPE_RUN_DELTA_FRESH, RULE_SCOPE_RUN_DELTA_RESET,
@@ -191,7 +192,7 @@ fn probe_untrusted_baselines_fail_closed_to_no_under_cumulative_scope() {
         .clone()
         .expect("trusted baseline fixture");
 
-    let cases: [(&str, BaselineFixture, Vec<String>, &str); 5] = [
+    let cases: [(&str, BaselineFixture, Vec<String>, &str); 6] = [
         (
             "not_boundary",
             BaselineFixture {
@@ -227,6 +228,21 @@ fn probe_untrusted_baselines_fail_closed_to_no_under_cumulative_scope() {
             },
             base_contract.allowed_baseline_sources.clone(),
             RULE_BASELINE_UNTRUSTED_VERSION,
+        ),
+        (
+            "opening_below_prior_reading",
+            BaselineFixture {
+                counters: SanitizedCounters {
+                    input_tokens: Some(0),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    output_tokens: Some(0),
+                    reasoning_tokens: Some(0),
+                },
+                ..base_baseline.clone()
+            },
+            base_contract.allowed_baseline_sources.clone(),
+            RULE_BASELINE_UNTRUSTED_BELOW_PRIOR_READING,
         ),
         (
             "opening_exceeds_closing",
@@ -348,6 +364,27 @@ fn probe_invalid_captures_and_scope_conflicts_stay_unknown() {
     assert_eq!(bad_ver.runs[1].label, CounterLabel::Unknown);
     assert_eq!(bad_ver.runs[1].rule_id, RULE_UNSUPPORTED_FIXTURE_VERSION);
     assert_eq!(bad_ver.verdict, AttributionVerdict::Unknown);
+}
+
+#[test]
+fn probe_missing_cached_input_count_stays_unknown_instead_of_reporting_a_reset() {
+    let contract = parse_contract(RUN_DELTA_CONTRACT);
+    // Without cached_input_tokens the normalized input is not comparable: 1200 would look like a
+    // reset to 700 under a run-delta contract, but no reset is evidenced.
+    let fresh = r#"{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000404"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Synthetic fresh response without a cache count."}}
+{"type":"turn.completed","usage":{"input_tokens":1200,"cache_write_input_tokens":0,"output_tokens":150,"reasoning_output_tokens":50}}"#;
+    let resumed = r#"{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000404"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Synthetic resumed response with a cache count."}}
+{"type":"turn.completed","usage":{"input_tokens":1400,"cached_input_tokens":700,"cache_write_input_tokens":0,"output_tokens":80,"reasoning_output_tokens":20}}"#;
+    let output = run_probe(&contract, fresh, resumed);
+
+    assert_eq!(output.runs[0].label, CounterLabel::Unknown);
+    assert_eq!(output.runs[0].rule_id, RULE_TERMINAL_USAGE_MISSING_OR_INVALID);
+    assert_eq!(output.runs[1].label, CounterLabel::Unknown);
+    assert_eq!(output.verdict, AttributionVerdict::Unknown);
 }
 
 #[test]

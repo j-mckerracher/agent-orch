@@ -4,7 +4,7 @@
 
 - **Probe version:** `1` (`crates/orchestrator-agents/tests/codex_usage_probe/probe.rs:6`)
 - **Fixture version:** `1` (`crates/orchestrator-agents/tests/fixtures/codex_usage_probe/v1/`)
-- **Primary synthetic verdict (cumulative reporting with current MCAO allowed sources):** **`no`** (`VERDICT_NO_CUMULATIVE_WITHOUT_TRUSTED_BASELINE`, `crates/orchestrator-agents/tests/codex_usage_probe/probe.rs:45-46,546`)
+- **Primary synthetic verdict (cumulative reporting with current MCAO allowed sources):** **`no`** (`VERDICT_NO_CUMULATIVE_WITHOUT_TRUSTED_BASELINE`, `crates/orchestrator-agents/tests/codex_usage_probe/probe.rs:47-48,565`)
 - **DPES-1299 gate status:** **Remains blocked.** This probe runs offline against synthetic fixtures only and does not prove real Codex `exec resume` counter semantics; in addition, the repository currently defines no allowed, versioned pre-resume opening counter source that survives process restart across an interrupted prior attempt.
 
 > **Scope note:** Every verdict below holds for the synthetic fixtures only. No real `codex` binary was executed, and this finding makes no claim about live Codex CLI behavior.
@@ -114,41 +114,42 @@ All rule constants live in `crates/orchestrator-agents/tests/codex_usage_probe/p
 
 | Rule ID | Code citation (`probe.rs`) | Output label | Fixture / scenario |
 | --- | --- | --- | --- |
-| `UNSUPPORTED_FIXTURE_VERSION` | lines 15, 325, 360 | `unknown` | `v1/cumulative/*.jsonl` with `fixture_version: "99"` |
-| `PARSE_PROTOCOL_VIOLATION` | lines 16, 242 | `unknown` | `v1/invalid/malformed_json.jsonl` |
-| `TERMINAL_EVENT_MISSING` | lines 17, 252 | `unknown` | `v1/invalid/missing_terminal.jsonl` |
-| `TERMINAL_USAGE_MISSING_OR_INVALID` | lines 18, 263, 274 | `unknown` | `v1/invalid/inverted_usage.jsonl` |
-| `THREAD_ID_MISMATCH` | lines 19, 373 | `unknown` | `v1/invalid/thread_mismatch.jsonl` |
-| `SCOPE_UNDECLARED` | lines 20, 345, 380 | `unknown` | `v1/cumulative/*.jsonl` with `declared_scope: null` |
-| `SERIES_MISSING_FOR_SCOPE` | lines 21, 390 | `unknown` | `v1/invalid/missing_terminal.jsonl` (fresh) + `v1/cumulative/resumed_run.jsonl` |
-| `SCOPE_CUMULATIVE_FRESH` | lines 22, 335 | `cumulative` | `v1/cumulative/fresh_run.jsonl` (`input: 800, cache_read: 400, output: 150`) |
-| `SCOPE_CUMULATIVE_MONOTONIC` | lines 23, 399 | `cumulative` | `v1/cumulative/resumed_run.jsonl` (`input: 1800, cache_read: 1000, output: 340`) |
-| `SCOPE_RUN_DELTA_FRESH` | lines 24, 340 | `run_delta` | `v1/run_delta/fresh_run.jsonl` (`input: 800, cache_read: 400, output: 150`) |
-| `SCOPE_RUN_DELTA_RESET` | lines 25, 414 | `run_delta` | `v1/run_delta/resumed_run.jsonl` (`input: 400, cache_read: 200, output: 80`) |
-| `SCOPE_SERIES_MISMATCH` | lines 26, 405 | `unknown` | `v1/cumulative/contract.json` + `v1/run_delta/*.jsonl` |
-| `SCOPE_SERIES_AMBIGUOUS` | lines 27, 420 | `unknown` | `v1/run_delta/contract.json` + `v1/cumulative/*.jsonl` |
+| `UNSUPPORTED_FIXTURE_VERSION` | lines 15, 331, 366 | `unknown` | `v1/cumulative/*.jsonl` with `fixture_version: "99"` |
+| `PARSE_PROTOCOL_VIOLATION` | lines 16, 248 | `unknown` | `v1/invalid/malformed_json.jsonl` |
+| `TERMINAL_EVENT_MISSING` | lines 17, 258 | `unknown` | `v1/invalid/missing_terminal.jsonl` |
+| `TERMINAL_USAGE_MISSING_OR_INVALID` | lines 18, 269, 280 | `unknown` | `v1/invalid/inverted_usage.jsonl`; a capture with no `cached_input_tokens` (`probe_missing_cached_input_count_stays_unknown_instead_of_reporting_a_reset`) |
+| `THREAD_ID_MISMATCH` | lines 19, 379 | `unknown` | `v1/invalid/thread_mismatch.jsonl` |
+| `SCOPE_UNDECLARED` | lines 20, 351, 386 | `unknown` | `v1/cumulative/*.jsonl` with `declared_scope: null` |
+| `SERIES_MISSING_FOR_SCOPE` | lines 21, 396 | `unknown` | `v1/invalid/missing_terminal.jsonl` (fresh) + `v1/cumulative/resumed_run.jsonl` |
+| `SCOPE_CUMULATIVE_FRESH` | lines 22, 341 | `cumulative` | `v1/cumulative/fresh_run.jsonl` (`input: 800, cache_read: 400, output: 150`) |
+| `SCOPE_CUMULATIVE_MONOTONIC` | lines 23, 405 | `cumulative` | `v1/cumulative/resumed_run.jsonl` (`input: 1800, cache_read: 1000, output: 340`) |
+| `SCOPE_RUN_DELTA_FRESH` | lines 24, 346 | `run_delta` | `v1/run_delta/fresh_run.jsonl` (`input: 800, cache_read: 400, output: 150`) |
+| `SCOPE_RUN_DELTA_RESET` | lines 25, 420 | `run_delta` | `v1/run_delta/resumed_run.jsonl` (`input: 400, cache_read: 200, output: 80`) |
+| `SCOPE_SERIES_MISMATCH` | lines 26, 411 | `unknown` | `v1/cumulative/contract.json` + `v1/run_delta/*.jsonl` |
+| `SCOPE_SERIES_AMBIGUOUS` | lines 27, 426 | `unknown` | `v1/run_delta/contract.json` + `v1/cumulative/*.jsonl` |
 
 ### Pre-Resume Baseline Rules
 
 | Rule ID | Code citation (`probe.rs`) | Baseline status | Fixture / scenario |
 | --- | --- | --- | --- |
-| `BASELINE_NOT_APPLICABLE_FRESH` | lines 30, 571 | `not_applicable` | Fresh run in `v1/cumulative/fresh_run.jsonl` |
-| `BASELINE_ABSENT` | lines 31, 437 | `absent` | `v1/cumulative/contract.json` (`pre_resume_baseline: null`) |
-| `BASELINE_UNTRUSTED_NOT_BOUNDARY` | lines 32, 448 | `untrusted` | `v1/cumulative_trusted_baseline` with `captured_at_interrupted_boundary: false` |
-| `BASELINE_UNTRUSTED_NO_RESTART_PERSISTENCE` | lines 33-34, 458 | `untrusted` | `v1/cumulative_trusted_baseline` with `survives_process_restart: false` |
-| `BASELINE_UNTRUSTED_SOURCE_NOT_ALLOWED` | lines 35-36, 472 | `untrusted` | `source_id: "codeburn"` with `allowed_baseline_sources: []` |
-| `BASELINE_UNTRUSTED_VERSION` | lines 37, 482 | `untrusted` | `version: "99"` |
-| `BASELINE_UNTRUSTED_COUNTERS_INVALID` | lines 38, 495 | `untrusted` | Opening `input_tokens: 9999` exceeding closing `1800` |
-| `BASELINE_TRUSTED` | lines 39, 504 | `present` | `v1/cumulative_trusted_baseline/contract.json` (`source_id: "synthetic_boundary_counter"`, opening `input: 1100, cache_read: 600, output: 210, reasoning: 70` -> `attempt_delta` `input: 700, cache_read: 400, output: 130, reasoning: 40`) |
+| `BASELINE_NOT_APPLICABLE_FRESH` | lines 30, 590 | `not_applicable` | Fresh run in `v1/cumulative/fresh_run.jsonl` |
+| `BASELINE_ABSENT` | lines 31, 444 | `absent` | `v1/cumulative/contract.json` (`pre_resume_baseline: null`) |
+| `BASELINE_UNTRUSTED_NOT_BOUNDARY` | lines 32, 455 | `untrusted` | `v1/cumulative_trusted_baseline` with `captured_at_interrupted_boundary: false` |
+| `BASELINE_UNTRUSTED_NO_RESTART_PERSISTENCE` | lines 33-34, 465 | `untrusted` | `v1/cumulative_trusted_baseline` with `survives_process_restart: false` |
+| `BASELINE_UNTRUSTED_SOURCE_NOT_ALLOWED` | lines 35-36, 479 | `untrusted` | `source_id: "codeburn"` with `allowed_baseline_sources: []` |
+| `BASELINE_UNTRUSTED_VERSION` | lines 37, 489 | `untrusted` | `version: "99"` |
+| `BASELINE_UNTRUSTED_COUNTERS_INVALID` | lines 38, 502 | `untrusted` | Opening `input_tokens: 9999` exceeding closing `1800` |
+| `BASELINE_UNTRUSTED_BELOW_PRIOR_READING` | lines 39-40, 512 | `untrusted` | `v1/cumulative_trusted_baseline` with every opening counter set to `0`, below the prior fresh reading |
+| `BASELINE_TRUSTED` | lines 41, 521 | `present` | `v1/cumulative_trusted_baseline/contract.json` (`source_id: "synthetic_boundary_counter"`, opening `input: 1100, cache_read: 600, output: 210, reasoning: 70` -> `attempt_delta` `input: 700, cache_read: 400, output: 130, reasoning: 40`) |
 
 ### Attribution Verdict Rules
 
 | Rule ID | Code citation (`probe.rs`) | Verdict | Condition |
 | --- | --- | --- | --- |
-| `VERDICT_YES_RUN_DELTA` | lines 42, 534 | `yes` | Resumed label is `run_delta` (`v1/run_delta`) |
-| `VERDICT_YES_CUMULATIVE_WITH_TRUSTED_BASELINE` | lines 43-44, 540 | `yes` | Resumed label is `cumulative` and baseline is `present` (`v1/cumulative_trusted_baseline`) |
-| `VERDICT_NO_CUMULATIVE_WITHOUT_TRUSTED_BASELINE` | lines 45-46, 546 | `no` | Resumed label is `cumulative` and baseline is `absent` or `untrusted` (`v1/cumulative` and all untrusted cases) |
-| `VERDICT_UNKNOWN_UNRESOLVED_READING` | lines 47, 552 | `unknown` | Resumed label is `unknown` (all invalid/conflicting cases) |
+| `VERDICT_YES_RUN_DELTA` | lines 44, 553 | `yes` | Resumed label is `run_delta` (`v1/run_delta`) |
+| `VERDICT_YES_CUMULATIVE_WITH_TRUSTED_BASELINE` | lines 45-46, 559 | `yes` | Resumed label is `cumulative` and baseline is `present` (`v1/cumulative_trusted_baseline`) |
+| `VERDICT_NO_CUMULATIVE_WITHOUT_TRUSTED_BASELINE` | lines 47-48, 565 | `no` | Resumed label is `cumulative` and baseline is `absent` or `untrusted` (`v1/cumulative` and all untrusted cases) |
+| `VERDICT_UNKNOWN_UNRESOLVED_READING` | lines 49, 571 | `unknown` | Resumed label is `unknown` (all invalid/conflicting cases) |
 
 ---
 
@@ -157,9 +158,9 @@ All rule constants live in `crates/orchestrator-agents/tests/codex_usage_probe/p
 ### What the synthetic fixtures verify
 
 1. The probe parses synthetic Codex `exec --json` captures through the real `orchestrator_agents::Parser` and `codex_turn_usage` without spawning `codex`, reading the home directory, using the clock, or accessing the network.
-2. Versioned contracts and counter series cleanly separate `cumulative`, `run_delta`, and `unknown` readings, and fail closed to `unknown` on protocol violations, missing `turn.completed`, inverted counters (`cached_input_tokens > input_tokens`), thread ID mismatch, missing prior reading, undeclared scope, scope-series disagreement, ambiguous monotonic `run_delta`, and unsupported versions.
-3. Baseline trust evaluation enforces all four trust requirements (interrupted-boundary capture, survival across process restart, contract allowlisting, and recognized version) plus non-underflowing counter subtraction.
-4. Probe output emits sanitized counter metadata only (`probe.rs:294-315`) and drops all free text, thread IDs, and contract notes (`probe_output_contains_no_free_text_from_fixtures`).
+2. Versioned contracts and counter series cleanly separate `cumulative`, `run_delta`, and `unknown` readings, and fail closed to `unknown` on protocol violations, missing `turn.completed`, inverted counters (`cached_input_tokens > input_tokens`), missing `cached_input_tokens`, thread ID mismatch, missing prior reading, undeclared scope, scope-series disagreement, ambiguous monotonic `run_delta`, and unsupported versions.
+3. Baseline trust evaluation enforces all four trust requirements (interrupted-boundary capture, survival across process restart, contract allowlisting, and recognized version), rejects an opening reading below the prior reading, and uses non-underflowing counter subtraction.
+4. Probe output emits sanitized counter metadata only (`probe.rs:300-321`) and drops all free text, thread IDs, and contract notes (`probe_output_contains_no_free_text_from_fixtures`).
 
 ### What still requires a real Codex capture (outside this sandbox)
 

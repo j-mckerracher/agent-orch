@@ -36,6 +36,8 @@ pub const RULE_BASELINE_UNTRUSTED_SOURCE_NOT_ALLOWED: &str =
     "BASELINE_UNTRUSTED_SOURCE_NOT_ALLOWED";
 pub const RULE_BASELINE_UNTRUSTED_VERSION: &str = "BASELINE_UNTRUSTED_VERSION";
 pub const RULE_BASELINE_UNTRUSTED_COUNTERS_INVALID: &str = "BASELINE_UNTRUSTED_COUNTERS_INVALID";
+pub const RULE_BASELINE_UNTRUSTED_BELOW_PRIOR_READING: &str =
+    "BASELINE_UNTRUSTED_BELOW_PRIOR_READING";
 pub const RULE_BASELINE_TRUSTED: &str = "BASELINE_TRUSTED";
 
 // Explicit attribution verdict rules.
@@ -86,8 +88,12 @@ impl SanitizedCounters {
         }
     }
 
+    /// True when input, cached input and output are all reported. Without the cached count the
+    /// normalized input cannot be compared, so such a reading is rejected.
     fn has_required_primary_counters(&self) -> bool {
-        self.input_tokens.is_some() && self.output_tokens.is_some()
+        self.input_tokens.is_some()
+            && self.cache_read_tokens.is_some()
+            && self.output_tokens.is_some()
     }
 
     /// True when every shared counter is non-decreasing and at least one increased.
@@ -427,6 +433,7 @@ fn classify_resumed(
 
 fn evaluate_baseline(
     contract: &FixtureContract,
+    prior: Option<SanitizedCounters>,
     resumed_counters: Option<SanitizedCounters>,
 ) -> (BaselineReport, Option<SanitizedCounters>) {
     let Some(baseline) = &contract.pre_resume_baseline else {
@@ -497,6 +504,16 @@ fn evaluate_baseline(
             None,
         );
     }
+    if prior.is_some_and(|prior| baseline.counters.has_counter_reset_after(&prior)) {
+        return (
+            BaselineReport {
+                status: BaselineStatus::Untrusted,
+                source_id,
+                rule_id: RULE_BASELINE_UNTRUSTED_BELOW_PRIOR_READING,
+            },
+            None,
+        );
+    }
     (
         BaselineReport {
             status: BaselineStatus::Present,
@@ -526,7 +543,9 @@ pub fn run_probe(
         &resumed_parsed,
     );
 
-    let (baseline_report, computed_delta) = evaluate_baseline(contract, resumed_parsed.counters);
+    let prior = fresh_parsed.counters.filter(|_| fresh_parsed.failure_rule.is_none());
+    let (baseline_report, computed_delta) =
+        evaluate_baseline(contract, prior, resumed_parsed.counters);
 
     let (verdict, verdict_rule_id, verdict_reason, attempt_delta) = match resumed_label {
         CounterLabel::RunDelta => (
