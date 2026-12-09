@@ -426,6 +426,7 @@ impl SessionManager {
             fresh: false,
             last_seen: None,
             handoff: None,
+            last_turn: None,
         };
         let registry_ref = Arc::downgrade(&self.registry);
         let thread = match std::thread::Builder::new()
@@ -652,6 +653,8 @@ struct Session {
     last_seen: Option<HistoryTurn>,
     /// The handoff text the next prompt carries.
     handoff: Option<String>,
+    /// The turn that ended last. Usage the agent reports after its drain is recorded against it.
+    last_turn: Option<ReplySink>,
 }
 
 impl Session {
@@ -681,6 +684,7 @@ impl Session {
         // Held until the turn ends, which frees the place it took.
         let _slot = slot;
         sink.activity_begin();
+        self.last_turn = Some(sink.clone());
         let kept = self
             .run_turn(
                 &request,
@@ -865,8 +869,18 @@ impl Session {
     /// left. Returns the handoff text once it is stored.
     async fn retire(&mut self, reason: &'static str, handoff: Option<Duration>) -> Option<String> {
         let summary = match handoff {
-            Some(timeout) if !self.fresh && !self.child_gone() => self.handoff(timeout).await,
-            _ => None,
+            Some(timeout) if !self.fresh && !self.child_gone() => {
+                let summary = self.handoff(timeout).await;
+                // The handoff turn's own usage is not recorded, so what it reported is dropped.
+                if let Some(child) = self.child.as_mut() {
+                    child.agent().take_usage();
+                }
+                summary
+            }
+            _ => {
+                self.record_late_usage();
+                None
+            }
         };
         if let Some(text) = summary.as_deref() {
             self.record_handoff(text, reason);
@@ -875,9 +889,22 @@ impl Session {
         summary
     }
 
+    /// Records usage the agent reported that no turn drained, against the turn that ended last.
+    /// It arrives between turns or after the last one, so it has no turn of its own.
+    fn record_late_usage(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let reports = child.agent().take_usage();
+        if let (Some(turn), false) = (self.last_turn.as_ref(), reports.is_empty()) {
+            turn.usage(reports);
+        }
+    }
+
     /// Runs the handoff turn and returns its reply. The reply goes to no conversation turn. Only
     /// the text is kept, and the turn's usage is not recorded.
     async fn handoff(&mut self, timeout: Duration) -> Option<String> {
+        self.record_late_usage();
         let child = self.child.as_mut()?;
         child
             .interactive()

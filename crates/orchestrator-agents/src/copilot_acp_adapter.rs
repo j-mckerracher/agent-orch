@@ -757,6 +757,23 @@ mod tests {
         );
     }
 
+    /// A usage_update notification for session `sess-1`, with a USD cost.
+    fn usage_update_frame(used: u64, amount: f64) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-1",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": used,
+                    "size": 100_000,
+                    "cost": {"amount": amount, "currency": "USD"},
+                },
+            },
+        })
+    }
+
     /// A handle over a child that prints nothing, so the test alone supplies its frames.
     async fn silent_handle(session_id: &str) -> CopilotAcpHandle {
         let launch = LaunchRequest {
@@ -775,24 +792,9 @@ mod tests {
     #[tokio::test]
     async fn a_frame_read_with_no_prompt_in_flight_is_spend_between_turns() {
         let mut handle = silent_handle("sess-1").await;
-        let update = |used: u64, amount: f64| {
-            json!({
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {
-                    "sessionId": "sess-1",
-                    "update": {
-                        "sessionUpdate": "usage_update",
-                        "used": used,
-                        "size": 100_000,
-                        "cost": {"amount": amount, "currency": "USD"},
-                    },
-                },
-            })
-        };
         // No prompt is in flight, as for frames buffered between turns: the spend has no turn.
-        assert!(handle.translate(update(12_000, 0.05)).is_none());
-        assert!(handle.translate(update(48_000, 0.125)).is_none());
+        assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
+        assert!(handle.translate(usage_update_frame(48_000, 0.125)).is_none());
         let reports = handle.take_usage();
         assert_eq!(reports.len(), 1, "{reports:?}");
         assert_eq!(reports[0].receipt_key, "acp-cost:sess-1:0:125000000");
@@ -804,5 +806,23 @@ mod tests {
                 currency: "USD".to_owned(),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_frame_read_after_the_last_prompt_waits_for_the_next_take() {
+        let mut handle = silent_handle("sess-1").await;
+        // The last prompt is answered first. The usage frames then arrive with no prompt in flight,
+        // as they do before a session retires.
+        handle.prompt_id = Some(4);
+        handle.translate(json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}));
+        assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
+        assert!(handle.translate(usage_update_frame(48_000, 0.125)).is_none());
+        let reports = handle.take_usage();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(
+            reports[0].receipt_key,
+            "acp-cost:sess-1:0:125000000"
+        );
+        assert!(handle.take_usage().is_empty(), "a taken report is not taken again");
     }
 }
