@@ -285,6 +285,67 @@ fn a_reply_streams_in_order_and_is_correlated_with_its_message() {
 }
 
 #[test]
+fn malformed_action_block_reason_is_stored_on_the_turn_and_next_snapshot() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["```mcao-actions\n{not json}\n```".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    send(&api, global(), "first", "k1").unwrap();
+
+    let page = get(&api, global(), 0);
+    assert_eq!(page["turn"]["action_block"], "rejected");
+    assert_eq!(
+        page["turn"]["action_rejections"],
+        "action_block_parse_error: malformed"
+    );
+    assert_eq!(
+        page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "turn_completed")
+            .unwrap()["action_rejections"],
+        "action_block_parse_error: malformed"
+    );
+
+    send(&api, global(), "second", "k2").unwrap();
+    let context = runtime.requests.lock().unwrap()[1].1.clone().unwrap();
+    assert!(
+        context.contains("action_block_parse_error: malformed"),
+        "{context}"
+    );
+}
+
+#[test]
+fn an_overflowed_action_block_keeps_visible_prose_and_stores_its_reason() {
+    let tail = "Visible after the block.";
+    let reply = format!(
+        "Visible before the block.\n```mcao-actions\n{}\n```\n{tail}",
+        "x".repeat(orchestrator_core::orchestrator_action::MAX_ACTION_BLOCK_BYTES + 300)
+    );
+    let runtime = TestRuntime::new(Mode::Reply(vec![reply]));
+    let (_directory, api) = pinned(runtime);
+    send(&api, global(), "first", "k1").unwrap();
+
+    let page = get(&api, global(), 0);
+    let visible_reply = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "reply_chunk")
+        .map(|entry| entry["body"].as_str().unwrap())
+        .collect::<String>();
+    assert!(visible_reply.contains("Visible before the block."));
+    assert!(visible_reply.contains(tail));
+    assert_eq!(page["turn"]["action_block"], "rejected");
+    assert_eq!(
+        page["turn"]["action_rejections"],
+        format!(
+            "action_block_overflow: exceeded {} bytes",
+            orchestrator_core::orchestrator_action::MAX_ACTION_BLOCK_BYTES
+        )
+    );
+}
+
+#[test]
 fn a_large_delta_is_split_without_breaking_characters() {
     let text = "é".repeat(20_000);
     let runtime = TestRuntime::new(Mode::Reply(vec![text.clone()]));

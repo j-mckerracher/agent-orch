@@ -114,16 +114,25 @@ describe("action proposals (DPES-1105)", () => {
     const stub = stubConversation(fake, "completed");
     const s = await live(fake);
     await s.conversation.send({ kind: "global" }, "first");
-    stub.entries.find((item) => item.kind === "turn_completed")!.action_block = "rejected";
+    const firstCompleted = stub.entries.find((item) => item.kind === "turn_completed")!;
+    firstCompleted.action_block = "rejected";
+    firstCompleted.action_rejections = "action_block_parse_error: malformed";
     await s.conversation.send({ kind: "global" }, "second");
     const older = await s.conversation.transcript({ kind: "global" });
     expect(older.status === "ok" && older.data.actionBlocks).toEqual({ "turn-1": "rejected" });
+    expect(older.status === "ok" && older.data.actionRejections).toEqual({
+      "turn-1": "action_block_parse_error: malformed",
+    });
     expect(older.status === "ok" && older.data.turn).toMatchObject({ actionBlock: null });
 
-    stub.turn = { ...stub.turn!, action_block: "accepted" };
+    stub.turn = { ...stub.turn!, action_block: "accepted", action_rejections: "action 0 memory.set: invalid_field:text" };
     const latest = await s.conversation.transcript({ kind: "global" });
     expect(latest.status === "ok" && latest.data.turn).toMatchObject({ actionBlock: "accepted" });
     expect(latest.status === "ok" && latest.data.actionBlocks).toEqual({ "turn-1": "rejected", "turn-2": "accepted" });
+    expect(latest.status === "ok" && latest.data.actionRejections).toEqual({
+      "turn-1": "action_block_parse_error: malformed",
+      "turn-2": "action 0 memory.set: invalid_field:text",
+    });
   });
 
   it("says a turn that proposed actions without a written reply did not finish with a reply", async () => {

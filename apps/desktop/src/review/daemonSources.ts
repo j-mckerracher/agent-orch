@@ -100,9 +100,16 @@ export function toReviewEvidence(
       reason: `The daemon reports the review evidence as ${wire.state} (${reasons}).`,
     };
   }
-  const candidate = wire.candidate.commit;
-  if (!wire.approval || !wire.action || !wire.workspace || !candidate) {
+  if (!wire.approval || !wire.action || !wire.workspace || !wire.candidate.commit) {
     return { state: "missing", provenance, reason: "The daemon returned no approval, action, workspace or candidate." };
+  }
+  const candidate = wire.approval.candidate_commit;
+  if (wire.candidate.commit !== candidate || wire.action.candidate_commit !== candidate) {
+    return {
+      state: "unavailable",
+      provenance,
+      reason: "The daemon returned conflicting candidate commit identities.",
+    };
   }
   const run = pickVerification(wire.verification, candidate);
   if (!run) {

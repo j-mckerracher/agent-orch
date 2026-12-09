@@ -25,7 +25,7 @@ const wire = (overrides: Partial<ReviewEvidenceWire> = {}): ReviewEvidenceWire =
     candidate_commit: COMMIT,
   },
   digest_relationship: "matches",
-  candidate: { commit: COMMIT, source: "verification", workspace_head: COMMIT },
+  candidate: { commit: COMMIT, source: "verification", workspace_head: "h".repeat(40) },
   workspace: { id: "ws-1", branch: "task/task-1", base_commit: BASE },
   verification: [
     {
@@ -81,8 +81,25 @@ describe("toReviewEvidence (D7)", () => {
         workspaceId: "ws-1",
         candidate: { commit: COMMIT, baseCommit: BASE },
         action: { kind: "LocalReviewMerge", target: "refs/heads/review/task-1", digestHex: request.digestHex },
-        verification: { runId: "run-1", commit: COMMIT, outcome: "passed", checks: [{ name: "cargo test", outcome: "passed" }] },
+        verification: {
+          runId: "run-1",
+          commit: COMMIT,
+          outcome: "passed",
+          summary: `Verification run run-1 reported "passed" for ${COMMIT}.`,
+          checks: [{ name: "cargo test", outcome: "passed" }],
+        },
       },
+    });
+  });
+
+  it("does not display a candidate when review records disagree about its canonical SHA", () => {
+    const result = toReviewEvidence(
+      wire({ candidate: { commit: "a".repeat(40), source: "verification", workspace_head: "h".repeat(40) } }),
+      request,
+    );
+    expect(result).toMatchObject({
+      state: "unavailable",
+      reason: "The daemon returned conflicting candidate commit identities.",
     });
   });
 

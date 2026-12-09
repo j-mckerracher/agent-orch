@@ -199,6 +199,8 @@ pub struct ConversationTurn {
     /// What the reply's action block did. `None` when the reply had no block, or the
     /// turn predates migration 0037.
     pub action_block: Option<ActionBlockOutcome>,
+    /// Bounded reason lines for refused actions or a rejected whole action block.
+    pub action_rejections: Option<String>,
     /// What opened the turn: a user message, or an automatic wake (DPES-1105 phase 3).
     pub trigger: TurnTrigger,
     pub created_at: String,
@@ -330,7 +332,8 @@ macro_rules! entry_columns {
 macro_rules! turn_columns {
     () => {
         "id, conversation_id, state, error_code, runtime_name, runtime_version, reply_bytes, \
-         permission_level, permission_profile, action_block, trigger_kind, created_at, updated_at"
+         permission_level, permission_profile, action_block, action_rejections, trigger_kind, \
+         created_at, updated_at"
     };
 }
 
@@ -964,15 +967,19 @@ impl SqliteStore {
                 TurnBlock::Accepted(action_block) => block_task_ids(action_block),
                 _ => Vec::new(),
             };
-            let rejections = match &block {
-                TurnBlock::Accepted(action_block) => rejection_lines(action_block),
-                _ => None,
-            };
-            let (outcome, effective) = match block {
-                TurnBlock::None => (None, Vec::new()),
-                TurnBlock::Stripped => (Some(ActionBlockOutcome::Stripped), Vec::new()),
-                TurnBlock::Rejected => (Some(ActionBlockOutcome::Rejected), Vec::new()),
+            let (outcome, effective, rejections) = match block {
+                TurnBlock::None => (None, Vec::new(), None),
+                TurnBlock::Stripped => (Some(ActionBlockOutcome::Stripped), Vec::new(), None),
+                TurnBlock::Rejected => (
+                    Some(ActionBlockOutcome::Rejected),
+                    Vec::new(),
+                    Some("action_block_rejected: unspecified".to_owned()),
+                ),
+                TurnBlock::RejectedWithReason(reason) => {
+                    (Some(ActionBlockOutcome::Rejected), Vec::new(), Some(reason))
+                }
                 TurnBlock::Accepted(action_block) => {
+                    let rejections = rejection_lines(&action_block);
                     let stored = insert_block_proposals(
                         &mut transaction,
                         &turn.conversation_id,
@@ -985,9 +992,27 @@ impl SqliteStore {
                     // limit of pending proposals (`None`). Either way the turn keeps the reasons.
                     match stored {
                         Some(effective) if !effective.is_empty() => {
-                            (Some(ActionBlockOutcome::Accepted), effective)
+                            (Some(ActionBlockOutcome::Accepted), effective, rejections)
                         }
-                        _ => (Some(ActionBlockOutcome::Rejected), Vec::new()),
+                        Some(_) => (
+                            Some(ActionBlockOutcome::Rejected),
+                            Vec::new(),
+                            rejections.or_else(|| {
+                                Some("action_block_rejected: no actions were stored".to_owned())
+                            }),
+                        ),
+                        None => {
+                            let mut reasons = rejections.unwrap_or_default();
+                            if !reasons.is_empty() {
+                                reasons.push('\n');
+                            }
+                            reasons.push_str("action_block_rejected: proposal_limit_exceeded");
+                            (
+                                Some(ActionBlockOutcome::Rejected),
+                                Vec::new(),
+                                Some(reasons),
+                            )
+                        }
                     }
                 }
             };
@@ -1742,6 +1767,7 @@ fn decode_turn(row: SqliteRow) -> Result<ConversationTurn, StoreError> {
         permission_level,
         permission_profile: row.try_get("permission_profile")?,
         action_block,
+        action_rejections: row.try_get("action_rejections")?,
         trigger: TurnTrigger::from_column(&trigger)?,
         created_at: crate::instant::instant(&row, "created_at")?,
         updated_at: crate::instant::instant(&row, "updated_at")?,

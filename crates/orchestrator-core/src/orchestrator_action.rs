@@ -2548,22 +2548,30 @@ pub struct ReplyFilter {
     /// True when the current partial line already showed text, so no fence can start it.
     mid_line: bool,
     overflow: bool,
+    overflow_closed: bool,
+    overflow_line: u8,
 }
 
 impl ReplyFilter {
     /// Returns the text that may be stored and streamed now (possibly empty).
     pub fn push(&mut self, text: &str) -> String {
         if self.overflow {
-            return String::new();
+            return self.scan_overflow(text);
         }
-        if let Some(held) = &mut self.held {
-            if held.len() + text.len() <= HELD_LIMIT {
-                held.push_str(text);
+        if self.held.is_some() {
+            if self
+                .held
+                .as_ref()
+                .is_some_and(|held| held.len() + text.len() <= HELD_LIMIT)
+            {
+                if let Some(held) = &mut self.held {
+                    held.push_str(text);
+                }
                 return String::new();
             }
-            self.held = None;
+            let held = self.held.take().unwrap_or_default();
             self.overflow = true;
-            return String::new();
+            return self.scan_overflow(&(held + text));
         }
 
         let buf = std::mem::take(&mut self.line) + text;
@@ -2573,7 +2581,8 @@ impl ReplyFilter {
         while let Some(end) = rest.find('\n') {
             let line = &rest[..end];
             if !mid_line && is_fence_line(line) {
-                self.hold(rest);
+                let tail = self.hold(rest);
+                shown.push_str(&tail);
                 return shown;
             }
             if !mid_line && line.trim().is_empty() {
@@ -2652,13 +2661,44 @@ impl ReplyFilter {
 
     /// Starts holding a block whose text begins with `held`. `blank` is kept
     /// so it can be shown again if the block never closes.
-    fn hold(&mut self, held: &str) {
+    fn hold(&mut self, held: &str) -> String {
         self.mid_line = false;
         if held.len() > HELD_LIMIT {
             self.overflow = true;
+            self.scan_overflow(held)
         } else {
             self.held = Some(held.to_owned());
+            String::new()
         }
+    }
+
+    /// Once the held block overflows, scan without retaining its body. If its
+    /// closing fence arrives, the following prose is visible and can be streamed.
+    fn scan_overflow(&mut self, text: &str) -> String {
+        if self.overflow_closed {
+            return text.to_owned();
+        }
+        let mut line = self.overflow_line;
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                if line == 3 {
+                    self.overflow_closed = true;
+                    self.overflow_line = 0;
+                    return text[index + 1..].to_owned();
+                }
+                line = 0;
+                continue;
+            }
+            line = match (line, byte.is_ascii_whitespace(), byte) {
+                (0, true, _) | (3, true, _) => line,
+                (0, false, b'`') => 1,
+                (1, false, b'`') => 2,
+                (2, false, b'`') => 3,
+                _ => 4,
+            };
+        }
+        self.overflow_line = line;
+        String::new()
     }
 }
 
@@ -5873,6 +5913,22 @@ mod tests {
             assert_eq!(filter.push(&chunk), "");
         }
         assert_eq!(filter.finish().block, Some(HeldBlock::Overflow));
+    }
+
+    #[test]
+    fn overflow_preserves_prose_before_and_after_the_action_fence() {
+        let mut filter = ReplyFilter::default();
+        let before = "Visible explanation.\n";
+        assert_eq!(filter.push(before), before);
+        let oversized = format!(
+            "{ACTION_FENCE}\n{}\n```\nVisible tail.",
+            "x".repeat(HELD_LIMIT)
+        );
+        let tail = filter.push(&oversized);
+        assert_eq!(tail, "Visible tail.");
+        let end = filter.finish();
+        assert_eq!(end.tail, "");
+        assert_eq!(end.block, Some(HeldBlock::Overflow));
     }
 
     /// A `workstream.add_repository` or `workstream.remove_repository` action for `workstream`.
