@@ -81,6 +81,45 @@ pub(crate) fn run_guarded<P: Serialize>(
     run_locked(&held, store, method, key, params, operation)
 }
 
+/// `run_guarded`, for an operation that may wait on an agent. The claim is taken under `gate`, the
+/// operation runs without it, and the reply is stored under it again, so one slow delivery does not hold
+/// up every other mutation. A duplicate of a request still in progress is refused as
+/// `IdempotencyInProgress`, as under `run_guarded`, because the claim is already stored.
+pub(crate) fn run_released<P: Serialize>(
+    store: &SqliteStore,
+    gate: &Mutex<()>,
+    method: &str,
+    key: &str,
+    params: &P,
+    guard: impl FnOnce() -> Result<(), RpcError>,
+    operation: impl FnOnce() -> Result<Value, RpcError>,
+) -> Result<Value, RpcError> {
+    if key.starts_with(ACTION_KEY_PREFIX) {
+        return Err(RpcError::InvalidParams);
+    }
+    let fingerprint = {
+        let held = gate.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(reply) = replay(store, method, key, params)? {
+            return Ok(reply);
+        }
+        guard()?;
+        let fingerprint = fingerprint(method, params)?;
+        match store
+            .begin_idempotency(key, method, &fingerprint)
+            .map_err(map_store_error)?
+        {
+            IdempotencyStart::Started => {}
+            IdempotencyStart::Completed(result) => return decode_reply(result),
+            IdempotencyStart::InProgress => return Err(RpcError::IdempotencyInProgress),
+        }
+        drop(held);
+        fingerprint
+    };
+    let reply = operation();
+    let _held = gate.lock().unwrap_or_else(|error| error.into_inner());
+    finish(store, method, key, &fingerprint, reply)
+}
+
 /// `run` for a caller that already holds the gate. The guard is the proof.
 pub(crate) fn run_locked<P: Serialize>(
     _held: &MutexGuard<'_, ()>,
@@ -320,4 +359,62 @@ mod tests {
         );
         assert_eq!(in_progress, Err(RpcError::IdempotencyInProgress));
     }
+    #[test]
+    fn run_released_leaves_the_gate_free_while_the_operation_runs() {
+        let (_dir, store) = store();
+        let gate = Mutex::new(());
+        let reply = run_released(
+            &store,
+            &gate,
+            "conversations.steer",
+            "steer-1",
+            &json!({"n": 1}),
+            || Ok(()),
+            || {
+                assert!(gate.try_lock().is_ok(), "the gate must be free during delivery");
+                Ok(json!({"ok": true}))
+            },
+        );
+        assert_eq!(reply, Ok(json!({"ok": true})));
+    }
+
+    #[test]
+    fn run_released_refuses_a_duplicate_in_flight_and_replays_the_finished_reply() {
+        let (_dir, store) = store();
+        let gate = Mutex::new(());
+        let params = json!({"n": 1});
+        let first = run_released(
+            &store,
+            &gate,
+            "conversations.steer",
+            "steer-2",
+            &params,
+            || Ok(()),
+            || {
+                let duplicate = run_released(
+                    &store,
+                    &gate,
+                    "conversations.steer",
+                    "steer-2",
+                    &params,
+                    || Ok(()),
+                    || panic!("the duplicate must not run"),
+                );
+                assert_eq!(duplicate, Err(RpcError::IdempotencyInProgress));
+                Ok(json!({"steered": true}))
+            },
+        );
+        assert_eq!(first, Ok(json!({"steered": true})));
+        let again = run_released(
+            &store,
+            &gate,
+            "conversations.steer",
+            "steer-2",
+            &params,
+            || Ok(()),
+            || panic!("a finished request must not run again"),
+        );
+        assert_eq!(again, Ok(json!({"steered": true})));
+    }
+
 }

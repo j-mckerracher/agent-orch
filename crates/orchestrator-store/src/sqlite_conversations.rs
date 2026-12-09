@@ -264,6 +264,8 @@ pub enum ConversationError {
     TurnNotFound,
     /// A native steer may have reached the agent but was not confirmed.
     SteerUnconfirmed,
+    /// The agent refused a native steer, so the message was not delivered. Carries the agent's reason.
+    SteerRefused(String),
     /// The turn is no longer running, so it accepts no more output.
     TurnNotRunning(TurnState),
     /// The reply would exceed the per-turn or per-chunk bound.
@@ -293,6 +295,7 @@ impl fmt::Display for ConversationError {
             }
             Self::TurnNotFound => formatter.write_str("conversation turn not found"),
             Self::SteerUnconfirmed => formatter.write_str("steer delivery is unconfirmed"),
+            Self::SteerRefused(reason) => write!(formatter, "steer refused: {reason}"),
             Self::TurnNotRunning(state) => {
                 write!(
                     formatter,
@@ -522,6 +525,33 @@ impl SqliteStore {
             .await?;
             transaction.commit().await?;
             Ok(entry)
+        })
+    }
+
+    /// The user side of an exchange: the messages a turn holds, in the order they were sent, one
+    /// paragraph apart. An empty message adds no words, so an image-only opening adds none. The
+    /// history a later turn is shown, approval evidence and task provenance all read a turn this way.
+    pub fn joined_user_words<'a>(bodies: impl IntoIterator<Item = &'a str>) -> String {
+        bodies
+            .into_iter()
+            .filter(|body| !body.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The words of every user message a turn holds, joined as [`SqliteStore::joined_user_words`]
+    /// joins them. `None` when the turn holds no user message, or once a history clear deleted them.
+    pub fn turn_user_words(&self, turn_id: &str) -> Result<Option<String>, StoreError> {
+        let turn_id = turn_id.to_owned();
+        self.call(move |pool| async move {
+            let bodies: Vec<String> = sqlx::query_scalar(
+                "SELECT body FROM conversation_entries \
+                 WHERE turn_id = ? AND kind = 'user_message' ORDER BY sequence",
+            )
+            .bind(turn_id)
+            .fetch_all(&pool)
+            .await?;
+            Ok((!bodies.is_empty()).then(|| Self::joined_user_words(bodies.iter().map(String::as_str))))
         })
     }
 
@@ -1879,6 +1909,22 @@ mod tests {
             .map(|entry| entry.body.as_str())
             .collect();
         assert_eq!(messages, ["original", "first", "second", "next"]);
+    }
+
+    #[test]
+    fn a_turns_user_words_hold_the_opening_message_and_each_steer_in_order() {
+        let (_directory, store) = open();
+        let target = ConversationTarget::Global;
+        store
+            .begin_conversation_turn(&target, "t1", "first", "omp", "1")
+            .unwrap();
+        store.append_conversation_steer("t1", "s1", "second").unwrap();
+        store.append_conversation_steer("t1", "s2", "third").unwrap();
+        assert_eq!(
+            store.turn_user_words("t1").unwrap().as_deref(),
+            Some("first\n\nsecond\n\nthird")
+        );
+        assert_eq!(store.turn_user_words("unknown").unwrap(), None);
     }
 
     #[test]

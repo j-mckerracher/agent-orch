@@ -170,13 +170,16 @@ impl SqliteStore {
             if trigger.as_deref() != Some("user") {
                 return Err(AuthorityError::NotUserTurn.into());
             }
-            // The words the user sent are copied now, so the origin outlives the transcript.
-            let request: Option<String> = sqlx::query_scalar(
-                "SELECT body FROM conversation_entries WHERE turn_id = ? AND kind = 'user_message'",
+            // The words the user sent are copied now, so the origin outlives the transcript. A steer
+            // is one of them, so every user message of the turn is read, in the order it was sent.
+            let bodies: Vec<String> = sqlx::query_scalar(
+                "SELECT body FROM conversation_entries WHERE turn_id = ? AND kind = 'user_message' ORDER BY sequence",
             )
             .bind(&turn_id)
-            .fetch_optional(&mut *transaction)
+            .fetch_all(&mut *transaction)
             .await?;
+            let request = (!bodies.is_empty())
+                .then(|| Self::joined_user_words(bodies.iter().map(String::as_str)));
             let saved = write_origin(
                 &mut transaction,
                 &task_id,

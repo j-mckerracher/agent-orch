@@ -358,13 +358,13 @@ async fn workstream_title(
 }
 
 /// The turns a prune keeps: the newest [`PROTECTED_TURNS`] user and wake turns of each
-/// conversation, and every turn still running.
+/// conversation, counted by their opening message (a steer is not one), and every turn still running.
 async fn protected_turns(connection: &mut SqliteConnection) -> Result<Vec<String>, StoreError> {
     Ok(sqlx::query_scalar(
         "SELECT turn_id FROM (SELECT e.turn_id, ROW_NUMBER() OVER (PARTITION BY e.conversation_id, \
             t.trigger_kind ORDER BY e.sequence DESC) AS newest \
          FROM conversation_entries e JOIN conversation_turns t ON t.id = e.turn_id \
-         WHERE e.kind = 'user_message') WHERE newest <= ? \
+         WHERE e.id = t.id || ':user') WHERE newest <= ? \
          UNION SELECT id FROM conversation_turns WHERE state = 'running'",
     )
     .bind(PROTECTED_TURNS)
@@ -1161,5 +1161,40 @@ impl SqliteStore {
                     .await?;
             Ok(pruned.flatten().map(ms))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::protected_turns;
+    use crate::{ConversationTarget, SqliteStore, TurnOutcome};
+
+    #[test]
+    fn steers_do_not_take_the_protected_slots_of_older_turns() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = SqliteStore::new(&dir.path().join("store.sqlite")).unwrap();
+        let target = ConversationTarget::Global;
+        for turn in ["t1", "t2", "t3"] {
+            store
+                .begin_conversation_turn(&target, turn, "hi", "omp", "1")
+                .unwrap();
+            store
+                .finish_conversation_turn(turn, &TurnOutcome::Completed)
+                .unwrap();
+        }
+        // Far more steers on the newest turn than there are protected slots.
+        for index in 0..25 {
+            store
+                .append_conversation_steer("t3", &format!("t3:steer:{index}"), "steer")
+                .unwrap();
+        }
+        let mut protected = store
+            .call(move |pool| async move {
+                let mut connection = pool.acquire().await?;
+                protected_turns(&mut connection).await
+            })
+            .unwrap();
+        protected.sort();
+        assert_eq!(protected, ["t1", "t2", "t3"]);
     }
 }

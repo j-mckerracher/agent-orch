@@ -263,6 +263,12 @@ pub trait AgentHandle: Send {
         let _ = message;
         Err(AgentError::SteerUnsupported)
     }
+
+    /// The events the agent reported while a steer waited for its answer, oldest first. A handle that
+    /// buffers them hands them over here, so the caller can show them before it records the steer.
+    fn take_buffered_events(&mut self) -> Vec<AgentEvent> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

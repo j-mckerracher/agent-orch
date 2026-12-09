@@ -36,7 +36,8 @@ use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
     ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, TurnBlock,
-    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
+    MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES, TurnOutcome, TurnPermission, TurnState,
+    TurnTrigger, WakeKind,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
@@ -57,7 +58,7 @@ use crate::executor::{log_safe, unix_now_ms};
 use crate::mcp_server::McpView;
 use crate::provider_limits::ProviderLimits;
 use crate::role_choices;
-use crate::steer::{SteerError, SteerRequest, SteerRoutes, STEER_PENDING, STEER_REPLY_TIMEOUT};
+use crate::steer::{SteerError, SteerRequest, SteerRoutes, STEER_REPLY_TIMEOUT};
 
 /// A wake turn that has nothing for the user replies with exactly this (DPES-1105).
 pub(crate) const QUIET_TOKEN: &str = "MCAO_QUIET";
@@ -287,6 +288,20 @@ pub(crate) enum SteerResult {
 enum StoredMode {
     Legacy { level: PermissionLevel },
     Chosen { chosen: BTreeMap<String, String> },
+}
+
+/// The launch an agent runs under, as the text two requests are compared by: who answers, the
+/// selection, and the resolved mode. A steer reaches a running process only when it asks for the
+/// same launch, so the comparison sees every field that shapes the launched process.
+fn launch_key(identity: &RuntimeIdentity, choice: Option<&Choice>, mode: Option<&ResolvedMode>) -> String {
+    let mode = mode.map(|mode| (mode.tier, &mode.profile, mode.permission, &mode.flags));
+    serde_json::to_string(&(&identity.name, &identity.version, choice, mode)).unwrap_or_default()
+}
+
+/// The harnesses that take operator steering in place (DPES-1095). Any other harness has no steer
+/// route, so a steer to it restarts its turn.
+fn steers_in_place(agent: &str) -> bool {
+    matches!(agent, super::conversation_agent::OMP | "pi")
 }
 
 fn encode_mode_request(mode: &ModeRequest) -> Result<String, ConversationError> {
@@ -732,6 +747,9 @@ pub(crate) struct ReplySink {
     #[allow(dead_code)]
     level: PermissionLevel,
     trigger: TurnTrigger,
+    /// The launch the turn's agent runs under, as [`launch_key`] names it. A steer reaches the agent
+    /// only when it asks for this same launch.
+    launch: String,
     /// Holds back an action block as it streams in. Shared by clones, so the
     /// order of output is the order of the lock.
     filter: Arc<Mutex<ReplyFilter>>,
@@ -749,11 +767,12 @@ pub(crate) struct ConversationSteerRoute {
 
 impl Drop for ConversationSteerRoute {
     fn drop(&mut self) {
-        self.routes.forget(&self.turn_id);
+        self.routes.close(&self.turn_id, &self.inbox);
     }
 }
 
 impl ReplySink {
+    /// The user side of this turn's exchange, as a later turn is shown it.
     pub(crate) fn user_messages(&self) -> Option<String> {
         let entries = self
             .shared
@@ -765,15 +784,17 @@ impl ReplySink {
             .filter(|entry| entry.turn_id == self.turn_id && entry.kind == "user_message")
             .map(|entry| entry.body.as_str())
             .collect();
-        (!messages.is_empty()).then(|| messages.join("\n\n"))
+        (!messages.is_empty()).then(|| SqliteStore::joined_user_words(messages))
     }
 
+    /// A route to steer this turn in place, or `None` when it cannot be steered that way: the agent takes
+    /// no operator input, or the turn was opened by a wake, whose steer keeps the restart path.
     pub(crate) fn steer_route(&self, agent: &str, accepts: bool) -> Option<ConversationSteerRoute> {
-        if !accepts {
+        if !accepts || self.trigger != TurnTrigger::User {
             return None;
         }
         let routes = self.shared.steers.clone();
-        let inbox = routes.register(&self.turn_id, agent, true);
+        let inbox = routes.register_launch(&self.turn_id, agent, true, self.launch.clone());
         if !matches!(routes.attach(&self.turn_id, 0), Ok(true)) {
             routes.forget(&self.turn_id);
             return None;
@@ -784,6 +805,17 @@ impl ReplySink {
             inbox,
         })
     }
+
+    /// Ends the reply a steer interrupted. Its tail is shown. A held action block belongs to a reply the
+    /// steer superseded, so it is dropped rather than proposed. The reply after the steer starts with a
+    /// fresh filter, so its own block is the one that counts (DPES-1358).
+    pub(crate) fn end_reply(&self) {
+        let end = std::mem::take(&mut *self.filter()).finish();
+        if !end.tail.is_empty() {
+            let _ = self.append(&end.tail);
+        }
+    }
+
     /// Records that the agent of a failed turn reported a provider limit (DPES-1106).
     pub(crate) fn report_provider_limit(&self, agent: &str) {
         self.shared.limits.report(agent, Instant::now());
@@ -1206,8 +1238,9 @@ struct PendingTurn {
     /// The sequence of the turn's first entry.
     sequence: i64,
     turn_id: String,
-    user: Option<String>,
-    /// The id of the turn's `user_message` entry, which owns the message's images.
+    /// The bodies of the turn's user messages, in the order sent: the opening message, then each steer.
+    users: Vec<String>,
+    /// The id of the turn's opening `user_message` entry, which owns the message's images.
     user_entry: String,
     reply: String,
     completed: bool,
@@ -1230,7 +1263,8 @@ impl Exchange {
 /// The newest `keep` completed exchanges among `entries`, which hold one trigger's turns oldest
 /// first. A turn still running, the current turn and a turn with no reply are not exchanges. A
 /// quiet wake turn is not one either, so the next turn is not shown it. `images` counts the images
-/// of each message by its entry id.
+/// of each message by its entry id. The user side is every message the turn took, joined as the
+/// store joins them, so a steer is shown with the message it steered.
 fn exchanges(
     entries: &[ConversationEntry],
     images: &HashMap<String, usize>,
@@ -1254,13 +1288,10 @@ fn exchanges(
         let turn = &mut pending[index];
         match entry.kind.as_str() {
             "user_message" => {
-                if let Some(user) = &mut turn.user {
-                    user.push_str("\n\n");
-                    user.push_str(&entry.body);
-                } else {
-                    turn.user = Some(entry.body.clone());
+                if turn.users.is_empty() {
                     turn.user_entry.clone_from(&entry.id);
                 }
+                turn.users.push(entry.body.clone());
             }
             "reply_chunk" => turn.reply.push_str(&entry.body),
             "turn_completed" => turn.completed = true,
@@ -1272,12 +1303,13 @@ fn exchanges(
         .filter_map(|turn| {
             let completed =
                 turn.completed && turn.turn_id != current_turn && !turn.reply.is_empty();
-            let (true, Some(user)) = (completed, turn.user) else {
+            if !completed || turn.users.is_empty() {
                 return None;
-            };
+            }
             if wake && turn.reply.trim() == QUIET_TOKEN {
                 return None;
             }
+            let user = SqliteStore::joined_user_words(turn.users.iter().map(String::as_str));
             let user = if wake {
                 format!("{WAKE_HISTORY_PREFIX}{user}")
             } else {
@@ -1928,6 +1960,7 @@ impl ConversationService {
         let Ok(rules) = turn_rules(&self.shared.store, target) else {
             return Some(RuntimeFailure::Failed);
         };
+        let launch = launch_key(identity, choice, mode.as_ref());
         let request = TurnRequest {
             target: target.clone(),
             text: text.to_owned(),
@@ -1992,6 +2025,7 @@ impl ConversationService {
             actions,
             level: tier,
             trigger: wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake),
+            launch,
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
         match self.runtime.start_turn(request, sink) {
@@ -2239,8 +2273,30 @@ impl ConversationService {
         )
     }
 
-    /// Steer the active turn: inject natively if the control supports it, otherwise interrupt
-    /// the active turn and immediately start a new turn with `text`.
+    /// The launch a native steer of `choice` and `mode` asks for, when `turn` can take one in place: a
+    /// user turn, on a harness that steers in place, whose mode resolves. `None` sends the steer down
+    /// the restart path. A wake's steer always restarts, so the user's words open a turn of their own.
+    fn steerable_launch(
+        &self,
+        turn: &ConversationTurn,
+        choice: Option<&Choice>,
+        mode: &ModeRequest,
+    ) -> Option<String> {
+        if turn.trigger != TurnTrigger::User || !steers_in_place(&turn.runtime_name) {
+            return None;
+        }
+        let resolved = self.runtime.permission(choice, mode).ok()?;
+        Some(launch_key(
+            &self.runtime.identity(choice),
+            choice,
+            resolved.as_ref(),
+        ))
+    }
+
+    /// Steers the active turn. A native steer goes to the agent that runs it, when the turn can take one
+    /// (see [`ConversationService::steerable_launch`]). Otherwise the turn is interrupted and a new turn
+    /// starts with `text`. A refusal from the agent, or a steer the turn cannot carry, is returned and the
+    /// turn keeps running.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn steer(
         &self,
@@ -2274,36 +2330,61 @@ impl ConversationService {
         // A native steer that invokes a skill carries the skill, as the restarted turn below does.
         let project = full_turn_working_dir(store, target);
         let steer_text = with_skill(&skill_roots(project.as_deref()), text);
-        let record_store = self.shared.store.clone();
-        let record_turn = active_turn_id.to_owned();
-        let record_id = entry_id.clone();
-        let record_text = text.to_owned();
-        let native = self.shared.steers.steer_with(
-            active_turn_id,
-            0,
-            steer_text,
-            STEER_REPLY_TIMEOUT,
-            Some(Box::new(move || {
-                record_store
-                    .append_conversation_steer(&record_turn, &record_id, &record_text)
-                    .is_ok()
-            })),
-        );
-        if native.is_ok() {
-            let entry = store
-                .conversation_entry(&entry_id)
-                .map_err(|_| ConversationError::SteerUnconfirmed)?
-                .ok_or(ConversationError::SteerUnconfirmed)?;
-            let turn = store
-                .conversation_turn(active_turn_id)?
-                .ok_or(ConversationError::TurnNotFound)?;
-            return Ok(SteerResult::Native(turn, entry));
-        }
-        if matches!(native, Err(SteerError::Unconfirmed | SteerError::NotWriter)) {
-            return Err(ConversationError::SteerUnconfirmed);
-        }
-        if matches!(&native, Err(SteerError::Refused(reason)) if reason == STEER_PENDING) {
-            return Err(ConversationError::QueueFull);
+        if let Some(launch) = self.steerable_launch(&active, choice, &mode) {
+            // The steered text a turn carries is bounded together, as one message is. A steer that would
+            // overflow the bound is refused, and the turn keeps the words it has.
+            let held = store.turn_user_words(active_turn_id)?.unwrap_or_default();
+            if SqliteStore::joined_user_words([held.as_str(), text]).len()
+                > MAX_CONVERSATION_MESSAGE_BYTES
+            {
+                return Err(ConversationError::SteerRefused(
+                    "this turn already holds the most steered text it can carry; interrupt it to send more"
+                        .to_owned(),
+                ));
+            }
+            let record_store = self.shared.store.clone();
+            let record_turn = active_turn_id.to_owned();
+            let record_id = entry_id.clone();
+            let record_text = text.to_owned();
+            let native = self.shared.steers.steer_with(
+                active_turn_id,
+                0,
+                steer_text,
+                STEER_REPLY_TIMEOUT,
+                Some(launch.as_str()),
+                Some(Box::new(move || {
+                    record_store
+                        .append_conversation_steer(&record_turn, &record_id, &record_text)
+                        .is_ok()
+                })),
+            );
+            match native {
+                Ok(_) => {
+                    let entry = store
+                        .conversation_entry(&entry_id)
+                        .map_err(|_| ConversationError::SteerUnconfirmed)?
+                        .ok_or(ConversationError::SteerUnconfirmed)?;
+                    let turn = store
+                        .conversation_turn(active_turn_id)?
+                        .ok_or(ConversationError::TurnNotFound)?;
+                    return Ok(SteerResult::Native(turn, entry));
+                }
+                Err(SteerError::Refused(reason)) => {
+                    return Err(ConversationError::SteerRefused(reason));
+                }
+                Err(SteerError::Unconfirmed | SteerError::NotWriter) => {
+                    return Err(ConversationError::SteerUnconfirmed);
+                }
+                // The agent's route is not open yet, or is already closing. The turn is still running, so
+                // the steer is refused for now and the turn is left alone.
+                Err(SteerError::NotRunning) => {
+                    return Err(ConversationError::SteerRefused(
+                        "the agent is not ready for a steer; send it again".to_owned(),
+                    ));
+                }
+                // Nothing reached the agent, so the steer takes the restart path below.
+                Err(_) => {}
+            }
         }
         let _ = self.interrupt(target, active_turn_id)?;
         let begun = self.start(

@@ -74,7 +74,7 @@ use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, ExecutorConfig};
 use crate::mcp_server::McpTurnServer;
 use crate::provider_limits::provider_limit;
-use crate::steer::{bounded_reason, SteerAnswer, STEER_ANSWER_TIMEOUT};
+use crate::steer::{bounded_reason, SteerAnswer, SteerRequest, STEER_ANSWER_TIMEOUT};
 use crate::turn_command::TurnCommand;
 
 /// The Claude flag the read-only MCP wiring needs; the server starts only when the help lists it.
@@ -2399,6 +2399,8 @@ pub(crate) trait TurnOutput {
     fn fail(&self, failure: RuntimeFailure);
     /// Closes a turn for a failure the agent reported, with a log line that names the agent.
     fn fail_turn(&self, agent: &str, reason: Option<&str>);
+    /// Ends the reply text a steer interrupted, so the reply after the steer starts a new one.
+    fn end_reply(&self);
 }
 
 impl TurnOutput for ReplySink {
@@ -2431,6 +2433,9 @@ impl TurnOutput for ReplySink {
     }
     fn fail_turn(&self, agent: &str, reason: Option<&str>) {
         fail_turn(agent, self, reason);
+    }
+    fn end_reply(&self) {
+        ReplySink::end_reply(self);
     }
 }
 
@@ -2531,26 +2536,20 @@ pub(crate) async fn pump(
             return Ended::Stopped;
         }
         for request in steers.iter().flat_map(|route| route.inbox.try_iter()) {
-            let answer =
-                match tokio::time::timeout(STEER_ANSWER_TIMEOUT, handle.steer(&request.message))
-                    .await
-                {
-                    Ok(Ok(disposition)) => {
-                        if request.on_delivered.is_none_or(|record| record()) {
-                            SteerAnswer::Delivered(disposition)
-                        } else {
-                            SteerAnswer::Unconfirmed
-                        }
-                    }
-                    Ok(Err(AgentError::SteerRefused(reason))) => {
-                        SteerAnswer::Refused(bounded_reason(&reason))
-                    }
-                    Ok(Err(AgentError::SteerUnsupported)) => {
-                        SteerAnswer::Refused("the agent does not accept steering".to_owned())
-                    }
-                    Ok(Err(_)) | Err(_) => SteerAnswer::Unconfirmed,
-                };
-            let _ = request.reply.send(answer);
+            if let Some(ended) = deliver_steer(
+                request,
+                handle,
+                agent,
+                ends,
+                timeout,
+                &mut deadline,
+                out,
+                state,
+            )
+            .await
+            {
+                return ended;
+            }
         }
         let event = tokio::select! {
             cmd = commands.recv(), if cmd_open => match cmd {
@@ -2586,112 +2585,180 @@ pub(crate) async fn pump(
                 }
             },
         };
-        // Diagnostic stderr neither changes the turn nor drains usage.
-        if matches!(event, AgentEvent::StderrLine { .. }) {
-            continue;
-        }
-        // Any structured agent event means the turn is making progress, so reset the idle window.
-        deadline = Instant::now() + timeout;
-        drain(handle, out, state);
-        if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
-            flush_thinking(&mut state.joined, out, &mut state.thinking_open);
-        }
-        match event {
-            AgentEvent::MessageDelta { text } => {
-                out.phase(Phase::Replying);
-                let mut piece = sanitize(&text);
-                // Codex and Copilot report whole messages; Claude Code reports fragments.
-                if matches!(agent, CODEX | GITHUB_COPILOT)
-                    && state.messages > 0
-                    && !piece.is_empty()
-                {
-                    piece.insert_str(0, "\n\n");
-                }
-                if !piece.is_empty() {
-                    state.messages += 1;
-                    state.any_text = true;
-                    state.reply_bytes += piece.len();
-                    state.reply.push_str(&piece);
-                    if out.delta(&piece).is_err() {
-                        let _ = handle.cancel().await;
-                        drain(handle, out, state);
-                        return Ended::Stopped;
-                    }
-                }
-            }
-            AgentEvent::ThinkingDelta { text } => {
-                out.phase(Phase::Thinking);
-                if !state.thinking_open {
-                    continue;
-                }
-                let mut piece = sanitize(&text);
-                // Codex and Copilot report whole items; Claude Code reports fragments.
-                if matches!(agent, CODEX | GITHUB_COPILOT)
-                    && state.thoughts > 0
-                    && !piece.is_empty()
-                {
-                    piece.insert_str(0, "\n\n");
-                }
-                if !piece.is_empty() {
-                    state.thoughts += 1;
-                    // The cap marker is stored; later thinking is dropped, the turn goes on.
-                    if let Some(text) = state.joined.push(&piece) {
-                        state.thinking_open = out.thinking(&text);
-                    }
-                }
-            }
-            AgentEvent::ToolStarted {
-                tool_id,
-                name,
-                summary,
-            } => {
-                // Marked before the tool row is stored, which the event cap can refuse.
-                if is_web_tool(&name) && out.mark_web_read().is_err() {
-                    out.fail(RuntimeFailure::Failed);
-                    let _ = handle.cancel().await;
-                    drain(handle, out, state);
-                    return Ended::Stopped;
-                }
-                match ToolStart::bounded(&tool_id, &name, &summary) {
-                    Some(tool) => out.tool_started(tool),
-                    None => out.touch(),
-                }
-            }
-            AgentEvent::ToolFinished {
-                tool_id,
-                success,
-                summary,
-            } => match ToolEnd::bounded(&tool_id, success, &summary) {
-                Some(end) => out.tool_finished(end),
-                None => out.touch(),
-            },
-            AgentEvent::ApprovalRequested { approval_id, .. }
-            | AgentEvent::PlanProposed { approval_id, .. } => {
-                return Ended::Approval(approval_id);
-            }
-            AgentEvent::TurnFinished { outcome } => {
-                // The turn's end is activity under either ending, so both report it the same way.
-                out.touch();
-                if ends == Ends::AtTurnEnd {
-                    flush_thinking(&mut state.joined, out, &mut state.thinking_open);
-                    return Ended::Turn(outcome);
-                }
-            }
-            AgentEvent::SessionExited { .. } => {
-                flush_thinking(&mut state.joined, out, &mut state.thinking_open);
-                return Ended::Exited;
-            }
-            AgentEvent::ProtocolError { message } => {
-                let _ = handle.cancel().await;
-                drain(handle, out, state);
-                out.fail_turn(agent, Some(&message));
-                return Ended::Stopped;
-            }
-            // A failed turn's text arrives with the exit, not with this event, so the loop
-            // reads on until the agent ends, still bounded by the deadline.
-            _ => out.touch(),
+        if let Some(ended) = apply(
+            event,
+            handle,
+            agent,
+            ends,
+            timeout,
+            &mut deadline,
+            out,
+            state,
+        )
+        .await
+        {
+            return ended;
         }
     }
+}
+
+/// Delivers one steer to the agent and answers its requester. Output the agent reported before it took
+/// the steer is applied first, and the reply ends at the steer, so the transcript keeps delivery order:
+/// the steer is recorded before its requester is answered. `Some` ends the pump, when that output ended
+/// the turn.
+#[allow(clippy::too_many_arguments)]
+async fn deliver_steer(
+    request: SteerRequest,
+    handle: &mut dyn AgentHandle,
+    agent: &'static str,
+    ends: Ends,
+    timeout: Duration,
+    deadline: &mut Instant,
+    out: &dyn TurnOutput,
+    state: &mut PumpState,
+) -> Option<Ended> {
+    let mut ended = None;
+    let answer = match tokio::time::timeout(STEER_ANSWER_TIMEOUT, handle.steer(&request.message))
+        .await
+    {
+        Ok(Ok(disposition)) => {
+            for event in handle.take_buffered_events() {
+                if let Some(stop) = apply(event, handle, agent, ends, timeout, deadline, out, state)
+                    .await
+                {
+                    ended = Some(stop);
+                    break;
+                }
+            }
+            out.end_reply();
+            if request.on_delivered.is_none_or(|record| record()) {
+                SteerAnswer::Delivered(disposition)
+            } else {
+                SteerAnswer::Unconfirmed
+            }
+        }
+        Ok(Err(AgentError::SteerRefused(reason))) => SteerAnswer::Refused(bounded_reason(&reason)),
+        Ok(Err(AgentError::SteerUnsupported)) => SteerAnswer::Unsupported,
+        Ok(Err(_)) | Err(_) => SteerAnswer::Unconfirmed,
+    };
+    let _ = request.reply.send(answer);
+    ended
+}
+
+/// Applies one event the agent reported to the turn. `Some` ends the pump.
+#[allow(clippy::too_many_arguments)]
+async fn apply(
+    event: AgentEvent,
+    handle: &mut dyn AgentHandle,
+    agent: &'static str,
+    ends: Ends,
+    timeout: Duration,
+    deadline: &mut Instant,
+    out: &dyn TurnOutput,
+    state: &mut PumpState,
+) -> Option<Ended> {
+    // Diagnostic stderr neither changes the turn nor drains usage.
+    if matches!(event, AgentEvent::StderrLine { .. }) {
+        return None;
+    }
+    // Any structured agent event means the turn is making progress, so reset the idle window.
+    *deadline = Instant::now() + timeout;
+    drain(handle, out, state);
+    if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
+        flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+    }
+    match event {
+        AgentEvent::MessageDelta { text } => {
+            out.phase(Phase::Replying);
+            let mut piece = sanitize(&text);
+            // Codex and Copilot report whole messages; Claude Code reports fragments.
+            if matches!(agent, CODEX | GITHUB_COPILOT) && state.messages > 0 && !piece.is_empty()
+            {
+                piece.insert_str(0, "\n\n");
+            }
+            if !piece.is_empty() {
+                state.messages += 1;
+                state.any_text = true;
+                state.reply_bytes += piece.len();
+                state.reply.push_str(&piece);
+                if out.delta(&piece).is_err() {
+                    let _ = handle.cancel().await;
+                    drain(handle, out, state);
+                    return Some(Ended::Stopped);
+                }
+            }
+        }
+        AgentEvent::ThinkingDelta { text } => {
+            out.phase(Phase::Thinking);
+            if !state.thinking_open {
+                return None;
+            }
+            let mut piece = sanitize(&text);
+            // Codex and Copilot report whole items; Claude Code reports fragments.
+            if matches!(agent, CODEX | GITHUB_COPILOT) && state.thoughts > 0 && !piece.is_empty()
+            {
+                piece.insert_str(0, "\n\n");
+            }
+            if !piece.is_empty() {
+                state.thoughts += 1;
+                // The cap marker is stored; later thinking is dropped, the turn goes on.
+                if let Some(text) = state.joined.push(&piece) {
+                    state.thinking_open = out.thinking(&text);
+                }
+            }
+        }
+        AgentEvent::ToolStarted {
+            tool_id,
+            name,
+            summary,
+        } => {
+            // Marked before the tool row is stored, which the event cap can refuse.
+            if is_web_tool(&name) && out.mark_web_read().is_err() {
+                out.fail(RuntimeFailure::Failed);
+                let _ = handle.cancel().await;
+                drain(handle, out, state);
+                return Some(Ended::Stopped);
+            }
+            match ToolStart::bounded(&tool_id, &name, &summary) {
+                Some(tool) => out.tool_started(tool),
+                None => out.touch(),
+            }
+        }
+        AgentEvent::ToolFinished {
+            tool_id,
+            success,
+            summary,
+        } => match ToolEnd::bounded(&tool_id, success, &summary) {
+            Some(end) => out.tool_finished(end),
+            None => out.touch(),
+        },
+        AgentEvent::ApprovalRequested { approval_id, .. }
+        | AgentEvent::PlanProposed { approval_id, .. } => {
+            return Some(Ended::Approval(approval_id));
+        }
+        AgentEvent::TurnFinished { outcome } => {
+            // The turn's end is activity under either ending, so both report it the same way.
+            out.touch();
+            if ends == Ends::AtTurnEnd {
+                flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+                return Some(Ended::Turn(outcome));
+            }
+        }
+        AgentEvent::SessionExited { .. } => {
+            flush_thinking(&mut state.joined, out, &mut state.thinking_open);
+            return Some(Ended::Exited);
+        }
+        AgentEvent::ProtocolError { message } => {
+            let _ = handle.cancel().await;
+            drain(handle, out, state);
+            out.fail_turn(agent, Some(&message));
+            return Some(Ended::Stopped);
+        }
+        // A failed turn's text arrives with the exit, not with this event, so the loop
+        // reads on until the agent ends, still bounded by the deadline.
+        _ => out.touch(),
+    }
+    None
 }
 
 /// Hands what the agent reported so far to the usage ledger, and keeps the prompt size of the
@@ -4065,6 +4132,9 @@ mod tests {
         }
         fn fail_turn(&self, agent: &str, reason: Option<&str>) {
             self.log(format!("fail_turn {agent} {}", reason.unwrap_or("")));
+        }
+        fn end_reply(&self) {
+            self.log("end_reply".to_owned());
         }
     }
 

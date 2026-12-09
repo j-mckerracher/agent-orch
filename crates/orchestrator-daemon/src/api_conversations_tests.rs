@@ -58,6 +58,13 @@ impl TestRuntime {
         Self::with_refusal(version, mode, None, false)
     }
 
+    /// A runtime that answers as OMP, the harness that steers a running turn in place.
+    fn omp(mode: Mode) -> Arc<Self> {
+        let mut runtime = Self::new(mode);
+        Arc::get_mut(&mut runtime).unwrap().identity.name = "omp".into();
+        runtime
+    }
+
     /// A runtime whose agent cannot take images, for `reason`. Its turns reply with text.
     fn refusing_images(reason: &'static str) -> Arc<Self> {
         Self::with_refusal("1.0.0", Mode::Reply(vec!["ok".into()]), Some(reason), false)
@@ -1360,7 +1367,7 @@ fn conversations_steer_delivers_natively_and_records_the_message() {
             .status()
             .unwrap()
             .success());
-        let runtime = TestRuntime::new(Mode::Hold);
+        let runtime = TestRuntime::omp(Mode::Hold);
         let (_dir, api) = pinned(runtime.clone());
         let first = send(&api, global(), "initial", "omp-rpc-1").unwrap();
         let turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
@@ -1499,7 +1506,7 @@ fn conversations_steer_delivers_natively_and_records_the_message() {
         Some(SteerDisposition::Queued),
         None,
     ] {
-        let runtime = TestRuntime::new(Mode::Hold);
+        let runtime = TestRuntime::omp(Mode::Hold);
         let (_dir, api) = pinned(runtime.clone());
         let first = send(&api, global(), "initial", "native-1").unwrap();
         let turn_id = first["turn"]["id"].as_str().unwrap().to_owned();
