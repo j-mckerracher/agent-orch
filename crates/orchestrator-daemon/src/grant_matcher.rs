@@ -296,6 +296,11 @@ impl DaemonApi {
             {
                 continue;
             }
+            if approver.starts_with("grant:")
+                && !matches!(self.store.turn_read_web(&current.turn_id), Ok(false))
+            {
+                continue;
+            }
             match self.execute_locked_at(&held, &current, now_ms) {
                 Ok(()) => report.reconciled += 1,
                 Err(_) => self
@@ -332,6 +337,13 @@ impl DaemonApi {
         if !turn
             .and_then(|turn| turn.permission_level)
             .is_some_and(super::conversation_runtime::level_may_propose_actions)
+        {
+            return Ok(TryDecision::NotMatched);
+        }
+        if self
+            .store
+            .turn_read_web(&proposal.turn_id)
+            .map_err(|_| ())?
         {
             return Ok(TryDecision::NotMatched);
         }

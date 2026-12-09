@@ -1133,7 +1133,7 @@ Purpose: the setting that decides who answers a worker's question saves when you
 **Expected:**
 
 - Step 1: the choices read, in order, "Always ask me", "Escalate judgment calls", "Decide when confident", "Always decide and log". **Always ask me** is selected. The line under the heading reads "Worker questions go straight to Review & Decisions, without an orchestrator answering first."
-- Step 2: the result line reads "Saved. Questions workers raise from now on follow this setting; questions already open stay where they are." **Always decide and log** is selected. The line under the heading reads "Orchestrators answer worker questions themselves, log every decision, and never escalate to Review & Decisions."
+- Step 2: the result line reads "Saved. Questions workers raise from now on follow this setting; questions already open stay where they are." **Always decide and log** is selected. The line under the heading reads "Orchestrators answer worker questions themselves and log every decision. Actions needing your approval wait in Review & Decisions; other unrun actions are refused back."
 - Step 3: the same result line shows. **Decide when confident** is selected.
 - Step 4: the line under the heading changes with each choice. **Always ask me** is selected last.
 - Step 5: after the restart, **Always decide and log** is selected. The page reads the value from the daemon's settings.

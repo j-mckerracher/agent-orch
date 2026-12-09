@@ -35,6 +35,31 @@ function outcomeOf(status: unknown): Outcome {
   return "unknown";
 }
 
+function commandsRunOf(details: unknown): number | null {
+  if (typeof details !== "object" || details === null) return null;
+  const commands = (details as { commands?: unknown }).commands;
+  if (!Array.isArray(commands)) return null;
+  let count = 0;
+  for (const command of commands) {
+    if (typeof command !== "object" || command === null || typeof command.status !== "string") return null;
+    switch (command.status.toLowerCase()) {
+      case "passed":
+      case "failed":
+      case "timedout":
+        count++;
+        break;
+      case "skipped":
+      case "untrusted":
+      case "invalidtimeout":
+      case "spawnfailed":
+        break;
+      default:
+        return null;
+    }
+  }
+  return count;
+}
+
 /** The `details` shape is verifier-owned; read `checks[]` only when it has the expected form. */
 function checksOf(details: unknown): { name: string; outcome: Outcome }[] {
   if (typeof details !== "object" || details === null) return [];
@@ -70,9 +95,11 @@ function escalationOf(details: unknown): VerificationEscalation | "unreadable" |
   return { status: classification, from: profileFrom, to, reasonCodes, paths: pathList, pathsTotal: paths_total };
 }
 
-function pickVerification(runs: ReviewVerificationRun[], candidate: string): ReviewVerificationRun | null {
+function pickVerification(runs: ReviewVerificationRun[], candidate: string, admittedRunId?: string): ReviewVerificationRun | null {
   const matching = runs.filter((run) => run.commit === candidate);
-  return matching.find((run) => outcomeOf(run.status) === "passed") ?? matching[matching.length - 1] ?? null;
+  return matching.find((run) => run.id === admittedRunId)
+    ?? matching.find((run) => outcomeOf(run.status) === "passed" && (commandsRunOf(run.details) ?? 0) > 0)
+    ?? matching[matching.length - 1] ?? null;
 }
 
 function testEvidenceOf(wire: ReviewTestEvidenceWire | null | undefined): ReviewTestEvidence | undefined {
@@ -100,11 +127,18 @@ export function toReviewEvidence(
       reason: `The daemon reports the review evidence as ${wire.state} (${reasons}).`,
     };
   }
-  const candidate = wire.candidate.commit;
-  if (!wire.approval || !wire.action || !wire.workspace || !candidate) {
+  if (!wire.approval || !wire.action || !wire.workspace || !wire.candidate.commit) {
     return { state: "missing", provenance, reason: "The daemon returned no approval, action, workspace or candidate." };
   }
-  const run = pickVerification(wire.verification, candidate);
+  const candidate = wire.approval.candidate_commit;
+  if (wire.candidate.commit !== candidate || wire.action.candidate_commit !== candidate) {
+    return {
+      state: "unavailable",
+      provenance,
+      reason: "The daemon returned conflicting candidate commit identities.",
+    };
+  }
+  const run = pickVerification(wire.verification, candidate, wire.test_evidence?.run_id);
   if (!run) {
     return { state: "missing", provenance, reason: "No verification run exists for the candidate commit." };
   }
@@ -129,9 +163,10 @@ export function toReviewEvidence(
     verification: {
       runId: run.id,
       commit: run.commit,
-      outcome: outcomeOf(run.status),
+      outcome: run.status.toLowerCase() === "not_run" ? "not_run" : outcomeOf(run.status),
       summary: `Verification run ${run.id} reported "${run.status}" for ${run.commit}.`,
       checks: checksOf(run.details),
+      commandsRun: commandsRunOf(run.details),
       escalation: escalationOf(run.details),
     },
     attempts: wire.attempts,

@@ -24,6 +24,23 @@ describe("Accept policy", () => {
     expect(acceptBlockers(ctx())).toEqual([]);
   });
 
+  it.each(["not_run", "passed"] as const)("blocks %s when no command ran", (outcome) => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome, commandsRun: 0 };
+    expect(evidenceBlockers(ctx({ evidence: { state: "available", evidence: e } }))).toContain("Verification checks were not run.");
+  });
+
+  it("only accepts zero-check docs evidence when the same run is admitted", () => {
+    const a = approval();
+    const e = evidenceFor(a);
+    e.verification = { ...e.verification, outcome: "not_run", commandsRun: 0 };
+    e.testEvidence = { runId: "other", ran: [], admitted: true, reason: "tests not required", markdown: "" };
+    expect(acceptBlockers(ctx({ evidence: { state: "available", evidence: e } }))).not.toEqual([]);
+    e.testEvidence.runId = e.verification.runId;
+    expect(acceptBlockers(ctx({ evidence: { state: "available", evidence: e } }))).toEqual([]);
+  });
+
   it("is blocked by fixture evidence even when every field matches", () => {
     const a = approval();
     const c = ctx({ evidence: { state: "available", evidence: evidenceFor(a, { provenance: "fixture" }) } });

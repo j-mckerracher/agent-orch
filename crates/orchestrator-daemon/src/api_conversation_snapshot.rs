@@ -256,10 +256,7 @@ pub(crate) fn build_turn_snapshot(
         )));
         if settings.question_stance == orchestrator_core::question::QuestionStance::AlwaysDecide {
             blocks.push(Block::text(ALWAYS_DECIDE_RULE));
-            // While autonomy is off or work is paused, every card waits for the user instead.
-            if settings.autonomous_actions && !settings.work_paused {
-                blocks.push(Block::text(ALWAYS_DECIDE_REFUSAL_RULE));
-            }
+            blocks.push(Block::text(ALWAYS_DECIDE_REFUSAL_RULE));
         } else {
             blocks.push(Block::text(
                 "Your own decision.ask goes to the user's review queue.",
@@ -367,9 +364,9 @@ const ROUTING_RULE: &str =
     the same block.";
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides
 /// choices itself and logs them instead of calling `decision.ask`.
-const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide choices yourself and log them in the decision log instead of calling decision.ask. Every decision.ask is refused and nothing escalates to Review & Decisions.";
+const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide choices yourself and log them in the decision log instead of calling decision.ask. Every decision.ask is refused; actions needing the user's word still wait in Review & Decisions.";
 /// What the autonomy pass does with a card it will not run under that stance (DPES-1105).
-const ALWAYS_DECIDE_REFUSAL_RULE: &str = "Any card that cannot run on its own is refused back to you with its reason instead of waiting in Review. Read the reason, decide another way, or report what blocks it in chat.";
+const ALWAYS_DECIDE_REFUSAL_RULE: &str = "Cards needing the user's word and their prerequisites wait in Review. Other cards that cannot run on their own are refused back to you with their reason. Read the reason, decide another way, or report what blocks it in chat.";
 
 /// Which kinds this turn runs on its own (DPES-1108 phase 5): the user's switch and the authority
 /// model decide, never the model. A turn has the user's authority until it fetches web content,

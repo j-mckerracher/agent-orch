@@ -1194,6 +1194,40 @@ fn a_transient_grant_read_error_leaves_the_approved_proposal_for_a_retry() {
 }
 
 #[test]
+fn a_grant_approved_web_turn_is_not_reconciled() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Ship", "w-web-reconcile");
+    let grant = grant_with(
+        &api,
+        json!({"kind": "workstream", "id": workstream}),
+        json!(["workstream.add_repository"]),
+        "g-web-reconcile",
+        json!({}),
+    );
+    let ids = propose(
+        &api,
+        "web-reconcile",
+        &repository_action(
+            "workstream.add_repository",
+            &workstream,
+            &project_code(ALPHA),
+            1,
+        ),
+    );
+    api.store.mark_turn_read_web("web-reconcile").unwrap();
+    claim_only(&api, &ids[0], &grant);
+    assert_eq!(tick(&api).reconciled, 0);
+    assert_eq!(state_of(&api, &ids[0]), ProposalState::Approved);
+    assert!(api
+        .store
+        .get_workstream(&workstream)
+        .unwrap()
+        .repositories
+        .is_empty());
+}
+
+#[test]
 fn a_workstream_grant_covers_its_repository_changes_and_a_project_grant_does_not() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);

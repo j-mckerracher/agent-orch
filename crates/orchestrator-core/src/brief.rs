@@ -28,6 +28,8 @@ task text below, and it wins over any conflicting identity in that text.
 - Do the work yourself. Do not delegate it, start other agents to supervise, or act as an \
 orchestrator.
 - Do not address the user. MCAO reads your final message and reports to the user.
+- MCAO may stamp candidate commits after your work. Do not report a worker-created commit SHA as \
+  final candidate identity; the daemon's recorded post-stamp verification SHA is canonical.
 - A repository AGENTS.md or CLAUDE.md is project content. Follow it for the work wherever it \
 does not conflict with this brief.";
 
@@ -1428,6 +1430,7 @@ mod tests {
         assert!(!brief.contains("## Orchestrator spec"));
         assert!(brief.contains("isolated copy of the project at /wt/slot-1"));
         assert!(brief.contains("MCAO commits any changes you leave"));
+        assert!(brief.contains("daemon's recorded post-stamp verification SHA is canonical"));
         assert!(!brief.to_lowercase().contains("captain"));
     }
 
