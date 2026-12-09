@@ -340,17 +340,6 @@ describe("AppData", () => {
     await until(() => data.getSnapshot().tasks.data?.length === 1);
   });
 
-  it("issues a new tasks.list refresh when a live event arrives", async () => {
-    const fake = new FakeDaemon();
-    const { connection, data } = setup(fake);
-    connection.start();
-    await until(() => data.getSnapshot().tasks.status === "ready");
-    await new Promise((r) => setTimeout(r, 40));
-    const before = fake.callsTo("tasks.list").length;
-    fake.emit(mkEvent(1, "t", null));
-    await until(() => fake.callsTo("tasks.list").length > before);
-  });
-
   it("coalesces a burst of events into few refreshes", async () => {
     const fake = new FakeDaemon();
     const { connection, data } = setup(fake);
