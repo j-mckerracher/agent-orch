@@ -351,6 +351,36 @@ impl CopilotAcpHandle {
         }
     }
 
+    /// Translates one stdout line. A line that is not JSON is a protocol violation.
+    fn translate_line(&mut self, line: &str) -> Option<AgentEvent> {
+        match serde_json::from_str::<Value>(line) {
+            Ok(message) => self.translate(message),
+            Err(error) => Some(self.protocol_violation(format!("malformed JSON: {error}"))),
+        }
+    }
+
+    /// Translates the frames the supervisor already buffered, without waiting. Frames read while no
+    /// prompt is in flight are judged against that state, not against the next turn.
+    fn drain_buffered(&mut self) {
+        while let Some(event) = self.supervisor.try_next_event() {
+            match event {
+                SupervisionEvent::StdoutLine(line) => {
+                    if let Some(event) = self.translate_line(&line) {
+                        self.events.push_back(event);
+                    }
+                }
+                SupervisionEvent::StderrLine(_) => {}
+                SupervisionEvent::Exited { code, .. } => {
+                    self.exited = true;
+                    self.code = code;
+                    self.events
+                        .push_back(AgentEvent::SessionExited { exit_code: code });
+                    return;
+                }
+            }
+        }
+    }
+
     fn approval_request(&mut self, message: &Value) -> AgentEvent {
         let Some(jsonrpc_id) = message.get("id").and_then(Value::as_i64) else {
             return self
@@ -472,6 +502,7 @@ impl AgentHandle for CopilotAcpHandle {
     }
 
     fn take_usage(&mut self) -> Vec<UsageReport> {
+        self.drain_buffered();
         std::mem::take(&mut self.usage)
     }
 
@@ -485,13 +516,7 @@ impl AgentHandle for CopilotAcpHandle {
         loop {
             match self.supervisor.next_event().await {
                 Some(SupervisionEvent::StdoutLine(line)) => {
-                    let event = match serde_json::from_str::<Value>(&line) {
-                        Ok(message) => self.translate(message),
-                        Err(error) => {
-                            Some(self.protocol_violation(format!("malformed JSON: {error}")))
-                        }
-                    };
-                    if let Some(event) = event {
+                    if let Some(event) = self.translate_line(&line) {
                         return Ok(Some(event));
                     }
                 }
@@ -542,6 +567,8 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         if self.prompt_id.is_some() {
             return Err(AgentError::Protocol("a turn is already running".to_owned()));
         }
+        // Buffered frames were written before this prompt, so they belong to no turn.
+        self.drain_buffered();
         if !images.is_empty() && !self.accepts_images {
             return Err(AgentError::ImagesUnsupported(
                 "Copilot ACP did not advertise image prompts".to_owned(),
@@ -727,6 +754,55 @@ mod tests {
         assert_eq!(
             prompt_blocks("", &[image()]),
             json!([{"type": "image", "mimeType": "image/png", "data": "Zm9v"}])
+        );
+    }
+
+    /// A handle over a child that prints nothing, so the test alone supplies its frames.
+    async fn silent_handle(session_id: &str) -> CopilotAcpHandle {
+        let launch = LaunchRequest {
+            git_guard: orchestrator_runtime::GitGuard::None,
+            program: "/bin/sleep".into(),
+            args: vec!["60".to_owned()],
+            working_dir: std::env::current_dir().expect("current directory"),
+            env_names: Vec::new(),
+        };
+        let (supervisor, stdin) = ChildSupervisor::launch_with_stdin(&launch).expect("launch");
+        let mut handle = CopilotAcpHandle::new(supervisor, stdin);
+        handle.session_id = session_id.to_owned();
+        handle
+    }
+
+    #[tokio::test]
+    async fn a_frame_read_with_no_prompt_in_flight_is_spend_between_turns() {
+        let mut handle = silent_handle("sess-1").await;
+        let update = |used: u64, amount: f64| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": used,
+                        "size": 100_000,
+                        "cost": {"amount": amount, "currency": "USD"},
+                    },
+                },
+            })
+        };
+        // No prompt is in flight, as for frames buffered between turns: the spend has no turn.
+        assert!(handle.translate(update(12_000, 0.05)).is_none());
+        assert!(handle.translate(update(48_000, 0.125)).is_none());
+        let reports = handle.take_usage();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0].receipt_key, "acp-cost:sess-1:0:125000000");
+        assert_eq!(reports[0].input_tokens, None);
+        assert_eq!(
+            reports[0].cost,
+            Some(ReportedCost {
+                nanos: 75_000_000,
+                currency: "USD".to_owned(),
+            })
         );
     }
 }
