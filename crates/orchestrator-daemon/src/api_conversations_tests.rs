@@ -1651,7 +1651,7 @@ fn conversations_get_omitted_limit_and_metadata_flag_keeps_100_row_full_metadata
         scope: "conversation:global".to_owned(),
         kind: orchestrator_store::WakeKind::TaskFailed,
         subject: "t-wake".to_owned(),
-        dedupe_key: "default-paging-wake-1".to_owned(),
+        dedupe_key: "paging:wake-1".to_owned(),
         notice: "Task failed.".to_owned(),
         needs_model: false,
         stalled_task_id: None,
