@@ -536,10 +536,10 @@ pub(super) struct RouteFacts {
 }
 
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
-/// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
-/// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
-/// route here, or it carries files, which a session does not take. Copilot and Codex start a session only with
-/// a model to pin.
+/// unless it reads a report, or it is a Restricted turn with read-only tools, or an OMP turn with
+/// read-only tools (both are wired per turn), or it is a wake turn the wake pipeline did not route
+/// here, or it carries files, which a session does not take. Copilot and Codex start a session only
+/// with a model to pin.
 pub(super) fn session_route_allowed(
     enabled: &[&str],
     agent: &str,
@@ -547,7 +547,8 @@ pub(super) fn session_route_allowed(
     tier: PermissionLevel,
     facts: RouteFacts,
 ) -> bool {
-    let read_only_tools = tier == PermissionLevel::Restricted && facts.offers_tools;
+    let read_only_tools =
+        facts.offers_tools && (tier == PermissionLevel::Restricted || agent == OMP);
     session_agent_ready(enabled, agent, model)
         && matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto)
         && !read_only_tools
@@ -916,7 +917,7 @@ impl Session {
 
     /// Starts the process in `dir`, and records what the orphan registry and the sweep need.
     async fn start(&mut self, dir: SessionDir, argv: Vec<String>) -> Result<(), RuntimeFailure> {
-        if self.spec.agent == OMP && stage_omp_dir(&self.spec.mode, dir.path()).is_err() {
+        if self.spec.agent == OMP && stage_omp_dir(&self.spec.mode, dir.path(), None).is_err() {
             return Err(RuntimeFailure::Failed);
         }
         let request = AgentLaunchRequest {

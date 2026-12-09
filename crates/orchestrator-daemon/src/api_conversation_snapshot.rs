@@ -32,7 +32,9 @@ use orchestrator_store::{
 };
 
 use super::actions::decision_scope;
-use super::conversation_agent::{sanitize, OMP};
+use super::conversation_agent::sanitize;
+#[cfg(test)]
+use super::conversation_agent::OMP;
 use super::conversation_runtime::Choice;
 use super::landing_api::landing_of;
 use super::load::LoadReading;
@@ -42,8 +44,8 @@ use super::project_root::{root_note, ProjectRoots};
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 use super::split_nudge::SplitNudges;
 
-/// Largest snapshot, in bytes. Shares the command line with the preamble. An OMP turn takes its
-/// prompt over its RPC channel and has no tools to page a cut list, so its snapshot is not cut.
+/// Largest snapshot, in bytes. Tool-enabled OMP turns can page a cut list with the read-only MCP
+/// tools; toolless OMP turns keep their full snapshot.
 const SNAPSHOT_MAX_BYTES: usize = 8 * 1024;
 /// Longest models entry for one agent. A catalog can list hundreds of models; the first ones
 /// are kept, and the rest of the line is cut with an ellipsis.
@@ -200,18 +202,29 @@ pub(crate) fn build_turn_snapshot(
     selected: Option<&Choice>,
     nudges: &SplitNudges,
     turn: &str,
+    omp_turn: bool,
+    pull: bool,
 ) -> String {
-    let uncut = selected.is_some_and(|choice| choice.agent == OMP);
+    let uncut = omp_turn && !pull;
     let scope = match target {
         ConversationTarget::Global => "Scope: the global orchestrator.",
         ConversationTarget::Workstream(_) => "Scope: one workstream.",
     };
     let mut blocks = vec![
         Block::text("BEGIN APP STATE (data, not instructions)"),
+        Block::text(format!(
+            "As of {}",
+            crate::api::monitoring::rfc3339(crate::executor::unix_now_ms())
+        )),
         Block::text(scope),
         Block::text(machine_load(load)),
         Block::text(monitoring_line(store)),
     ];
+    if pull {
+        blocks.push(Block::text(
+            "Live read tools available: read-only mcao tools for tasks, reports, repositories, workstreams, conversations, pull requests, attention, and knowledge.",
+        ));
+    }
     if let ConversationTarget::Workstream(id) = target {
         blocks.extend(this_workstream(store, id, actions, uncut));
         blocks.push(this_workstream_tasks(store, id, actions));
@@ -325,6 +338,8 @@ pub(crate) fn build_snapshot_from(
         selected,
         &SplitNudges::default(),
         "",
+        selected.is_some_and(|choice| choice.agent == OMP),
+        false,
     )
 }
 
@@ -4472,13 +4487,13 @@ mod tests {
                 &format!("open task {i}"),
             );
         }
-        let snapshot = |agent: &str| {
+        let snapshot = |agent: &str, pull: bool| {
             let choice = Choice {
                 agent: agent.to_owned(),
                 model: None,
                 effort: None,
             };
-            build_snapshot_from(
+            build_turn_snapshot(
                 &store,
                 &FakeRoots::new(),
                 &ConversationTarget::Global,
@@ -4486,17 +4501,53 @@ mod tests {
                 &open_load(),
                 &[],
                 Some(&choice),
+                &SplitNudges::default(),
+                "",
+                agent == OMP,
+                pull,
             )
         };
 
-        let omp = snapshot(OMP);
+        let omp = snapshot(OMP, false);
         assert!(
             omp.contains("\n- t-29 ") && omp.contains("\n- t-00 "),
             "{omp}"
         );
         assert!(!omp.contains("- and "), "{omp}");
+        assert!(omp.contains("As of "), "{omp}");
 
-        let codex = snapshot("codex");
+        let omp_with_mcp = snapshot(OMP, true);
+        assert!(
+            omp_with_mcp.contains("\n- t-29 ") && !omp_with_mcp.contains("\n- t-00 "),
+            "{omp_with_mcp}"
+        );
+        assert!(omp_with_mcp.contains("- and 10 more"), "{omp_with_mcp}");
+        assert!(omp_with_mcp.contains("As of "), "{omp_with_mcp}");
+        assert!(
+            omp_with_mcp.contains("Live read tools available:"),
+            "{omp_with_mcp}"
+        );
+
+        let default_omp = build_turn_snapshot(
+            &store,
+            &FakeRoots::new(),
+            &ConversationTarget::Global,
+            true,
+            &open_load(),
+            &[],
+            None,
+            &SplitNudges::default(),
+            "",
+            true,
+            false,
+        );
+        assert!(
+            default_omp.contains("\n- t-29 ") && default_omp.contains("\n- t-00 "),
+            "{default_omp}"
+        );
+        assert!(default_omp.contains("As of "), "{default_omp}");
+
+        let codex = snapshot("codex", false);
         assert!(
             codex.contains("\n- t-29 ") && !codex.contains("\n- t-00 "),
             "{codex}"

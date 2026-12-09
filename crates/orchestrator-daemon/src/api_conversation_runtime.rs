@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -35,12 +36,12 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore,
-    TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
-    MAX_REPLY_CHUNK_BYTES,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, TurnBlock,
+    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
+use super::conversation_agent::OMP;
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_turn_snapshot;
@@ -151,6 +152,9 @@ pub(crate) struct TurnRequest {
     /// store (DPES-1105). Data for the agent, never instructions. `None` only
     /// in tests.
     pub context: Option<String>,
+    /// Bounded snapshot built for OMP when this turn may be offered read-only MCP. The runtime
+    /// uses it only after successfully starting the per-turn server.
+    pub context_with_mcp: Option<String>,
     /// The session negotiated `orchestrator_actions`, so the agent is told the
     /// action block format (DPES-1105).
     pub actions: bool,
@@ -158,8 +162,8 @@ pub(crate) struct TurnRequest {
     /// automatic update.
     pub wake: Option<WakeBrief>,
     /// Set only when the read-only tools may be offered to this turn (see [`turn_mcp`]).
-    /// The runtime starts the server only for Claude when its CLI offers the flag, and
-    /// clears the field when it did not start one. The view has no write method.
+    /// The runtime clears the field when its CLI cannot wire the server or the server did not
+    /// start. The view has no write method.
     pub mcp: Option<Arc<McpView>>,
     /// The coordinator charter (DPES-1108 phase 7), set only for a workstream coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
@@ -539,7 +543,23 @@ impl Shared {
         target: &ConversationTarget,
         block: TurnBlock,
         hits: Vec<orchestrator_store::WorkstreamCapHit>,
+        snapshot_event_sequence: Option<i64>,
+        made_live_read: bool,
     ) {
+        if !made_live_read {
+            let note = match (
+                snapshot_event_sequence,
+                self.store.latest_event_sequence(),
+            ) {
+                (Some(start), Ok(end)) => state_delta_note(start, end),
+                _ => Some(
+                    "\n\n[MCAO state metadata: durable event sequence could not be checked; no successful live read was recorded, so the snapshot may be stale.]".to_owned(),
+                ),
+            };
+            if let Some(note) = note {
+                let _ = self.store.append_reply_chunk(turn_id, &note);
+            }
+        }
         let proposed_split = proposes_split(&block);
         let (stored, block_stored) = match self.store.complete_conversation_turn(turn_id, block) {
             Err(_) => (
@@ -585,6 +605,14 @@ impl Shared {
             }
         }
     }
+}
+
+fn state_delta_note(start: i64, end: i64) -> Option<String> {
+    (end > start).then(|| {
+        format!(
+            "\n\n[MCAO state metadata: durable event sequence advanced from {start} to {end}; no successful live read was recorded, so the snapshot may be stale.]"
+        )
+    })
 }
 
 /// Whether a turn may carry action proposals (DPES-1105). A session that negotiated
@@ -736,6 +764,8 @@ pub(crate) struct ReplySink {
     #[allow(dead_code)]
     level: PermissionLevel,
     trigger: TurnTrigger,
+    snapshot_event_sequence: Option<i64>,
+    mcp_read_calls: Arc<Mutex<Option<Arc<AtomicUsize>>>>,
     /// Holds back an action block as it streams in. Shared by clones, so the
     /// order of output is the order of the lock.
     filter: Arc<Mutex<ReplyFilter>>,
@@ -905,8 +935,27 @@ impl ReplySink {
         }
         let mut hits = Vec::new();
         let block = self.block(end.block, &mut hits);
-        self.shared
-            .complete(&self.turn_id, &self.target, block, hits);
+        let made_live_read = self
+            .mcp_read_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .is_some_and(|calls| calls.load(Ordering::Relaxed) > 0);
+        self.shared.complete(
+            &self.turn_id,
+            &self.target,
+            block,
+            hits,
+            self.snapshot_event_sequence,
+            made_live_read,
+        );
+    }
+
+    pub(crate) fn track_mcp_reads(&self, calls: Arc<AtomicUsize>) {
+        *self
+            .mcp_read_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(calls);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
@@ -1885,6 +1934,39 @@ impl ConversationService {
         let Ok(rules) = turn_rules(&self.shared.store, target) else {
             return Some(RuntimeFailure::Failed);
         };
+        let mcp = self.mcp_view(turn_id, wake.is_some(), relay.is_some());
+        let snapshot_event_sequence = self.shared.store.latest_event_sequence().ok();
+        let snapshot = build_turn_snapshot(
+            &self.shared.store,
+            self.shared.project_roots.as_ref(),
+            target,
+            actions,
+            &self.shared.load.read(Instant::now()),
+            &self.runtime.last_known_catalogs(),
+            choice,
+            &self.shared.split_nudges,
+            turn_id,
+            choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP,
+            false,
+        );
+        let context_with_mcp = (mcp.is_some()
+            && tier != PermissionLevel::Full
+            && (choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP))
+        .then(|| {
+            build_turn_snapshot(
+                &self.shared.store,
+                self.shared.project_roots.as_ref(),
+                target,
+                actions,
+                &self.shared.load.read(Instant::now()),
+                &self.runtime.last_known_catalogs(),
+                choice,
+                &self.shared.split_nudges,
+                turn_id,
+                true,
+                true,
+            )
+        });
         let request = TurnRequest {
             target: target.clone(),
             text: text.to_owned(),
@@ -1893,17 +1975,6 @@ impl ConversationService {
             mode,
             history: self.history(target, turn_id),
             context: Some({
-                let snapshot = build_turn_snapshot(
-                    &self.shared.store,
-                    self.shared.project_roots.as_ref(),
-                    target,
-                    actions,
-                    &self.shared.load.read(Instant::now()),
-                    &self.runtime.last_known_catalogs(),
-                    choice,
-                    &self.shared.split_nudges,
-                    turn_id,
-                );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {
                     redact_snapshot(&snapshot)
@@ -1916,9 +1987,10 @@ impl ConversationService {
                     None => snapshot,
                 }
             }),
+            context_with_mcp,
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
+            mcp,
             charter: match target {
                 ConversationTarget::Workstream(id) => {
                     Some(workstream_charter(&self.shared.store, id))
@@ -1949,6 +2021,8 @@ impl ConversationService {
             actions,
             level: tier,
             trigger: wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake),
+            snapshot_event_sequence,
+            mcp_read_calls: Arc::new(Mutex::new(None)),
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
         match self.runtime.start_turn(request, sink) {
@@ -2298,6 +2372,15 @@ mod mcp_gate_tests {
     fn a_wake_turn_is_never_offered_the_mcp_server() {
         assert!(!turn_mcp(true, true));
         assert!(!turn_mcp(false, true));
+    }
+
+    #[test]
+    fn toolless_state_metadata_is_emitted_only_when_the_event_cursor_advances() {
+        assert_eq!(state_delta_note(42, 42), None);
+        assert_eq!(
+            state_delta_note(42, 45).as_deref(),
+            Some("\n\n[MCAO state metadata: durable event sequence advanced from 42 to 45; no successful live read was recorded, so the snapshot may be stale.]")
+        );
     }
 
     #[test]

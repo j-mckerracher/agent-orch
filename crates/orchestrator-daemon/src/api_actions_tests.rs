@@ -583,6 +583,7 @@ fn every_level_gets_the_block_format_only_when_the_session_negotiated_it() {
                 mode: modes::resolve("codex", &ModeRequest::Legacy(level)),
                 history: Vec::new(),
                 context: None,
+                context_with_mcp: None,
                 actions,
                 wake: None,
                 mcp: None,
