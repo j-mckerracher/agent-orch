@@ -173,6 +173,21 @@ pub struct WorkstreamRevision {
     pub created_at: String,
 }
 
+/// The counts and sums [`SqliteStore::snapshot_digest`] reads. Equal digests mean no counted row
+/// changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotDigest {
+    pub workstreams: i64,
+    pub revisions: i64,
+    pub priorities: i64,
+    pub snapshots: i64,
+    pub objective_revisions: i64,
+    pub links: i64,
+    pub repositories: i64,
+    pub proposals: i64,
+    pub proposal_updates: String,
+}
+
 /// What [`SqliteStore::backfill_workstream_repositories`] declared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RepositoryBackfillReport {
@@ -1045,6 +1060,40 @@ impl SqliteStore {
                     })
                 })
                 .collect()
+        })
+    }
+
+    /// A digest of the workstream rows a conversation snapshot lists and that no durable event
+    /// records: workstreams, their revisions, priorities, objectives, task links, declared
+    /// repositories, and the conversation proposals' last change. A mutation moves at least one
+    /// field, so two equal digests show that none of these rows changed.
+    pub fn snapshot_digest(&self) -> WResult<SnapshotDigest> {
+        self.wcall(move |pool| async move {
+            let row = sqlx::query(
+                "SELECT \
+                 (SELECT COUNT(*) FROM workstreams) AS workstreams, \
+                 (SELECT COALESCE(SUM(revision), 0) FROM workstreams) AS revisions, \
+                 (SELECT COALESCE(SUM(priority), 0) FROM workstreams) AS priorities, \
+                 (SELECT COUNT(*) FROM workstream_revisions) AS snapshots, \
+                 (SELECT COALESCE(SUM(revision), 0) FROM objectives) AS objective_revisions, \
+                 (SELECT COUNT(*) FROM workstream_tasks) AS links, \
+                 (SELECT COUNT(*) FROM workstream_repositories) AS repositories, \
+                 (SELECT COUNT(*) FROM action_proposals) AS proposals, \
+                 (SELECT COALESCE(MAX(updated_at), '') FROM action_proposals) AS proposal_updates",
+            )
+            .fetch_one(&pool)
+            .await?;
+            Ok(SnapshotDigest {
+                workstreams: row.try_get("workstreams")?,
+                revisions: row.try_get("revisions")?,
+                priorities: row.try_get("priorities")?,
+                snapshots: row.try_get("snapshots")?,
+                objective_revisions: row.try_get("objective_revisions")?,
+                links: row.try_get("links")?,
+                repositories: row.try_get("repositories")?,
+                proposals: row.try_get("proposals")?,
+                proposal_updates: row.try_get("proposal_updates")?,
+            })
         })
     }
 }

@@ -32,7 +32,9 @@ use orchestrator_store::{
 };
 
 use super::actions::decision_scope;
-use super::conversation_agent::{sanitize, OMP};
+use super::conversation_agent::sanitize;
+#[cfg(test)]
+use super::conversation_agent::OMP;
 use super::conversation_runtime::Choice;
 use super::landing_api::landing_of;
 use super::load::LoadReading;
@@ -42,13 +44,14 @@ use super::project_root::{root_note, ProjectRoots};
 use super::reports::{newest_reports, newest_unrelayed_reports, report_title};
 use super::split_nudge::SplitNudges;
 
-/// Largest snapshot, in bytes. Shares the command line with the preamble. An OMP turn takes its
-/// prompt over its RPC channel and has no tools to page a cut list, so its snapshot is not cut.
+/// Largest snapshot, in bytes, for the lists that can be cut. Tool-enabled OMP turns can page a
+/// cut list with the read-only MCP tools; toolless OMP turns keep their full snapshot. An OMP
+/// turn's workstreams, repositories and open tasks are never cut (see [`Block::whole`]).
 const SNAPSHOT_MAX_BYTES: usize = 8 * 1024;
 /// Longest models entry for one agent. A catalog can list hundreds of models; the first ones
 /// are kept, and the rest of the line is cut with an ellipsis.
 const MODELS_ITEM_MAX_BYTES: usize = 480;
-/// Open tasks listed, newest first.
+/// Open tasks listed for a turn that is not OMP, newest first. An OMP turn lists them all.
 const OPEN_TASK_LINES: usize = 20;
 /// Tasks of the target workstream listed: open ones first, then the newest, in any state.
 const WORKSTREAM_TASK_LINES: usize = 10;
@@ -65,7 +68,7 @@ const SUSPENDED_NOTE: &str = "; held: its workstream is suspended, so it does no
 /// Gate lines listed under one objective.
 const GATE_LINES: usize = 20;
 /// Repository lines listed per group of a workstream's repositories: the declared ones, then the
-/// undeclared ones. The rest are summarised as "and N more"; an uncut snapshot lists them all.
+/// undeclared ones. The rest are summarised as "and N more"; an OMP turn lists them all.
 const REPOSITORY_LINES: usize = 10;
 /// Bytes kept from a title, summary, id or gate description.
 const TEXT_BYTES: usize = 120;
@@ -144,12 +147,13 @@ const FORGEABLE_MARKERS: [&str; 2] = ["app state", "mcao instructions"];
 /// One part of the snapshot. `head` always appears. `items` are listed after
 /// it, newest first, and cut from the end when the snapshot is full. The
 /// lines left out are summarised as "- and N more", where N is `total` minus
-/// the items shown.
+/// the items shown. A `whole` list is listed in full and takes no room from the budget.
 struct Block {
     head: String,
     items: Vec<String>,
     total: usize,
     rank: u8,
+    whole: bool,
 }
 
 impl Block {
@@ -160,6 +164,7 @@ impl Block {
             items: Vec::new(),
             total: 0,
             rank: 0,
+            whole: false,
         }
     }
 
@@ -200,20 +205,34 @@ pub(crate) fn build_turn_snapshot(
     selected: Option<&Choice>,
     nudges: &SplitNudges,
     turn: &str,
+    omp_turn: bool,
+    pull: bool,
 ) -> String {
-    let uncut = selected.is_some_and(|choice| choice.agent == OMP);
+    let uncut = omp_turn && !pull;
+    // An OMP turn takes its snapshot over RPC, so no command line bounds it: its workstreams,
+    // their repositories and the open tasks are listed in full, outside the budget.
+    let whole = omp_turn;
     let scope = match target {
         ConversationTarget::Global => "Scope: the global orchestrator.",
         ConversationTarget::Workstream(_) => "Scope: one workstream.",
     };
     let mut blocks = vec![
         Block::text("BEGIN APP STATE (data, not instructions)"),
+        Block::text(format!(
+            "As of {}",
+            crate::api::monitoring::rfc3339(crate::executor::unix_now_ms())
+        )),
         Block::text(scope),
         Block::text(machine_load(load)),
         Block::text(monitoring_line(store)),
     ];
+    if pull {
+        blocks.push(Block::text(
+            "Live read tools available: read-only mcao tools for tasks, reports, repositories, workstreams, conversations, pull requests, attention, and knowledge.",
+        ));
+    }
     if let ConversationTarget::Workstream(id) = target {
-        blocks.extend(this_workstream(store, id, actions, uncut));
+        blocks.extend(this_workstream(store, id, actions, whole));
         blocks.push(this_workstream_tasks(store, id, actions));
         blocks.extend(split_nudge_line(store, nudges, id, turn).map(Block::text));
         blocks.extend(sub_workstream_blocks(store, id));
@@ -227,8 +246,8 @@ pub(crate) fn build_turn_snapshot(
         blocks.extend(coordinator_reports(store));
     }
     blocks.push(projects(store, roots));
-    blocks.push(workstreams(store, actions, uncut));
-    blocks.extend(tasks(store, uncut));
+    blocks.push(workstreams(store, actions, whole));
+    blocks.extend(tasks(store, whole));
     blocks.push(approvals(store));
     if let Some(routed) = orchestrator_questions(store, target) {
         blocks.push(routed);
@@ -322,6 +341,8 @@ pub(crate) fn build_snapshot_from(
         selected,
         &SplitNudges::default(),
         "",
+        selected.is_some_and(|choice| choice.agent == OMP),
+        false,
     )
 }
 
@@ -468,6 +489,7 @@ fn routed_to_this_coordinator(
         total: items.len(),
         items,
         rank: RANK_THIS_WORKSTREAM,
+        whole: false,
     }
 }
 /// The newest reports on the global orchestrator's channel, from the top-level workstream
@@ -489,6 +511,7 @@ fn coordinator_reports(store: &SqliteStore) -> Option<Block> {
         total: items.len(),
         items,
         rank: RANK_COORDINATOR_REPORTS,
+        whole: false,
     })
 }
 
@@ -593,6 +616,7 @@ fn dispatch_models(catalogs: &[AgentCatalog]) -> Block {
         total: items.len(),
         items,
         rank: RANK_MODELS,
+        whole: false,
     }
 }
 
@@ -618,7 +642,7 @@ fn model_entry(model: &ModelOption, adapter_efforts: &[String]) -> String {
 }
 
 /// Lays the blocks out in order within `max_bytes`. Lists are fitted by rank, so the most
-/// important ones keep their items when the budget runs out.
+/// important ones keep their items when the budget runs out. A `whole` list shows all its items.
 fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     let fixed: usize = blocks.iter().map(|block| block.head.len() + 1).sum();
     let mut budget = max_bytes.saturating_sub(fixed);
@@ -626,7 +650,12 @@ fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     order.sort_by_key(|&index| blocks[index].rank);
     let mut shown = vec![0; blocks.len()];
     for index in order {
-        shown[index] = fit(&blocks[index].items, blocks[index].total, &mut budget);
+        let block = &blocks[index];
+        shown[index] = if block.whole {
+            block.items.len()
+        } else {
+            fit(&block.items, block.total, &mut budget)
+        };
     }
     let mut lines = Vec::new();
     for (block, count) in blocks.into_iter().zip(shown) {
@@ -680,7 +709,7 @@ fn this_workstream(
     store: &SqliteStore,
     workstream_id: &str,
     actions: bool,
-    uncut: bool,
+    whole: bool,
 ) -> Vec<Block> {
     match load_one(store, workstream_id) {
         Ok((workstream, objectives)) => {
@@ -708,8 +737,9 @@ fn this_workstream(
                 total: items.len(),
                 items,
                 rank: RANK_THIS_WORKSTREAM,
+                whole: false,
             }];
-            blocks.extend(this_workstream_repositories(store, &workstream, uncut));
+            blocks.extend(this_workstream_repositories(store, &workstream, whole));
             blocks
         }
         Err(_) => vec![Block::unavailable("This workstream")],
@@ -721,7 +751,7 @@ fn this_workstream(
 fn this_workstream_repositories(
     store: &SqliteStore,
     workstream: &Workstream,
-    uncut: bool,
+    whole: bool,
 ) -> Vec<Block> {
     const HEAD: &str = "Repositories of this workstream";
     let Ok(mut touched) = store.workstream_touched_projects(Some(workstream.id.as_str())) else {
@@ -732,19 +762,19 @@ fn this_workstream_repositories(
     let mut blocks = Vec::new();
     if !labels.declared.is_empty() {
         let head = format!("{HEAD} (declared):");
-        blocks.push(repository_block(&head, &labels.declared, uncut));
+        blocks.push(repository_block(&head, &labels.declared, whole));
     }
     if !labels.undeclared.is_empty() {
         let head = format!("{HEAD} with a linked task, not declared:");
-        blocks.push(repository_block(&head, &labels.undeclared, uncut));
+        blocks.push(repository_block(&head, &labels.undeclared, whole));
     }
     blocks
 }
 
-/// One group of a workstream's repositories as a block: up to `REPOSITORY_LINES` items, all of
-/// them when `uncut`. The block's own "and N more" line counts the rest.
-fn repository_block(head: &str, labels: &[String], uncut: bool) -> Block {
-    let limit = if uncut { usize::MAX } else { REPOSITORY_LINES };
+/// One group of a workstream's repositories as a block: up to `REPOSITORY_LINES` items, or all of
+/// them when `whole`. The block's own "and N more" line counts the rest.
+fn repository_block(head: &str, labels: &[String], whole: bool) -> Block {
+    let limit = if whole { usize::MAX } else { REPOSITORY_LINES };
     Block {
         head: head.to_owned(),
         total: labels.len(),
@@ -754,6 +784,7 @@ fn repository_block(head: &str, labels: &[String], uncut: bool) -> Block {
             .map(|label| format!("- {label}"))
             .collect(),
         rank: RANK_THIS_WORKSTREAM,
+        whole,
     }
 }
 
@@ -797,6 +828,7 @@ fn this_workstream_tasks(store: &SqliteStore, workstream_id: &str, actions: bool
         items,
         total,
         rank: RANK_THIS_WORKSTREAM_TASKS,
+        whole: false,
     }
 }
 
@@ -846,6 +878,7 @@ fn sub_workstream_blocks(store: &SqliteStore, workstream_id: &str) -> Vec<Block>
         total: items.len(),
         items,
         rank: RANK_THIS_WORKSTREAM_TASKS,
+        whole: false,
     }];
     match store.active_child_coordinator_reports(workstream_id, COORDINATOR_LINES) {
         Ok(reports) if reports.is_empty() => {}
@@ -857,6 +890,7 @@ fn sub_workstream_blocks(store: &SqliteStore, workstream_id: &str) -> Vec<Block>
                 total: items.len(),
                 items,
                 rank: RANK_COORDINATOR_REPORTS,
+                whole: false,
             });
         }
         Err(_) => blocks.push(Block::text(format!("Sub-workstream reports: {UNKNOWN}"))),
@@ -1019,6 +1053,7 @@ fn parent_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<Block
         total: items.len(),
         items,
         rank: RANK_REPOSITORY_KNOWLEDGE,
+        whole: false,
     }]
 }
 
@@ -1073,13 +1108,14 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                 total: items.len(),
                 items,
                 rank: RANK_PROJECTS,
+                whole: false,
             }
         }
         Err(_) => Block::unavailable("Repositories"),
     }
 }
 
-fn workstreams(store: &SqliteStore, actions: bool, uncut: bool) -> Block {
+fn workstreams(store: &SqliteStore, actions: bool, whole: bool) -> Block {
     match load_workstreams(store) {
         Ok((loaded, children)) => {
             let items: Vec<String> = loaded
@@ -1090,7 +1126,7 @@ fn workstreams(store: &SqliteStore, actions: bool, uncut: bool) -> Block {
                         .map(Vec::as_slice)
                         .unwrap_or_default();
                     let summary = sub_workstream_summary(store, active);
-                    workstream_line(workstream, objectives, labels, &summary, actions, uncut)
+                    workstream_line(workstream, objectives, labels, &summary, actions, whole)
                 })
                 .collect();
             Block {
@@ -1098,17 +1134,18 @@ fn workstreams(store: &SqliteStore, actions: bool, uncut: bool) -> Block {
                 total: items.len(),
                 items,
                 rank: RANK_WORKSTREAMS,
+                whole,
             }
         }
         Err(_) => Block::unavailable("Workstreams"),
     }
 }
 
-/// The task count line, then the open tasks, newest first: all of them when `uncut`.
-fn tasks(store: &SqliteStore, uncut: bool) -> Vec<Block> {
+/// The task count line, then the open tasks, newest first: all of them when `whole`.
+fn tasks(store: &SqliteStore, whole: bool) -> Vec<Block> {
     // A failed read only drops the note: the scheduler still holds the tasks back.
     let suspended = store.tasks_in_suspended_workstreams().unwrap_or_default();
-    let (limit, head) = if uncut {
+    let (limit, head) = if whole {
         (usize::MAX, "Open tasks (newest first):")
     } else {
         (OPEN_TASK_LINES, "Open tasks (up to 20, newest first):")
@@ -1132,6 +1169,7 @@ fn tasks(store: &SqliteStore, uncut: bool) -> Vec<Block> {
                         .collect(),
                     total: open_total,
                     rank: RANK_OPEN_TASKS,
+                    whole,
                 },
             ]
         }
@@ -1160,6 +1198,7 @@ fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<B
                 total: items.len(),
                 items,
                 rank: RANK_PROPOSALS,
+                whole: false,
             })
         }
         Ok(None) => None,
@@ -1211,6 +1250,7 @@ fn proposals(store: &SqliteStore, target: &ConversationTarget) -> Block {
                 total: items.len(),
                 items,
                 rank: RANK_PROPOSALS,
+                whole: false,
             }
         }
         Err(_) => Block::unavailable("Recent proposals"),
@@ -1306,6 +1346,7 @@ fn memory(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
                 total: items.len(),
                 items,
                 rank,
+                whole: false,
             }
         })
         .collect()
@@ -1352,6 +1393,7 @@ fn workstream_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<B
         total: items.len(),
         items,
         rank: RANK_KNOWLEDGE,
+        whole: false,
     }]
 }
 
@@ -1387,6 +1429,7 @@ fn repository_knowledge_index(store: &SqliteStore, workstream_id: &str) -> Vec<B
         total: items.len(),
         items,
         rank: RANK_REPOSITORY_KNOWLEDGE,
+        whole: false,
     }]
 }
 
@@ -1447,6 +1490,7 @@ fn decisions(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
                 total: items.len(),
                 items,
                 rank: RANK_DECISIONS,
+                whole: false,
             });
         }
         Ok(_) => {}
@@ -1465,6 +1509,7 @@ fn decisions(store: &SqliteStore, target: &ConversationTarget) -> Vec<Block> {
             )],
             total: 1,
             rank: RANK_HANDOFF,
+            whole: false,
         }),
         Ok(None) => {}
         Err(_) => blocks.push(Block::unavailable("Last session handoff")),
@@ -1664,6 +1709,7 @@ fn questions(store: &SqliteStore, target: &ConversationTarget) -> Block {
         total,
         items,
         rank: RANK_WORKSTREAMS,
+        whole: false,
     }
 }
 
@@ -1783,6 +1829,7 @@ fn orchestrator_questions(store: &SqliteStore, target: &ConversationTarget) -> O
         // With the proposals, so a question a worker waits on is not the first thing a long
         // snapshot drops.
         rank: RANK_PROPOSALS,
+        whole: false,
     })
 }
 
@@ -1830,6 +1877,7 @@ fn reports(store: &SqliteStore) -> Block {
         total,
         items,
         rank: RANK_REPORTS,
+        whole: false,
     }
 }
 
@@ -1881,6 +1929,7 @@ fn pull_requests(store: &SqliteStore) -> Option<Block> {
         total: items.len(),
         items,
         rank: RANK_PULLS,
+        whole: false,
     })
 }
 
@@ -1962,7 +2011,7 @@ fn workstream_line(
     labels: &RepositoryLabels,
     children: &str,
     actions: bool,
-    uncut: bool,
+    whole: bool,
 ) -> String {
     let gates = gate_counts(objectives.iter().flat_map(|objective| &objective.gates));
     let mut lines = vec![format!(
@@ -1973,15 +2022,15 @@ fn workstream_line(
         workstream.state.tag(),
         objectives.len(),
     )];
-    lines.extend(repository_lines(&labels.declared, uncut));
-    lines.extend(repository_lines(&labels.undeclared, uncut));
+    lines.extend(repository_lines(&labels.declared, whole));
+    lines.extend(repository_lines(&labels.undeclared, whole));
     lines.join("\n")
 }
 
 /// One group of a workstream's repositories as lines in the workstream list: up to
-/// `REPOSITORY_LINES` of them, all of them when `uncut`, then an "and N more" line for the rest.
-fn repository_lines(labels: &[String], uncut: bool) -> Vec<String> {
-    let limit = if uncut { usize::MAX } else { REPOSITORY_LINES };
+/// `REPOSITORY_LINES` of them, or all of them when `whole`, then an "and N more" line for the rest.
+fn repository_lines(labels: &[String], whole: bool) -> Vec<String> {
+    let limit = if whole { usize::MAX } else { REPOSITORY_LINES };
     let mut lines: Vec<String> = labels
         .iter()
         .take(limit)
@@ -4095,12 +4144,14 @@ mod tests {
                     .collect(),
                 total: 8,
                 rank: RANK_PREFERENCES,
+                whole: false,
             },
             Block {
                 head: "Recent proposals:".to_owned(),
                 items: (0..60).map(|index| format!("- p{index} {long}")).collect(),
                 total: 60,
                 rank: RANK_PROPOSALS,
+                whole: false,
             },
             Block {
                 head: "Learnings:".to_owned(),
@@ -4109,6 +4160,7 @@ mod tests {
                     .collect(),
                 total: 4,
                 rank: RANK_LEARNINGS,
+                whole: false,
             },
             Block::text("END"),
         ];
@@ -4469,13 +4521,13 @@ mod tests {
                 &format!("open task {i}"),
             );
         }
-        let snapshot = |agent: &str| {
+        let snapshot = |agent: &str, pull: bool| {
             let choice = Choice {
                 agent: agent.to_owned(),
                 model: None,
                 effort: None,
             };
-            build_snapshot_from(
+            build_turn_snapshot(
                 &store,
                 &FakeRoots::new(),
                 &ConversationTarget::Global,
@@ -4483,22 +4535,100 @@ mod tests {
                 &open_load(),
                 &[],
                 Some(&choice),
+                &SplitNudges::default(),
+                "",
+                agent == OMP,
+                pull,
             )
         };
 
-        let omp = snapshot(OMP);
+        let omp = snapshot(OMP, false);
         assert!(
             omp.contains("\n- t-29 ") && omp.contains("\n- t-00 "),
             "{omp}"
         );
         assert!(!omp.contains("- and "), "{omp}");
+        assert!(omp.contains("As of "), "{omp}");
 
-        let codex = snapshot("codex");
+        let omp_with_mcp = snapshot(OMP, true);
+        assert!(
+            omp_with_mcp.contains("\n- t-29 ") && omp_with_mcp.contains("\n- t-00 "),
+            "{omp_with_mcp}"
+        );
+        assert!(
+            omp_with_mcp.contains("Open tasks (newest first):"),
+            "{omp_with_mcp}"
+        );
+        assert!(omp_with_mcp.contains("As of "), "{omp_with_mcp}");
+        assert!(
+            omp_with_mcp.contains("Live read tools available:"),
+            "{omp_with_mcp}"
+        );
+
+        let default_omp = build_turn_snapshot(
+            &store,
+            &FakeRoots::new(),
+            &ConversationTarget::Global,
+            true,
+            &open_load(),
+            &[],
+            None,
+            &SplitNudges::default(),
+            "",
+            true,
+            false,
+        );
+        assert!(
+            default_omp.contains("\n- t-29 ") && default_omp.contains("\n- t-00 "),
+            "{default_omp}"
+        );
+        assert!(default_omp.contains("As of "), "{default_omp}");
+
+        let codex = snapshot("codex", false);
         assert!(
             codex.contains("\n- t-29 ") && !codex.contains("\n- t-00 "),
             "{codex}"
         );
         assert!(codex.contains("- and 10 more"), "{codex}");
+    }
+
+    #[test]
+    fn an_omp_turn_keeps_its_workstreams_and_their_repositories_past_the_budget() {
+        let (_directory, store) = store();
+        let (declared, _) = repositories_with_undeclared(&store, 12, 0);
+        for index in 0..200 {
+            make_workstream(
+                &store,
+                &format!("ws-{index:03}"),
+                &format!("Workstream {index} {}", "x".repeat(100)),
+                "",
+            );
+        }
+        let choice = Choice {
+            agent: OMP.to_owned(),
+            model: None,
+            effort: None,
+        };
+        let snapshot = build_turn_snapshot(
+            &store,
+            &FakeRoots::new(),
+            &ConversationTarget::Global,
+            true,
+            &open_load(),
+            &[],
+            Some(&choice),
+            &SplitNudges::default(),
+            "",
+            true,
+            true,
+        );
+        assert!(snapshot.len() > SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
+        assert!(snapshot.contains("[id ws-000]"), "{snapshot}");
+        assert!(snapshot.contains("[id ws-199]"), "{snapshot}");
+        for id in &declared {
+            let line = format!("  - repository {}\n", project_label(id));
+            assert!(snapshot.contains(&line), "{snapshot}");
+        }
     }
 }
 

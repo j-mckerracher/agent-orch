@@ -107,10 +107,17 @@ impl OmpAdapter {
     }
 
     /// Spawn a live OMP RPC handle with explicit mode (`Rpc` or `RpcUi`).
-    pub async fn spawn_omp(
+    pub async fn spawn_omp(&self, request: AgentLaunchRequest, mode: OmpMode) -> Result<OmpHandle> {
+        self.spawn_omp_with_env(request, mode, &[]).await
+    }
+
+    /// [`Self::spawn_omp`] with `env` set on the child only. A turn passes its MCP secret this way,
+    /// because OMP expands `${NAME}` in its MCP config from its own environment.
+    pub async fn spawn_omp_with_env(
         &self,
         mut request: AgentLaunchRequest,
         mode: OmpMode,
+        env: &[(String, String)],
     ) -> Result<OmpHandle> {
         ensure_omp_mode(&mut request.args, mode)?;
         let launch = LaunchRequest {
@@ -120,7 +127,7 @@ impl OmpAdapter {
             working_dir: request.working_dir,
             env_names: PROVIDER_ENV.iter().map(|n| (*n).to_owned()).collect(),
         };
-        let (supervisor, stdin) = ChildSupervisor::launch_with_stdin(&launch)?;
+        let (supervisor, stdin) = ChildSupervisor::launch_with_stdin_and_env(&launch, env)?;
         let mut handle = OmpHandle::new(supervisor, stdin, mode);
         if mode == OmpMode::RpcUi {
             handle.perform_handshake().await?;
@@ -132,6 +139,15 @@ impl OmpAdapter {
     /// and emits `SessionStarted` as its first event.
     pub async fn spawn_interactive(&self, request: AgentLaunchRequest) -> Result<OmpHandle> {
         self.spawn_omp(request, OmpMode::RpcUi).await
+    }
+
+    /// [`Self::spawn_interactive`] with `env` set on the child only.
+    pub async fn spawn_interactive_with_env(
+        &self,
+        request: AgentLaunchRequest,
+        env: &[(String, String)],
+    ) -> Result<OmpHandle> {
+        self.spawn_omp_with_env(request, OmpMode::RpcUi, env).await
     }
 
     /// Verify `omp --version >= 19.3.0`.

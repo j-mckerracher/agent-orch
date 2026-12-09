@@ -16,7 +16,7 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -148,6 +148,7 @@ pub(crate) struct McpTurnServer {
     port: u16,
     secret: Arc<TurnSecret>,
     stop: Arc<AtomicBool>,
+    read_calls: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -166,22 +167,42 @@ impl McpTurnServer {
         let port = listener.local_addr()?.port();
         let secret = Arc::new(TurnSecret::generate());
         let stop = Arc::new(AtomicBool::new(false));
+        let read_calls = Arc::new(AtomicUsize::new(0));
         let thread = thread::Builder::new()
             .name("mcp-turn-server".into())
             .spawn({
-                let (secret, stop) = (Arc::clone(&secret), Arc::clone(&stop));
-                move || serve(listener, &view, &target, &secret, &stop, limits)
+                let (secret, stop, read_calls) = (
+                    Arc::clone(&secret),
+                    Arc::clone(&stop),
+                    Arc::clone(&read_calls),
+                );
+                move || {
+                    serve(
+                        listener,
+                        &view,
+                        &target,
+                        &secret,
+                        &stop,
+                        &read_calls,
+                        limits,
+                    )
+                }
             })?;
         Ok(Self {
             port,
             secret,
             stop,
+            read_calls,
             thread: Some(thread),
         })
     }
 
     pub(crate) fn port(&self) -> u16 {
         self.port
+    }
+
+    pub(crate) fn read_calls(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.read_calls)
     }
 
     /// The relay arguments and environment for this turn. The only place the secret leaves.
@@ -321,6 +342,7 @@ fn serve(
     target: &ConversationTarget,
     secret: &TurnSecret,
     stop: &AtomicBool,
+    read_calls: &AtomicUsize,
     limits: Limits,
 ) {
     let mut turn = Turn {
@@ -329,6 +351,8 @@ fn serve(
         limits,
         calls: 0,
         sent: 0,
+        read_pending: false,
+        read_calls,
     };
     let mut bad_hellos = 0;
     while !stop.load(Ordering::Relaxed) && bad_hellos < MAX_BAD_HELLOS {
@@ -392,6 +416,10 @@ fn session(
         if let Some(reply) = reply {
             if send(&mut writer, &reply).is_err() {
                 return Session::Done;
+            }
+            if turn.read_pending {
+                turn.read_calls.fetch_add(1, Ordering::Relaxed);
+                turn.read_pending = false;
             }
         }
     }
@@ -505,11 +533,14 @@ struct Turn<'a> {
     limits: Limits,
     calls: usize,
     sent: usize,
+    read_pending: bool,
+    read_calls: &'a AtomicUsize,
 }
 
 impl Turn<'_> {
     /// The reply line for one request line, or `None` for a notification.
     fn respond(&mut self, line: &[u8]) -> Option<String> {
+        self.read_pending = false;
         #[cfg(test)]
         {
             if line == b"test-panic" {
@@ -528,22 +559,28 @@ impl Turn<'_> {
             return Some(error_with(&id, -32600, "invalid request"));
         };
         let params = request.get("params");
+        let mut successful_read = false;
         let outcome = match method {
             "initialize" => Ok(initialize(params)),
             "notifications/initialized" | "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
-            "tools/call" => self.call(params),
+            "tools/call" => {
+                let result = self.call(params);
+                successful_read = result.is_ok();
+                result
+            }
             _ => Err(Fail::MethodNotFound),
         };
         let line = match outcome {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Err(fail) => error_line(&id, fail),
         };
-        let line = if line.len() > self.limits.max_response
-            || self.sent + line.len() > self.limits.max_total
-        {
+        let limited = line.len() > self.limits.max_response
+            || self.sent + line.len() > self.limits.max_total;
+        let line = if limited {
             error_line(&id, Fail::Limit)
         } else {
+            self.read_pending = successful_read;
             line
         };
         self.sent += line.len();

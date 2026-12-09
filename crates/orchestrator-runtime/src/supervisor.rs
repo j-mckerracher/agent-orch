@@ -217,7 +217,8 @@ pub struct ChildSupervisor {
 impl ChildSupervisor {
     /// Launch and supervise `request` with null stdin.
     pub fn launch(request: &LaunchRequest) -> Result<Self, SupervisorError> {
-        Self::launch_inner(request, std::process::Stdio::null()).map(|(supervisor, _)| supervisor)
+        Self::launch_inner(request, std::process::Stdio::null(), &[])
+            .map(|(supervisor, _)| supervisor)
     }
 
     /// Launch and supervise `request` with piped stdin.
@@ -228,7 +229,16 @@ impl ChildSupervisor {
     pub fn launch_with_stdin(
         request: &LaunchRequest,
     ) -> Result<(Self, StdinWriter), SupervisorError> {
-        let (supervisor, stdin) = Self::launch_inner(request, std::process::Stdio::piped())?;
+        Self::launch_with_stdin_and_env(request, &[])
+    }
+
+    /// [`Self::launch_with_stdin`] with `env` set on the child only. Use it for a secret the child
+    /// needs: argv is visible to other processes, and the parent's environment is never read.
+    pub fn launch_with_stdin_and_env(
+        request: &LaunchRequest,
+        env: &[(String, String)],
+    ) -> Result<(Self, StdinWriter), SupervisorError> {
+        let (supervisor, stdin) = Self::launch_inner(request, std::process::Stdio::piped(), env)?;
         match stdin {
             Some(stdin) => Ok((supervisor, stdin)),
             None => Err(SupervisorError::StdinUnavailable),
@@ -238,6 +248,7 @@ impl ChildSupervisor {
     fn launch_inner(
         request: &LaunchRequest,
         stdin: std::process::Stdio,
+        env: &[(String, String)],
     ) -> Result<(Self, Option<StdinWriter>), SupervisorError> {
         // Refuse here, with a clear message, what the OS would refuse with an
         // opaque spawn error.
@@ -261,6 +272,10 @@ impl ChildSupervisor {
                 .from_process_env(),
             );
         cmd.envs(request.git_guard.env().iter().copied());
+        cmd.envs(
+            env.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        );
         // env_clear above drops inherited values, so the marker is set explicitly.
         let run_marker = RunMarker::new_unique();
         cmd.env(RUN_MARKER_ENV, run_marker.as_str());

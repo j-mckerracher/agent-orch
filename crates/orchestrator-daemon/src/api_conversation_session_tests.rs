@@ -1504,6 +1504,13 @@ fn images_ride_only_the_routes_their_agent_can_carry() {
     assert!(session(PermissionLevel::Restricted, plain));
     assert!(!session(PermissionLevel::Restricted, with_tools));
     assert!(session(PermissionLevel::Auto, with_tools));
+    assert!(!session_route_allowed(
+        &[OMP],
+        OMP,
+        Some("model"),
+        PermissionLevel::Auto,
+        with_tools
+    ));
     assert!(image_refusal(
         GITHUB_COPILOT,
         session(PermissionLevel::Restricted, with_tools)
