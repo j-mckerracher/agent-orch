@@ -38,7 +38,8 @@
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
 use orchestrator_core::orchestrator_action::{
-    autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check_with, Action, ActionAuthority, ActionKind, AutonomyRefusal,
+    MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_core::question::QuestionStance;
 use orchestrator_store::{
@@ -106,8 +107,15 @@ fn decide_it_yourself(refusal: AutonomyRefusal) -> Option<&'static str> {
 }
 
 fn can_refuse_without_user(proposal: &ActionProposal) -> bool {
-    serde_json::from_str::<Action>(&proposal.params_json)
-        .is_ok_and(|action| action.authority() != ActionAuthority::UserWord)
+    match serde_json::from_str::<Action>(&proposal.params_json) {
+        Ok(action) => action.authority() != ActionAuthority::UserWord,
+        Err(_) => {
+            !matches!(
+                proposal.kind,
+                ActionKind::WorkstreamUpdate | ActionKind::MemorySet | ActionKind::KnowledgeSet
+            ) && proposal.kind.authority() != ActionAuthority::UserWord
+        }
+    }
 }
 
 /// Why a split, a route or a move breaks the workstream tree's bounds.
@@ -474,7 +482,32 @@ impl DaemonApi {
     }
 
     fn deny_leftovers(&self, leftovers: Vec<Leftover>, actor: &str) {
+        let Ok(pending) = self.store.pending_action_proposals(usize::MAX) else {
+            self.config
+                .diagnostics
+                .warn(LOG, "always_decide_pending_sweep_unread", &[]);
+            return;
+        };
+        let by_id: std::collections::BTreeMap<_, _> = pending
+            .iter()
+            .map(|proposal| (&proposal.id, proposal))
+            .collect();
+        let mut protected = std::collections::BTreeSet::new();
+        for proposal in pending.iter().filter(|p| !can_refuse_without_user(p)) {
+            let mut parent = proposal.depends_on.as_ref();
+            while let Some(id) = parent {
+                if !protected.insert(id.clone()) {
+                    break;
+                }
+                parent = by_id
+                    .get(id)
+                    .and_then(|proposal| proposal.depends_on.as_ref());
+            }
+        }
         for (proposal, denial, detail) in leftovers {
+            if protected.contains(&proposal.id) {
+                continue;
+            }
             if let Ok(denied) =
                 self.store
                     .deny_action_proposal(&proposal.id, denial, detail.as_deref(), actor)

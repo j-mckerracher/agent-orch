@@ -1367,6 +1367,162 @@ fn always_decide_keeps_user_word_cards_when_paused_disabled_or_untrusted() {
 }
 
 #[test]
+fn always_decide_snapshot_describes_review_and_refusal_even_when_paused() {
+    let (_directory, api) = new_api();
+    always_decide(&api);
+    for paused in [false, true] {
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                work_paused: Some(paused),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let snap = super::conversation_snapshot::build_snapshot_from(
+            &api.store,
+            &crate::api::project_root::FakeRoots::new(),
+            &ConversationTarget::Global,
+            true,
+            &api.config.load.read(std::time::Instant::now()),
+            &[],
+            None,
+        );
+        assert!(
+            snap.contains("Cards needing the user's word and their prerequisites wait in Review"),
+            "{snap}"
+        );
+        assert!(
+            snap.contains("Other cards that cannot run on their own are refused back"),
+            "{snap}"
+        );
+    }
+}
+
+#[test]
+fn always_decide_preserves_user_word_prerequisites_in_each_refusal_path() {
+    for path in ["disabled", "paused", "web", "cap", "sweep"] {
+        let (_directory, api) = new_api();
+        always_decide(&api);
+        api.store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                autonomous_actions: Some(path != "disabled"),
+                work_paused: Some(path == "paused"),
+                ..orchestrator_store::SettingsPatch::default()
+            })
+            .unwrap();
+        let mut actions = if path == "cap" {
+            (0..MAX_AUTONOMOUS_PER_TURN)
+                .map(|n| workstream(&format!("Other {n}")))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        actions.push(r#"{"kind":"workstream.create","ref":"w","title":"Docs"}"#.into());
+        actions.push(r#"{"kind":"knowledge.set","workstream_ref":"w","document":"instructions","key":"rules","title":"Rules","summary":"Rules.","body":"Follow the rules."}"#.into());
+        let ids = turn(&api, "prerequisites", Opened::User, &actions.join(", "));
+        let parent = &ids[ids.len() - 2];
+        let child = ids.last().unwrap();
+        assert_eq!(
+            proposal(&api, child).depends_on.as_deref(),
+            Some(parent.as_str())
+        );
+        if path == "web" {
+            api.store.mark_turn_read_web("prerequisites").unwrap();
+        }
+        if path != "sweep" {
+            run(&api, "prerequisites", &ids);
+        }
+        api.refuse_pending_proposals_for_always_decide();
+        assert_eq!(state(&api, parent), ProposalState::Pending, "{path}");
+        assert_eq!(state(&api, child), ProposalState::Pending, "{path}");
+    }
+}
+
+#[test]
+fn always_decide_sweep_refuses_legacy_unparseable_route() {
+    use sqlx::Connection;
+
+    let (directory, api) = new_api();
+    let ids = turn(
+        &api,
+        "legacy-route",
+        Opened::User,
+        r#"{"kind":"coordinator.route","workstream_id":"ws-legacy","work":"Fix the export."}"#,
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = format!("sqlite://{}", directory.path().join("store.sqlite").display());
+        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("DROP TRIGGER action_proposals_fixed_parameters")
+            .execute(&mut *transaction).await.unwrap();
+        sqlx::query("UPDATE action_proposals SET params_json = ? WHERE id = ?")
+            .bind(r#"{"kind":"coordinator.route","project":"p-12345678","work":"Fix the export."}"#)
+            .bind(&ids[0]).execute(&mut *transaction).await.unwrap();
+        sqlx::query("CREATE TRIGGER action_proposals_fixed_parameters BEFORE UPDATE OF id, scope, turn_id, idx, kind, params_json, digest, subject, depends_on, created_at ON action_proposals BEGIN SELECT RAISE(ABORT, 'action proposal parameters never change'); END")
+            .execute(&mut *transaction).await.unwrap();
+        transaction.commit().await.unwrap();
+    });
+    always_decide(&api);
+    api.refuse_pending_proposals_for_always_decide();
+    assert_refused_back(&api, &ids[0], "Always decide and log");
+}
+
+#[test]
+fn always_decide_web_turn_cannot_use_grant_to_add_repository() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = api
+        .store
+        .create_workstream(
+            &Workstream::new("ws-grant", "Grant", "Test").unwrap(),
+            "user",
+        )
+        .unwrap()
+        .id;
+    always_decide(&api);
+    call(
+        &api,
+        "grants.create",
+        json!({
+            "scope": {"kind":"workstream", "id":workstream},
+            "kinds":["workstream.add_repository"],
+            "token_budget":5000,
+            "idempotency_key":"web-grant"
+        }),
+    )
+    .unwrap();
+    let ids = turn(
+        &api,
+        "web-grant",
+        Opened::User,
+        &json!({
+            "kind":"workstream.add_repository",
+            "workstream_id":workstream,
+            "project":project_code(ALPHA),
+            "expected_revision":1
+        })
+        .to_string(),
+    );
+    api.store.mark_turn_read_web("web-grant").unwrap();
+    assert_eq!(run(&api, "web-grant", &ids), 0);
+    assert_eq!(
+        api.grant_matcher_tick(crate::executor::unix_now_ms())
+            .approved,
+        0
+    );
+    assert_eq!(state(&api, &ids[0]), ProposalState::Pending);
+    assert!(api
+        .store
+        .get_workstream(&workstream)
+        .unwrap()
+        .repositories
+        .is_empty());
+}
+
+#[test]
 fn switching_to_always_decide_sweeps_questions_but_keeps_user_word_cards() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
