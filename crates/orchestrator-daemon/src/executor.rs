@@ -279,8 +279,9 @@ pub(crate) struct ExecutorConfig {
 }
 
 /// The cloud control origin, the invoker service account, and the storage bucket, each read once
-/// from the daemon's own environment, which an agent process cannot set. An unset origin or invoker
-/// refuses every `cloud.*` call. An unset bucket refuses every signed upload and download.
+/// from the daemon's own environment, which an agent process cannot set. An unset origin refuses every
+/// `cloud.*` call. An unset invoker mints each token from the caller's gcloud sign-in. An unset bucket refuses
+/// every signed upload and download.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CloudConfig {
     pub(crate) origin: Option<String>,

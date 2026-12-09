@@ -1,9 +1,11 @@
 //! Client behavior against loopback fake servers: no real service, credential, or gcloud is used.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Client, Endpoints};
+use crate::api::{Caller, Client, Endpoints, GcloudSignIn};
 use crate::auth::{self, AuthorizedUser};
 use crate::error::Error;
 use crate::fake::{self, Recorded, Response};
@@ -20,6 +22,8 @@ const ACCESS_TOKEN: &str = "test-access-token";
 const ACCESS_BEARER: &str = "Bearer test-access-token";
 const ID_TOKEN: &str = "test.id.token";
 pub(crate) const ID_BEARER: &str = "Bearer test.id.token";
+const GCLOUD_IDENTITY_TOKEN: &str = "gcloud.id.token";
+const GCLOUD_BEARER: &str = "Bearer gcloud.id.token";
 const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
 const REQUEST_ID: &str = "018f0000-0000-7000-8000-000000000001";
 const BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -39,17 +43,45 @@ pub(crate) fn identity_server() -> fake::Server {
     )
 }
 
-/// A client whose token, IAM, and control calls reach the given loopback servers.
-pub(crate) fn client_for(identity: &fake::Server, control: &fake::Server) -> Client {
-    let endpoints = Endpoints {
+/// The endpoints that reach the given loopback servers. The token and IAM calls go to the identity server.
+fn endpoints_for(identity: &fake::Server, control: &fake::Server) -> Endpoints {
+    Endpoints {
         token: format!("{}/token", identity.base),
         iam: identity.base.clone(),
         control: control.base.clone(),
         storage: control.base.clone(),
         bucket: Some("storage".to_owned()),
-    };
+    }
+}
+
+/// A client whose token, IAM, and control calls reach the given loopback servers.
+pub(crate) fn client_for(identity: &fake::Server, control: &fake::Server) -> Client {
     let user = AuthorizedUser::new(CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN);
-    Client::with_endpoints(endpoints, INVOKER, user).expect("the test invoker is a service account")
+    Client::with_endpoints(endpoints_for(identity, control), INVOKER, user)
+        .expect("the test invoker is a service account")
+}
+
+/// A client with no invoker, whose control calls carry the identity that `sign_in` returns.
+fn gcloud_client(
+    identity: &fake::Server,
+    control: &fake::Server,
+    sign_in: fn() -> Result<String, Error>,
+) -> Client {
+    Client::with_caller(
+        endpoints_for(identity, control),
+        Caller::Gcloud(GcloudSignIn::new(sign_in)),
+    )
+    .expect("the test bucket is valid")
+}
+
+fn gcloud_sign_in() -> Result<String, Error> {
+    Ok(GCLOUD_IDENTITY_TOKEN.to_owned())
+}
+
+fn gcloud_sign_in_refused() -> Result<String, Error> {
+    Err(Error::Credentials(
+        "gcloud did not issue an identity token".to_owned(),
+    ))
 }
 
 /// A reply for a route the fake does not serve.
@@ -276,9 +308,8 @@ fn a_non_https_control_origin_is_refused_before_the_credentials_are_read() {
     let missing = dir.path().join("application_default_credentials.json");
     let error = Client::new(
         "http://control.example.invalid",
-        INVOKER,
+        Some((INVOKER, &missing)),
         Some("bucket-one"),
-        &missing,
     )
     .err()
     .expect("the origin is refused");
@@ -362,6 +393,106 @@ fn every_control_call_is_authorized_with_the_minted_id_token() {
             .iter()
             .all(|bearer| *bearer == Some(ACCESS_BEARER)),
         "the mint is authorized with the access token"
+    );
+}
+
+#[test]
+fn a_client_without_an_invoker_needs_no_credential_file() {
+    Client::new(CONTROL_ORIGIN, None, Some("bucket-one"))
+        .expect("the gcloud client is built without reading credentials");
+}
+
+#[test]
+fn an_invoker_client_still_needs_its_application_default_credentials() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let no_credentials_file = dir.path().join("application_default_credentials.json");
+    let error = Client::new(
+        CONTROL_ORIGIN,
+        Some((INVOKER, &no_credentials_file)),
+        Some("bucket-one"),
+    )
+    .err()
+    .expect("the invoker client needs its credentials");
+    assert!(matches!(error, Error::Credentials(_)), "got {error:?}");
+}
+
+static GCLOUD_PRINTS: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_gcloud_sign_in() -> Result<String, Error> {
+    GCLOUD_PRINTS.fetch_add(1, Ordering::SeqCst);
+    Ok(GCLOUD_IDENTITY_TOKEN.to_owned())
+}
+
+#[test]
+fn a_printed_gcloud_token_is_reused_so_a_pass_of_reads_runs_gcloud_once() {
+    let identity = identity_server();
+    let control = fake::serve(
+        |request| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", target) if target == run_path("/status") => {
+                Response::json(200, run_view("running"))
+            }
+            _ => not_found(),
+        },
+    );
+    let client = Client::with_caller(
+        endpoints_for(&identity, &control),
+        Caller::Gcloud(GcloudSignIn::new(counting_gcloud_sign_in)),
+    )
+    .expect("the test bucket is valid");
+    submit::status(&client, RUN_ID).expect("the status is read");
+    submit::status(&client, RUN_ID).expect("the status is read");
+
+    assert_eq!(GCLOUD_PRINTS.load(Ordering::SeqCst), 1);
+    let seen = control.requests.lock().expect("recorded requests");
+    assert_eq!(seen.len(), 2, "both reads are control calls");
+    assert!(seen
+        .iter()
+        .all(|request| request.header("authorization") == Some(GCLOUD_BEARER)));
+}
+
+#[test]
+fn a_control_call_without_an_invoker_carries_the_gcloud_identity_token() {
+    let identity = identity_server();
+    let control = fake::serve(
+        |request| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", target) if target == run_path("/status") => {
+                Response::json(200, run_view("running"))
+            }
+            _ => not_found(),
+        },
+    );
+    let client = gcloud_client(&identity, &control, gcloud_sign_in);
+    submit::status(&client, RUN_ID).expect("the status is read");
+
+    let seen = control.requests.lock().expect("recorded requests");
+    assert_eq!(seen.len(), 1, "one status read is one control call");
+    assert_eq!(seen[0].header("authorization"), Some(GCLOUD_BEARER));
+    assert!(
+        identity
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .is_empty(),
+        "a gcloud client makes no token exchange or IAM mint"
+    );
+}
+
+#[test]
+fn a_refused_gcloud_sign_in_sends_no_control_call() {
+    let identity = identity_server();
+    let control = fake::serve(|_| Response::json(200, run_view("running")));
+    let client = gcloud_client(&identity, &control, gcloud_sign_in_refused);
+    let error = submit::status(&client, RUN_ID)
+        .err()
+        .expect("the sign-in is refused");
+    assert!(matches!(error, Error::Credentials(_)), "got {error:?}");
+    assert!(
+        control
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .is_empty(),
+        "no control call is sent without a token"
     );
 }
 
