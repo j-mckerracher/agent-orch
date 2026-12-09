@@ -84,6 +84,14 @@ jobs:
           TREEHOUSE_NO_UPDATE_CHECK=1 "$RUNNER_TEMP/treehouse/treehouse" --version
           echo "AGENT_ORCH_TREEHOUSE_PROGRAM=$RUNNER_TEMP/treehouse/treehouse" >> "$GITHUB_ENV"
 
+      # Not report-only: a leg that does not build has measured nothing, so it fails.
+      - name: Build the tests
+        env:
+          LEG_ARGS: ${{ matrix.leg.args }}
+        run: |
+          read -ra leg_args <<< "$LEG_ARGS"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-run "${leg_args[@]}"
+
       - name: Tests
         env:
           LEG: ${{ matrix.leg.name }}

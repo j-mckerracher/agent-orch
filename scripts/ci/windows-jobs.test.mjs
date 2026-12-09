@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gatesFor } from "./gates.mjs";
-import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, pullRequestLabels, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
+import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, macosSelection, pullRequestLabels, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
 
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
@@ -191,6 +191,20 @@ test("unreadable labels are null, so the select command runs every macOS leg", a
   assert.deepEqual(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(true, [{ name: "ci:macos" }]) }), ["ci:macos"]);
   assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(false, {}) }), null);
   assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: async () => { throw new Error("offline"); } }), null);
+});
+
+// A green run without the label is the baseline of the next push. Adding the label and pushing a docs fix must still run
+// the macOS legs for the code the earlier pushes changed, not only for the docs delta.
+test("a label added after a green run covers the whole change set, not the latest delta", () => {
+  const changedFiles = ["crates/orchestrator-daemon/src/main.rs", "docs/cli.md"];
+  const picked = selectGroups({ eventName: "pull_request", changedFiles, eventAction: "synchronize", deltaFiles: ["docs/cli.md"] });
+  const outputs = groupOutputs(picked, true);
+  assert.equal(outputs.engine, false, "the docs delta alone selects no engine group");
+  const select = (labels) => macosSelection({ eventName: "pull_request", changedFiles, outputs, labels }).jobs;
+  assert.deepEqual(select(["ci:macos"]), macosJobs(groupOutputs(selectGroups({ eventName: "pull_request", changedFiles }))));
+  assert.ok(select(["ci:macos"]).includes("daemon-unit-1"));
+  assert.deepEqual(select([]), macosJobs(outputs, false));
+  assert.deepEqual(select(null), macosJobs(outputs), "unreadable labels keep every selected leg");
 });
 
 test("the workflow has a job for each table entry and an aggregator that waits for all of them", () => {

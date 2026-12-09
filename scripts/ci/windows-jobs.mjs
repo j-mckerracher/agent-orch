@@ -162,6 +162,22 @@ export function groupOutputs(picked, smokeEnabled = USAGE_SMOKE.enabled) {
 export const macosJobs = (outputs, all = true) =>
   MACOS_JOBS.filter((job) => job.groups.some((g) => outputs[g]) && (all || job.pr)).map((job) => job.id);
 
+// The macOS legs one run starts. `outputs` are the Windows group outputs, which a follow-up push narrows to its delta.
+// A pull request with MACOS_LABEL runs every leg its whole change set reaches instead, so a label added after a green
+// run still covers what the earlier pushes changed. Without the label it runs only the `pr` legs. Labels that cannot be
+// read (null) keep every selected leg: a lost label must not drop coverage.
+export function macosSelection({ eventName, changedFiles, outputs, labels }) {
+  if (eventName !== "pull_request") return { jobs: macosJobs(outputs), reason: "every selected leg" };
+  if (labels === null) return { jobs: macosJobs(outputs), reason: "every selected leg (the labels could not be read)" };
+  if (labels.includes(MACOS_LABEL)) {
+    return { jobs: macosJobs(groupOutputs(selectGroups({ eventName, changedFiles }))), reason: `every leg the change set reaches (${MACOS_LABEL})` };
+  }
+  return {
+    jobs: macosJobs(outputs, false),
+    reason: `only the legs no Windows job covers; add the ${MACOS_LABEL} label and re-run for every leg`,
+  };
+}
+
 const macosJob = (id) => {
   const job = MACOS_JOBS.find((j) => j.id === id);
   if (!job) throw new Error(`unknown macOS job '${id}'`);
@@ -267,9 +283,10 @@ async function cli(argv) {
     const baselineChangedFiles = delta.baseline && baseSha
       ? changedFilesFromGit(process.cwd(), `${baseSha}...${delta.baseline}`, null)
       : undefined;
+    const changedFiles = pullRequest ? changedFilesFromGit() : null;
     const picked = selectGroups({
       eventName,
-      changedFiles: pullRequest ? changedFilesFromGit() : null,
+      changedFiles,
       eventAction,
       deltaFiles: delta.files,
       baselineChangedFiles,
@@ -277,19 +294,14 @@ async function cli(argv) {
     process.stderr.write(`${picked.reason}\n`);
     const outputs = groupOutputs(picked);
     for (const group of GROUPS) process.stdout.write(`${group}=${outputs[group]}\n`);
-    // Labels that cannot be read run every leg: a lost label must not drop coverage.
-    // shortcut: an incremental follow-up push selects groups by its delta only, so a label added late does not
-    // re-run the macOS legs for code an earlier push changed; push to main and nightly still run every leg.
     const labels = pullRequest ? await pullRequestLabels({
       repo: optionalValue(rest, "--repo"),
       prNumber: optionalValue(rest, "--pr"),
       token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
     }) : null;
-    const allMacos = !pullRequest || labels === null || labels.includes(MACOS_LABEL);
-    process.stderr.write(allMacos
-      ? `macOS: every selected leg${pullRequest && labels === null ? " (the labels could not be read)" : ""}\n`
-      : `macOS: only the legs no Windows job covers; add the ${MACOS_LABEL} label and re-run for every leg\n`);
-    process.stdout.write(`macos=${JSON.stringify(macosJobs(outputs, allMacos))}\n`);
+    const macos = macosSelection({ eventName, changedFiles, outputs, labels });
+    process.stderr.write(`macOS: ${macos.reason}\n`);
+    process.stdout.write(`macos=${JSON.stringify(macos.jobs)}\n`);
     return 0;
   }
   if (command === "gates") {

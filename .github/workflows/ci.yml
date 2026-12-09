@@ -1070,6 +1070,11 @@ jobs:
     env:
       CI: "true"
       RUST_TOOLCHAIN: "1.95.0"
+      # As on Windows: no incremental state and no debug info, which keeps the shared cache small. No gate reads debug
+      # info: they assert counts, test names and build lines.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       # Before checkout, so the working tree is written with LF and long paths work on Windows.
       - name: Configure git
