@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::auth::{self, AuthorizedUser};
 use crate::error::{Error, Result};
-use crate::transport::{self, Method, Reply};
+use crate::transport::{self, IdToken, Method, Reply};
 
 /// The production storage origin. Signed upload and download URLs must sit under it.
 const STORAGE_ORIGIN: &str = "https://storage.googleapis.com";
@@ -157,10 +157,14 @@ impl Client {
             }
             Caller::Gcloud(signed_in) => signed_in.token()?,
         };
+        let id_token = match &self.caller {
+            Caller::Invoker { .. } => IdToken::Invoker(&token),
+            Caller::Gcloud(_) => IdToken::Gcloud(&token),
+        };
         transport::control(
             &self.agent,
             &self.endpoints.control,
-            &token,
+            id_token,
             method,
             path,
             query,
