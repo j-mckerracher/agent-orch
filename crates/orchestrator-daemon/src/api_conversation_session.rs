@@ -27,6 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::modes::ResolvedMode;
+use orchestrator_agents::usage::ContextOccupancy;
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
@@ -229,6 +230,29 @@ impl Gauges {
         }
         if let Some(window) = window {
             self.window.store(window, Ordering::Release);
+        }
+    }
+
+    fn observe_occupancy(&self, reading: Option<ContextOccupancy>) {
+        let (used, size) = match reading {
+            Some(occupancy) => (occupancy.used, occupancy.size),
+            None => (0, 0),
+        };
+        self.prompt_tokens.store(used, Ordering::Release);
+        self.window.store(size, Ordering::Release);
+    }
+
+    fn observe_turn(&self, source: Option<TurnGaugeSource>, state: &mut PumpState) {
+        match source {
+            Some(TurnGaugeSource::Copilot(reading)) => self.observe_occupancy(reading),
+            Some(TurnGaugeSource::Generic { window }) => {
+                state.window = window;
+                self.observe(state.prompt_tokens, state.window);
+            }
+            None => {
+                state.window = None;
+                self.observe(state.prompt_tokens, state.window);
+            }
         }
     }
 
@@ -753,8 +777,8 @@ impl Session {
             .drive(sink, cancelled, commands, timeout, &mut state)
             .await;
         self.gauges.add_bytes(state.reply_bytes);
-        state.window = self.child.as_ref().and_then(Child::context_window);
-        self.gauges.observe(state.prompt_tokens, state.window);
+        self.gauges
+            .observe_turn(self.child.as_ref().map(Child::gauge_source), &mut state);
         // The same exit rules a one-shot turn applies, read from the agent's turn end rather than
         // its process exit.
         match ended {
@@ -1145,6 +1169,12 @@ fn finish(
     }
 }
 
+/// How one completed turn feeds rotation gauges.
+enum TurnGaugeSource {
+    Copilot(Option<ContextOccupancy>),
+    Generic { window: Option<u64> },
+}
+
 /// The interactive handle of a session's process, by the agent that runs it.
 enum Child {
     Claude(ClaudeCodeStreamHandle),
@@ -1254,6 +1284,15 @@ impl Child {
             Self::Copilot(handle) => handle.context_window(),
             Self::Codex(handle) => handle.context_window(),
             Self::Omp(_) => None,
+        }
+    }
+
+    fn gauge_source(&self) -> TurnGaugeSource {
+        match self {
+            Self::Copilot(handle) => TurnGaugeSource::Copilot(handle.context_occupancy()),
+            other => TurnGaugeSource::Generic {
+                window: other.context_window(),
+            },
         }
     }
 
@@ -1519,6 +1558,64 @@ mod tests {
             "no usage: the byte estimate decides"
         );
         gauges.add_bytes(1);
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn observe_occupancy_drives_rotation_at_three_quarters_and_falls_back_to_bytes_when_none() {
+        let gauges = Gauges::new();
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 749,
+            size: 1000,
+        }));
+        assert!(!gauges.rotation_due());
+
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 750,
+            size: 1000,
+        }));
+        assert!(gauges.rotation_due());
+
+        // Missing occupancy clears both fields so rotation_due falls back to the byte estimate.
+        gauges.observe_occupancy(None);
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 0);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 0);
+        assert!(!gauges.rotation_due());
+
+        gauges.add_bytes(usize::try_from(ESTIMATE_BYTES).unwrap_or(usize::MAX) - 1);
+        assert!(!gauges.rotation_due());
+        gauges.add_bytes(1);
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn copilot_turn_ignores_spend_prompt_tokens_for_rotation() {
+        let gauges = Gauges::new();
+        let mut state = PumpState::new();
+        state.prompt_tokens = Some(200_000);
+
+        gauges.observe_turn(Some(TurnGaugeSource::Copilot(None)), &mut state);
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 0);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 0);
+        assert!(!gauges.rotation_due());
+
+        gauges.observe_turn(
+            Some(TurnGaugeSource::Copilot(Some(ContextOccupancy {
+                used: 500,
+                size: 1000,
+            }))),
+            &mut state,
+        );
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 500);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 1000);
+        assert!(!gauges.rotation_due());
+
+        // Other adapters keep using PumpState.prompt_tokens and window.
+        gauges.observe_turn(
+            Some(TurnGaugeSource::Generic { window: Some(1000) }),
+            &mut state,
+        );
+        assert_eq!(state.window, Some(1000));
         assert!(gauges.rotation_due());
     }
 }

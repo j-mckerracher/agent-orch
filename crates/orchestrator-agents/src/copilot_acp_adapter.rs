@@ -24,7 +24,10 @@ use crate::contract::{
 };
 use crate::copilot_parser::sanitize;
 use crate::omp::transport::encode_base64;
-use crate::usage::{copilot_prompt_usage, UsageReport};
+use crate::usage::{
+    copilot_prompt_usage, copilot_usage_update_cost, copilot_usage_update_occupancy, AcpCostLedger,
+    ContextOccupancy, UsageReport,
+};
 use orchestrator_runtime::process_tree::RunMarker;
 
 /// Starts Copilot in ACP mode. Stateless; each spawn owns its own child.
@@ -161,6 +164,10 @@ pub struct CopilotAcpHandle {
     events: VecDeque<AgentEvent>,
     /// Usage of each `session/prompt` answered since the last drain.
     usage: Vec<UsageReport>,
+    /// Latest valid context occupancy for the current turn, from `usage_update`.
+    context_occupancy: Option<ContextOccupancy>,
+    /// Cumulative spend ledger for `usage_update` notifications in this session.
+    cost_ledger: AcpCostLedger,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -184,6 +191,8 @@ impl CopilotAcpHandle {
             pending_permissions: HashMap::new(),
             events: VecDeque::new(),
             usage: Vec::new(),
+            context_occupancy: None,
+            cost_ledger: AcpCostLedger::new(),
             violation: None,
             turn_outcome: None,
             turn_failure: None,
@@ -196,6 +205,11 @@ impl CopilotAcpHandle {
     /// The ACP session id, which names the session's state under `~/.copilot/session-state`.
     pub fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    /// Latest valid context occupancy reported for the current turn.
+    pub fn context_occupancy(&self) -> Option<ContextOccupancy> {
+        self.context_occupancy
     }
 
     /// Switch to the plan session mode. The runtime enforces plan mode.
@@ -287,10 +301,37 @@ impl CopilotAcpHandle {
     fn translate(&mut self, message: Value) -> Option<AgentEvent> {
         match message.get("method").and_then(Value::as_str) {
             Some("session/request_permission") => Some(self.approval_request(&message)),
-            Some("session/update") => session_update_event(&message["params"]["update"]),
+            Some("session/update") => {
+                let update = &message["params"]["update"];
+                if update["sessionUpdate"].as_str() == Some("usage_update") {
+                    self.handle_usage_update(&message);
+                    return None;
+                }
+                session_update_event(update)
+            }
             // ponytail: other server requests are ignored. fs and terminal are advertised false.
             Some(_) => None,
             None => self.prompt_finished(&message),
+        }
+    }
+
+    fn handle_usage_update(&mut self, message: &Value) {
+        let Some(session_id) = message.pointer("/params/sessionId").and_then(Value::as_str) else {
+            return;
+        };
+        if self.session_id.is_empty() || session_id != self.session_id {
+            return;
+        }
+        let Some(update) = message.pointer("/params/update").and_then(Value::as_object) else {
+            self.context_occupancy = None;
+            return;
+        };
+        self.context_occupancy = copilot_usage_update_occupancy(update);
+        if let Some(report) = self
+            .cost_ledger
+            .record(session_id, copilot_usage_update_cost(update))
+        {
+            self.usage.push(report);
         }
     }
 
@@ -485,6 +526,7 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         });
         self.send(frame).await?;
         self.prompt_id = Some(id);
+        self.context_occupancy = None;
         Ok(())
     }
 

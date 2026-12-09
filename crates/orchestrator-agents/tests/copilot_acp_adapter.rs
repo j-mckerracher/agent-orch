@@ -3,10 +3,11 @@
 //! stdin line to `stdin.log`, and exits when stdin closes.
 
 use orchestrator_agents::modes::{self, ModeRequest};
+use orchestrator_agents::usage::ContextOccupancy;
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     CopilotAcpAdapter, CopilotAcpHandle, CopilotAdapter, ImageInput, InteractiveAgentHandle,
-    SteerOutcome, TurnControlSupport, TurnOutcome,
+    ReportedCost, SteerOutcome, TurnControlSupport, TurnOutcome,
 };
 use orchestrator_core::cli_permission::CliGuardProjection;
 use orchestrator_core::permission::PermissionLevel;
@@ -48,6 +49,15 @@ const MESSAGE_CHUNK: &str = include_str!("fixtures/copilot_acp/update_message_ch
 const TOOL_CALL: &str = include_str!("fixtures/copilot_acp/update_tool_call.json");
 const TOOL_CALL_FAILED: &str = include_str!("fixtures/copilot_acp/update_tool_call_failed.json");
 const PROMPT_END_TURN: &str = include_str!("fixtures/copilot_acp/prompt_result_end_turn.json");
+// Synthetic ACP usage_update fixtures (not captured from live Copilot CLI frames).
+const USAGE_UPDATE_SYNTHETIC_BASELINE: &str =
+    include_str!("fixtures/copilot_acp/usage_update_synthetic_baseline.json");
+const USAGE_UPDATE_SYNTHETIC_DELTA: &str =
+    include_str!("fixtures/copilot_acp/usage_update_synthetic_delta.json");
+const USAGE_UPDATE_SYNTHETIC_OTHER_SESSION: &str =
+    include_str!("fixtures/copilot_acp/usage_update_synthetic_other_session.json");
+const USAGE_UPDATE_SYNTHETIC_INVALID: &str =
+    include_str!("fixtures/copilot_acp/usage_update_synthetic_invalid.json");
 
 const SESSION: &str = "01a1b721-1f91-7393-ae1d-6aace8e4646a";
 const PLAN_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
@@ -755,4 +765,152 @@ async fn images_are_refused_before_any_write_when_the_session_does_not_advertise
             json!([{"type": "text", "text": "plain"}])
         );
     }
+}
+
+/// Synthetic usage_update frames (not captured from live Copilot CLI) update occupancy and emit
+/// only proven spend deltas without emitting AgentEvents or altering prompt-result receipts.
+#[tokio::test]
+async fn synthetic_usage_update_tracks_occupancy_and_cost_deltas_alongside_prompt_receipts() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("two"),
+            prompt_result(5, counts(40, 3, 0, 0)),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    assert_eq!(handle.context_occupancy(), None);
+
+    handle.send_turn("first", &[]).await.expect("first prompt");
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "one".to_owned(),
+        }
+    );
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success,
+        }
+    );
+    assert_eq!(
+        handle.context_occupancy(),
+        Some(ContextOccupancy {
+            used: 12_000,
+            size: 100_000,
+        })
+    );
+    let first = handle.take_usage();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].receipt_key, "prompt:4");
+    assert_eq!(first[0].input_tokens, Some(120));
+    assert_eq!(first[0].output_tokens, Some(9));
+    assert_eq!(first[0].cache_read_tokens, Some(80));
+    assert_eq!(first[0].cache_write_tokens, Some(5));
+    assert_eq!(first[0].cost, None);
+
+    // Sending the next prompt clears the previous turn's occupancy before any update arrives.
+    handle
+        .send_turn("second", &[])
+        .await
+        .expect("second prompt");
+    assert_eq!(handle.context_occupancy(), None);
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "two".to_owned(),
+        }
+    );
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success,
+        }
+    );
+    assert_eq!(
+        handle.context_occupancy(),
+        Some(ContextOccupancy {
+            used: 48_000,
+            size: 100_000,
+        })
+    );
+    let second = handle.take_usage();
+    assert_eq!(second.len(), 2, "{second:?}");
+    assert_eq!(second[0].receipt_key, format!("acp-cost:{SESSION}:125000000"));
+    assert_eq!(
+        second[0].cost,
+        Some(ReportedCost {
+            nanos: 75_000_000,
+            currency: "USD".to_owned(),
+        })
+    );
+    assert_eq!(second[0].input_tokens, None);
+    assert_eq!(second[0].output_tokens, None);
+    assert_eq!(second[1].receipt_key, "prompt:5");
+    assert_eq!(second[1].input_tokens, Some(40));
+    assert_eq!(second[1].output_tokens, Some(3));
+    assert_eq!(second[1].cost, None);
+    finish(handle, &dir).await;
+}
+
+/// Synthetic usage_update frames for another session are ignored; an invalid frame for this
+/// session clears occupancy and clears the cost baseline.
+#[tokio::test]
+async fn synthetic_usage_update_ignores_other_session_and_clears_on_invalid() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            USAGE_UPDATE_SYNTHETIC_OTHER_SESSION.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(10, 1, 0, 0)),
+        ],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_INVALID.to_owned(),
+            chunk("two"),
+            prompt_result(5, counts(10, 1, 0, 0)),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+
+    handle.send_turn("first", &[]).await.expect("first prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    assert_eq!(
+        handle.context_occupancy(),
+        Some(ContextOccupancy {
+            used: 12_000,
+            size: 100_000,
+        })
+    );
+    let first = handle.take_usage();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].receipt_key, "prompt:4");
+
+    handle
+        .send_turn("second", &[])
+        .await
+        .expect("second prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    assert_eq!(handle.context_occupancy(), None);
+    let second = handle.take_usage();
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].receipt_key, "prompt:5");
+    finish(handle, &dir).await;
 }

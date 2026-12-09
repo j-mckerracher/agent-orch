@@ -257,6 +257,108 @@ pub fn copilot_prompt_usage(message: &Value, receipt_key: &str) -> Option<UsageR
     .keep()
 }
 
+/// Current context occupancy reported by an ACP `usage_update` notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextOccupancy {
+    pub used: u64,
+    pub size: u64,
+}
+
+/// Parse context occupancy from a `usage_update` payload. Valid only when `used` and `size` are
+/// JSON non-negative integers with `size > 0` and `used <= size`.
+pub fn copilot_usage_update_occupancy(update: &Map<String, Value>) -> Option<ContextOccupancy> {
+    let used = count(update, "used")?;
+    let size = count(update, "size")?;
+    (size > 0 && used <= size).then_some(ContextOccupancy { used, size })
+}
+
+/// Classification of the optional `cost` field in an ACP `usage_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpCostSample {
+    /// `cost` field absent: no information; keep the baseline.
+    Absent,
+    /// `cost` field null or invalid: cumulative value is unknown; clear the baseline.
+    Unknown,
+    /// Valid cumulative USD total in integer nano-USD.
+    KnownUsdNanos(u64),
+}
+
+/// Convert a finite non-negative USD cumulative amount within `MAX_COST_USD` to integer nanos.
+pub fn acp_usd_to_nanos(amount: f64) -> Option<u64> {
+    if !amount.is_finite() || !(0.0..=MAX_COST_USD).contains(&amount) {
+        return None;
+    }
+    Some((amount * NANOS_PER_USD).round() as u64)
+}
+
+/// Classify the optional `cost` field of an ACP `usage_update` payload.
+pub fn copilot_usage_update_cost(update: &Map<String, Value>) -> AcpCostSample {
+    let Some(cost_value) = update.get("cost") else {
+        return AcpCostSample::Absent;
+    };
+    let Some(cost) = cost_value.as_object() else {
+        return AcpCostSample::Unknown;
+    };
+    if cost.get("currency").and_then(Value::as_str) != Some("USD") {
+        return AcpCostSample::Unknown;
+    }
+    let Some(amount) = cost.get("amount").and_then(Value::as_f64) else {
+        return AcpCostSample::Unknown;
+    };
+    match acp_usd_to_nanos(amount) {
+        Some(nanos) => AcpCostSample::KnownUsdNanos(nanos),
+        None => AcpCostSample::Unknown,
+    }
+}
+
+/// Tracks cumulative ACP session spend and emits reports only for proven positive deltas.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AcpCostLedger {
+    baseline: Option<(String, u64)>,
+}
+
+impl AcpCostLedger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(&mut self, session_id: &str, sample: AcpCostSample) -> Option<UsageReport> {
+        match sample {
+            AcpCostSample::Absent => None,
+            AcpCostSample::Unknown => {
+                self.baseline = None;
+                None
+            }
+            AcpCostSample::KnownUsdNanos(cumulative) => {
+                let delta = match &self.baseline {
+                    Some((prev_session, prev_nanos)) if prev_session == session_id => {
+                        cumulative.checked_sub(*prev_nanos).filter(|&d| d > 0)
+                    }
+                    _ => None,
+                };
+                self.baseline = Some((session_id.to_owned(), cumulative));
+                delta.map(|nanos| UsageReport {
+                    receipt_key: format!("acp-cost:{session_id}:{cumulative}"),
+                    model: None,
+                    input_tokens: None,
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    output_tokens: None,
+                    reasoning_tokens: None,
+                    cost: Some(ReportedCost {
+                        nanos,
+                        currency: "USD".to_owned(),
+                    }),
+                    occurred_at_ms: None,
+                    api_calls: None,
+                    first_prompt_tokens: None,
+                    peak_prompt_tokens: None,
+                })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +531,186 @@ mod tests {
         assert_eq!(copilot_prompt_usage(&failed, "prompt:4"), None);
         let no_usage = json!({"id": 4, "result": {"stopReason": "end_turn"}});
         assert_eq!(copilot_prompt_usage(&no_usage, "prompt:4"), None);
+    }
+
+    #[test]
+    fn copilot_usage_update_occupancy_requires_valid_non_negative_integers() {
+        let valid = json!({"used": 12_000, "size": 100_000});
+        assert_eq!(
+            copilot_usage_update_occupancy(valid.as_object().unwrap()),
+            Some(ContextOccupancy {
+                used: 12_000,
+                size: 100_000,
+            })
+        );
+        let boundary = json!({"used": 100_000, "size": 100_000});
+        assert_eq!(
+            copilot_usage_update_occupancy(boundary.as_object().unwrap()),
+            Some(ContextOccupancy {
+                used: 100_000,
+                size: 100_000,
+            })
+        );
+        let zero_used = json!({"used": 0, "size": 100_000});
+        assert_eq!(
+            copilot_usage_update_occupancy(zero_used.as_object().unwrap()),
+            Some(ContextOccupancy {
+                used: 0,
+                size: 100_000,
+            })
+        );
+        for invalid in [
+            json!({"used": 100_001, "size": 100_000}),
+            json!({"used": 0, "size": 0}),
+            json!({"used": -1, "size": 100_000}),
+            json!({"used": 10, "size": -100}),
+            json!({"used": 10.5, "size": 100_000}),
+            json!({"used": 10.0, "size": 100_000}),
+            json!({"used": 10, "size": 100_000.0}),
+            json!({"used": "10", "size": 100_000}),
+            json!({"size": 100_000}),
+            json!({"used": 10}),
+        ] {
+            assert_eq!(
+                copilot_usage_update_occupancy(invalid.as_object().unwrap()),
+                None,
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn copilot_usage_update_cost_classifies_absent_null_usd_and_invalid() {
+        let absent = json!({"used": 10, "size": 100});
+        assert_eq!(
+            copilot_usage_update_cost(absent.as_object().unwrap()),
+            AcpCostSample::Absent
+        );
+        let null_cost = json!({"cost": null});
+        assert_eq!(
+            copilot_usage_update_cost(null_cost.as_object().unwrap()),
+            AcpCostSample::Unknown
+        );
+        let valid = json!({"cost": {"amount": 0.125, "currency": "USD"}});
+        assert_eq!(
+            copilot_usage_update_cost(valid.as_object().unwrap()),
+            AcpCostSample::KnownUsdNanos(125_000_000)
+        );
+        let zero = json!({"cost": {"amount": 0, "currency": "USD"}});
+        assert_eq!(
+            copilot_usage_update_cost(zero.as_object().unwrap()),
+            AcpCostSample::KnownUsdNanos(0)
+        );
+        for unknown in [
+            json!({"cost": {"amount": 0.1, "currency": "EUR"}}),
+            json!({"cost": {"amount": 0.1}}),
+            json!({"cost": {"currency": "USD"}}),
+            json!({"cost": {"amount": -0.01, "currency": "USD"}}),
+            json!({"cost": {"amount": 1_000_000_001.0, "currency": "USD"}}),
+            json!({"cost": {"amount": "0.1", "currency": "USD"}}),
+            json!({"cost": 0.1}),
+        ] {
+            assert_eq!(
+                copilot_usage_update_cost(unknown.as_object().unwrap()),
+                AcpCostSample::Unknown,
+                "{unknown}"
+            );
+        }
+        for bad in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 2e9] {
+            assert_eq!(acp_usd_to_nanos(bad), None, "{bad}");
+        }
+        assert_eq!(acp_usd_to_nanos(0.0), Some(0));
+        assert_eq!(acp_usd_to_nanos(MAX_COST_USD), Some(1_000_000_000_000_000_000));
+    }
+
+    #[test]
+    fn acp_cost_ledger_emits_only_proven_deltas_and_preserves_receipt_keys() {
+        let mut ledger = AcpCostLedger::new();
+
+        // First sample sets the baseline with no report.
+        assert_eq!(
+            ledger.record("sess-1", AcpCostSample::KnownUsdNanos(50_000_000)),
+            None
+        );
+
+        // Increase emits one report with the delta and receipt key.
+        let increase = ledger
+            .record("sess-1", AcpCostSample::KnownUsdNanos(125_000_000))
+            .expect("delta report");
+        assert_eq!(increase.receipt_key, "acp-cost:sess-1:125000000");
+        assert_eq!(
+            increase.cost,
+            Some(ReportedCost {
+                nanos: 75_000_000,
+                currency: "USD".to_owned(),
+            })
+        );
+        assert_eq!(increase.input_tokens, None);
+        assert_eq!(increase.cache_read_tokens, None);
+        assert_eq!(increase.cache_write_tokens, None);
+        assert_eq!(increase.output_tokens, None);
+        assert_eq!(increase.reasoning_tokens, None);
+
+        // Duplicate yields no report.
+        assert_eq!(
+            ledger.record("sess-1", AcpCostSample::KnownUsdNanos(125_000_000)),
+            None
+        );
+
+        // Absent keeps the baseline so the next increase still computes from 125_000_000.
+        assert_eq!(ledger.record("sess-1", AcpCostSample::Absent), None);
+        let after_absent = ledger
+            .record("sess-1", AcpCostSample::KnownUsdNanos(150_000_000))
+            .expect("delta after absent");
+        assert_eq!(after_absent.receipt_key, "acp-cost:sess-1:150000000");
+        assert_eq!(
+            after_absent.cost,
+            Some(ReportedCost {
+                nanos: 25_000_000,
+                currency: "USD".to_owned(),
+            })
+        );
+
+        // Decrease rebases with no report; a later increase to the same cumulative value
+        // produces the same receipt key.
+        assert_eq!(
+            ledger.record("sess-1", AcpCostSample::KnownUsdNanos(100_000_000)),
+            None
+        );
+        let same_cumulative = ledger
+            .record("sess-1", AcpCostSample::KnownUsdNanos(150_000_000))
+            .expect("delta after rebase");
+        assert_eq!(same_cumulative.receipt_key, "acp-cost:sess-1:150000000");
+        assert_eq!(
+            same_cumulative.cost,
+            Some(ReportedCost {
+                nanos: 50_000_000,
+                currency: "USD".to_owned(),
+            })
+        );
+
+        // Null/unknown clears the baseline so the next known sample only sets a new baseline.
+        assert_eq!(ledger.record("sess-1", AcpCostSample::Unknown), None);
+        assert_eq!(
+            ledger.record("sess-1", AcpCostSample::KnownUsdNanos(200_000_000)),
+            None
+        );
+
+        // Session change rebases with no report; an increase in the new session reports delta.
+        assert_eq!(
+            ledger.record("sess-2", AcpCostSample::KnownUsdNanos(300_000_000)),
+            None
+        );
+        let sess2 = ledger
+            .record("sess-2", AcpCostSample::KnownUsdNanos(320_000_000))
+            .expect("delta in sess-2");
+        assert_eq!(sess2.receipt_key, "acp-cost:sess-2:320000000");
+        assert_eq!(
+            sess2.cost,
+            Some(ReportedCost {
+                nanos: 20_000_000,
+                currency: "USD".to_owned(),
+            })
+        );
     }
 }
