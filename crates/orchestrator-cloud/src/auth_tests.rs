@@ -30,7 +30,15 @@ fn the_identity_token_is_read_without_the_whitespace_gcloud_prints_around_it() {
 
 #[test]
 fn output_that_is_not_a_compact_jws_is_refused_as_credentials() {
-    for output in ["", " \n", "no-dots-here", "two.parts", "a.b.c.d", "a..c", "a.b.c!"] {
+    for output in [
+        "",
+        " \n",
+        "no-dots-here",
+        "two.parts",
+        "a.b.c.d",
+        "a..c",
+        "a.b.c!",
+    ] {
         let error = parse_identity_token(output.as_bytes())
             .err()
             .expect("the output is refused");

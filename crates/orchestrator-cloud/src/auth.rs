@@ -28,7 +28,8 @@ const GCLOUD_TIMEOUT: Duration = Duration::from_secs(30);
 /// A token is about a kilobyte, so a larger answer is not one. The cap keeps a misbehaving gcloud from filling memory.
 const GCLOUD_MAX_OUTPUT: usize = 16 * 1024;
 const GCLOUD_MISSING: &str = "gcloud was not found; install the Google Cloud SDK or set AGENT_ORCH_GCLOUD to its path, then run gcloud auth login";
-const NO_GCLOUD_TOKEN: &str = "gcloud did not issue an identity token; run gcloud auth login, then try again";
+const NO_GCLOUD_TOKEN: &str =
+    "gcloud did not issue an identity token; run gcloud auth login, then try again";
 
 /// The refresh grant from an authorized_user credential file. Debug output never shows its secrets.
 pub struct AuthorizedUser {

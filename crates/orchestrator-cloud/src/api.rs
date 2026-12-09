@@ -69,11 +69,9 @@ impl Client {
         let control = transport::control_origin(origin)?;
         let endpoints = Endpoints::google(control, bucket.map(str::to_owned));
         match invoker {
-            Some(invoker) => Self::with_endpoints(
-                endpoints,
-                invoker,
-                auth::load_authorized_user(adc_path)?,
-            ),
+            Some(invoker) => {
+                Self::with_endpoints(endpoints, invoker, auth::load_authorized_user(adc_path)?)
+            }
             None => Self::with_caller(endpoints, Caller::Gcloud(auth::gcloud_identity_token)),
         }
     }

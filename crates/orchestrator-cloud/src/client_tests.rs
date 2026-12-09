@@ -396,8 +396,13 @@ fn every_control_call_is_authorized_with_the_minted_id_token() {
 fn a_client_without_an_invoker_is_built_without_application_default_credentials() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let no_credentials_file = dir.path().join("application_default_credentials.json");
-    Client::new(CONTROL_ORIGIN, None, Some("bucket-one"), &no_credentials_file)
-        .expect("the gcloud client is built without reading credentials");
+    Client::new(
+        CONTROL_ORIGIN,
+        None,
+        Some("bucket-one"),
+        &no_credentials_file,
+    )
+    .expect("the gcloud client is built without reading credentials");
 }
 
 #[test]
@@ -433,7 +438,11 @@ fn a_control_call_without_an_invoker_carries_the_gcloud_identity_token() {
     assert_eq!(seen.len(), 1, "one status read is one control call");
     assert_eq!(seen[0].header("authorization"), Some(GCLOUD_BEARER));
     assert!(
-        identity.requests.lock().expect("recorded requests").is_empty(),
+        identity
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .is_empty(),
         "a gcloud client makes no token exchange or IAM mint"
     );
 }
@@ -448,7 +457,11 @@ fn a_refused_gcloud_sign_in_sends_no_control_call() {
         .expect("the sign-in is refused");
     assert!(matches!(error, Error::Credentials(_)), "got {error:?}");
     assert!(
-        control.requests.lock().expect("recorded requests").is_empty(),
+        control
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .is_empty(),
         "no control call is sent without a token"
     );
 }
