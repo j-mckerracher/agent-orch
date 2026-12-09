@@ -26,19 +26,21 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{AgentCatalog, ImageInput, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
-    parse_block, Action, BlockError, BlockScope, HeldBlock, ReplyFilter, MAX_ACTION_BLOCK_BYTES,
+    parse_block, Action, ActionBlock, ActionKind, BlockError, BlockScope, HeldBlock, ReplyFilter,
+    ACTION_FENCE, MAX_ACTION_BLOCK_BYTES,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
-    BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SnapshotDigest,
-    SqliteStore, TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
-    MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES,
+    ActionProposal, BegunTurn, ConversationEntry, ConversationError, ConversationTarget,
+    ConversationTurn, ConversationUsageReceipt, InTurnStored, NewAttachment, ProposalState,
+    QueuedConversationMessage, SnapshotDigest, SqliteStore, TurnBlock, TurnOutcome, TurnPermission,
+    TurnState, TurnTrigger, WakeKind, MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
@@ -57,7 +59,7 @@ use super::wake::{wake_effort, wake_effort_tier, WakeRoute};
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, unix_now_ms};
-use crate::mcp_server::McpView;
+use crate::mcp_server::{ActionProposals, Disposition, McpView};
 use crate::provider_limits::ProviderLimits;
 use crate::role_choices;
 use crate::steer::{SteerError, SteerRequest, SteerRoutes, STEER_REPLY_TIMEOUT};
@@ -473,6 +475,9 @@ struct Shared {
     on_completed: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Called after a turn completes normally so the oldest queued follow-up message drains.
     on_drain: OnceLock<Box<dyn Fn(ConversationTarget) + Send + Sync>>,
+    /// Runs the one card an in-turn proposal stored (DPES-1360): the autonomy pass for it, with its
+    /// turn. Set once by the daemon, after its API is in an `Arc`.
+    on_in_turn_card: OnceLock<Box<dyn Fn(&str, &str) + Send + Sync>>,
     /// What each running turn is doing, keyed by turn id.
     board: Arc<ActivityBoard>,
     /// When each running tool began and its name, keyed by turn id and tool id. A turn's entries
@@ -624,6 +629,282 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// Where this workstream sits. A workstream that cannot be read counts as a sub-workstream,
+    /// the side that may split nothing.
+    fn workstream_level(&self, workstream_id: &str) -> WorkstreamLevel {
+        match self.store.get_workstream(workstream_id) {
+            Ok(workstream) => WorkstreamLevel {
+                id: workstream.id.clone(),
+                is_sub: workstream.parent_id.is_some(),
+                next_level: workstream.level() + 1,
+            },
+            Err(_) => WorkstreamLevel {
+                id: workstream_id.to_owned(),
+                is_sub: true,
+                next_level: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH + 1,
+            },
+        }
+    }
+
+    /// The checks every block gets once it parses, for a trailing block and an in-turn proposal
+    /// alike (DPES-1360). A card then shows, and binds, what will run.
+    fn checked_block(
+        &self,
+        target: &ConversationTarget,
+        turn_id: &str,
+        level: Option<&WorkstreamLevel>,
+        block: ActionBlock,
+        hits: &mut Vec<orchestrator_store::WorkstreamCapHit>,
+    ) -> ActionBlock {
+        // A sub-workstream's create, route or transfer is refused at parse time as the
+        // depth cap. Each refused action is one cap hit, and this is the only place one is
+        // made for it.
+        if let Some(level) = level.filter(|level| level.is_sub) {
+            hits.extend(
+                block
+                    .rejections()
+                    .iter()
+                    .filter(|rejection| rejection.error == BlockError::DepthCapReached)
+                    .map(|_| self.depth_hit(level, turn_id)),
+            );
+        }
+        // A workstream's create hangs under that workstream, so the card shows, and its
+        // digest binds, the parent.
+        let block = match target {
+            ConversationTarget::Workstream(id) => block.with_create_parent(id),
+            _ => block,
+        };
+        let block = block.screened(|_, action| self.target_refusal(target, action));
+        let store = &*self.store;
+        let roots = self.project_roots.as_ref();
+        // A merge without a method gets the project's method now, so the card shows
+        // and the digest binds the method that will run.
+        let block = with_project_merge_methods(store, block);
+        // A task for the home directory can only end in a report.
+        let block = with_in_place_delivery(store, block);
+        let block = block.checked_with(|action| match action {
+            Action::TaskPropose(propose) => root_denial(store, roots, &propose.project)
+                .or_else(|| denial_of(store, propose))
+                .or_else(|| task_denial(store, roots, propose)),
+            Action::TaskRevise(revise) => revise_denial(store, revise),
+            // A merge for a pull request the app has not read, at another head, or
+            // that would be refused now is stored already `failed`, never approvable.
+            // Any level that may propose actions may propose a merge card; the user
+            // still approves every merge card (never autonomous).
+            Action::DeliveryMerge(merge) => merge_denial(
+                store,
+                merge,
+                i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX),
+            ),
+            // Shared preferences are read-only outside the global conversation: the
+            // card is stored failed, and the next snapshot tells the agent why, so it
+            // reports the preference up instead (DPES-1108 phase 6).
+            Action::MemorySet(set) => {
+                orchestrator_core::memory::resolve(set.document, &target.memory_scope())
+                    .err()
+                    .map(orchestrator_core::task_envelope::Denial::Memory)
+            }
+            _ => None,
+        });
+        // The words for a refused task are written here, where its project is known.
+        let block = block.with_denial_details(|action| match action {
+            Action::TaskPropose(propose) => task_root_detail(store, roots, &propose.project),
+            _ => None,
+        });
+        // Written last: each card shows, and binds, the level its task runs at.
+        with_default_task_permission(store, block)
+    }
+
+    /// The cap hit of this sub-workstream asking for a level below the deepest one.
+    fn depth_hit(
+        &self,
+        level: &WorkstreamLevel,
+        turn_id: &str,
+    ) -> orchestrator_store::WorkstreamCapHit {
+        orchestrator_store::WorkstreamCapHit {
+            kind: orchestrator_core::workstream::CapKind::Depth,
+            workstream_id: level.id.clone(),
+            observed: level.next_level,
+            limit: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH,
+            turn_id: Some(turn_id.to_owned()),
+        }
+    }
+
+    /// The refusal of one action whose objective, task or routed request lies outside this
+    /// conversation's scope: in a workstream, an objective or task of another workstream, or a
+    /// routed request not open to it. A store lookup decides it, so it cannot be checked in the
+    /// parser.
+    fn target_refusal(&self, target: &ConversationTarget, action: &Action) -> Option<BlockError> {
+        let in_scope = match target {
+            ConversationTarget::Workstream(workstream_id) => {
+                self.in_workstream(action, workstream_id)
+            }
+            _ => true,
+        };
+        (!in_scope).then_some(BlockError::OutOfScope)
+    }
+
+    fn in_workstream(&self, action: &Action, workstream_id: &str) -> bool {
+        let store = &self.store;
+        let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
+            store
+                .get_objective(objective_id)
+                .is_ok_and(|objective| objective.workstream_id == workstream_id)
+        });
+        let task_in_scope = action.target_task().is_none_or(|task_id| {
+            store
+                .workstream_task_link(task_id)
+                .ok()
+                .flatten()
+                .is_some_and(|link| link.workstream_id == workstream_id)
+        });
+        let request_open = action.routed_request().is_none_or(|request_id| {
+            store
+                .routed_request(request_id)
+                .ok()
+                .flatten()
+                .is_some_and(|request| {
+                    request.target
+                        == orchestrator_store::CoordinatorTarget::Workstream(
+                            workstream_id.to_owned(),
+                        )
+                        && !request.answered
+                })
+        });
+        objective_in_scope && task_in_scope && request_open
+    }
+
+    /// One action a running turn proposed through `propose_action` (DPES-1360). It is parsed and
+    /// checked the way a trailing block's action is, stored as a card of the turn, and run at once
+    /// when its bounds allow. The disposition is what the model reads before it writes its reply.
+    fn propose_in_turn(
+        &self,
+        turn_id: &str,
+        target: &ConversationTarget,
+        action: &Value,
+    ) -> Disposition {
+        let held = format!("{ACTION_FENCE}\n{{\"mcao_actions\": 1, \"actions\": [{action}]}}\n```");
+        let level = match target {
+            ConversationTarget::Workstream(id) => Some(self.workstream_level(id)),
+            ConversationTarget::Global => None,
+        };
+        let block = match parse_block(&held, block_scope(target, level.as_ref())) {
+            Ok(block) => block,
+            Err(error) => return Disposition::refused(error.code()),
+        };
+        let mut hits = Vec::new();
+        let block = self.checked_block(target, turn_id, level.as_ref(), block, &mut hits);
+        for hit in &hits {
+            if let Err(error) = self.store.record_workstream_cap_hit(hit) {
+                eprintln!("orchestrator-daemon: cannot record a depth cap hit: {error}");
+            }
+        }
+        if let Some(rejection) = block.rejections().first() {
+            return Disposition::refused(rejection.line());
+        }
+        // A split is settled as a reply that proposed one settles it, so its nudge is not shown again.
+        let splits = block
+            .actions()
+            .iter()
+            .any(|action| action.kind() == ActionKind::WorkstreamCreate);
+        let card = match self.store.store_in_turn_proposal(turn_id, block) {
+            Ok(InTurnStored::Card(card)) => card,
+            Ok(InTurnStored::TurnClosed) => return Disposition::refused(TURN_CLOSED_REASON),
+            Ok(InTurnStored::Full) => return Disposition::refused(PROPOSAL_LIMIT_REASON),
+            Err(_) => return failed(STORE_FAILED_REASON),
+        };
+        if let (ConversationTarget::Workstream(id), true) = (target, splits) {
+            self.split_nudges
+                .settle(id, turn_id, true, unix_now_ms());
+        }
+        if let Some(run) = self.on_in_turn_card.get() {
+            run(turn_id, &card);
+        }
+        match self.store.action_proposal(&card) {
+            Ok(Some(proposal)) => disposition_of(&proposal),
+            _ => failed(STORE_FAILED_REASON),
+        }
+    }
+}
+
+impl ActionProposals for Shared {
+    fn propose(&self, turn_id: &str, target: &ConversationTarget, action: &Value) -> Disposition {
+        self.propose_in_turn(turn_id, target, action)
+    }
+}
+
+/// Where a block written in `target` is parsed: a workstream's own scope, or a sub-workstream's.
+fn block_scope<'a>(
+    target: &'a ConversationTarget,
+    level: Option<&WorkstreamLevel>,
+) -> BlockScope<'a> {
+    match (target, level) {
+        (ConversationTarget::Workstream(id), Some(level)) if level.is_sub => {
+            BlockScope::SubWorkstream(id.as_str())
+        }
+        (ConversationTarget::Workstream(id), _) => BlockScope::Workstream(id.as_str()),
+        _ => BlockScope::Global,
+    }
+}
+
+/// The reasons an in-turn action is refused or fails without a card (DPES-1360).
+const TURN_CLOSED_REASON: &str =
+    "turn_not_running: the turn has ended, so the action was not stored.";
+const PROPOSAL_LIMIT_REASON: &str =
+    "proposal_limit_exceeded: the turn or its conversation holds the most cards it may.";
+const STORE_FAILED_REASON: &str = "store_unavailable: the action could not be stored, so it did not run.";
+/// What a card waiting in Review says in its disposition.
+const PENDING_REASON: &str = "Waiting in Review: the user must approve this card before it runs.";
+/// An approved card whose pass deferred its run, which the daemon finishes when work resumes.
+const DEFERRED_REASON: &str = "Approved, not run yet: the daemon runs it when work resumes.";
+
+/// A disposition for an action the daemon could not finish.
+fn failed(reason: &str) -> Disposition {
+    Disposition {
+        outcome: "failed",
+        proposal_id: None,
+        reason: Some(reason.to_owned()),
+        result_ref: None,
+    }
+}
+
+/// What a card an in-turn proposal stored reads as, once its bounds have run (DPES-1360).
+fn disposition_of(proposal: &ActionProposal) -> Disposition {
+    let (outcome, reason) = match proposal.state {
+        ProposalState::Executed => {
+            return Disposition {
+                outcome: "executed",
+                proposal_id: Some(proposal.id.clone()),
+                reason: None,
+                result_ref: proposal.result_ref.clone(),
+            }
+        }
+        ProposalState::Pending => ("pending_approval", Some(PENDING_REASON.to_owned())),
+        ProposalState::Approved => ("failed", Some(DEFERRED_REASON.to_owned())),
+        ProposalState::Failed if proposal.denial.is_some() => ("refused", failure_words(proposal)),
+        ProposalState::Failed => ("failed", failure_words(proposal)),
+        ProposalState::Rejected | ProposalState::Superseded | ProposalState::Expired => {
+            ("refused", Some(proposal.state.as_str().to_owned()))
+        }
+    };
+    Disposition {
+        outcome,
+        proposal_id: Some(proposal.id.clone()),
+        reason,
+        result_ref: None,
+    }
+}
+
+/// The words that say why a failed card failed: its detail, else its denial or error code.
+fn failure_words(proposal: &ActionProposal) -> Option<String> {
+    proposal
+        .error_detail
+        .clone()
+        .or_else(|| proposal.denial.clone())
+        .or_else(|| proposal.error_code.clone())
+}
+
 /// Where a snapshot's state was when it was read: the durable event sequence, and the digest of the
 /// rows the events do not record. A toolless turn compares the mark it started with to the one it
 /// ends with (see [`state_delta_note`]).
@@ -726,6 +1007,18 @@ pub(crate) fn level_may_act_unattended(level: PermissionLevel) -> bool {
 /// also refuses a turn that relays a report.
 pub(crate) fn turn_mcp(enabled: bool, wake: bool) -> bool {
     enabled && !wake
+}
+
+/// Whether a turn is offered `propose_action` (DPES-1360): it negotiated actions, it is not a wake
+/// turn, and its agent's approvals allow the tool. OMP asks before an MCP tool at every level but
+/// Auto, so its approval list names the tool only there, and no level is widened for it.
+pub(crate) fn offers_action_tool(
+    actions: bool,
+    wake: bool,
+    omp: bool,
+    tier: PermissionLevel,
+) -> bool {
+    actions && !wake && (!omp || tier == PermissionLevel::Auto)
 }
 
 /// Working directory for a Full-tier chat turn (DPES-1105):
@@ -1085,9 +1378,9 @@ impl ReplySink {
             .unwrap_or_else(|error| error.into_inner()) = Some(calls);
     }
 
-    /// Decides what the held block, if any, does to the turn. An accepted block
-    /// has each `task.propose` checked against the chat envelope: a refused task
-    /// is stored as a failed card, never a pending one.
+    /// Decides what the held block, if any, does to the turn. An accepted block has each
+    /// `task.propose` checked against the chat envelope: a refused task is stored as a failed card,
+    /// never a pending one.
     ///
     /// `hits` gets the depth cap hit of each action a sub-workstream's reply was refused for. They
     /// are recorded only if the reply is stored (`Shared::complete`), so a cancelled turn's
@@ -1107,163 +1400,27 @@ impl ReplySink {
             }
             Some(HeldBlock::Text(text)) => text,
         };
-        let workstream = match &self.target {
-            ConversationTarget::Workstream(id) => Some(self.workstream_level(id)),
+        let level = match &self.target {
+            ConversationTarget::Workstream(id) => Some(self.shared.workstream_level(id)),
             _ => None,
         };
-        let scope = match (&self.target, &workstream) {
-            (ConversationTarget::Workstream(id), Some(level)) if level.is_sub => {
-                BlockScope::SubWorkstream(id.as_str())
-            }
-            (ConversationTarget::Workstream(id), _) => BlockScope::Workstream(id.as_str()),
-            _ => BlockScope::Global,
-        };
-        match parse_block(&text, scope) {
+        match parse_block(&text, block_scope(&self.target, level.as_ref())) {
             // Each `task.propose` is checked against its own project's envelope as it is
             // now. `resolve_as` checks a task again on approve, because the project's mode
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
-            Ok(block) => {
-                // A sub-workstream's create, route or transfer is refused at parse time as the
-                // depth cap. Each refused action is one cap hit, and this is the only place one is
-                // made for it.
-                if let Some(level) = workstream.filter(|level| level.is_sub) {
-                    hits.extend(
-                        block
-                            .rejections()
-                            .iter()
-                            .filter(|rejection| rejection.error == BlockError::DepthCapReached)
-                            .map(|_| self.depth_hit(&level)),
-                    );
-                }
-                // A workstream's create hangs under that workstream, so the card shows, and its
-                // digest binds, the parent.
-                let block = match &self.target {
-                    ConversationTarget::Workstream(id) => block.with_create_parent(id),
-                    _ => block,
-                };
-                let block = block.screened(|_, action| self.target_refusal(action));
-                let store = &*self.shared.store;
-                let roots = self.shared.project_roots.as_ref();
-                // A merge without a method gets the project's method now, so the card shows
-                // and the digest binds the method that will run.
-                let block = with_project_merge_methods(store, block);
-                // A task for the home directory can only end in a report.
-                let block = with_in_place_delivery(store, block);
-                let block = block.checked_with(|action| {
-                    match action {
-                        Action::TaskPropose(propose) => root_denial(store, roots, &propose.project)
-                            .or_else(|| denial_of(store, propose))
-                            .or_else(|| task_denial(store, roots, propose)),
-                        Action::TaskRevise(revise) => revise_denial(store, revise),
-                        // A merge for a pull request the app has not read, at another head, or
-                        // that would be refused now is stored already `failed`, never approvable.
-                        // Any level that may propose actions may propose a merge card; the user
-                        // still approves every merge card (never autonomous).
-                        Action::DeliveryMerge(merge) => merge_denial(
-                            store,
-                            merge,
-                            i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX),
-                        ),
-                        // Shared preferences are read-only outside the global conversation: the
-                        // card is stored failed, and the next snapshot tells the agent why, so it
-                        // reports the preference up instead (DPES-1108 phase 6).
-                        Action::MemorySet(set) => orchestrator_core::memory::resolve(
-                            set.document,
-                            &self.target.memory_scope(),
-                        )
-                        .err()
-                        .map(orchestrator_core::task_envelope::Denial::Memory),
-                        _ => None,
-                    }
-                });
-                // The words for a refused task are written here, where its project is known.
-                let block = block.with_denial_details(|action| match action {
-                    Action::TaskPropose(propose) => {
-                        task_root_detail(store, roots, &propose.project)
-                    }
-                    _ => None,
-                });
-                // Written last: each card shows, and binds, the level its task runs at.
-                TurnBlock::Accepted(with_default_task_permission(store, block))
-            }
+            Ok(block) => TurnBlock::Accepted(self.shared.checked_block(
+                &self.target,
+                &self.turn_id,
+                level.as_ref(),
+                block,
+                hits,
+            )),
             // Some agents end every reply with a block, empty when there is nothing to do.
             Err(BlockError::Empty) => TurnBlock::None,
             Err(error) => {
                 TurnBlock::RejectedWithReason(format!("action_block_parse_error: {}", error.code()))
             }
         }
-    }
-
-    /// Where this workstream sits. A workstream that cannot be read counts as a sub-workstream,
-    /// the side that may split nothing.
-    fn workstream_level(&self, workstream_id: &str) -> WorkstreamLevel {
-        match self.shared.store.get_workstream(workstream_id) {
-            Ok(workstream) => WorkstreamLevel {
-                id: workstream.id.clone(),
-                is_sub: workstream.parent_id.is_some(),
-                next_level: workstream.level() + 1,
-            },
-            Err(_) => WorkstreamLevel {
-                id: workstream_id.to_owned(),
-                is_sub: true,
-                next_level: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH + 1,
-            },
-        }
-    }
-
-    /// The cap hit of this sub-workstream asking for a level below the deepest one.
-    fn depth_hit(&self, level: &WorkstreamLevel) -> orchestrator_store::WorkstreamCapHit {
-        orchestrator_store::WorkstreamCapHit {
-            kind: orchestrator_core::workstream::CapKind::Depth,
-            workstream_id: level.id.clone(),
-            observed: level.next_level,
-            limit: orchestrator_core::workstream::MAX_WORKSTREAM_DEPTH,
-            turn_id: Some(self.turn_id.clone()),
-        }
-    }
-
-    /// The refusal of one action whose objective, task or routed request lies outside this
-    /// conversation's scope: in a workstream, an objective or task of another workstream, or a
-    /// routed request not open to it.
-    /// A store lookup decides it, so it cannot be checked in the parser.
-    fn target_refusal(&self, action: &Action) -> Option<BlockError> {
-        let in_scope = match &self.target {
-            ConversationTarget::Workstream(workstream_id) => {
-                self.in_workstream(action, workstream_id)
-            }
-            _ => true,
-        };
-        (!in_scope).then_some(BlockError::OutOfScope)
-    }
-
-    fn in_workstream(&self, action: &Action, workstream_id: &str) -> bool {
-        let store = &self.shared.store;
-        let objective_in_scope = action.revised_objective().is_none_or(|objective_id| {
-            store
-                .get_objective(objective_id)
-                .is_ok_and(|objective| objective.workstream_id == workstream_id)
-        });
-        let task_in_scope = action.target_task().is_none_or(|task_id| {
-            store
-                .workstream_task_link(task_id)
-                .ok()
-                .flatten()
-                .is_some_and(|link| link.workstream_id == workstream_id)
-        });
-        let request_open = action.routed_request().is_none_or(|request_id| {
-            store
-                .routed_request(request_id)
-                .ok()
-                .flatten()
-                .is_some_and(|request| {
-                    request.target
-                        == orchestrator_store::CoordinatorTarget::Workstream(
-                            workstream_id.to_owned(),
-                        )
-                        && !request.answered
-                })
-        });
-        objective_in_scope && task_in_scope && request_open
     }
 
     pub(crate) fn fail(&self, failure: RuntimeFailure) {
@@ -1475,6 +1632,7 @@ impl ConversationService {
             completed: Mutex::new(Vec::new()),
             on_completed: OnceLock::new(),
             on_drain: OnceLock::new(),
+            on_in_turn_card: OnceLock::new(),
             board: Arc::default(),
             tool_clock: Mutex::default(),
             split_nudges: SplitNudges::default(),
@@ -1529,6 +1687,17 @@ impl ConversationService {
     /// clone of the service shares it, the wake service's included.
     pub(crate) fn on_turn_completed(&self, notify: Box<dyn Fn() + Send + Sync>) {
         let _ = self.shared.on_completed.set(notify);
+    }
+
+    /// Sets what an in-turn card calls, once: the daemon's autonomy pass for that card. A second call
+    /// is ignored.
+    pub(crate) fn on_in_turn_card(&self, run: Box<dyn Fn(&str, &str) + Send + Sync>) {
+        let _ = self.shared.on_in_turn_card.set(run);
+    }
+
+    /// The handle a turn offered `propose_action` calls to propose its actions (DPES-1360).
+    pub(crate) fn action_proposals(&self) -> Arc<dyn ActionProposals> {
+        self.shared.clone()
     }
 
     /// See [`ConversationRuntime::prepare`].
@@ -2140,7 +2309,9 @@ impl ConversationService {
         let Ok(rules) = turn_rules(&self.shared.store, target) else {
             return Some(RuntimeFailure::Failed);
         };
-        let mcp = self.mcp_view(turn_id, wake.is_some(), relay.is_some());
+        let omp = choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP;
+        let propose = offers_action_tool(actions, wake.is_some(), omp, tier);
+        let mcp = self.mcp_view(turn_id, wake.is_some(), relay.is_some(), propose);
         let snapshot_mark = SnapshotMark::read(&self.shared.store);
         let snapshot = build_turn_snapshot(
             &self.shared.store,
@@ -2245,13 +2416,24 @@ impl ConversationService {
     /// The read-only view for a turn that may be offered the MCP server. One read of the
     /// settings; a read error means off. A turn that relays a scout report is never
     /// offered it: it already runs at the least authority.
-    fn mcp_view(&self, turn_id: &str, wake: bool, relay: bool) -> Option<Arc<McpView>> {
+    fn mcp_view(
+        &self,
+        turn_id: &str,
+        wake: bool,
+        relay: bool,
+        propose: bool,
+    ) -> Option<Arc<McpView>> {
         self.mcp_offered(wake, relay).then(|| {
-            Arc::new(McpView::new(
+            let view = McpView::new(
                 self.shared.store.clone(),
                 self.shared.project_roots.clone(),
                 turn_id.to_owned(),
-            ))
+            );
+            Arc::new(if propose {
+                view.with_proposals(self.action_proposals())
+            } else {
+                view
+            })
         })
     }
 

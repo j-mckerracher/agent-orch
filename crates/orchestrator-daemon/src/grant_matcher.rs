@@ -123,6 +123,7 @@ impl DaemonApi {
     /// `main` after the API is in an `Arc`; the API never starts it for itself, so a test that
     /// builds one never has a matcher running behind it.
     pub(crate) fn start_grant_matcher(self: &Arc<Self>) {
+        self.wire_in_turn_actions();
         let weak: Weak<Self> = Arc::downgrade(self);
         let stop = Arc::new((Mutex::new(Signal::default()), Condvar::new()));
         let poke = stop.clone();

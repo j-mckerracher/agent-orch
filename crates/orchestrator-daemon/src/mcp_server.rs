@@ -1,4 +1,4 @@
-//! Read-only MCP server for one chat turn (DPES-1105 phase 6b, on by default since migration 0077).
+//! MCP server for one chat turn (DPES-1105 phase 6b, on by default since migration 0077).
 //!
 //! A daemon-owned loopback listener that exists for the life of one [`McpTurnServer`]. The
 //! agent CLI reaches it through the `--mcp-relay` child (`mcp_relay.rs`), which presents the
@@ -6,6 +6,10 @@
 //! titles, state tags, counts, times and the stored report text. The listener holds a
 //! [`McpView`]: its reads cannot write, and its one write marks the turn read before report text
 //! leaves the server, so the turn cannot later propose an action on its own.
+//!
+//! A turn that may propose actions is also offered `propose_action` (DPES-1360). The daemon checks
+//! the action as a trailing block's action is checked, runs it under the same bounds, and returns
+//! its disposition, so the model writes its reply knowing the outcome.
 //!
 //! The conversation runtime starts one for each user turn while the user has turned the setting
 //! on, at every permission level, and never for a wake turn or a report relay
@@ -21,6 +25,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use orchestrator_agents::PROPOSE_TOOL;
 use orchestrator_core::knowledge::{self, KnowledgeOwner};
 use orchestrator_core::memory::MAX_KEY_BYTES;
 use orchestrator_core::task::{AttemptState, SessionState, TaskState};
@@ -234,6 +239,7 @@ pub(crate) struct McpView {
     store: Arc<SqliteStore>,
     project_roots: Arc<dyn ProjectRoots>,
     turn_id: String,
+    proposals: Option<Arc<dyn ActionProposals>>,
 }
 
 impl McpView {
@@ -246,7 +252,19 @@ impl McpView {
             store,
             project_roots,
             turn_id,
+            proposals: None,
         }
+    }
+
+    /// The same view, able to propose actions for its turn (DPES-1360).
+    pub(crate) fn with_proposals(mut self, proposals: Arc<dyn ActionProposals>) -> Self {
+        self.proposals = Some(proposals);
+        self
+    }
+
+    /// Whether the turn is offered `propose_action`.
+    pub(crate) fn proposes(&self) -> bool {
+        self.proposals.is_some()
     }
 
     /// Marks this turn as one that read a scout report (DPES-1105 round 2). A turn that cannot be
@@ -287,6 +305,44 @@ impl McpView {
 
     fn report(&self, task_id: &str) -> Result<Option<TaskReport>, Fail> {
         self.store.task_report(task_id).map_err(Fail::from_store)
+    }
+}
+
+/// Stores and runs the actions a turn proposes through `propose_action` (DPES-1360). The conversation
+/// service implements it, and a view holds it only for a turn offered the tool.
+pub(crate) trait ActionProposals: Send + Sync {
+    /// The disposition of `action`, one block action as the model wrote it, for a turn of `target`.
+    fn propose(&self, turn_id: &str, target: &ConversationTarget, action: &Value) -> Disposition;
+}
+
+/// What became of one action a turn proposed, as the model reads it. `outcome` is `executed`,
+/// `pending_approval`, `refused` or `failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Disposition {
+    pub(crate) outcome: &'static str,
+    pub(crate) proposal_id: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) result_ref: Option<String>,
+}
+
+impl Disposition {
+    /// An action the daemon did not store, for the reason it names.
+    pub(crate) fn refused(reason: impl Into<String>) -> Self {
+        Self {
+            outcome: "refused",
+            proposal_id: None,
+            reason: Some(reason.into()),
+            result_ref: None,
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "disposition": self.outcome,
+            "proposal_id": self.proposal_id,
+            "reason": self.reason,
+            "result_ref": self.result_ref,
+        })
     }
 }
 
@@ -563,7 +619,7 @@ impl Turn<'_> {
         let outcome = match method {
             "initialize" => Ok(initialize(params)),
             "notifications/initialized" | "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => Ok(json!({ "tools": tools_for(self.view.proposes()) })),
             "tools/call" => {
                 let result = self.call(params);
                 successful_read = result.is_ok();
@@ -665,9 +721,24 @@ impl Turn<'_> {
                     offset_arg(arguments)?,
                 )?
             }
+            PROPOSE_TOOL => {
+                only_keys(arguments, &["action"])?;
+                self.propose_action(arguments)?
+            }
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
+    }
+
+    /// One action proposed through `propose_action` (DPES-1360): the turn's proposer checks it, stores
+    /// its card, and runs it at once when its bounds allow. A turn not offered the tool has no proposer,
+    /// so the call is the unknown tool it would be.
+    fn propose_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
+        let action = arguments.get("action").ok_or(Fail::Invalid)?;
+        Ok(proposals
+            .propose(&self.view.turn_id, self.target, action)
+            .json())
     }
 
     /// The workstream a task serves. In a workstream conversation a task of neither its own nor a
@@ -1904,6 +1975,33 @@ fn tools() -> Value {
             }
         }
     ])
+}
+
+/// The read-only tools, and the action tool when the turn is offered it.
+fn tools_for(propose: bool) -> Value {
+    let mut tools = tools();
+    if propose {
+        tools
+            .as_array_mut()
+            .expect("the tool list is an array")
+            .push(propose_tool());
+    }
+    tools
+}
+
+/// The action tool (DPES-1360). Its input is one action, written as a block's `actions` entry.
+fn propose_tool() -> Value {
+    json!({
+        "name": PROPOSE_TOOL,
+        "description": "Propose one orchestrator action now, as one action of an action block: kind, its fields and why. The daemon checks it, stores its card and runs it when its bounds allow, then returns its disposition: executed (with result_ref), pending_approval (it waits in Review for the user), refused (with reason) or failed (with reason). Say only what the disposition says.",
+        "annotations": {"readOnlyHint": false},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"action": {"type": "object", "required": ["kind"]}},
+            "required": ["action"],
+            "additionalProperties": false
+        }
+    })
 }
 
 fn only_keys(arguments: &Map<String, Value>, allowed: &[&str]) -> Result<(), Fail> {

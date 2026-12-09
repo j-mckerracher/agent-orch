@@ -36,7 +36,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use super::conversation_files;
@@ -52,7 +52,7 @@ use orchestrator_agents::{
     CodexAdapter, CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn,
     InteractiveAgentHandle, McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession,
     OmpSource, SelectionReason, SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION,
-    MCP_TOOLS,
+    MCP_TOOLS, PROPOSE_TOOL,
 };
 use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::mcp_server::McpServerRecord;
@@ -1466,6 +1466,7 @@ impl AgentRuntime {
         selected: &Selected,
     ) -> Option<(McpTurnServer, McpWiring)> {
         let view = request.mcp.clone()?;
+        let propose = view.proposes();
         let help = selected.help.as_ref()?;
         if selected.agent == OMP
             && request
@@ -1496,6 +1497,7 @@ impl AgentRuntime {
             command,
             args: launch.args,
             env: launch.env,
+            propose,
         };
         Some((server, wiring))
     }
@@ -1924,6 +1926,17 @@ knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, 
 Kinds: workstream.create (title, summary, repositories: p-xxxxxxxx codes, ref; in a workstream: its sub-workstream, at most 8, repositories it declares); workstream.transfer_work (target_workstream_id or _ref, objective_ids, task_ids: unstarted; top-level only); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path: a git repository's absolute folder; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with options (and recommended) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Repositories list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default; ReportOnly for Investigate) or PullRequest (only in a pull-request repository with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
+/// The sentence of rule 2 that says how to act, and the sentence that replaces it for a turn offered
+/// `propose_action` (DPES-1360). The replacement names the disposition the tool returns, which is the
+/// only outcome the model may report for an action.
+const ACTION_RULE_FENCE: &str = "To act, end your reply with one action block. Never say an action happened until a later snapshot shows it.";
+const ACTION_RULE_TOOL: &str = "To act, call propose_action once for each action. Say only what its returned disposition says, and do not also write that action in a block.";
+
+/// [`INSTRUCTIONS_WITH_ACTIONS`] for a turn offered `propose_action` (DPES-1360): the same text with
+/// its action rule replaced. Built once, from that text.
+pub(crate) static INSTRUCTIONS_WITH_ACTION_TOOL: LazyLock<String> =
+    LazyLock::new(|| INSTRUCTIONS_WITH_ACTIONS.replacen(ACTION_RULE_FENCE, ACTION_RULE_TOOL, 1));
+
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
 /// `task.message` no longer fit; DPES-1105 part 3b raised it to 6 KiB for the new action kinds
 /// (see docs/design/firstmate-behavior-decisions.md); DPES-1105 review cards raised it to 7 KiB
@@ -1973,10 +1986,12 @@ pub(crate) fn build_prompt(request: &TurnRequest) -> Prompt {
 /// [`build_prompt`] within `budget` UTF-16 units, for a command line that also carries other
 /// arguments (the MCP flags), or for a prompt that no command line carries.
 pub(crate) fn build_prompt_within(request: &TurnRequest, budget: usize) -> Prompt {
-    let instructions = if request.actions {
-        INSTRUCTIONS_WITH_ACTIONS
-    } else {
+    let instructions = if !request.actions {
         INSTRUCTIONS
+    } else if request.mcp.as_ref().is_some_and(|view| view.proposes()) {
+        INSTRUCTIONS_WITH_ACTION_TOOL.as_str()
+    } else {
+        INSTRUCTIONS_WITH_ACTIONS
     };
     let mut history = &request.history[..];
     loop {
@@ -3113,7 +3128,7 @@ pub(super) fn stage_omp_dir(
             project.join(OMP_MCP_FILE),
             omp_mcp_project_config(server, wiring),
         )?;
-        std::fs::write(dir.join(OMP_MCP_CONFIG), omp_mcp_overlay(server))?;
+        std::fs::write(dir.join(OMP_MCP_CONFIG), omp_mcp_overlay(server, wiring.propose))?;
     }
     Ok(())
 }
@@ -3140,14 +3155,18 @@ fn omp_mcp_project_config(server: &str, mcp: &McpWiring) -> Vec<u8> {
         .expect("OMP MCP config is JSON-serializable")
 }
 
-/// The overlay of an MCP turn: project MCP config on, and the turn's read-only tools allowed. OMP asks
-/// before a write-tier tool, and an MCP tool is one, so Restricted would refuse every read. Only these
-/// names are allowed; every other tool keeps its policy. OMP names an MCP tool `mcp__<server>_<tool>`.
-fn omp_mcp_overlay(server: &str) -> String {
-    MCP_TOOLS.iter().fold(
-        String::from("mcp:\n  enableProjectConfig: true\ntools:\n  approval:\n"),
-        |yaml, tool| format!("{yaml}    mcp__{server}_{tool}: allow\n"),
-    )
+/// The overlay of an MCP turn: project MCP config on, and the turn's tools allowed. OMP asks before a
+/// write-tier tool, and an MCP tool is one, so Restricted would refuse every read. Only these names
+/// are allowed; every other tool keeps its policy. OMP names an MCP tool `mcp__<server>_<tool>`. The
+/// action tool is allowed only where the turn is offered it (DPES-1360).
+fn omp_mcp_overlay(server: &str, propose: bool) -> String {
+    MCP_TOOLS
+        .into_iter()
+        .chain(propose.then_some(PROPOSE_TOOL))
+        .fold(
+            String::from("mcp:\n  enableProjectConfig: true\ntools:\n  approval:\n"),
+            |yaml, tool| format!("{yaml}    mcp__{server}_{tool}: allow\n"),
+        )
 }
 
 /// A name for one turn's MCP server in OMP. It is unique, so no user definition can shadow it or sit in
@@ -3704,6 +3723,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+            propose: false,
         };
         let args = copilot_turn_args(
             &selected,
@@ -3779,6 +3799,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "x".into())],
+            propose: false,
         };
         let (with, _) = conversation_args(
             &selected,
@@ -4085,6 +4106,7 @@ mod tests {
             command: "/daemon".into(),
             args: vec!["--mcp-relay".into(), "--port".into(), "4321".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "turn-secret".into())],
+            propose: false,
         };
         let server = "mcao_1a2b3c4d";
         stage_omp_dir(
@@ -5425,5 +5447,55 @@ that workstream_ref in the same block."
             &AtomicBool::new(false),
         );
         assert_eq!(result, Probe::Version("0".into()));
+    }
+
+    /// Refuses every action: a test that needs only the view's offer of the action tool.
+    struct RefusingProposals;
+
+    impl crate::mcp_server::ActionProposals for RefusingProposals {
+        fn propose(
+            &self,
+            _turn_id: &str,
+            _target: &ConversationTarget,
+            _action: &serde_json::Value,
+        ) -> crate::mcp_server::Disposition {
+            crate::mcp_server::Disposition::refused("test")
+        }
+    }
+
+    /// A view offered the action tool, with a proposer that refuses every action.
+    fn proposing_view(dir: &Path) -> Arc<crate::mcp_server::McpView> {
+        let store = SqliteStore::new(&dir.join("store.sqlite")).unwrap();
+        Arc::new(
+            crate::mcp_server::McpView::new(
+                Arc::new(store),
+                Arc::new(crate::api::project_root::FakeRoots::new()),
+                "turn-1".to_owned(),
+            )
+            .with_proposals(Arc::new(RefusingProposals)),
+        )
+    }
+
+    #[test]
+    fn the_action_rule_names_the_tool_only_where_the_tool_is_offered() {
+        let tool = INSTRUCTIONS_WITH_ACTION_TOOL.as_str();
+        assert!(INSTRUCTIONS_WITH_ACTIONS.contains(ACTION_RULE_FENCE));
+        assert!(tool.contains(ACTION_RULE_TOOL));
+        assert!(!tool.contains(ACTION_RULE_FENCE));
+        assert!(tool.len() <= MAX_INSTRUCTIONS_BYTES, "{}", tool.len());
+        let dir = tempfile::tempdir().unwrap();
+        let mut asked = request("hi", Vec::new());
+        asked.actions = true;
+        asked.mcp = Some(mcp_view(dir.path()));
+        assert_eq!(build_prompt(&asked).instructions, INSTRUCTIONS_WITH_ACTIONS);
+        asked.mcp = Some(proposing_view(dir.path()));
+        assert_eq!(build_prompt(&asked).instructions, tool);
+    }
+
+    #[test]
+    fn the_omp_overlay_allows_the_action_tool_only_where_the_turn_is_offered_it() {
+        let offered = omp_mcp_overlay("mcao_1a2b", true);
+        assert!(offered.contains("mcp__mcao_1a2b_propose_action: allow"));
+        assert!(!omp_mcp_overlay("mcao_1a2b", false).contains("propose_action"));
     }
 }

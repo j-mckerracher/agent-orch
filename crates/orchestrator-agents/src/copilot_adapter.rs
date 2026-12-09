@@ -335,7 +335,7 @@ impl CopilotAdapter {
             return Vec::new();
         };
         let mut args = vec!["--additional-mcp-config".to_owned(), config];
-        for rule in copilot_mcp_allow_rules(internal.is_some(), external) {
+        for rule in copilot_mcp_allow_rules(internal, external) {
             args.extend(["--allow-tool".to_owned(), rule]);
         }
         args
@@ -805,6 +805,7 @@ mod tests {
             command: "/bin/daemon".into(),
             args: vec!["--mcp-relay".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "abc".into())],
+            propose: false,
         };
         assert_eq!(
             CopilotAdapter::mcp_args(Some(&wiring), &[]),

@@ -118,6 +118,17 @@ impl ConversationTarget {
     }
 }
 
+/// What storing the one action a running turn proposed in-turn came to (DPES-1360).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTurnStored {
+    /// The card's id: the new card, or the pending card an identical request matched.
+    Card(String),
+    /// The turn is no longer running, so nothing was stored.
+    TurnClosed,
+    /// The turn or its conversation already holds the most cards it may, so nothing was stored.
+    Full,
+}
+
 /// Lifecycle of one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnState {
@@ -1015,6 +1026,36 @@ impl SqliteStore {
             let entry = finish_turn(&mut transaction, &turn_id, &outcome, &detail).await?;
             transaction.commit().await?;
             Ok(entry)
+        })
+    }
+
+    /// Stores the one action a running turn proposed through its tool as a card of that turn
+    /// (DPES-1360). The turn keeps running: its reply and its trailing block come later. The card is
+    /// stored the way [`Self::complete_conversation_turn`] stores an action of a block: an identical
+    /// pending card is matched, a denied action is stored failed, and the slot and pending caps apply.
+    pub fn store_in_turn_proposal(
+        &self,
+        turn_id: &str,
+        block: ActionBlock,
+    ) -> Result<InTurnStored, ConversationError> {
+        let turn_id = turn_id.to_owned();
+        conversation_call(self, move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let turn = load_turn(&mut transaction, &turn_id)
+                .await?
+                .ok_or(ConversationError::TurnNotFound)?;
+            if turn.state != TurnState::Running {
+                transaction.commit().await?;
+                return Ok(InTurnStored::TurnClosed);
+            }
+            let stored =
+                insert_block_proposals(&mut transaction, &turn.conversation_id, &turn_id, &block)
+                    .await?;
+            transaction.commit().await?;
+            Ok(match stored.as_deref() {
+                Some([card]) => InTurnStored::Card(card.clone()),
+                _ => InTurnStored::Full,
+            })
         })
     }
 

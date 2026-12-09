@@ -199,6 +199,18 @@ impl DaemonApi {
         }
     }
 
+    /// Lets an in-turn proposal run its own bounds at once, through the pass a completed turn's
+    /// cards take (DPES-1360). Set once, after the API is in an `Arc`, as the matcher is; a test that
+    /// builds one calls it itself.
+    pub(crate) fn wire_in_turn_actions(self: &Arc<Self>) {
+        let weak: std::sync::Weak<Self> = Arc::downgrade(self);
+        self.conversations.on_in_turn_card(Box::new(move |turn_id, card| {
+            if let Some(api) = weak.upgrade() {
+                api.run_autonomous(turn_id, &[card.to_owned()], crate::executor::unix_now_ms());
+            }
+        }));
+    }
+
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
     /// returns how many it approved. A card it does not run stays pending for the user, except
     /// under "always decide and log", where unrun cards that do not need the user's word and that
@@ -281,6 +293,17 @@ impl DaemonApi {
             }
             return 0;
         }
+        // The cards this turn already approved on its own count against the turn cap, in-turn ones
+        // included (DPES-1360), so the cap holds across a turn's calls and its trailing block.
+        let before = match self.store.turn_autonomous_approvals(turn_id) {
+            Ok(count) => count,
+            Err(_) => {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "autonomy_turn_unread", &[]);
+                return 0;
+            }
+        };
         let mut ran = 0;
         let mut leftovers: Vec<Leftover> = Vec::new();
         for id in proposals {
@@ -344,7 +367,9 @@ impl DaemonApi {
                     continue;
                 }
             }
-            if let Err(refusal) = autonomy_check_with(&action, authority.from_user, ran, policy) {
+            if let Err(refusal) =
+                autonomy_check_with(&action, authority.from_user, before + ran, policy)
+            {
                 let detail = match refusal {
                     // A full request outlasts the reply, so it is the cause named.
                     AutonomyRefusal::TurnCap if matches!(self.request_full(&action), Ok(true)) => {
@@ -518,9 +543,10 @@ impl DaemonApi {
         }
     }
 
-    /// What a completed turn may run on its own: the approver its autonomous approvals record, and
-    /// whether it may cite its user words (`from_user`). `None` for a turn that is gone, did not
-    /// complete, or has no permission level recorded.
+    /// What a turn may run on its own: the approver its autonomous approvals record, and whether it may
+    /// cite its user words (`from_user`). `None` for a turn that is gone, is neither running nor
+    /// completed, or has no permission level recorded. A card proposed in-turn runs while its turn is
+    /// running, so a running turn counts (DPES-1360).
     pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<TurnAuthority>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
@@ -538,15 +564,15 @@ impl DaemonApi {
         Ok(Some(TurnAuthority { actor, from_user }))
     }
 
-    /// Whether a completed turn has user authority (`Some(true)`): a user message or a wake opened
-    /// it, and it fetched no web content. Reading an agent's report does not take that away, for a
-    /// user turn or a wake (DPES-1108 phase 8). `None` for a turn that did not complete.
+    /// Whether a turn has user authority (`Some(true)`): a user message or a wake opened it, and it
+    /// fetched no web content. Reading an agent's report does not take that away, for a user turn or
+    /// a wake (DPES-1108 phase 8). `None` for a turn that is neither running nor completed.
     fn user_origin_of(
         &self,
         turn_id: &str,
         turn: &orchestrator_store::ConversationTurn,
     ) -> Result<Option<bool>, ()> {
-        if turn.state != TurnState::Completed {
+        if !matches!(turn.state, TurnState::Running | TurnState::Completed) {
             return Ok(None);
         }
         let read_web = self.store.turn_read_web(turn_id).map_err(|_| ())?;

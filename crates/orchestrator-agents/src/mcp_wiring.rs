@@ -33,11 +33,17 @@ pub const MCP_TOOLS: [&str; 13] = [
     "knowledge_get",
 ];
 
+/// The action tool: a card the turn proposes, which the daemon stores and runs at once when its
+/// bounds allow (DPES-1360). Offered only where [`McpWiring::propose`] is set.
+pub const PROPOSE_TOOL: &str = "propose_action";
+
 /// What a CLI needs to start the relay. Debug redacts the environment values.
 pub struct McpWiring {
     pub command: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Whether the server offers [`PROPOSE_TOOL`] to this turn.
+    pub propose: bool,
 }
 
 impl fmt::Debug for McpWiring {
@@ -46,6 +52,7 @@ impl fmt::Debug for McpWiring {
             .field("command", &self.command)
             .field("args", &self.args)
             .field("env", &"[REDACTED]")
+            .field("propose", &self.propose)
             .finish()
     }
 }
@@ -131,17 +138,28 @@ fn key_values(pairs: &[McpKeyValue]) -> Value {
     )
 }
 
-/// The `--allowedTools` entries: the read-only tools when `has_internal`, then every tool of each
-/// external server, as `mcp__<name>__*`.
-pub fn claude_mcp_allowed_tools(has_internal: bool, external: &[McpServerRecord]) -> Vec<String> {
-    let mut rules: Vec<String> = if has_internal {
-        MCP_TOOLS
-            .iter()
-            .map(|tool| format!("mcp__{MCP_SERVER_NAME}__{tool}"))
-            .collect()
-    } else {
-        Vec::new()
-    };
+/// The tools the internal server offers a turn: the read-only ones, and the action tool when the
+/// turn is offered it.
+fn internal_tools(internal: Option<&McpWiring>) -> Vec<&'static str> {
+    match internal {
+        None => Vec::new(),
+        Some(wiring) => MCP_TOOLS
+            .into_iter()
+            .chain(wiring.propose.then_some(PROPOSE_TOOL))
+            .collect(),
+    }
+}
+
+/// The `--allowedTools` entries: the tools of the internal server, when there is one, then every
+/// tool of each external server, as `mcp__<name>__*`.
+pub fn claude_mcp_allowed_tools(
+    internal: Option<&McpWiring>,
+    external: &[McpServerRecord],
+) -> Vec<String> {
+    let mut rules: Vec<String> = internal_tools(internal)
+        .into_iter()
+        .map(|tool| format!("mcp__{MCP_SERVER_NAME}__{tool}"))
+        .collect();
     rules.extend(
         external
             .iter()
@@ -150,17 +168,17 @@ pub fn claude_mcp_allowed_tools(has_internal: bool, external: &[McpServerRecord]
     rules
 }
 
-/// The `--allow-tool` rules: one `mcao(<tool>)` per read-only tool, then each external server's
-/// name, which Copilot reads as every tool of that server. `-p` denies any tool no rule allows.
-pub fn copilot_mcp_allow_rules(has_internal: bool, external: &[McpServerRecord]) -> Vec<String> {
-    let mut rules: Vec<String> = if has_internal {
-        MCP_TOOLS
-            .iter()
-            .map(|tool| format!("{MCP_SERVER_NAME}({tool})"))
-            .collect()
-    } else {
-        Vec::new()
-    };
+/// The `--allow-tool` rules: one `mcao(<tool>)` per tool of the internal server, then each external
+/// server's name, which Copilot reads as every tool of that server. `-p` denies any tool no rule
+/// allows.
+pub fn copilot_mcp_allow_rules(
+    internal: Option<&McpWiring>,
+    external: &[McpServerRecord],
+) -> Vec<String> {
+    let mut rules: Vec<String> = internal_tools(internal)
+        .into_iter()
+        .map(|tool| format!("{MCP_SERVER_NAME}({tool})"))
+        .collect();
     rules.extend(external.iter().map(|record| record.name.clone()));
     rules
 }
@@ -236,6 +254,7 @@ mod tests {
             command: command.to_owned(),
             args: vec!["--mcp-relay".into(), "--port".into(), "4242".into()],
             env: vec![("MCAO_MCP_SECRET".into(), "s3cr3t-value".into())],
+            propose: false,
         }
     }
 
@@ -317,15 +336,15 @@ mod tests {
     fn no_server_means_no_config_and_no_rules() {
         assert_eq!(claude_mcp_config_json(None, &[]), None);
         assert_eq!(copilot_mcp_config_json(None, &[]), None);
-        assert!(claude_mcp_allowed_tools(false, &[]).is_empty());
-        assert!(copilot_mcp_allow_rules(false, &[]).is_empty());
+        assert!(claude_mcp_allowed_tools(None, &[]).is_empty());
+        assert!(copilot_mcp_allow_rules(None, &[]).is_empty());
         assert!(codex_mcp_args(None, &[]).is_empty());
     }
 
     #[test]
     fn the_allowed_tools_name_each_tool_under_the_server() {
         assert_eq!(
-            claude_mcp_allowed_tools(true, &[]),
+            claude_mcp_allowed_tools(Some(&wiring("/bin/daemon")), &[]),
             [
                 "mcp__mcao__task_detail",
                 "mcp__mcao__session_events",
@@ -347,7 +366,7 @@ mod tests {
     #[test]
     fn the_copilot_allow_rules_name_each_tool_under_the_server() {
         assert_eq!(
-            copilot_mcp_allow_rules(true, &[]),
+            copilot_mcp_allow_rules(Some(&wiring("/bin/daemon")), &[]),
             [
                 "mcao(task_detail)",
                 "mcao(session_events)",
@@ -364,6 +383,29 @@ mod tests {
                 "mcao(knowledge_get)"
             ]
         );
+    }
+
+    #[test]
+    fn the_action_tool_is_allowed_only_to_a_turn_the_server_offers_it() {
+        let offered = McpWiring {
+            propose: true,
+            ..wiring("/bin/daemon")
+        };
+        assert_eq!(
+            claude_mcp_allowed_tools(Some(&offered), &[]).last(),
+            Some(&"mcp__mcao__propose_action".to_owned())
+        );
+        assert_eq!(
+            copilot_mcp_allow_rules(Some(&offered), &[]).last(),
+            Some(&"mcao(propose_action)".to_owned())
+        );
+        let read_only = wiring("/bin/daemon");
+        assert!(!claude_mcp_allowed_tools(Some(&read_only), &[])
+            .iter()
+            .any(|rule| rule.contains("propose_action")));
+        assert!(!copilot_mcp_allow_rules(Some(&read_only), &[])
+            .iter()
+            .any(|rule| rule.contains("propose_action")));
     }
 
     #[test]
@@ -478,11 +520,12 @@ mod tests {
             },
         );
         assert_eq!(
-            claude_mcp_allowed_tools(true, std::slice::from_ref(&remote)).last(),
+            claude_mcp_allowed_tools(Some(&wiring("/bin/daemon")), std::slice::from_ref(&remote))
+                .last(),
             Some(&"mcp__jira__*".to_owned())
         );
         assert_eq!(
-            copilot_mcp_allow_rules(false, std::slice::from_ref(&remote)),
+            copilot_mcp_allow_rules(None, std::slice::from_ref(&remote)),
             ["jira"]
         );
     }

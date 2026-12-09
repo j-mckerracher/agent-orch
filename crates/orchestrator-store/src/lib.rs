@@ -118,8 +118,8 @@ pub use sqlite_cloud::{
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
     BegunTurn, ComposerSelectionRow, ConversationEntry, ConversationError, ConversationPage,
-    ConversationTarget, ConversationTurn, QueuedConversationMessage, TurnOutcome, TurnPermission,
-    TurnState, INTERRUPTED_BY_RESTART, MAX_CONVERSATION_MESSAGE_BYTES,
+    ConversationTarget, ConversationTurn, InTurnStored, QueuedConversationMessage, TurnOutcome,
+    TurnPermission, TurnState, INTERRUPTED_BY_RESTART, MAX_CONVERSATION_MESSAGE_BYTES,
     MAX_QUEUED_CONVERSATION_MESSAGES, MAX_REPLY_BYTES_PER_TURN, MAX_REPLY_CHUNK_BYTES,
     MAX_THINKING_BYTES_PER_TURN, MAX_TOOL_STARTS, MAX_WORKSTREAM_ID_BYTES,
 };

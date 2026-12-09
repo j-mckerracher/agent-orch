@@ -2298,3 +2298,95 @@ fn a_sub_workstream_reads_its_direct_parents_documents_and_no_other_workstreams(
     );
     assert_eq!(code_and_message(&downward), (-32602, "not_found".into()));
 }
+
+/// Keeps each action it is given and answers every one with the same disposition.
+#[derive(Default)]
+struct Answering {
+    actions: std::sync::Mutex<Vec<Value>>,
+}
+
+impl ActionProposals for Answering {
+    fn propose(&self, _turn_id: &str, _target: &ConversationTarget, action: &Value) -> Disposition {
+        self.actions.lock().unwrap().push(action.clone());
+        Disposition {
+            outcome: "executed",
+            proposal_id: Some("proposal-1".into()),
+            reason: None,
+            result_ref: Some("workstream-1".into()),
+        }
+    }
+}
+
+/// A server for `TURN` whose view offers the action tool, answered by `proposals`.
+fn start_proposing(store: &Arc<SqliteStore>, proposals: Arc<dyn ActionProposals>) -> McpTurnServer {
+    let view = McpView::new(
+        Arc::clone(store),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+        TURN.into(),
+    )
+    .with_proposals(proposals);
+    McpTurnServer::start(Arc::new(view), ConversationTarget::Global).unwrap()
+}
+
+#[test]
+fn the_action_tool_is_listed_only_to_a_view_that_proposes() {
+    let (_directory, store) = seeded();
+    let names = |reply: &Value| -> Vec<String> {
+        reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let plain = start(&store, ConversationTarget::Global);
+    let reply = authed(&plain).call("tools/list", json!({}));
+    assert!(!names(&reply).contains(&"propose_action".to_owned()));
+    let proposing = start_proposing(&store, Arc::new(Answering::default()));
+    let reply = authed(&proposing).call("tools/list", json!({}));
+    assert_eq!(names(&reply).len(), 14);
+    assert_eq!(names(&reply).last().map(String::as_str), Some("propose_action"));
+    let tool = reply["result"]["tools"].as_array().unwrap().last().unwrap();
+    assert_eq!(tool["inputSchema"]["required"], json!(["action"]));
+}
+
+#[test]
+fn propose_action_answers_with_the_disposition_its_proposer_gave() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing(&store, answering.clone());
+    let mut client = authed(&server);
+    let action = json!({"kind": "workstream.create", "title": "Docs", "why": "Groups the docs."});
+    let body = client.body("propose_action", json!({"action": action}));
+    assert_eq!(
+        body,
+        json!({
+            "disposition": "executed",
+            "proposal_id": "proposal-1",
+            "reason": null,
+            "result_ref": "workstream-1"
+        })
+    );
+    assert_eq!(*answering.actions.lock().unwrap(), vec![action]);
+}
+
+#[test]
+fn propose_action_needs_an_action_and_no_other_argument() {
+    let (_directory, store) = seeded();
+    let server = start_proposing(&store, Arc::new(Answering::default()));
+    let mut client = authed(&server);
+    let (code, _) = code_and_message(&client.tool("propose_action", json!({})));
+    assert_eq!(code, -32602);
+    let extra = json!({"action": {"kind": "workstream.create"}, "extra": 1});
+    let (code, _) = code_and_message(&client.tool("propose_action", extra));
+    assert_eq!(code, -32602);
+}
+
+#[test]
+fn propose_action_is_an_unknown_tool_on_a_view_that_does_not_propose() {
+    let (_directory, store) = seeded();
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+    let reply = client.tool("propose_action", json!({"action": {"kind": "workstream.create"}}));
+    assert_eq!(code_and_message(&reply).0, -32602);
+}
