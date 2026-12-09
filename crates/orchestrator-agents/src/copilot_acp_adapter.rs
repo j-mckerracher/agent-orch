@@ -170,6 +170,10 @@ pub struct CopilotAcpHandle {
     cost_ledger: AcpCostLedger,
     /// Spend from `usage_update` during the in-flight prompt, not yet on its receipt.
     turn_cost_nanos: u64,
+    /// Whether the cost baseline was continuous when the in-flight prompt started.
+    turn_spend_complete: bool,
+    /// The ledger epoch when the in-flight prompt started. A change means spend was not continuous.
+    turn_epoch: u64,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -196,6 +200,8 @@ impl CopilotAcpHandle {
             context_occupancy: None,
             cost_ledger: AcpCostLedger::new(),
             turn_cost_nanos: 0,
+            turn_spend_complete: false,
+            turn_epoch: 0,
             violation: None,
             turn_outcome: None,
             turn_failure: None,
@@ -370,17 +376,22 @@ impl CopilotAcpHandle {
         }
         self.prompt_id = None;
         let receipt_key = format!("prompt:{prompt_id}");
-        // Spend reported during the turn joins its receipt, so the turn stays one complete receipt.
         let spend = std::mem::take(&mut self.turn_cost_nanos);
+        // Spend is the turn's own cost only when the whole turn was observed. Otherwise it stands
+        // alone, and the prompt receipt keeps no cost so the summary still estimates the turn.
+        let whole_turn = self.turn_spend_complete && self.cost_ledger.epoch() == self.turn_epoch;
         match copilot_prompt_usage(message, &receipt_key) {
             Some(mut report) => {
-                if spend > 0 {
+                if spend > 0 && whole_turn {
                     report.cost = Some(ReportedCost {
                         nanos: spend,
                         currency: "USD".to_owned(),
                     });
                 }
                 self.usage.push(report);
+                if spend > 0 && !whole_turn {
+                    self.usage.push(acp_cost_report(format!("{receipt_key}:cost"), spend));
+                }
             }
             None if spend > 0 => self.usage.push(acp_cost_report(receipt_key, spend)),
             None => {}
@@ -548,6 +559,8 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         });
         self.send(frame).await?;
         self.prompt_id = Some(id);
+        self.turn_spend_complete = self.cost_ledger.is_continuous(&self.session_id);
+        self.turn_epoch = self.cost_ledger.epoch();
         self.context_occupancy = None;
         Ok(())
     }

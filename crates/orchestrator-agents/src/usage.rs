@@ -331,6 +331,16 @@ impl AcpCostLedger {
         Self::default()
     }
 
+    /// Whether the baseline belongs to `session_id`, so spend since the last sample is observed.
+    pub fn is_continuous(&self, session_id: &str) -> bool {
+        matches!(&self.baseline, Some((prev_session, _)) if prev_session == session_id)
+    }
+
+    /// Counts interval starts. It changes whenever spend stops being continuous.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn record(&mut self, session_id: &str, sample: AcpCostSample) -> Option<AcpCostDelta> {
         match sample {
             AcpCostSample::Absent => None,
@@ -654,11 +664,15 @@ mod tests {
     fn acp_cost_ledger_emits_only_proven_deltas_with_interval_keys() {
         let mut ledger = AcpCostLedger::new();
 
+        assert!(!ledger.is_continuous("sess-1"));
+
         // First sample sets the baseline with no delta.
         assert_eq!(
             ledger.record("sess-1", AcpCostSample::KnownUsdNanos(50_000_000)),
             None
         );
+        assert!(ledger.is_continuous("sess-1"));
+        assert!(!ledger.is_continuous("sess-2"));
 
         // An increase emits the delta under its interval key.
         let increase = ledger

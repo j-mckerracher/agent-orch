@@ -913,10 +913,11 @@ async fn synthetic_usage_update_ignores_other_session_and_clears_on_invalid() {
     finish(handle, &dir).await;
 }
 
-/// A cost decrease starts a new interval. Each interval's spend joins the receipt of the turn that
-/// reported it, so the turns record every interval without reusing a receipt key.
+/// A turn whose cost is not continuous keeps its prompt receipt without cost, so the summary still
+/// estimates the turn, and its proven spend stands alone. Turn one has no baseline before its first
+/// sample, and turn two starts with a cost decrease, so both turns are partial.
 #[tokio::test]
-async fn usage_update_rebase_attaches_each_interval_to_its_turn() {
+async fn usage_update_rebase_keeps_partial_turn_spend_standalone() {
     let dir = reactive(vec![
         vec![],
         vec![INITIALIZE.to_owned()],
@@ -942,11 +943,14 @@ async fn usage_update_rebase_attaches_each_interval_to_its_turn() {
     expect_event(&mut handle).await;
     expect_event(&mut handle).await;
     let first = handle.take_usage();
-    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first.len(), 2, "{first:?}");
     assert_eq!(first[0].receipt_key, "prompt:4");
     assert_eq!(first[0].input_tokens, Some(120));
+    assert_eq!(first[0].cost, None);
+    assert_eq!(first[1].receipt_key, "prompt:4:cost");
+    assert_eq!(first[1].input_tokens, None);
     assert_eq!(
-        first[0].cost,
+        first[1].cost,
         Some(ReportedCost {
             nanos: 75_000_000,
             currency: "USD".to_owned(),
@@ -957,11 +961,13 @@ async fn usage_update_rebase_attaches_each_interval_to_its_turn() {
     expect_event(&mut handle).await;
     expect_event(&mut handle).await;
     let second = handle.take_usage();
-    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second.len(), 2, "{second:?}");
     assert_eq!(second[0].receipt_key, "prompt:5");
     assert_eq!(second[0].input_tokens, Some(40));
+    assert_eq!(second[0].cost, None);
+    assert_eq!(second[1].receipt_key, "prompt:5:cost");
     assert_eq!(
-        second[0].cost,
+        second[1].cost,
         Some(ReportedCost {
             nanos: 25_000_000,
             currency: "USD".to_owned(),
