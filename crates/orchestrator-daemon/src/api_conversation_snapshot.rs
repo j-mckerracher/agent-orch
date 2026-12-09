@@ -28,7 +28,8 @@ use orchestrator_core::workstream::{
     MAX_WORKSTREAM_DEPTH,
 };
 use orchestrator_store::{
-    ConversationTarget, MemoryEntry, OpenTask, SqliteStore, Store, WorkstreamStoreError,
+    ConversationTarget, MemoryEntry, OpenTask, SqliteStore, Store, TurnActionOutcome,
+    WorkstreamStoreError,
 };
 
 use super::actions::decision_scope;
@@ -301,7 +302,7 @@ pub(crate) fn build_turn_snapshot(
         }
         blocks.push(Block::text(run_at_once(store, target)));
         blocks.push(proposals(store, target));
-        blocks.extend(refused_actions(store, target));
+        blocks.extend(reply_outcomes(store, target));
         blocks.extend(pull_requests(store));
     } else {
         blocks.push(Block::text("Actions: none yet"));
@@ -645,18 +646,32 @@ fn model_entry(model: &ModelOption, adapter_efforts: &[String]) -> String {
 /// important ones keep their items when the budget runs out. A `whole` list shows all its items.
 fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     let fixed: usize = blocks.iter().map(|block| block.head.len() + 1).sum();
-    let mut budget = max_bytes.saturating_sub(fixed);
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by_key(|&index| blocks[index].rank);
-    let mut shown = vec![0; blocks.len()];
-    for index in order {
-        let block = &blocks[index];
-        shown[index] = if block.whole {
-            block.items.len()
-        } else {
-            fit(&block.items, block.total, &mut budget)
-        };
-    }
+    // A cut list needs room for its "and N more" line, which rank order can leave short. The first
+    // such shortfall is set aside, and the layout runs again, so every line fits.
+    let mut set_aside = 0;
+    let shown = loop {
+        let mut budget = max_bytes.saturating_sub(fixed + set_aside);
+        let mut shown = vec![0; blocks.len()];
+        let mut short = 0;
+        for &index in &order {
+            let block = &blocks[index];
+            if block.whole {
+                shown[index] = block.items.len();
+                continue;
+            }
+            let (count, owed) = fit(&block.items, block.total, &mut budget);
+            shown[index] = count;
+            if short == 0 {
+                short = owed;
+            }
+        }
+        if short == 0 || fixed + set_aside >= max_bytes {
+            break shown;
+        }
+        set_aside += short;
+    };
     let mut lines = Vec::new();
     for (block, count) in blocks.into_iter().zip(shown) {
         let hidden = block.total.saturating_sub(count);
@@ -669,16 +684,17 @@ fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     lines.join("\n")
 }
 
-/// Counts the leading items that fit in `budget` together with the "and N
-/// more" line for the rest, and takes that space from `budget`. The line's
-/// space is reserved up front, so it always fits.
-fn fit(items: &[String], total: usize, budget: &mut usize) -> usize {
+/// Counts the leading items that fit in `budget` together with the "and N more" line for the rest,
+/// and takes that space from `budget`. Also returns how many bytes short that line is when items are
+/// left out and the budget cannot hold it; `lay_out` sets that aside and lays out again.
+fn fit(items: &[String], total: usize, budget: &mut usize) -> (usize, usize) {
     let whole: usize = items.iter().map(|item| item.len() + 1).sum();
     if items.len() == total && whole <= *budget {
         *budget -= whole;
-        return total;
+        return (total, 0);
     }
-    let mut used = more_len(total);
+    let reserve = more_len(total);
+    let mut used = reserve;
     let mut shown = 0;
     for item in items {
         if used + item.len() + 1 > *budget {
@@ -687,8 +703,13 @@ fn fit(items: &[String], total: usize, budget: &mut usize) -> usize {
         used += item.len() + 1;
         shown += 1;
     }
+    let short = if shown < total {
+        reserve.saturating_sub(*budget)
+    } else {
+        0
+    };
     *budget = budget.saturating_sub(used);
-    shown
+    (shown, short)
 }
 
 fn more_line(hidden: usize) -> String {
@@ -1184,26 +1205,66 @@ fn tasks(store: &SqliteStore, whole: bool) -> Vec<Block> {
 /// three levels, so it asks its parent to split sideways.
 const DEPTH_CAP_HINT: &str = "- depth_cap_reached: a sub-workstream cannot create, route to or move work into another workstream. Ask your parent workstream to split sideways into a sibling sub-workstream: report it with coordinator.report.";
 
-/// The actions the newest completed turn refused, one code line each, so the agent learns why
-/// and does not repeat them unchanged. Absent when that turn refused none.
-fn refused_actions(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
-    match store.last_turn_action_rejections(target) {
-        Ok(Some(lines)) => {
-            let mut items: Vec<String> = lines.lines().map(|line| format!("- {line}")).collect();
-            if lines.contains(": depth_cap_reached") {
-                items.push(DEPTH_CAP_HINT.to_owned());
-            }
-            Some(Block {
-                head: "Refused in your last reply:".to_owned(),
-                total: items.len(),
-                items,
-                rank: RANK_PROPOSALS,
-                whole: false,
-            })
-        }
-        Ok(None) => None,
-        Err(_) => Some(Block::unavailable("Refused in your last reply")),
+/// How many of the newest completed replies the snapshot shows the action outcomes of.
+const RECENT_REPLIES: usize = 3;
+/// The head of the outcome block. Its lines are the daemon's record, never the reply's own account.
+const REPLY_OUTCOMES_HEAD: &str = "Outcomes of your recent replies, as the daemon recorded them (a reply's own account does not change them):";
+
+/// The action outcomes of the newest replies, from the daemon's ledger, so a later turn never takes a
+/// refused, unread or pending action for a done one. Absent when no recent reply had an action.
+fn reply_outcomes(store: &SqliteStore, target: &ConversationTarget) -> Option<Block> {
+    let replies = match store.recent_reply_action_outcomes(target, RECENT_REPLIES) {
+        Ok(replies) => replies,
+        Err(_) => return Some(Block::unavailable("Outcomes of your recent replies")),
+    };
+    let mut items: Vec<String> = Vec::new();
+    for (ago, outcomes) in replies.iter().enumerate() {
+        let reply = if ago == 0 {
+            "last reply".to_owned()
+        } else {
+            format!("{} replies ago", ago + 1)
+        };
+        items.extend(
+            outcomes
+                .iter()
+                .map(|outcome| format!("- {reply}: {}", outcome_line(outcome))),
+        );
     }
+    if items.is_empty() {
+        return None;
+    }
+    if items
+        .iter()
+        .any(|line| line.contains(": depth_cap_reached"))
+    {
+        items.push(DEPTH_CAP_HINT.to_owned());
+    }
+    Some(Block {
+        head: REPLY_OUTCOMES_HEAD.to_owned(),
+        total: items.len(),
+        items,
+        rank: RANK_PROPOSALS,
+        whole: false,
+    })
+}
+
+/// One outcome after its reply's label: the action, or the whole block, then its disposition, its
+/// reason and what an executed action created. Every word comes from the ledger.
+fn outcome_line(outcome: &TurnActionOutcome) -> String {
+    let subject = match (outcome.position, outcome.kind.as_deref()) {
+        (Some(position), Some(kind)) => format!("action {position} {kind}"),
+        _ => "the whole action block".to_owned(),
+    };
+    let mut line = format!("{subject} {}", outcome.disposition.as_str());
+    if let Some(reason) = outcome.reason.as_deref() {
+        line.push_str(": ");
+        line.push_str(&redacted_field(reason, ERROR_DETAIL_BYTES));
+    }
+    if let Some(result_ref) = outcome.result_ref.as_deref() {
+        line.push_str(" -> ");
+        line.push_str(&field(&crate::mcp_server::safe_result_ref(result_ref), TEXT_BYTES));
+    }
+    line
 }
 
 /// This conversation's newest proposals and their states, one line each. The
@@ -2682,20 +2743,22 @@ mod tests {
         let snapshot = build_snapshot(&store, &target, true, &open_load());
 
         assert!(
-            snapshot
-                .lines()
-                .any(|line| line == "- action 0 memory.set: invalid_field:key"),
+            snapshot.lines().any(|line| {
+                line == "- last reply: action 0 memory.set parse_failed: invalid_field:key"
+            }),
             "{snapshot}"
         );
         assert!(
-            snapshot.contains("Refused in your last reply:"),
+            snapshot.contains("Outcomes of your recent replies"),
             "{snapshot}"
         );
         assert!(!snapshot.contains("Freeze on Monday."), "{snapshot}");
     }
 
+    /// A refusal stays in the next snapshots for the three newest replies, counted from the reply
+    /// after it, and then stops showing.
     #[test]
-    fn refusals_stop_showing_once_a_later_turn_completes_without_any() {
+    fn refusals_stay_listed_for_the_three_newest_replies() {
         let (_directory, store) = store();
         make_workstream(&store, "ws-1", "Alpha", "");
         let target = ConversationTarget::Workstream("ws-1".to_owned());
@@ -2711,19 +2774,27 @@ mod tests {
                 TurnBlock::Accepted(parse_block(refused, BlockScope::Workstream("ws-1")).unwrap()),
             )
             .unwrap();
+        for (turn, ago) in [("t2", "2 replies ago"), ("t3", "3 replies ago")] {
+            store
+                .begin_conversation_turn(&target, turn, "again", "test-runtime", "1.0.0")
+                .unwrap();
+            store
+                .complete_conversation_turn(turn, TurnBlock::None)
+                .unwrap();
+            let snapshot = build_snapshot(&store, &target, true, &open_load());
+            let line = format!("- {ago}: action 0 memory.set parse_failed: invalid_field:key");
+            assert!(snapshot.contains(&line), "{snapshot}");
+        }
         store
-            .begin_conversation_turn(&target, "t2", "again", "test-runtime", "1.0.0")
+            .begin_conversation_turn(&target, "t4", "once more", "test-runtime", "1.0.0")
             .unwrap();
         store
-            .complete_conversation_turn("t2", TurnBlock::None)
+            .complete_conversation_turn("t4", TurnBlock::None)
             .unwrap();
 
         let snapshot = build_snapshot(&store, &target, true, &open_load());
 
-        assert!(
-            !snapshot.contains("Refused in your last reply:"),
-            "{snapshot}"
-        );
+        assert!(!snapshot.contains("invalid_field:key"), "{snapshot}");
     }
 
     /// A workstream conversation's write to the shared preferences is stored failed with its
