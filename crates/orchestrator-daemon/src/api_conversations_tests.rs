@@ -1533,6 +1533,241 @@ fn a_conversation_that_lost_old_messages_says_so_on_its_page() {
     );
 }
 
+#[test]
+fn conversations_get_light_pages_omits_metadata_on_intermediate_pages_and_includes_on_final_page() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, mut api) = api_with(runtime.clone(), true, Arc::new(Directory(&[])));
+    super::super::actions_task_tests::register_project(&api, super::super::actions_task_tests::ALPHA);
+    let ws_id = super::super::actions_tests::create_workstream(&api, "Light pages", "w-light");
+    // Re-wire workstream directory to recognize the created workstream.
+    struct SingleWorkstream(String);
+    impl WorkstreamDirectory for SingleWorkstream {
+        fn exists(&self, workstream_id: &str) -> Result<bool, RpcError> {
+            Ok(workstream_id == self.0)
+        }
+    }
+    api.conversations = ConversationService::new(
+        api.store.clone(),
+        api.project_roots.clone(),
+        runtime,
+        Arc::new(SingleWorkstream(ws_id.clone())),
+        true,
+        api.config.load.clone(),
+        api.config.provider_limits.clone(),
+    );
+
+    let ws_target = ConversationTarget::Workstream(ws_id.clone());
+    let ws_wire = json!({"kind": "workstream", "workstream_id": ws_id});
+
+    // 1. Seed routed_in via a global task.propose targeting this workstream.
+    let route_json = format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "Routed work", "agent": "codex", "workstream_id": "{ws_id}"}}"#,
+        super::super::actions::project_code(super::super::actions_task_tests::ALPHA)
+    );
+    let routed_ids = super::super::actions_tests::propose(&api, "route-turn", &route_json);
+    super::super::actions_tests::resolve(&api, &routed_ids[0], "approve", "k-route").unwrap();
+
+    // 2. Seed a pending action proposal in the workstream conversation.
+    let ws_proposal_json = format!(
+        r#"{{"kind": "task.propose", "execution_target": "local", "project": "{}", "objective": "Workstream task", "agent": "codex", "workstream_id": "{ws_id}"}}"#,
+        super::super::actions::project_code(super::super::actions_task_tests::ALPHA)
+    );
+    let _ws_proposals = super::super::actions_tests::propose_in(
+        &api,
+        &ws_target,
+        "ws-prop-turn",
+        PermissionLevel::Restricted,
+        &ws_proposal_json,
+    );
+
+    // 3. Seed a wake record for the workstream conversation.
+    let wake = orchestrator_store::NewWakeRecord {
+        scope: format!("conversation:workstream:{ws_id}"),
+        kind: orchestrator_store::WakeKind::TaskFailed,
+        subject: "t-wake".to_owned(),
+        dedupe_key: "light-pages-wake-1".to_owned(),
+        notice: "Task failed.".to_owned(),
+        needs_model: false,
+        stalled_task_id: None,
+        task_id: Some("t-wake".to_owned()),
+    };
+    api.store
+        .record_wake_events(
+            &[wake],
+            orchestrator_core::supervision::MonitoringMode::On,
+            1,
+        )
+        .unwrap();
+
+    // 4. Seed 25 completed turns and run storage_cleanup so retention_notice is populated,
+    //    plus > 1,000 reply chunks on the latest completed turn so page 1 has 1,000 entries and more == true.
+    for n in 0..25 {
+        let turn = format!("ws-hist-{n:02}");
+        api.store
+            .begin_conversation_turn(&ws_target, &turn, "hi", "test-runtime", "1.0.0")
+            .unwrap();
+        if n == 24 {
+            for c in 0..1020 {
+                api.store
+                    .append_reply_chunk(&turn, &format!("chunk-{c}"))
+                    .unwrap();
+            }
+        } else {
+            api.store.append_reply_chunk(&turn, "ok").unwrap();
+        }
+        api.store
+            .finish_conversation_turn(&turn, &TurnOutcome::Completed)
+            .unwrap();
+    }
+    api.store
+        .storage_cleanup(crate::executor::unix_now_ms() + 100 * DAY_MS, &[])
+        .unwrap();
+
+    // 5. Start a running turn and queue a message so `queued` is populated.
+    api.dispatch(
+        "conversations.send",
+        json!({"target": ws_wire, "text": "active", "idempotency_key": "lp-1"}),
+    )
+    .unwrap();
+    api.dispatch(
+        "conversations.send",
+        json!({"target": ws_wire, "text": "queued-msg", "idempotency_key": "lp-2", "delivery": "queue"}),
+    )
+    .unwrap();
+
+    let ctx = CallContext::new(&[
+        Capability::OrchestratorActions,
+        Capability::ConversationLightPages,
+    ]);
+
+    // Intermediate page: limit 1000, metadata_on_last_page: true -> more == true, metadata omitted.
+    let first = api
+        .dispatch_in(
+            "conversations.get",
+            json!({
+                "target": ws_wire,
+                "after_sequence": 0,
+                "limit": 1000,
+                "metadata_on_last_page": true
+            }),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(first["entries"].as_array().unwrap().len(), 1000);
+    assert_eq!(first["more"], true);
+    assert!(first["proposals"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["proposals_more"], false);
+    assert!(first["wake_records"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["wake_records_more"], false);
+    assert!(first["queued"].as_array().unwrap().is_empty(), "{first}");
+    assert!(first.get("retention_notice").is_none(), "{first}");
+    assert!(first.get("routed_in").is_none(), "{first}");
+    assert!(first.get("coordinator").is_none(), "{first}");
+
+    // Final page: more == false -> full metadata included.
+    let next_after = first["next_after_sequence"].as_i64().unwrap();
+    let last = api
+        .dispatch_in(
+            "conversations.get",
+            json!({
+                "target": ws_wire,
+                "after_sequence": next_after,
+                "limit": 1000,
+                "metadata_on_last_page": true
+            }),
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(last["more"], false);
+    assert!(!last["proposals"].as_array().unwrap().is_empty(), "{last}");
+    assert!(!last["wake_records"].as_array().unwrap().is_empty(), "{last}");
+    assert!(!last["queued"].as_array().unwrap().is_empty(), "{last}");
+    assert!(last.get("retention_notice").is_some(), "{last}");
+    assert!(!last["routed_in"].as_array().unwrap().is_empty(), "{last}");
+    assert!(last.get("coordinator").is_some(), "{last}");
+}
+
+#[test]
+fn conversations_get_rejects_invalid_limit_bounds() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime);
+
+    let zero = api
+        .dispatch(
+            "conversations.get",
+            json!({"target": global(), "after_sequence": 0, "limit": 0}),
+        )
+        .unwrap_err();
+    assert_eq!(zero, RpcError::InvalidParams);
+
+    let too_large = api
+        .dispatch(
+            "conversations.get",
+            json!({"target": global(), "after_sequence": 0, "limit": 1001}),
+        )
+        .unwrap_err();
+    assert_eq!(too_large, RpcError::InvalidParams);
+}
+
+#[test]
+fn conversations_get_omitted_limit_and_metadata_flag_keeps_100_row_full_metadata_behavior() {
+    let runtime = TestRuntime::new(Mode::Hold);
+    let (_directory, api) = pinned(runtime);
+
+    api.store
+        .begin_conversation_turn(
+            &ConversationTarget::Global,
+            "t-default",
+            "hi",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    for n in 0..120 {
+        api.store
+            .append_reply_chunk("t-default", &format!("c-{n}"))
+            .unwrap();
+    }
+    api.store
+        .finish_conversation_turn("t-default", &TurnOutcome::Completed)
+        .unwrap();
+
+    let wake = orchestrator_store::NewWakeRecord {
+        scope: "conversation:global".to_owned(),
+        kind: orchestrator_store::WakeKind::TaskFailed,
+        subject: "t-wake".to_owned(),
+        dedupe_key: "paging:wake-1".to_owned(),
+        notice: "Task failed.".to_owned(),
+        needs_model: false,
+        stalled_task_id: None,
+        task_id: Some("t-wake".to_owned()),
+    };
+    api.store
+        .record_wake_events(
+            &[wake],
+            orchestrator_core::supervision::MonitoringMode::On,
+            1,
+        )
+        .unwrap();
+
+    api.dispatch(
+        "conversations.send",
+        json!({"target": global(), "text": "active", "idempotency_key": "dp-1"}),
+    )
+    .unwrap();
+    api.dispatch(
+        "conversations.send",
+        json!({"target": global(), "text": "queued", "idempotency_key": "dp-2", "delivery": "queue"}),
+    )
+    .unwrap();
+
+    let page = get(&api, global(), 0);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 100);
+    assert_eq!(page["more"], true);
+    assert!(!page["wake_records"].as_array().unwrap().is_empty(), "{page}");
+    assert!(!page["queued"].as_array().unwrap().is_empty(), "{page}");
+}
+
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
 
 /// One PNG in a send's `images` list, as the desktop sends it.

@@ -143,7 +143,7 @@ function msUntilLocalMidnight(): number {
  * previous answer no longer applies; use `refresh.reloadOn` to re-load without a loading state.
  */
 export function useSurface<T>(
-  load: () => Promise<SurfaceResult<T>>,
+  load: (signal: AbortSignal) => Promise<SurfaceResult<T>>,
   key: string,
   provenance: Provenance,
   refresh?: SurfaceRefresh,
@@ -159,19 +159,26 @@ export function useSurface<T>(
   useEffect(() => {
     let live = true;
     let latest = 0;
+    let active: AbortController | null = null;
     const run = () => {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
       const seq = ++latest;
-      const apply = (value: SurfaceResult<T>) => live && seq === latest && setResult({ key: fullKey, value });
-      load().then(
+      const apply = (value: SurfaceResult<T>) =>
+        live && !controller.signal.aborted && seq === latest && setResult({ key: fullKey, value });
+      load(controller.signal).then(
         apply,
-        (error: unknown) =>
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
           apply({
             observedAt: new Date().toISOString(),
             ageMs: 0,
             status: "unavailable",
             reason: error instanceof Error ? error.message : "source failed",
             provenance,
-          }),
+          });
+        },
       );
     };
     run();
@@ -202,6 +209,7 @@ export function useSurface<T>(
     }
     return () => {
       live = false;
+      active?.abort();
       cleanups.forEach((cleanup) => cleanup());
     };
     // The loader closes over `key`; re-running on key is the contract.

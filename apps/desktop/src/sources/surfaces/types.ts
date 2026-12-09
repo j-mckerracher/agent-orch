@@ -516,7 +516,7 @@ export interface SendFile {
 export interface ConversationSource {
   readonly provenance: Provenance;
   /** Reads the target log. Project logs keep the oldest 50 pages and mark truncation. */
-  transcript(target: ConversationTarget): Promise<SurfaceResult<ConversationTranscript>>;
+  transcript(target: ConversationTarget, signal?: AbortSignal): Promise<SurfaceResult<ConversationTranscript>>;
   /**
    * Derived: all targets send through `conversations.send`.
    * Rejects for `fixture:` ids. Fixture: simulated. `selection` is the model choice for this message (DPES-1105).
