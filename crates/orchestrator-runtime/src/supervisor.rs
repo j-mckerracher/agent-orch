@@ -708,6 +708,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn try_next_event_yields_buffered_lines_in_order_without_waiting_for_more() {
         let mut request = request("/bin/sh");
