@@ -73,7 +73,7 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a session process gets to end once its input closes, so its exit reason can be read.
 const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
 
-/// How long a dropped session's retirement is waited for, so its last usage is recorded first.
+/// How long a dropped session may record its last usage before the conversation's turns are deleted.
 const DROP_WAIT: Duration = Duration::from_secs(10);
 
 /// The most handoff text a session keeps. The store refuses more.
@@ -162,10 +162,12 @@ pub(super) struct SessionTurn {
 enum Command {
     Turn(Box<SessionTurn>),
     /// Ends the session. With a timeout, a handoff turn runs first and `done` receives its text.
+    /// `recorded` is signalled once the session's usage is recorded, before its process stops.
     Retire {
         reason: &'static str,
         handoff: Option<Duration>,
         done: Option<Sender<Option<String>>>,
+        recorded: Option<Sender<()>>,
     },
 }
 
@@ -466,24 +468,26 @@ impl SessionManager {
     /// Ends the target's session with no handoff. The record keeps what the next session needs. A
     /// cleared conversation and a removed coordinator both end this way. A handoff still pending
     /// for the scope is forgotten, so the next session never starts with cleared text. Returns
-    /// once the session has ended, or after `DROP_WAIT`, so its last usage is recorded first.
+    /// once the session has recorded its last usage, or after `DROP_WAIT`. The process is not
+    /// awaited.
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         let scope = scope_of(target);
-        let waiting = {
+        let recorded = {
             let mut registry = lock(&self.registry);
             registry.retiring.remove(&scope);
             registry.live.remove(&scope).map(|live| {
-                let (done, waiting) = mpsc::channel();
+                let (recorded, waiting) = mpsc::channel();
                 let _ = live.commands.send(Command::Retire {
                     reason: "dropped",
                     handoff: None,
-                    done: Some(done),
+                    done: None,
+                    recorded: Some(recorded),
                 });
                 waiting
             })
         };
-        if let Some(waiting) = waiting {
-            let _ = waiting.recv_timeout(DROP_WAIT);
+        if let Some(recorded) = recorded {
+            let _ = recorded.recv_timeout(DROP_WAIT);
         }
     }
 
@@ -504,6 +508,7 @@ impl SessionManager {
                     reason: "shutdown",
                     handoff: Some(timeout),
                     done: Some(done),
+                    recorded: None,
                 });
                 waiting
             })
@@ -537,6 +542,7 @@ fn stop(live: &Live, reason: &'static str, handoff: Option<Duration>) -> Receive
         reason,
         handoff,
         done: Some(done),
+        recorded: None,
     });
     waiting
 }
@@ -883,7 +889,12 @@ impl Session {
 
     /// Ends the session: a handoff turn first when one is asked for, then the process and what it
     /// left. Returns the handoff text once it is stored.
-    async fn retire(&mut self, reason: &'static str, handoff: Option<Duration>) -> Option<String> {
+    async fn retire(
+        &mut self,
+        reason: &'static str,
+        handoff: Option<Duration>,
+        recorded: Option<Sender<()>>,
+    ) -> Option<String> {
         let summary = match handoff {
             Some(timeout) if !self.fresh && !self.child_gone() => {
                 let summary = self.handoff(timeout).await;
@@ -898,6 +909,10 @@ impl Session {
                 None
             }
         };
+        // Usage is recorded, so a caller that deletes the turns may go on. The process still runs.
+        if let Some(recorded) = recorded {
+            let _ = recorded.send(());
+        }
         if let Some(text) = summary.as_deref() {
             self.record_handoff(text, reason);
         }
@@ -916,8 +931,9 @@ impl Session {
         if let (Some(turn), false) = (self.last_turn.as_ref(), reports.is_empty()) {
             turn.usage(reports);
         }
-        if let TurnGaugeSource::Copilot(Some(occupancy)) = child.gauge_source() {
-            self.gauges.observe_occupancy(Some(occupancy));
+        // The reading is forwarded even when it is None, so an invalid frame clears a stale one.
+        if let TurnGaugeSource::Copilot(reading) = child.gauge_source() {
+            self.gauges.observe_occupancy(reading);
         }
     }
 
@@ -1140,14 +1156,14 @@ fn run(
             let command = match tokio::time::timeout(idle, commands.recv()).await {
                 Ok(Some(command)) => command,
                 Ok(None) => {
-                    session.retire("closed", None).await;
+                    session.retire("closed", None, None).await;
                     break;
                 }
                 Err(_) => {
                     match leave_if_idle(&registry, &session.id, &session.scope, &mut commands) {
                         Ok(command) => command,
                         Err(done) => {
-                            let summary = session.retire("idle", Some(HANDOFF_TIMEOUT)).await;
+                            let summary = session.retire("idle", Some(HANDOFF_TIMEOUT), None).await;
                             let _ = done.send(summary);
                             break;
                         }
@@ -1164,8 +1180,9 @@ fn run(
                     reason,
                     handoff,
                     done,
+                    recorded,
                 } => {
-                    let summary = session.retire(reason, handoff).await;
+                    let summary = session.retire(reason, handoff, recorded).await;
                     if let Some(done) = done {
                         let _ = done.send(summary);
                     }

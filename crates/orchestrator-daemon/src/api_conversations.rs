@@ -468,9 +468,14 @@ impl DaemonApi {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
                 // The user's own action is never blocked by a turn the user did not ask for.
-                self.conversations
+                let cancelled = self
+                    .conversations
                     .cancel_wake_turn(&target, None)
                     .map_err(map_conversation_error)?;
+                // A running user turn is not cancelled, so the clear is refused as busy.
+                if !cancelled {
+                    return Err(RpcError::ConversationBusy);
+                }
                 // The session records its last usage against this conversation's turns, so it ends
                 // before they are deleted.
                 self.conversations.drop_session(&target);
