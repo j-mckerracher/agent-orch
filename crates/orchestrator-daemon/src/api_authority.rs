@@ -200,8 +200,8 @@ impl DaemonApi {
     }
 
     /// Lets an in-turn proposal run its own bounds at once, through the pass a completed turn's
-    /// cards take (DPES-1360). Set once, after the API is in an `Arc`, as the matcher is; a test that
-    /// builds one calls it itself.
+    /// cards take (DPES-1360). Set once, after the API is in an `Arc`, as the matcher is; a test
+    /// that builds one calls it itself.
     pub(crate) fn wire_in_turn_actions(self: &Arc<Self>) {
         let weak: std::sync::Weak<Self> = Arc::downgrade(self);
         self.conversations.on_in_turn_card(Box::new(move |turn_id, card| {
@@ -543,10 +543,10 @@ impl DaemonApi {
         }
     }
 
-    /// What a turn may run on its own: the approver its autonomous approvals record, and whether it may
-    /// cite its user words (`from_user`). `None` for a turn that is gone, is neither running nor
-    /// completed, or has no permission level recorded. A card proposed in-turn runs while its turn is
-    /// running, so a running turn counts (DPES-1360).
+    /// What a turn may run on its own: the approver its autonomous approvals record, and whether it
+    /// may cite its user words (`from_user`). `None` for a turn that is gone, is neither running
+    /// nor completed, or has no permission level recorded. A card proposed in-turn runs while its
+    /// turn is running, so a running turn counts (DPES-1360).
     pub(super) fn turn_authority(&self, turn_id: &str) -> Result<Option<TurnAuthority>, ()> {
         let Some(turn) = self.store.conversation_turn(turn_id).map_err(|_| ())? else {
             return Ok(None);
@@ -565,8 +565,8 @@ impl DaemonApi {
     }
 
     /// Whether a turn has user authority (`Some(true)`): a user message or a wake opened it, and it
-    /// fetched no web content. Reading an agent's report does not take that away, for a user turn or
-    /// a wake (DPES-1108 phase 8). `None` for a turn that is neither running nor completed.
+    /// fetched no web content. Reading an agent's report does not take that away, for a user turn
+    /// or a wake (DPES-1108 phase 8). `None` for a turn that is neither running nor completed.
     fn user_origin_of(
         &self,
         turn_id: &str,

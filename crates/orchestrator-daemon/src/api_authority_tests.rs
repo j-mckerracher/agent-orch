@@ -2074,7 +2074,10 @@ fn a_user_word_action_in_turn_waits_in_review_under_always_decide() {
     let api = wired(api);
     always_decide(&api);
     begin_turn_at(&api, "turn-word", Opened::User, PermissionLevel::Restricted);
-    let pref = r#"{"kind":"memory.set","document":"shared","key":"pr-size","text":"Keep PRs small."}"#;
+    let pref = concat!(
+        r#"{"kind":"memory.set","document":"shared","key":"pr-size","#,
+        r#""text":"Keep PRs small."}"#
+    );
     let disposition = in_turn(&api, "turn-word", pref);
     assert_eq!(disposition.outcome, "pending_approval");
     let id = disposition.proposal_id.unwrap();

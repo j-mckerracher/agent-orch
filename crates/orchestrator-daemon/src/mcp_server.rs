@@ -308,8 +308,8 @@ impl McpView {
     }
 }
 
-/// Stores and runs the actions a turn proposes through `propose_action` (DPES-1360). The conversation
-/// service implements it, and a view holds it only for a turn offered the tool.
+/// Stores and runs the actions a turn proposes through `propose_action` (DPES-1360). The
+/// conversation service implements it, and a view holds it only for a turn offered the tool.
 pub(crate) trait ActionProposals: Send + Sync {
     /// The disposition of `action`, one block action as the model wrote it, for a turn of `target`.
     fn propose(&self, turn_id: &str, target: &ConversationTarget, action: &Value) -> Disposition;
@@ -730,9 +730,9 @@ impl Turn<'_> {
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
     }
 
-    /// One action proposed through `propose_action` (DPES-1360): the turn's proposer checks it, stores
-    /// its card, and runs it at once when its bounds allow. A turn not offered the tool has no proposer,
-    /// so the call is the unknown tool it would be.
+    /// One action proposed through `propose_action` (DPES-1360): the turn's proposer checks it,
+    /// stores its card, and runs it at once when its bounds allow. A turn not offered the tool has
+    /// no proposer, so the call is the unknown tool it would be.
     fn propose_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
         let action = arguments.get("action").ok_or(Fail::Invalid)?;
@@ -1993,7 +1993,11 @@ fn tools_for(propose: bool) -> Value {
 fn propose_tool() -> Value {
     json!({
         "name": PROPOSE_TOOL,
-        "description": "Propose one orchestrator action now, as one action of an action block: kind, its fields and why. The daemon checks it, stores its card and runs it when its bounds allow, then returns its disposition: executed (with result_ref), pending_approval (it waits in Review for the user), refused (with reason) or failed (with reason). Say only what the disposition says.",
+        "description": "Propose one orchestrator action now, as one action of an action \
+            block: kind, its fields and why. The daemon checks it, stores its card and runs it \
+            when its bounds allow, then returns its disposition: executed (with result_ref), \
+            pending_approval (it waits in Review for the user), refused (with reason) or failed \
+            (with reason). Say only what the disposition says.",
         "annotations": {"readOnlyHint": false},
         "inputSchema": {
             "type": "object",

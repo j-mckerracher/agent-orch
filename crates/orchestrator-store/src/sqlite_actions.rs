@@ -130,7 +130,8 @@ pub struct ActionProposal {
     pub id: String,
     pub scope: String,
     pub turn_id: String,
-    /// Slot of the card in its turn, 0 to 9: a turn's in-turn cards take the first slots (DPES-1360).
+    /// Slot of the card in its turn, 0 to 9: a turn's in-turn cards take the first slots
+    /// (DPES-1360).
     pub idx: u32,
     pub kind: ActionKind,
     /// Canonical JSON of the action, the text the digest binds.
@@ -471,8 +472,8 @@ impl SqliteStore {
     }
 
     /// How many cards of one turn the orchestrator approved on its own, by a turn or a wake (the
-    /// autonomous actors). The turn cap counts them, so a turn's in-turn cards and its trailing block
-    /// share one cap (DPES-1360).
+    /// autonomous actors). The turn cap counts them, so a turn's in-turn cards and its trailing
+    /// block share one cap (DPES-1360).
     pub fn turn_autonomous_approvals(&self, turn_id: &str) -> Result<usize, StoreError> {
         let turn_id = turn_id.to_owned();
         self.call(move |pool| async move {

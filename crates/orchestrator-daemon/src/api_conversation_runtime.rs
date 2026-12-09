@@ -806,7 +806,8 @@ impl Shared {
                 eprintln!("orchestrator-daemon: cannot record a depth cap hit: {error}");
             }
         }
-        // A split is settled as a reply that proposed one settles it, so its nudge is not shown again.
+        // A split is settled as a reply that proposed one settles it, so its nudge is not shown
+        // again.
         let splits = block
             .actions()
             .iter()
@@ -857,7 +858,8 @@ const TURN_CLOSED_REASON: &str =
     "turn_not_running: the turn has ended, so the action was not stored.";
 const PROPOSAL_LIMIT_REASON: &str =
     "proposal_limit_exceeded: the turn or its conversation holds the most cards it may.";
-const STORE_FAILED_REASON: &str = "store_unavailable: the action could not be stored, so it did not run.";
+const STORE_FAILED_REASON: &str =
+    "store_unavailable: the action could not be stored, so it did not run.";
 /// What a card waiting in Review says in its disposition.
 const PENDING_REASON: &str = "Waiting in Review: the user must approve this card before it runs.";
 /// An approved card whose pass deferred its run, which the daemon finishes when work resumes.
@@ -1693,8 +1695,8 @@ impl ConversationService {
         let _ = self.shared.on_completed.set(notify);
     }
 
-    /// Sets what an in-turn card calls, once: the daemon's autonomy pass for that card. A second call
-    /// is ignored.
+    /// Sets what an in-turn card calls, once: the daemon's autonomy pass for that card. A second
+    /// call is ignored.
     pub(crate) fn on_in_turn_card(&self, run: Box<dyn Fn(&str, &str) + Send + Sync>) {
         let _ = self.shared.on_in_turn_card.set(run);
     }

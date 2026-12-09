@@ -1042,9 +1042,10 @@ impl SqliteStore {
     }
 
     /// Stores the one action a running turn proposed through its tool as a card of that turn
-    /// (DPES-1360). The turn keeps running: its reply and its trailing block come later. The card is
-    /// stored the way [`Self::complete_conversation_turn`] stores an action of a block: an identical
-    /// pending card is matched, a denied action is stored failed, and the slot and pending caps apply.
+    /// (DPES-1360). The turn keeps running: its reply and its trailing block come later. The card
+    /// is stored the way [`Self::complete_conversation_turn`] stores an action of a block: an
+    /// identical pending card is matched, a denied action is stored failed, and the slot and
+    /// pending caps apply.
     pub fn store_in_turn_proposal(
         &self,
         turn_id: &str,

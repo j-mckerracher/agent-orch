@@ -1926,14 +1926,20 @@ knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, 
 Kinds: workstream.create (title, summary, repositories: p-xxxxxxxx codes, ref; in a workstream: its sub-workstream, at most 8, repositories it declares); workstream.transfer_work (target_workstream_id or _ref, objective_ids, task_ids: unstarted; top-level only); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path: a git repository's absolute folder; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with options (and recommended) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Repositories list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default; ReportOnly for Investigate) or PullRequest (only in a pull-request repository with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
-/// The sentence of rule 2 that says how to act, and the sentence that replaces it for a turn offered
-/// `propose_action` (DPES-1360). The replacement names the disposition the tool returns, which is the
-/// only outcome the model may report for an action.
-const ACTION_RULE_FENCE: &str = "To act, end your reply with one action block. Never say an action happened until a later snapshot shows it.";
-const ACTION_RULE_TOOL: &str = "To act, call propose_action once for each action. Say only what its returned disposition says, and do not also write that action in a block.";
+/// The sentence of rule 2 that says how to act, and the sentence that replaces it for a turn
+/// offered `propose_action` (DPES-1360). The replacement names the disposition the tool returns,
+/// which is the only outcome the model may report for an action.
+const ACTION_RULE_FENCE: &str = concat!(
+    "To act, end your reply with one action block. Never say an action ",
+    "happened until a later snapshot shows it."
+);
+const ACTION_RULE_TOOL: &str = concat!(
+    "To act, call propose_action once for each action. ",
+    "Say only what its returned disposition says, and do not also write that action in a block."
+);
 
-/// [`INSTRUCTIONS_WITH_ACTIONS`] for a turn offered `propose_action` (DPES-1360): the same text with
-/// its action rule replaced. Built once, from that text.
+/// [`INSTRUCTIONS_WITH_ACTIONS`] for a turn offered `propose_action` (DPES-1360): the same text
+/// with its action rule replaced. Built once, from that text.
 pub(crate) static INSTRUCTIONS_WITH_ACTION_TOOL: LazyLock<String> =
     LazyLock::new(|| INSTRUCTIONS_WITH_ACTIONS.replacen(ACTION_RULE_FENCE, ACTION_RULE_TOOL, 1));
 
@@ -3155,10 +3161,11 @@ fn omp_mcp_project_config(server: &str, mcp: &McpWiring) -> Vec<u8> {
         .expect("OMP MCP config is JSON-serializable")
 }
 
-/// The overlay of an MCP turn: project MCP config on, and the turn's tools allowed. OMP asks before a
-/// write-tier tool, and an MCP tool is one, so Restricted would refuse every read. Only these names
-/// are allowed; every other tool keeps its policy. OMP names an MCP tool `mcp__<server>_<tool>`. The
-/// action tool is allowed only where the turn is offered it (DPES-1360).
+/// The overlay of an MCP turn: project MCP config on, and the turn's tools allowed. OMP asks before
+/// a write-tier tool, and an MCP tool is one, so Restricted would refuse every read. Only these
+/// names are allowed; every other tool keeps its policy. OMP names an MCP tool
+/// `mcp__<server>_<tool>`. The action tool is allowed only where the turn is offered it
+/// (DPES-1360).
 fn omp_mcp_overlay(server: &str, propose: bool) -> String {
     MCP_TOOLS
         .into_iter()
