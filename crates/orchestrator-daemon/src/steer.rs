@@ -29,7 +29,7 @@ pub(crate) const STEER_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REASON_CHARS: usize = 200;
 
 /// The refusal for a steer sent while another still waits for the monitor.
-const STEER_PENDING: &str = "a steer is already pending";
+pub(crate) const STEER_PENDING: &str = "a steer is already pending";
 
 /// What the monitor learned about one steer.
 pub(crate) enum SteerAnswer {
@@ -45,6 +45,8 @@ pub(crate) enum SteerAnswer {
 pub(crate) struct SteerRequest {
     pub(crate) message: String,
     pub(crate) reply: Sender<SteerAnswer>,
+    /// Runs on the monitor after delivery and before the requester is answered.
+    pub(crate) on_delivered: Option<Box<dyn FnOnce() -> bool + Send>>,
 }
 
 /// Why a steer or claim was refused, or what became of a steer that was sent.
@@ -149,6 +151,17 @@ impl SteerRoutes {
         message: String,
         wait: Duration,
     ) -> Result<SteerDisposition, SteerError> {
+        self.steer_with(session_id, connection, message, wait, None)
+    }
+
+    pub(crate) fn steer_with(
+        &self,
+        session_id: &str,
+        connection: u64,
+        message: String,
+        wait: Duration,
+        on_delivered: Option<Box<dyn FnOnce() -> bool + Send>>,
+    ) -> Result<SteerDisposition, SteerError> {
         let requests = {
             let routes = lock(&self.routes);
             let route = routes.get(session_id).ok_or(SteerError::NotRunning)?;
@@ -163,7 +176,11 @@ impl SteerRoutes {
         let (reply, answer) = mpsc::channel();
         // A monitor that has returned has dropped its receiver, so nothing was queued.
         requests
-            .try_send(SteerRequest { message, reply })
+            .try_send(SteerRequest {
+                message,
+                reply,
+                on_delivered,
+            })
             .map_err(|error| match error {
                 TrySendError::Full(_) => SteerError::Refused(STEER_PENDING.to_owned()),
                 TrySendError::Disconnected(_) => SteerError::NotRunning,

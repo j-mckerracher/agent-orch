@@ -1062,12 +1062,12 @@ impl Executor {
     }
 
     /// Sends a steer command to a running task; caller already queued the message.
-    pub(crate) fn steer_task(&self, task_id: &str, text: String) -> Result<(), RpcError> {
+    pub(crate) fn steer_task(&self, task_id: &str, _text: String) -> Result<(), RpcError> {
         let tx = lock(&self.inner.turn_commands).get(task_id).cloned();
         let Some(tx) = tx else {
             return Err(RpcError::Conflict);
         };
-        tx.try_send(TurnCommand::Steer(text))
+        tx.try_send(TurnCommand::Steer)
             .map_err(|_| RpcError::Conflict)
     }
 
@@ -4730,7 +4730,7 @@ async fn monitor_agent_with(
             },
             _ = tokio::time::sleep(Duration::from_millis(100)) => Step::Tick,
         };
-        if let Step::Command(TurnCommand::Interrupt | TurnCommand::Steer(_)) = step {
+        if let Step::Command(TurnCommand::Interrupt | TurnCommand::Steer) = step {
             // A steer still queued was never delivered: refuse it so its requester is not
             // left waiting on a reply that will never come.
             for request in steers.iter().flat_map(|inbox| inbox.try_iter()) {

@@ -361,8 +361,11 @@ impl DaemonApi {
                             )
                             .map_err(map_conversation_error)?
                         {
-                            SteerResult::Native(turn) => Ok(json!({
+                            SteerResult::Native(turn, entry) => Ok(json!({
                                 "steered": true,
+                                "entry_id": entry.id,
+                                "entry_sequence": entry.sequence,
+                                "entry_created_at": entry.created_at,
                                 "turn_id": turn.id,
                                 "epoch": epoch
                             })),
@@ -743,8 +746,11 @@ impl DaemonApi {
                     )
                     .map_err(map_conversation_error)?
                 {
-                    SteerResult::Native(turn) => Ok(json!({
+                    SteerResult::Native(turn, entry) => Ok(json!({
                         "steered": true,
+                        "entry_id": entry.id,
+                        "entry_sequence": entry.sequence,
+                        "entry_created_at": entry.created_at,
                         "turn_id": turn.id,
                         "epoch": epoch
                     })),
@@ -810,6 +816,7 @@ pub(super) fn map_conversation_error(error: ConversationError) -> RpcError {
         ConversationError::TurnRunning { .. }
         | ConversationError::TurnNotRunning(_)
         | ConversationError::QueueFull => RpcError::Conflict,
+        ConversationError::SteerUnconfirmed => RpcError::SteerUnconfirmed,
         ConversationError::TurnNotFound => RpcError::NotFound,
         ConversationError::ReplyTooLarge
         | ConversationError::ThinkingFull

@@ -65,14 +65,16 @@ use uuid::Uuid;
 
 use super::conversation_orphans as orphans;
 use super::conversation_runtime::{
-    Choice, ConversationRuntime, HistoryTurn, ReplySink, RuntimeFailure, RuntimeIdentity,
-    SinkClosed, TurnControl, TurnRequest, WorkstreamDirectory, UNAVAILABLE_RUNTIME_NAME,
+    Choice, ConversationRuntime, ConversationSteerRoute, HistoryTurn, ReplySink, RuntimeFailure,
+    RuntimeIdentity, SinkClosed, TurnControl, TurnRequest, WorkstreamDirectory,
+    UNAVAILABLE_RUNTIME_NAME,
 };
 use super::models::{CatalogCache, SharedReads, Source};
 use crate::activity::{Coalescer, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, ExecutorConfig};
 use crate::mcp_server::McpTurnServer;
 use crate::provider_limits::provider_limit;
+use crate::steer::{bounded_reason, SteerAnswer, STEER_ANSWER_TIMEOUT};
 use crate::turn_command::TurnCommand;
 
 /// The Claude flag the read-only MCP wiring needs; the server starts only when the help lists it.
@@ -2448,6 +2450,7 @@ pub(crate) struct Run<'a> {
     pub(crate) timeout: Duration,
     pub(crate) cancelled: &'a AtomicBool,
     pub(crate) commands: &'a mut tokio::sync::mpsc::Receiver<TurnCommand>,
+    pub(crate) steers: Option<&'a ConversationSteerRoute>,
 }
 
 /// State a turn keeps while its events are pumped: what the reply says, and what it cost. A
@@ -2509,6 +2512,7 @@ pub(crate) async fn pump(
         timeout,
         cancelled,
         commands,
+        steers,
     } = run;
     let mut deadline = Instant::now() + timeout;
     let mut cmd_open = true;
@@ -2526,9 +2530,31 @@ pub(crate) async fn pump(
             out.fail(RuntimeFailure::Timeout);
             return Ended::Stopped;
         }
+        for request in steers.iter().flat_map(|route| route.inbox.try_iter()) {
+            let answer =
+                match tokio::time::timeout(STEER_ANSWER_TIMEOUT, handle.steer(&request.message))
+                    .await
+                {
+                    Ok(Ok(disposition)) => {
+                        if request.on_delivered.is_none_or(|record| record()) {
+                            SteerAnswer::Delivered(disposition)
+                        } else {
+                            SteerAnswer::Unconfirmed
+                        }
+                    }
+                    Ok(Err(AgentError::SteerRefused(reason))) => {
+                        SteerAnswer::Refused(bounded_reason(&reason))
+                    }
+                    Ok(Err(AgentError::SteerUnsupported)) => {
+                        SteerAnswer::Refused("the agent does not accept steering".to_owned())
+                    }
+                    Ok(Err(_)) | Err(_) => SteerAnswer::Unconfirmed,
+                };
+            let _ = request.reply.send(answer);
+        }
         let event = tokio::select! {
             cmd = commands.recv(), if cmd_open => match cmd {
-                Some(TurnCommand::Interrupt | TurnCommand::Steer(_)) => {
+                Some(TurnCommand::Interrupt | TurnCommand::Steer) => {
                     flush_thinking(&mut state.joined, out, &mut state.thinking_open);
                     let _ = handle.cancel().await;
                     drain(handle, out, state);
@@ -2821,6 +2847,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
     };
     _record =
         orphans::AgentRecord::register(&turn.agents, handle.pid(), handle.run_marker().as_ref());
+    let steers = sink.steer_route(turn.agent, handle.accepts_steer());
     let mut state = PumpState::new();
     let ended = loop {
         let ended = pump(
@@ -2837,6 +2864,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
                 timeout: turn.timeout,
                 cancelled: &turn.cancelled,
                 commands: &mut turn.cmd_rx,
+                steers: steers.as_ref(),
             },
             sink,
             &mut state,
@@ -2851,6 +2879,7 @@ async fn drive_turn(mut turn: Turn, sink: &ReplySink) {
             break Ended::Approval(approval_id);
         }
     };
+    drop(steers);
     // The turn ended as the pump says. A one-shot turn ends when its process does, so an
     // agent-reported end still waits for the exit before the turn is closed.
     let reported = match ended {
@@ -4101,6 +4130,7 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 cancelled: &cancelled,
                 commands: &mut commands,
+                steers: None,
             },
             &one_shot,
             &mut state,
@@ -4125,6 +4155,7 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 cancelled: &cancelled,
                 commands: &mut commands,
+                steers: None,
             },
             &session,
             &mut state,

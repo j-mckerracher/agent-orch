@@ -35,9 +35,8 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore,
-    TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
-    MAX_REPLY_CHUNK_BYTES,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, TurnBlock,
+    TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
@@ -58,6 +57,7 @@ use crate::executor::{log_safe, unix_now_ms};
 use crate::mcp_server::McpView;
 use crate::provider_limits::ProviderLimits;
 use crate::role_choices;
+use crate::steer::{SteerError, SteerRequest, SteerRoutes, STEER_PENDING, STEER_REPLY_TIMEOUT};
 
 /// A wake turn that has nothing for the user replies with exactly this (DPES-1105).
 pub(crate) const QUIET_TOKEN: &str = "MCAO_QUIET";
@@ -276,14 +276,9 @@ pub(crate) trait TurnControl: Send {
     fn interrupt(&self) {
         self.cancel();
     }
-
-    /// Returns `true` when the runtime accepted steering natively in place.
-    fn steer(&self, _text: &str) -> bool {
-        false
-    }
 }
 pub(crate) enum SteerResult {
-    Native(ConversationTurn),
+    Native(ConversationTurn, ConversationEntry),
     Restarted(BegunTurn),
 }
 
@@ -446,6 +441,7 @@ struct Shared {
     /// Read for the snapshot's machine load line. A closed gate never holds a turn.
     load: Arc<LoadHandle>,
     controls: Mutex<HashMap<String, Box<dyn TurnControl>>>,
+    steers: Arc<SteerRoutes>,
     /// Turns that stored proposals since the daemon's autonomy pass last ran (DPES-1108 phase
     /// 5). In memory only: a stop before the pass leaves their cards pending for the user.
     completed: Mutex<Vec<CompletedTurn>>,
@@ -745,7 +741,49 @@ pub(crate) struct ReplySink {
 #[derive(Debug)]
 pub(crate) struct SinkClosed;
 
+pub(crate) struct ConversationSteerRoute {
+    routes: Arc<SteerRoutes>,
+    turn_id: String,
+    pub(crate) inbox: std::sync::mpsc::Receiver<SteerRequest>,
+}
+
+impl Drop for ConversationSteerRoute {
+    fn drop(&mut self) {
+        self.routes.forget(&self.turn_id);
+    }
+}
+
 impl ReplySink {
+    pub(crate) fn user_messages(&self) -> Option<String> {
+        let entries = self
+            .shared
+            .store
+            .conversation_history_by_trigger(&self.target, self.trigger, 1)
+            .ok()?;
+        let messages: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.turn_id == self.turn_id && entry.kind == "user_message")
+            .map(|entry| entry.body.as_str())
+            .collect();
+        (!messages.is_empty()).then(|| messages.join("\n\n"))
+    }
+
+    pub(crate) fn steer_route(&self, agent: &str, accepts: bool) -> Option<ConversationSteerRoute> {
+        if !accepts {
+            return None;
+        }
+        let routes = self.shared.steers.clone();
+        let inbox = routes.register(&self.turn_id, agent, true);
+        if !matches!(routes.attach(&self.turn_id, 0), Ok(true)) {
+            routes.forget(&self.turn_id);
+            return None;
+        }
+        Some(ConversationSteerRoute {
+            routes,
+            turn_id: self.turn_id.clone(),
+            inbox,
+        })
+    }
     /// Records that the agent of a failed turn reported a provider limit (DPES-1106).
     pub(crate) fn report_provider_limit(&self, agent: &str) {
         self.shared.limits.report(agent, Instant::now());
@@ -1202,23 +1240,27 @@ fn exchanges(
 ) -> Vec<Exchange> {
     let mut pending: Vec<PendingTurn> = Vec::new();
     for entry in entries {
-        if pending
-            .last()
-            .is_none_or(|turn| turn.turn_id != entry.turn_id)
-        {
+        let index = pending
+            .iter()
+            .position(|turn| turn.turn_id == entry.turn_id);
+        let index = index.unwrap_or_else(|| {
             pending.push(PendingTurn {
                 sequence: entry.sequence,
                 turn_id: entry.turn_id.clone(),
                 ..PendingTurn::default()
             });
-        }
-        let Some(turn) = pending.last_mut() else {
-            continue;
-        };
+            pending.len() - 1
+        });
+        let turn = &mut pending[index];
         match entry.kind.as_str() {
             "user_message" => {
-                turn.user = Some(entry.body.clone());
-                turn.user_entry.clone_from(&entry.id);
+                if let Some(user) = &mut turn.user {
+                    user.push_str("\n\n");
+                    user.push_str(&entry.body);
+                } else {
+                    turn.user = Some(entry.body.clone());
+                    turn.user_entry.clone_from(&entry.id);
+                }
             }
             "reply_chunk" => turn.reply.push_str(&entry.body),
             "turn_completed" => turn.completed = true,
@@ -1285,6 +1327,7 @@ impl ConversationService {
             load,
             limits,
             controls: Mutex::new(HashMap::new()),
+            steers: Arc::default(),
             completed: Mutex::new(Vec::new()),
             on_completed: OnceLock::new(),
             on_drain: OnceLock::new(),
@@ -2217,22 +2260,50 @@ impl ConversationService {
         if page.conversation_id.as_deref() != Some(active.conversation_id.as_str()) {
             return Err(ConversationError::TurnNotFound);
         }
+        let entry_id = format!("{next_turn_id}:steer");
+        if let Some(entry) = store.conversation_entry(&entry_id)? {
+            if entry.turn_id != active_turn_id || entry.body != text || entry.kind != "user_message"
+            {
+                return Err(ConversationError::InvalidInput("steer id"));
+            }
+            return Ok(SteerResult::Native(active, entry));
+        }
         if active.state != TurnState::Running {
             return Err(ConversationError::TurnNotRunning(active.state));
         }
         // A native steer that invokes a skill carries the skill, as the restarted turn below does.
         let project = full_turn_working_dir(store, target);
         let steer_text = with_skill(&skill_roots(project.as_deref()), text);
-        let native = self
-            .shared
-            .controls()
-            .get(active_turn_id)
-            .is_some_and(|control| control.steer(&steer_text));
-        if native {
+        let record_store = self.shared.store.clone();
+        let record_turn = active_turn_id.to_owned();
+        let record_id = entry_id.clone();
+        let record_text = text.to_owned();
+        let native = self.shared.steers.steer_with(
+            active_turn_id,
+            0,
+            steer_text,
+            STEER_REPLY_TIMEOUT,
+            Some(Box::new(move || {
+                record_store
+                    .append_conversation_steer(&record_turn, &record_id, &record_text)
+                    .is_ok()
+            })),
+        );
+        if native.is_ok() {
+            let entry = store
+                .conversation_entry(&entry_id)
+                .map_err(|_| ConversationError::SteerUnconfirmed)?
+                .ok_or(ConversationError::SteerUnconfirmed)?;
             let turn = store
                 .conversation_turn(active_turn_id)?
                 .ok_or(ConversationError::TurnNotFound)?;
-            return Ok(SteerResult::Native(turn));
+            return Ok(SteerResult::Native(turn, entry));
+        }
+        if matches!(native, Err(SteerError::Unconfirmed | SteerError::NotWriter)) {
+            return Err(ConversationError::SteerUnconfirmed);
+        }
+        if matches!(&native, Err(SteerError::Refused(reason)) if reason == STEER_PENDING) {
+            return Err(ConversationError::QueueFull);
         }
         let _ = self.interrupt(target, active_turn_id)?;
         let begun = self.start(
@@ -2407,6 +2478,22 @@ mod history_image_tests {
             error_code: None,
             created_at: String::new(),
         }
+    }
+
+    #[test]
+    fn steer_history_keeps_original_message_and_late_steer() {
+        let entries = [
+            entry(1, "m1", "t1", "user_message", "original"),
+            entry(2, "r1", "t1", "reply_chunk", "answer"),
+            entry(3, "c1", "t1", "turn_completed", ""),
+            entry(4, "m2", "t2", "user_message", "next"),
+            entry(5, "s1", "t1", "user_message", "steer"),
+        ];
+        let images = HashMap::from([("m1".to_owned(), 2)]);
+        let kept = exchanges(&entries, &images, false, "t2", 6);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].turn.user, "original\n\nsteer");
+        assert_eq!(kept[0].turn.images, 2);
     }
 
     #[test]
