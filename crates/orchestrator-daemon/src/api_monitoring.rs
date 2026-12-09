@@ -16,7 +16,9 @@
 use std::collections::HashSet;
 
 use orchestrator_core::supervision::{admit, Admission, MonitoringMode, DAY_MS};
-use orchestrator_store::{ConversationTarget, WakeOutcome, WakeRecord, WakeState, WAKE_PAGE_SIZE};
+use orchestrator_store::{
+    ConversationTarget, WakeKind, WakeOutcome, WakeRecord, WakeState, WAKE_PAGE_SIZE,
+};
 
 use super::conversations::TargetParam;
 use super::wake::{scope_of, target_of};
@@ -269,15 +271,17 @@ fn composer_mode_summary(
 /// toward the badge, the same rule as `unseen_wake_counts`.
 pub(super) fn wake_record_wire(record: &WakeRecord) -> Value {
     // An outcome that a quiet reply did not answer always notifies: its notice is the only word
-    // the user gets about it.
-    let notify = matches!(
-        record.state,
-        WakeState::Noticed | WakeState::Skipped | WakeState::Failed
-    ) || (record.state == WakeState::Handled
-        && record.outcome == Some(WakeOutcome::Unanswered))
-        || (record.state == WakeState::Handled
-            && record.outcome == Some(WakeOutcome::Replied)
-            && record.notify_reply);
+    // the user gets about it. A quiet check, a heartbeat that found nothing changed, never does.
+    let quiet_check = record.kind == WakeKind::WorkCheck && record.state == WakeState::Noticed;
+    let notify = !quiet_check
+        && (matches!(
+            record.state,
+            WakeState::Noticed | WakeState::Skipped | WakeState::Failed
+        ) || (record.state == WakeState::Handled
+            && record.outcome == Some(WakeOutcome::Unanswered))
+            || (record.state == WakeState::Handled
+                && record.outcome == Some(WakeOutcome::Replied)
+                && record.notify_reply));
     json!({
         "id": record.id,
         "event": record.kind.as_str(),

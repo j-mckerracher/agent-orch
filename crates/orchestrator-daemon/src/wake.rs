@@ -30,9 +30,9 @@ use orchestrator_diagnostics::Diagnostics;
 use orchestrator_git::Repository;
 use orchestrator_store::{
     ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget, DecisionQuestion,
-    DecisionRecord, NewCoordinatorFact, NewWakeRecord, OrchestratorSettings, QuestionError, Settle,
-    SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts, TurnState, WakeKind, WakeOutcome,
-    WakeRecord, WakeState,
+    DecisionRecord, GlobalOpenItem, NewCoordinatorFact, NewWakeRecord, OrchestratorSettings,
+    QuestionError, Settle, SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts, TurnState,
+    WakeKind, WakeOutcome, WakeRecord, WakeState,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -57,8 +57,8 @@ use super::actions::ALWAYS_DECIDE_REFUSED;
 use super::authority::{AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL, WORK_PAUSED_DETAIL};
 use super::wake_events::{
     action_failed_notice, classify, coordinator_report_notice, open_item_line, open_work_notice,
-    proposal_id_text, proposal_notice, report_relay_failed_notice, routed_request_notice,
-    stall_candidate, wait_digest_of, wait_note_digest, Candidate,
+    proposal_id_text, proposal_notice, quiet_check_notice, report_relay_failed_notice,
+    routed_request_notice, stall_candidate, wait_digest_of, wait_note_digest, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -455,6 +455,63 @@ fn global_interval_ms(settings: &OrchestratorSettings, has_open: bool) -> u64 {
     u64::from(minutes) * 60_000
 }
 
+/// Reasoning levels, lowest first. A wake turn runs at one of these, so no other level is chosen.
+const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The effort tier wake turns run at: `AGENT_ORCH_WAKE_EFFORT` when it names a level, else
+/// `medium`.
+pub(crate) fn wake_effort_tier() -> &'static str {
+    wake_effort_tier_from(std::env::var("AGENT_ORCH_WAKE_EFFORT").ok().as_deref())
+}
+
+fn wake_effort_tier_from(value: Option<&str>) -> &'static str {
+    let value = value.map(|value| value.trim().to_ascii_lowercase());
+    EFFORT_LEVELS
+        .into_iter()
+        .find(|level| Some(*level) == value.as_deref())
+        .unwrap_or("medium")
+}
+
+/// The effort a wake turn runs at: the highest of the agent's `levels` within `tier`, else the
+/// lowest below the composer's `composer` effort. `None` keeps the composer's effort, when it is
+/// within the tier already or no level is known.
+pub(crate) fn wake_effort(levels: &[String], composer: &str, tier: &str) -> Option<String> {
+    let rank = |level: &str| EFFORT_LEVELS.iter().position(|known| *known == level);
+    let (composer_rank, tier_rank) = (rank(composer)?, rank(tier)?);
+    if composer_rank <= tier_rank {
+        return None;
+    }
+    let known: Vec<(usize, &str)> = levels
+        .iter()
+        .filter_map(|level| Some((rank(level.as_str())?, level.as_str())))
+        .collect();
+    let within = known
+        .iter()
+        .filter(|(r, _)| *r <= tier_rank)
+        .max_by_key(|(r, _)| *r);
+    let lowest = known
+        .iter()
+        .filter(|(r, _)| *r < composer_rank)
+        .min_by_key(|(r, _)| *r);
+    within.or(lowest).map(|(_, level)| level.to_string())
+}
+
+/// The Global events a heartbeat never skips past: a stall, or a decision or failure the
+/// orchestrator has not weighed yet.
+const fn is_attention(kind: WakeKind) -> bool {
+    matches!(
+        kind,
+        WakeKind::TaskStalled
+            | WakeKind::TaskFailed
+            | WakeKind::WorkerNeedsDecision
+            | WakeKind::WorkerBlocked
+            | WakeKind::ProposalWaiting
+            | WakeKind::ActionFailed
+            | WakeKind::RoutedRequest
+            | WakeKind::CoordinatorReport
+    )
+}
+
 #[derive(Default)]
 struct State {
     debounce: Debounce,
@@ -476,6 +533,13 @@ struct State {
     unavailable_episode: HashMap<String, u64>,
     /// When the global heartbeat last came due. Its open-work and idle intervals count from it.
     last_global_heartbeat_ms: Option<u64>,
+    /// The Global open work as the model last saw it, as a digest (`global_digest`). A heartbeat
+    /// that finds the same digest, with no attention pending, runs no turn.
+    global_seen: Option<String>,
+    /// The Global turn that was running at the last pass. Its completion records what it saw.
+    global_turn: Option<String>,
+    /// Set when a stall or a decision is recorded in Global. The next heartbeat wakes the model.
+    attention_pending: bool,
 }
 
 /// What one pass did.
@@ -684,6 +748,7 @@ impl WakeService {
         let mut report = TickReport::default();
         let settings = self.settings()?;
         report.settled = self.settle_running(&settings, now)?;
+        self.note_global_turn(now)?;
         self.offer_due_deferred(now)?;
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
@@ -1021,6 +1086,12 @@ impl WakeService {
             .record_wake_events(records, settings.mode, cursor)
             .map_err(|_| "cannot record wake events".to_owned())?;
         let mut state = self.state();
+        if inserted
+            .iter()
+            .any(|record| record.scope == GLOBAL_SCOPE && is_attention(record.kind))
+        {
+            state.attention_pending = true;
+        }
         for record in inserted.iter().filter(|r| r.state == WakeState::Pending) {
             state.debounce.offer(&record.scope, &record.id, now);
         }
@@ -1243,7 +1314,9 @@ impl WakeService {
     }
 
     /// Section D: the global conversation's heartbeat over the open work across the fleet. A due
-    /// heartbeat is consumed even when it records nothing, as a scope's check is.
+    /// heartbeat is consumed even when it records nothing, as a scope's check is. It wakes the
+    /// model only when the open work changed since a Global turn last saw it, or a stall or a
+    /// decision is pending. Otherwise it records a noticed check, which runs no turn.
     fn global_heartbeat(
         &self,
         settings: &OrchestratorSettings,
@@ -1259,19 +1332,54 @@ impl WakeService {
         if now < previous.saturating_add(shortest) {
             return Ok(None);
         }
-        let open = self
+        let has_open = !self
             .store
-            .global_open_items(now, GLOBAL_OPEN_ITEMS)
-            .map_err(|_| "cannot read open work".to_owned())?;
+            .global_open_items(now, 1)
+            .map_err(|_| "cannot read open work".to_owned())?
+            .is_empty();
         if !self
-            .next_global_check_ms(settings, !open.is_empty())
+            .next_global_check_ms(settings, has_open)
             .is_some_and(|due| now >= due)
+        {
+            return Ok(None);
+        }
+        // A running Global turn has the open work, so the heartbeat waits for it, unconsumed.
+        if self
+            .store
+            .running_conversation_turn(&ConversationTarget::Global)
+            .map_err(|_| "cannot read running turn".to_owned())?
+            .is_some()
         {
             return Ok(None);
         }
         self.state().last_global_heartbeat_ms = Some(now);
         if pending {
             return Ok(None);
+        }
+        let mut open = self
+            .store
+            .global_open_items(now, usize::MAX)
+            .map_err(|_| "cannot read open work".to_owned())?;
+        let digest = self.global_digest(&open)?;
+        let (seen, attention) = {
+            let state = self.state();
+            (
+                state.global_seen.as_deref() == Some(digest.as_str()),
+                state.attention_pending,
+            )
+        };
+        let subject = String::from(if open.is_empty() { "idle" } else { "open_work" });
+        if seen && !attention {
+            return Ok(Some(NewWakeRecord {
+                scope: GLOBAL_SCOPE.to_owned(),
+                kind: WakeKind::WorkCheck,
+                subject,
+                dedupe_key: format!("heartbeat:{now}"),
+                notice: quiet_check_notice(open.len()),
+                needs_model: false,
+                stalled_task_id: None,
+                task_id: None,
+            }));
         }
         // A usage read that fails skips this check only, as a scope's check does.
         let admitted = self
@@ -1281,16 +1389,84 @@ impl WakeService {
         if !admitted {
             return Ok(None);
         }
+        {
+            let mut state = self.state();
+            state.global_seen = Some(digest);
+            state.attention_pending = false;
+        }
+        open.truncate(GLOBAL_OPEN_ITEMS);
         Ok(Some(NewWakeRecord {
             scope: GLOBAL_SCOPE.to_owned(),
             kind: WakeKind::WorkCheck,
-            subject: String::from(if open.is_empty() { "idle" } else { "open_work" }),
+            subject,
             dedupe_key: format!("heartbeat:{now}"),
             notice: open_work_notice(&open, GLOBAL_OPEN_ITEMS),
             needs_model: true,
             stalled_task_id: None,
             task_id: None,
         }))
+    }
+
+    /// Notes the end of a Global turn that was running. A completed turn has seen the open work
+    /// as it stands, so its digest is recorded. A turn that did not complete clears the digest,
+    /// so the next heartbeat looks again.
+    fn note_global_turn(&self, now: u64) -> Result<(), String> {
+        let running = self
+            .store
+            .running_conversation_turn(&ConversationTarget::Global)
+            .map_err(|_| "cannot read running turn".to_owned())?
+            .map(|turn| turn.id);
+        let ended = {
+            let mut state = self.state();
+            let previous = std::mem::replace(&mut state.global_turn, running.clone());
+            previous.filter(|id| running.as_ref() != Some(id))
+        };
+        let Some(turn_id) = ended else {
+            return Ok(());
+        };
+        let completed = self
+            .store
+            .conversation_turn(&turn_id)
+            .map_err(|_| "cannot read turn".to_owned())?
+            .is_some_and(|turn| turn.state == TurnState::Completed);
+        let digest = if completed {
+            let open = self
+                .store
+                .global_open_items(now, usize::MAX)
+                .map_err(|_| "cannot read open work".to_owned())?;
+            Some(self.global_digest(&open)?)
+        } else {
+            None
+        };
+        self.state().global_seen = digest;
+        Ok(())
+    }
+
+    /// A digest of the Global open work: each item's kind, id, state and reason, each pending
+    /// approval, and each unrelayed coordinator report. Equal digests show the model the same work.
+    fn global_digest(&self, open: &[GlobalOpenItem]) -> Result<String, String> {
+        let approvals = self
+            .store
+            .pending_approvals()
+            .map_err(|_| "cannot read approvals".to_owned())?;
+        let reports = self
+            .store
+            .unwoken_coordinator_reports(usize::MAX)
+            .map_err(|_| "cannot read coordinator reports".to_owned())?;
+        let mut lines: Vec<String> = open
+            .iter()
+            .map(|item| format!("{:?} {} {} {}", item.kind, item.id, item.state, item.reason))
+            .collect();
+        lines.extend(
+            approvals
+                .iter()
+                .map(|approval| format!("approval {}", approval.id)),
+        );
+        lines.extend(reports.iter().map(|report| format!("report {}", report.id)));
+        lines.sort();
+        let canonical =
+            serde_json::to_string(&lines).map_err(|_| "cannot digest open work".to_owned())?;
+        Ok(stable_id("open-work", &canonical))
     }
 
     /// When the global heartbeat is next due, in Unix ms: its last run plus the interval for what
