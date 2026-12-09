@@ -913,11 +913,11 @@ async fn synthetic_usage_update_ignores_other_session_and_clears_on_invalid() {
     finish(handle, &dir).await;
 }
 
-/// A turn whose cost is not continuous keeps its prompt receipt without cost, so the summary still
-/// estimates the turn, and its proven spend stands alone. Turn one has no baseline before its first
-/// sample, and turn two starts with a cost decrease, so both turns are partial.
+/// Turn one has no baseline before its first sample, and turn two starts with a cost decrease, so
+/// both turns are partial. A partial turn's spend is not recorded: its prompt receipts keep no cost,
+/// and the summary estimates them from their tokens.
 #[tokio::test]
-async fn usage_update_rebase_keeps_partial_turn_spend_standalone() {
+async fn usage_update_rebase_drops_partial_turn_spend() {
     let dir = reactive(vec![
         vec![],
         vec![INITIALIZE.to_owned()],
@@ -943,44 +943,203 @@ async fn usage_update_rebase_keeps_partial_turn_spend_standalone() {
     expect_event(&mut handle).await;
     expect_event(&mut handle).await;
     let first = handle.take_usage();
-    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].receipt_key, "prompt:4");
     assert_eq!(first[0].input_tokens, Some(120));
     assert_eq!(first[0].cost, None);
-    assert_eq!(first[1].receipt_key, "prompt:4:cost");
-    assert_eq!(first[1].input_tokens, None);
+
+    handle
+        .send_turn("second", &[])
+        .await
+        .expect("second prompt");
+    expect_event(&mut handle).await;
+    expect_event(&mut handle).await;
+    let second = handle.take_usage();
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].receipt_key, "prompt:5");
+    assert_eq!(second[0].input_tokens, Some(40));
+    assert_eq!(second[0].cost, None);
+    finish(handle, &dir).await;
+}
+
+/// A silent turn leaves the next delta spanning two turns. Read during its prompt, that delta is
+/// partial, so it is dropped and the turn keeps no cost.
+#[tokio::test]
+async fn a_delta_spanning_a_silent_turn_is_dropped_when_read_during_its_prompt() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![chunk("two"), prompt_result(5, counts(40, 3, 0, 0))],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("three"),
+            prompt_result(6, counts(10, 1, 0, 0)),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    for prompt in ["first", "second", "third"] {
+        handle.send_turn(prompt, &[]).await.expect("send_turn");
+        expect_event(&mut handle).await;
+        expect_event(&mut handle).await;
+    }
+    let reports = handle.take_usage();
+    let keys: Vec<&str> = reports
+        .iter()
+        .map(|report| report.receipt_key.as_str())
+        .collect();
+    assert_eq!(keys, ["prompt:4", "prompt:5", "prompt:6"]);
+    assert!(
+        reports.iter().all(|report| report.cost.is_none()),
+        "{reports:?}"
+    );
+    finish(handle, &dir).await;
+}
+
+/// A process that exits mid-turn keeps that turn's spend only when the whole turn was observed.
+/// Here turn three is partial, so its spend is dropped.
+#[tokio::test]
+async fn exit_mid_turn_drops_the_spend_of_a_partial_turn() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![chunk("two"), prompt_result(5, counts(40, 3, 0, 0))],
+        vec![USAGE_UPDATE_SYNTHETIC_DELTA.to_owned()],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    for prompt in ["first", "second"] {
+        handle.send_turn(prompt, &[]).await.expect("send_turn");
+        expect_event(&mut handle).await;
+        expect_event(&mut handle).await;
+    }
+    // Turn two sent no cost sample, so turn three is partial. The child exits before it answers.
+    handle.send_turn("third", &[]).await.expect("send_turn");
+    handle.wait().await.expect("wait");
+    let reports = handle.take_usage();
+    let keys: Vec<&str> = reports
+        .iter()
+        .map(|report| report.receipt_key.as_str())
+        .collect();
+    assert_eq!(keys, ["prompt:4", "prompt:5"]);
+    assert!(
+        reports.iter().all(|report| report.cost.is_none()),
+        "{reports:?}"
+    );
+}
+
+/// A cancelled turn keeps its spend as a cost-only receipt when the whole turn was observed.
+#[tokio::test]
+async fn cancel_mid_turn_reports_the_spend_of_a_whole_turn() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![
+            SET_CONFIG_ACK.to_owned(),
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("warm"),
+        ],
+        vec![USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(), chunk("tail")],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    // The baseline is read before the turn starts, so the turn is observed whole.
     assert_eq!(
-        first[1].cost,
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "warm".to_owned(),
+        }
+    );
+    handle.send_turn("go", &[]).await.expect("send_turn");
+    // The tail is read after the delta, so the delta is judged before the cancel.
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "tail".to_owned(),
+        }
+    );
+    handle.cancel().await.expect("cancel");
+    handle.wait().await.expect("wait");
+    let reports = handle.take_usage();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].receipt_key, "prompt:4:cost");
+    assert_eq!(reports[0].input_tokens, None);
+    assert_eq!(
+        reports[0].cost,
         Some(ReportedCost {
             nanos: 75_000_000,
             currency: "USD".to_owned(),
         })
     );
+}
 
-    handle.send_turn("second", &[]).await.expect("second prompt");
-    expect_event(&mut handle).await;
-    expect_event(&mut handle).await;
-    let second = handle.take_usage();
-    assert_eq!(second.len(), 2, "{second:?}");
-    assert_eq!(second[0].receipt_key, "prompt:5");
-    assert_eq!(second[0].input_tokens, Some(40));
-    assert_eq!(second[0].cost, None);
-    assert_eq!(second[1].receipt_key, "prompt:5:cost");
+/// A delta read between prompts is recorded only when the turn it belongs to was observed whole.
+/// Turn three sent no cost sample, so this delta spans it and is dropped.
+#[tokio::test]
+async fn a_delta_read_between_prompts_is_dropped_when_it_spans_a_silent_turn() {
+    let dir = reactive(vec![
+        vec![],
+        vec![INITIALIZE.to_owned()],
+        vec![SESSION_NEW.to_owned()],
+        vec![SET_CONFIG_ACK.to_owned()],
+        vec![
+            USAGE_UPDATE_SYNTHETIC_BASELINE.to_owned(),
+            chunk("one"),
+            prompt_result(4, counts(120, 9, 80, 5)),
+        ],
+        vec![chunk("two"), prompt_result(5, counts(40, 3, 0, 0))],
+        // The delta follows turn three's result, so it is read between prompts.
+        vec![
+            prompt_result(6, counts(10, 1, 0, 0)),
+            USAGE_UPDATE_SYNTHETIC_DELTA.to_owned(),
+            chunk("three"),
+        ],
+    ]);
+    let mut handle = spawn(&dir, None).await.expect("spawn");
+    started(&mut handle).await;
+    for prompt in ["first", "second"] {
+        handle.send_turn(prompt, &[]).await.expect("send_turn");
+        expect_event(&mut handle).await;
+        expect_event(&mut handle).await;
+    }
+    handle.send_turn("third", &[]).await.expect("send_turn");
     assert_eq!(
-        second[1].cost,
-        Some(ReportedCost {
-            nanos: 25_000_000,
-            currency: "USD".to_owned(),
-        })
+        expect_event(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success,
+        }
     );
-
-    // 50M to 125M, then 100M to 125M after the rebase.
-    let persisted: u64 = first
+    // The chunk after the delta keeps the read going, so the delta is judged before this returns.
+    assert_eq!(
+        expect_event(&mut handle).await,
+        AgentEvent::MessageDelta {
+            text: "three".to_owned(),
+        }
+    );
+    let reports = handle.take_usage();
+    let keys: Vec<&str> = reports
         .iter()
-        .chain(&second)
-        .filter_map(|report| report.cost.as_ref())
-        .map(|cost| cost.nanos)
-        .sum();
-    assert_eq!(persisted, 100_000_000);
+        .map(|report| report.receipt_key.as_str())
+        .collect();
+    assert_eq!(keys, ["prompt:4", "prompt:5", "prompt:6"]);
+    assert!(
+        reports.iter().all(|report| report.cost.is_none()),
+        "{reports:?}"
+    );
     finish(handle, &dir).await;
 }

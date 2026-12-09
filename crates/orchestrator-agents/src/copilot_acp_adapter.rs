@@ -26,7 +26,8 @@ use crate::copilot_parser::sanitize;
 use crate::omp::transport::encode_base64;
 use crate::usage::{
     acp_cost_report, copilot_prompt_usage, copilot_usage_update_cost,
-    copilot_usage_update_occupancy, AcpCostLedger, ContextOccupancy, ReportedCost, UsageReport,
+    copilot_usage_update_occupancy, AcpCostLedger, AcpCostSample, ContextOccupancy, ReportedCost,
+    UsageReport,
 };
 use orchestrator_runtime::process_tree::RunMarker;
 
@@ -147,6 +148,18 @@ impl CopilotAcpAdapter {
     }
 }
 
+/// A supervisor event the drain did not judge. The request loop and the pump read these in order.
+enum Held {
+    Line(String),
+    Exit(Option<i32>),
+}
+
+/// Whether a stdout line is a JSON-RPC response: it has an id and no method.
+fn is_response(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|message| message.get("method").is_none() && message.get("id").is_some())
+}
+
 /// A live `copilot --acp` session. Owns the child's sole stdin writer.
 pub struct CopilotAcpHandle {
     supervisor: ChildSupervisor,
@@ -170,10 +183,16 @@ pub struct CopilotAcpHandle {
     cost_ledger: AcpCostLedger,
     /// Spend from `usage_update` during the in-flight prompt, not yet on its receipt.
     turn_cost_nanos: u64,
-    /// Whether the cost baseline was continuous when the in-flight prompt started.
+    /// Whether the cost baseline was continuous, and from the previous turn or its gap, when the
+    /// in-flight prompt started.
     turn_spend_complete: bool,
     /// The ledger epoch when the in-flight prompt started. A change means spend was not continuous.
     turn_epoch: u64,
+    /// Supervisor events the drain held back, in order, for the request loop or the pump.
+    held: VecDeque<Held>,
+    /// Turns started on this session, and the turn count when a known cost sample last arrived.
+    turns: u64,
+    sample_turn: u64,
     /// First protocol violation. A violated session fails at exit, even after a completed turn.
     violation: Option<String>,
     turn_outcome: Option<TurnOutcome>,
@@ -202,6 +221,9 @@ impl CopilotAcpHandle {
             turn_cost_nanos: 0,
             turn_spend_complete: false,
             turn_epoch: 0,
+            held: VecDeque::new(),
+            turns: 0,
+            sample_turn: 0,
             violation: None,
             turn_outcome: None,
             turn_failure: None,
@@ -284,6 +306,22 @@ impl CopilotAcpHandle {
 
     /// Next stdout frame during a request. Malformed JSON here is a protocol error.
     async fn read_message(&mut self, awaiting: &str) -> Result<Value> {
+        match self.held.pop_front() {
+            Some(Held::Line(line)) => {
+                return serde_json::from_str(&line).map_err(|error| {
+                    AgentError::Protocol(format!("malformed JSON from copilot --acp: {error}"))
+                });
+            }
+            Some(Held::Exit(code)) => {
+                self.record_exit(code);
+                self.events
+                    .push_back(AgentEvent::SessionExited { exit_code: code });
+                return Err(AgentError::Protocol(format!(
+                    "copilot --acp exited before answering {awaiting}"
+                )));
+            }
+            None => {}
+        }
         loop {
             match self.supervisor.next_event().await {
                 Some(SupervisionEvent::StdoutLine(line)) => {
@@ -293,8 +331,7 @@ impl CopilotAcpHandle {
                 }
                 Some(SupervisionEvent::StderrLine(_)) => {}
                 Some(SupervisionEvent::Exited { code, .. }) => {
-                    self.exited = true;
-                    self.code = code;
+                    self.record_exit(code);
                     self.events
                         .push_back(AgentEvent::SessionExited { exit_code: code });
                     return Err(AgentError::Protocol(format!(
@@ -336,18 +373,21 @@ impl CopilotAcpHandle {
             return;
         };
         self.context_occupancy = copilot_usage_update_occupancy(update);
-        let Some(delta) = self
-            .cost_ledger
-            .record(session_id, copilot_usage_update_cost(update))
-        else {
+        let sample = copilot_usage_update_cost(update);
+        if matches!(sample, AcpCostSample::KnownUsdNanos(_)) {
+            self.sample_turn = self.turns;
+        }
+        let Some(delta) = self.cost_ledger.record(session_id, sample) else {
             return;
         };
         if self.prompt_id.is_some() {
-            // Joins this turn's receipt when its prompt finishes.
+            // Joins this turn's receipt when its prompt finishes, if the whole turn was observed.
             self.turn_cost_nanos = self.turn_cost_nanos.saturating_add(delta.nanos);
-        } else {
-            // Between prompts there is no receipt to join; its token counts stay unknown.
-            self.usage.push(acp_cost_report(delta.receipt_key, delta.nanos));
+        } else if self.turns == 0 || self.turn_is_whole() {
+            // Between prompts there is no receipt to join, so its token counts stay unknown. Spend
+            // that spans a silent turn is partial and is dropped; before any turn there is none.
+            self.usage
+                .push(acp_cost_report(delta.receipt_key, delta.nanos));
         }
     }
 
@@ -359,22 +399,55 @@ impl CopilotAcpHandle {
         }
     }
 
+    /// The process ended while a turn was in flight. That turn will not finish, so its spend
+    /// stands alone as a cost-only receipt, if the whole turn was observed.
+    fn record_exit(&mut self, code: Option<i32>) {
+        self.exited = true;
+        self.code = code;
+        if let Some(prompt_id) = self.prompt_id.take() {
+            if let Some(nanos) = self.whole_turn_spend() {
+                self.usage
+                    .push(acp_cost_report(format!("prompt:{prompt_id}:cost"), nanos));
+            }
+        }
+    }
+
+    /// Takes the turn's spend, if the whole turn was observed. A partial turn's spend is dropped,
+    /// so the summary estimates that turn from its tokens instead of an undercount.
+    fn whole_turn_spend(&mut self) -> Option<u64> {
+        let spend = std::mem::take(&mut self.turn_cost_nanos);
+        (spend > 0 && self.turn_is_whole()).then_some(spend)
+    }
+
+    /// Whether the turn in flight, or the last turn, was observed whole: its baseline was
+    /// continuous from its start, and no reset happened since.
+    fn turn_is_whole(&self) -> bool {
+        self.turn_spend_complete && self.cost_ledger.epoch() == self.turn_epoch
+    }
+
     /// Translates the frames the supervisor already buffered, without waiting. Frames read while no
-    /// prompt is in flight are judged against that state, not against the next turn.
+    /// prompt is in flight are judged against that state, not the next turn's. A response read then
+    /// is held for the request loop or the pump, which read it in order, and so is all that follows.
     fn drain_buffered(&mut self) {
         while let Some(event) = self.supervisor.try_next_event() {
+            let held = !self.held.is_empty();
             match event {
                 SupervisionEvent::StdoutLine(line) => {
-                    if let Some(event) = self.translate_line(&line) {
+                    if held || (self.prompt_id.is_none() && is_response(&line)) {
+                        self.held.push_back(Held::Line(line));
+                    } else if let Some(event) = self.translate_line(&line) {
                         self.events.push_back(event);
                     }
                 }
                 SupervisionEvent::StderrLine(_) => {}
                 SupervisionEvent::Exited { code, .. } => {
-                    self.exited = true;
-                    self.code = code;
-                    self.events
-                        .push_back(AgentEvent::SessionExited { exit_code: code });
+                    if held {
+                        self.held.push_back(Held::Exit(code));
+                    } else {
+                        self.record_exit(code);
+                        self.events
+                            .push_back(AgentEvent::SessionExited { exit_code: code });
+                    }
                     return;
                 }
             }
@@ -406,25 +479,21 @@ impl CopilotAcpHandle {
         }
         self.prompt_id = None;
         let receipt_key = format!("prompt:{prompt_id}");
-        let spend = std::mem::take(&mut self.turn_cost_nanos);
-        // Spend is the turn's own cost only when the whole turn was observed. Otherwise it stands
-        // alone, and the prompt receipt keeps no cost so the summary still estimates the turn.
-        let whole_turn = self.turn_spend_complete && self.cost_ledger.epoch() == self.turn_epoch;
+        // A partial turn's spend is dropped, so its receipt has no cost and is estimated instead.
+        let spend = self.whole_turn_spend();
         match copilot_prompt_usage(message, &receipt_key) {
             Some(mut report) => {
-                if spend > 0 && whole_turn {
-                    report.cost = Some(ReportedCost {
-                        nanos: spend,
-                        currency: "USD".to_owned(),
-                    });
-                }
+                report.cost = spend.map(|nanos| ReportedCost {
+                    nanos,
+                    currency: "USD".to_owned(),
+                });
                 self.usage.push(report);
-                if spend > 0 && !whole_turn {
-                    self.usage.push(acp_cost_report(format!("{receipt_key}:cost"), spend));
+            }
+            None => {
+                if let Some(nanos) = spend {
+                    self.usage.push(acp_cost_report(receipt_key, nanos));
                 }
             }
-            None if spend > 0 => self.usage.push(acp_cost_report(receipt_key, spend)),
-            None => {}
         }
         // A JSON-RPC error has no result, so it fails the turn instead of hanging the caller.
         let outcome = match message
@@ -510,10 +579,23 @@ impl AgentHandle for CopilotAcpHandle {
         if let Some(event) = self.events.pop_front() {
             return Ok(Some(event));
         }
-        if self.exited {
-            return Ok(None);
-        }
         loop {
+            match self.held.pop_front() {
+                Some(Held::Line(line)) => {
+                    if let Some(event) = self.translate_line(&line) {
+                        return Ok(Some(event));
+                    }
+                    continue;
+                }
+                Some(Held::Exit(code)) => {
+                    self.record_exit(code);
+                    return Ok(Some(AgentEvent::SessionExited { exit_code: code }));
+                }
+                None => {}
+            }
+            if self.exited {
+                return Ok(None);
+            }
             match self.supervisor.next_event().await {
                 Some(SupervisionEvent::StdoutLine(line)) => {
                     if let Some(event) = self.translate_line(&line) {
@@ -522,8 +604,7 @@ impl AgentHandle for CopilotAcpHandle {
                 }
                 Some(SupervisionEvent::StderrLine(_)) => {}
                 Some(SupervisionEvent::Exited { code, .. }) => {
-                    self.exited = true;
-                    self.code = code;
+                    self.record_exit(code);
                     return Ok(Some(AgentEvent::SessionExited { exit_code: code }));
                 }
                 None => return Ok(None),
@@ -586,7 +667,10 @@ impl InteractiveAgentHandle for CopilotAcpHandle {
         });
         self.send(frame).await?;
         self.prompt_id = Some(id);
-        self.turn_spend_complete = self.cost_ledger.is_continuous(&self.session_id);
+        self.turns += 1;
+        // The baseline must be from the previous turn or its gap: an older one spans a silent turn.
+        let fresh = self.sample_turn + 1 >= self.turns;
+        self.turn_spend_complete = self.cost_ledger.is_continuous(&self.session_id) && fresh;
         self.turn_epoch = self.cost_ledger.epoch();
         self.context_occupancy = None;
         Ok(())
@@ -758,6 +842,7 @@ mod tests {
     }
 
     /// A usage_update notification for session `sess-1`, with a USD cost.
+    #[cfg(unix)]
     fn usage_update_frame(used: u64, amount: f64) -> Value {
         json!({
             "jsonrpc": "2.0",
@@ -775,6 +860,7 @@ mod tests {
     }
 
     /// A handle over a child that prints nothing, so the test alone supplies its frames.
+    #[cfg(unix)]
     async fn silent_handle(session_id: &str) -> CopilotAcpHandle {
         let launch = LaunchRequest {
             git_guard: orchestrator_runtime::GitGuard::None,
@@ -789,12 +875,15 @@ mod tests {
         handle
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_frame_read_with_no_prompt_in_flight_is_spend_between_turns() {
         let mut handle = silent_handle("sess-1").await;
         // No prompt is in flight, as for frames buffered between turns: the spend has no turn.
         assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
-        assert!(handle.translate(usage_update_frame(48_000, 0.125)).is_none());
+        assert!(handle
+            .translate(usage_update_frame(48_000, 0.125))
+            .is_none());
         let reports = handle.take_usage();
         assert_eq!(reports.len(), 1, "{reports:?}");
         assert_eq!(reports[0].receipt_key, "acp-cost:sess-1:0:125000000");
@@ -808,6 +897,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_frame_read_after_the_last_prompt_waits_for_the_next_take() {
         let mut handle = silent_handle("sess-1").await;
@@ -816,13 +906,15 @@ mod tests {
         handle.prompt_id = Some(4);
         handle.translate(json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}));
         assert!(handle.translate(usage_update_frame(12_000, 0.05)).is_none());
-        assert!(handle.translate(usage_update_frame(48_000, 0.125)).is_none());
+        assert!(handle
+            .translate(usage_update_frame(48_000, 0.125))
+            .is_none());
         let reports = handle.take_usage();
         assert_eq!(reports.len(), 1, "{reports:?}");
-        assert_eq!(
-            reports[0].receipt_key,
-            "acp-cost:sess-1:0:125000000"
+        assert_eq!(reports[0].receipt_key, "acp-cost:sess-1:0:125000000");
+        assert!(
+            handle.take_usage().is_empty(),
+            "a taken report is not taken again"
         );
-        assert!(handle.take_usage().is_empty(), "a taken report is not taken again");
     }
 }
