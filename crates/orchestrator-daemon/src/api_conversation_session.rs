@@ -27,6 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orchestrator_agents::modes::ResolvedMode;
+use orchestrator_agents::usage::ContextOccupancy;
 use orchestrator_agents::{
     AgentError, AgentEvent, AgentExit, AgentHandle, AgentLaunchRequest, ApprovalDecision,
     ClaudeCodeStreamAdapter, ClaudeCodeStreamHandle, CodexAppServerAdapter, CodexAppServerHandle,
@@ -72,6 +73,10 @@ const ESTIMATE_BYTES: u64 = 300 * 1024;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a session process gets to end once its input closes, so its exit reason can be read.
 const EXIT_REASON_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a clear waits for a live session to record its usage, before it deletes the turns.
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
+
 /// The most handoff text a session keeps. The store refuses more.
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 /// Session model names the store accepts: 1 to 128 bytes.
@@ -163,6 +168,10 @@ enum Command {
         handoff: Option<Duration>,
         done: Option<Sender<Option<String>>>,
     },
+    /// Records the usage the session holds, then signals `recorded`. The session keeps running.
+    Usage {
+        recorded: Sender<()>,
+    },
 }
 
 /// What the manager and a session's thread share: whether a turn runs, and what the current
@@ -173,6 +182,8 @@ struct Gauges {
     prompt_tokens: AtomicU64,
     /// The context window the agent named. 0 while it names none.
     window: AtomicU64,
+    /// Whether `prompt_tokens` and `window` are a valid occupancy reading: zero is then known.
+    occupancy_known: AtomicBool,
     /// Bytes sent and received by the current process: the estimate when no usage is reported.
     bytes: AtomicU64,
     /// When the session last started or finished a turn.
@@ -185,6 +196,7 @@ impl Gauges {
             busy: AtomicBool::new(false),
             prompt_tokens: AtomicU64::new(0),
             window: AtomicU64::new(0),
+            occupancy_known: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
             last_active: Mutex::new(Instant::now()),
         }
@@ -207,7 +219,7 @@ impl Gauges {
     /// exchanged pass the estimate. With no window named, the token ceiling stands.
     fn rotation_due(&self) -> bool {
         let tokens = self.prompt_tokens.load(Ordering::Acquire);
-        if tokens == 0 {
+        if tokens == 0 && !self.occupancy_known.load(Ordering::Acquire) {
             return self.bytes.load(Ordering::Acquire) >= ESTIMATE_BYTES;
         }
         let window = self.window.load(Ordering::Acquire);
@@ -233,11 +245,37 @@ impl Gauges {
         }
     }
 
+    fn observe_occupancy(&self, reading: Option<ContextOccupancy>) {
+        let (used, size) = match reading {
+            Some(occupancy) => (occupancy.used, occupancy.size),
+            None => (0, 0),
+        };
+        self.prompt_tokens.store(used, Ordering::Release);
+        self.window.store(size, Ordering::Release);
+        self.occupancy_known
+            .store(reading.is_some(), Ordering::Release);
+    }
+
+    fn observe_turn(&self, source: Option<TurnGaugeSource>, state: &mut PumpState) {
+        match source {
+            Some(TurnGaugeSource::Copilot(reading)) => self.observe_occupancy(reading),
+            Some(TurnGaugeSource::Generic { window }) => {
+                state.window = window;
+                self.observe(state.prompt_tokens, state.window);
+            }
+            None => {
+                state.window = None;
+                self.observe(state.prompt_tokens, state.window);
+            }
+        }
+    }
+
     /// Clears what the previous process used.
     fn restart(&self) {
         self.prompt_tokens.store(0, Ordering::Release);
         self.window.store(0, Ordering::Release);
         self.bytes.store(0, Ordering::Release);
+        self.occupancy_known.store(false, Ordering::Release);
     }
 }
 
@@ -398,6 +436,7 @@ impl SessionManager {
             fresh: false,
             last_seen: None,
             handoff: None,
+            last_turn: None,
         };
         let registry_ref = Arc::downgrade(&self.registry);
         let thread = match std::thread::Builder::new()
@@ -429,9 +468,23 @@ impl SessionManager {
             .collect()
     }
 
+    /// Records the usage a live session holds, before a clear deletes the turns it names. The
+    /// session keeps running. Returns once the usage is recorded, or after `FLUSH_WAIT`.
+    pub(crate) fn flush_usage(&self, target: &ConversationTarget) {
+        let scope = scope_of(target);
+        let waiting = lock(&self.registry).live.get(&scope).map(|live| {
+            let (recorded, waiting) = mpsc::channel();
+            let _ = live.commands.send(Command::Usage { recorded });
+            waiting
+        });
+        if let Some(waiting) = waiting {
+            let _ = waiting.recv_timeout(FLUSH_WAIT);
+        }
+    }
+
     /// Ends the target's session with no handoff. The record keeps what the next session needs. A
-    /// cleared conversation and a removed coordinator both end this way. A handoff still pending
-    /// for the scope is forgotten, so the next session never starts with cleared text.
+    /// cleared conversation ends this way. A handoff still pending for the scope is forgotten, so
+    /// the next session never starts with cleared text.
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         let scope = scope_of(target);
         let mut registry = lock(&self.registry);
@@ -482,7 +535,7 @@ fn send_turn(live: &Live, turn: Box<SessionTurn>) -> Result<(), Box<SessionTurn>
             live.gauges.busy.store(false, Ordering::Release);
             Err(turn)
         }
-        Err(SendError(Command::Retire { .. })) => {
+        Err(SendError(Command::Retire { .. } | Command::Usage { .. })) => {
             unreachable!("send_turn only sends turns")
         }
     }
@@ -537,10 +590,10 @@ pub(super) struct RouteFacts {
 }
 
 /// Whether a turn may enter its agent's session. A chat message at Restricted or Auto qualifies,
-/// unless it reads a report, or it is a Restricted turn with the read-only tools view (those tools
-/// are wired per turn, so that turn runs one-shot), or it is a wake turn the wake pipeline did not
-/// route here, or it carries files, which a session does not take. Copilot and Codex start a session only with
-/// a model to pin.
+/// unless it reads a report, or it is a Restricted turn with read-only tools, or an OMP turn with
+/// read-only tools (both are wired per turn), or it is a wake turn the wake pipeline did not route
+/// here, or it carries files, which a session does not take. Copilot and Codex start a session only
+/// with a model to pin.
 pub(super) fn session_route_allowed(
     enabled: &[&str],
     agent: &str,
@@ -548,7 +601,8 @@ pub(super) fn session_route_allowed(
     tier: PermissionLevel,
     facts: RouteFacts,
 ) -> bool {
-    let read_only_tools = tier == PermissionLevel::Restricted && facts.offers_tools;
+    let read_only_tools =
+        facts.offers_tools && (tier == PermissionLevel::Restricted || agent == OMP);
     session_agent_ready(enabled, agent, model)
         && matches!(tier, PermissionLevel::Restricted | PermissionLevel::Auto)
         && !read_only_tools
@@ -624,6 +678,8 @@ struct Session {
     last_seen: Option<HistoryTurn>,
     /// The handoff text the next prompt carries.
     handoff: Option<String>,
+    /// The turn that ended last. Usage the agent reports after its drain is recorded against it.
+    last_turn: Option<ReplySink>,
 }
 
 impl Session {
@@ -676,9 +732,13 @@ impl Session {
         timeout: Duration,
         unverified: bool,
     ) -> bool {
+        // Read what the agent wrote between turns. Its usage goes to the turn that ended last, and
+        // occupancy over the threshold rotates this session before the prompt is written.
+        self.record_late_usage();
         // A process that exited between turns is rebuilt from the record: the rebuilt one has none
-        // of the earlier exchanges, so its prompt carries the whole window.
-        let rebuilt = self.child_gone();
+        // of the earlier exchanges, so its prompt carries the whole window. A session over the
+        // rotation threshold is rebuilt the same way.
+        let rebuilt = self.child_gone() || self.gauges.rotation_due();
         if rebuilt {
             self.teardown().await;
             let launch = self.first.take().or_else(|| self.next_launch());
@@ -714,7 +774,7 @@ impl Session {
             None => Sent::Refused("no session process".to_owned()),
         };
         match sent {
-            Sent::Delivered => {}
+            Sent::Delivered => self.last_turn = Some(sink.clone()),
             Sent::Refused(error) => {
                 eprintln!(
                     "orchestrator-daemon: session turn not sent: {}",
@@ -766,8 +826,8 @@ impl Session {
             .await;
         drop(steers);
         self.gauges.add_bytes(state.reply_bytes);
-        state.window = self.child.as_ref().and_then(Child::context_window);
-        self.gauges.observe(state.prompt_tokens, state.window);
+        self.gauges
+            .observe_turn(self.child.as_ref().map(Child::gauge_source), &mut state);
         // The same exit rules a one-shot turn applies, read from the agent's turn end rather than
         // its process exit.
         match ended {
@@ -851,8 +911,18 @@ impl Session {
     /// left. Returns the handoff text once it is stored.
     async fn retire(&mut self, reason: &'static str, handoff: Option<Duration>) -> Option<String> {
         let summary = match handoff {
-            Some(timeout) if !self.fresh && !self.child_gone() => self.handoff(timeout).await,
-            _ => None,
+            Some(timeout) if !self.fresh && !self.child_gone() => {
+                let summary = self.handoff(timeout).await;
+                // The handoff turn's own usage is not recorded, so what it reported is dropped.
+                if let Some(child) = self.child.as_mut() {
+                    child.agent().take_usage();
+                }
+                summary
+            }
+            _ => {
+                self.record_late_usage();
+                None
+            }
         };
         if let Some(text) = summary.as_deref() {
             self.record_handoff(text, reason);
@@ -861,9 +931,27 @@ impl Session {
         summary
     }
 
+    /// Records usage the agent reported that no turn drained, against the turn that ended last.
+    /// It arrives between turns or after the last one, so it has no turn of its own. Context
+    /// occupancy it reports updates the rotation gauges, so an over-threshold session rotates.
+    fn record_late_usage(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let reports = child.agent().take_usage();
+        if let (Some(turn), false) = (self.last_turn.as_ref(), reports.is_empty()) {
+            turn.usage(reports);
+        }
+        // The reading is forwarded even when it is None, so an invalid frame clears a stale one.
+        if let TurnGaugeSource::Copilot(reading) = child.gauge_source() {
+            self.gauges.observe_occupancy(reading);
+        }
+    }
+
     /// Runs the handoff turn and returns its reply. The reply goes to no conversation turn. Only
     /// the text is kept, and the turn's usage is not recorded.
     async fn handoff(&mut self, timeout: Duration) -> Option<String> {
+        self.record_late_usage();
         let child = self.child.as_mut()?;
         child
             .interactive()
@@ -931,7 +1019,7 @@ impl Session {
 
     /// Starts the process in `dir`, and records what the orphan registry and the sweep need.
     async fn start(&mut self, dir: SessionDir, argv: Vec<String>) -> Result<(), RuntimeFailure> {
-        if self.spec.agent == OMP && stage_omp_dir(&self.spec.mode, dir.path()).is_err() {
+        if self.spec.agent == OMP && stage_omp_dir(&self.spec.mode, dir.path(), None).is_err() {
             return Err(RuntimeFailure::Failed);
         }
         let request = AgentLaunchRequest {
@@ -1099,6 +1187,10 @@ fn run(
                         break;
                     }
                 }
+                Command::Usage { recorded } => {
+                    session.record_late_usage();
+                    let _ = recorded.send(());
+                }
                 Command::Retire {
                     reason,
                     handoff,
@@ -1158,6 +1250,12 @@ fn finish(
             turn.sink.fail(RuntimeFailure::Failed);
         }
     }
+}
+
+/// How one completed turn feeds rotation gauges.
+enum TurnGaugeSource {
+    Copilot(Option<ContextOccupancy>),
+    Generic { window: Option<u64> },
 }
 
 /// The interactive handle of a session's process, by the agent that runs it.
@@ -1269,6 +1367,15 @@ impl Child {
             Self::Copilot(handle) => handle.context_window(),
             Self::Codex(handle) => handle.context_window(),
             Self::Omp(_) => None,
+        }
+    }
+
+    fn gauge_source(&self) -> TurnGaugeSource {
+        match self {
+            Self::Copilot(handle) => TurnGaugeSource::Copilot(handle.context_occupancy()),
+            other => TurnGaugeSource::Generic {
+                window: other.context_window(),
+            },
         }
     }
 
@@ -1534,6 +1641,81 @@ mod tests {
             "no usage: the byte estimate decides"
         );
         gauges.add_bytes(1);
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn observe_occupancy_drives_rotation_at_three_quarters_and_falls_back_to_bytes_when_none() {
+        let gauges = Gauges::new();
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 749,
+            size: 1000,
+        }));
+        assert!(!gauges.rotation_due());
+
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 750,
+            size: 1000,
+        }));
+        assert!(gauges.rotation_due());
+
+        // Missing occupancy clears both fields so rotation_due falls back to the byte estimate.
+        gauges.observe_occupancy(None);
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 0);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 0);
+        assert!(!gauges.rotation_due());
+
+        gauges.add_bytes(usize::try_from(ESTIMATE_BYTES).unwrap_or(usize::MAX) - 1);
+        assert!(!gauges.rotation_due());
+        gauges.add_bytes(1);
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn copilot_turn_ignores_spend_prompt_tokens_for_rotation() {
+        let gauges = Gauges::new();
+        let mut state = PumpState::new();
+        state.prompt_tokens = Some(200_000);
+
+        gauges.observe_turn(Some(TurnGaugeSource::Copilot(None)), &mut state);
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 0);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 0);
+        assert!(!gauges.rotation_due());
+
+        gauges.observe_turn(
+            Some(TurnGaugeSource::Copilot(Some(ContextOccupancy {
+                used: 500,
+                size: 1000,
+            }))),
+            &mut state,
+        );
+        assert_eq!(gauges.prompt_tokens.load(Ordering::Acquire), 500);
+        assert_eq!(gauges.window.load(Ordering::Acquire), 1000);
+        assert!(!gauges.rotation_due());
+
+        // Other adapters keep using PumpState.prompt_tokens and window.
+        gauges.observe_turn(
+            Some(TurnGaugeSource::Generic { window: Some(1000) }),
+            &mut state,
+        );
+        assert_eq!(state.window, Some(1000));
+        assert!(gauges.rotation_due());
+    }
+
+    #[test]
+    fn known_zero_occupancy_does_not_fall_back_to_bytes_at_threshold() {
+        let gauges = Gauges::new();
+        gauges.add_bytes(usize::try_from(ESTIMATE_BYTES).unwrap_or(usize::MAX));
+
+        // A valid reading of zero tokens is a known-empty context, not missing usage.
+        gauges.observe_occupancy(Some(ContextOccupancy {
+            used: 0,
+            size: 1000,
+        }));
+        assert!(!gauges.rotation_due());
+
+        // With no occupancy reported, the byte estimate applies again.
+        gauges.observe_occupancy(None);
         assert!(gauges.rotation_due());
     }
 }

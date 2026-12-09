@@ -54,6 +54,20 @@ pub fn build_argv(launch: &OmpLaunch) -> Vec<String> {
         }
     }
 
+    for config_path in &launch.extra_config_paths {
+        args.push("--config".to_owned());
+        args.push(config_path.to_string_lossy().into_owned());
+    }
+
+    if let Some(servers) = launch
+        .only_mcp
+        .as_deref()
+        .filter(|servers| !servers.is_empty())
+    {
+        args.push("--only-mcp".to_owned());
+        args.push(servers.to_owned());
+    }
+
     for flag in &launch.resolved_mode.flags {
         args.push((*flag).to_owned());
     }
@@ -110,6 +124,8 @@ mod tests {
                 resume_session_id: Some("01950000-0000-7000-8000-000000000001".to_owned()),
             }),
             auto_config_path: Some(PathBuf::from("/data/omp/auto-v1.yml")),
+            extra_config_paths: Vec::new(),
+            only_mcp: None,
             append_system_prompt: Some(PathBuf::from("/staged/agent.md")),
         }
     }
@@ -174,5 +190,42 @@ mod tests {
             "--approval-mode".to_owned(),
             "yolo".to_owned(),
         ]));
+    }
+
+    #[test]
+    fn mcp_config_and_allowlist_are_emitted_only_when_configured() {
+        let mut launch = sample_launch(PermissionLevel::Restricted, OmpMode::Rpc);
+        assert!(!build_argv(&launch)
+            .iter()
+            .any(|arg| arg == "--only-mcp" || arg == "/turn/mcp-overlay.yml"));
+
+        launch.extra_config_paths = vec![PathBuf::from("/turn/mcp-overlay.yml")];
+        launch.only_mcp = Some("mcao".to_owned());
+        let argv = build_argv(&launch);
+        assert!(argv
+            .windows(2)
+            .any(|args| args == ["--config", "/turn/mcp-overlay.yml"]));
+        assert!(argv
+            .windows(2)
+            .any(|args| args == ["--only-mcp", "mcao"]));
+    }
+
+    #[test]
+    fn extra_config_paths_are_repeatable() {
+        let mut launch = sample_launch(PermissionLevel::Auto, OmpMode::Rpc);
+        launch.extra_config_paths = vec![
+            PathBuf::from("/turn/one.yml"),
+            PathBuf::from("/turn/two.yml"),
+        ];
+        let argv = build_argv(&launch);
+        let paths = argv
+            .windows(2)
+            .filter(|args| args[0] == "--config")
+            .map(|args| args[1].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            ["/data/omp/auto-v1.yml", "/turn/one.yml", "/turn/two.yml"]
+        );
     }
 }

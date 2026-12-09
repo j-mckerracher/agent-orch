@@ -968,10 +968,16 @@ fn the_call_count_and_byte_limits_end_in_limit_reached() {
     let reply = client.tool("task_detail", json!({"task_id": "t1"}));
     assert_eq!(code_and_message(&reply), limit);
     assert_eq!(client.call("ping", json!({}))["result"], json!({}));
+    assert_eq!(
+        server
+            .read_calls()
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
     drop(client);
     drop(server);
 
-    // One response: tools/list is longer than 100 bytes.
+    // One response: the tool result is longer than 100 bytes and is not a delivered read.
     let limits = Limits {
         max_response: 100,
         ..Limits::DEFAULT
@@ -979,8 +985,14 @@ fn the_call_count_and_byte_limits_end_in_limit_reached() {
     let server = start_limited(&store, ConversationTarget::Global, limits);
     let mut client = authed(&server);
     assert_eq!(
-        code_and_message(&client.call("tools/list", json!({}))),
+        code_and_message(&client.tool("task_detail", json!({"task_id": "t1"}))),
         limit
+    );
+    assert_eq!(
+        server
+            .read_calls()
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
     );
     assert_eq!(client.call("ping", json!({}))["result"], json!({}));
     drop(client);

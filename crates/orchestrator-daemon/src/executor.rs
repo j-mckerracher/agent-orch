@@ -4159,6 +4159,8 @@ async fn spawn_omp(
             },
         }),
         auto_config_path,
+        extra_config_paths: Vec::new(),
+        only_mcp: None,
         append_system_prompt: workflow_agent.map(|w| w.agent_file()),
     };
     let args = orchestrator_agents::omp::build_argv(&launch);

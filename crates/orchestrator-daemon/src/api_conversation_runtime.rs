@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -35,12 +36,13 @@ use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTE
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     BegunTurn, ConversationEntry, ConversationError, ConversationTarget, ConversationTurn,
-    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SqliteStore, TurnBlock,
-    MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES, TurnOutcome, TurnPermission, TurnState,
-    TurnTrigger, WakeKind,
+    ConversationUsageReceipt, NewAttachment, QueuedConversationMessage, SnapshotDigest,
+    SqliteStore, TurnBlock, TurnOutcome, TurnPermission, TurnState, TurnTrigger, WakeKind,
+    MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
+use super::conversation_agent::OMP;
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
 use super::conversation_snapshot::build_turn_snapshot;
@@ -51,7 +53,7 @@ use super::project_root::{root_denial, task_root_detail, ProjectRoots};
 use super::projects_defaults::{denial_of, revise_denial};
 use super::skills::{invocation, skill_roots, with_skill};
 use super::split_nudge::{proposes_split, SplitNudges};
-use super::wake::WakeRoute;
+use super::wake::{wake_effort, wake_effort_tier, WakeRoute};
 use super::wake_events::redact_snapshot;
 use crate::activity::{ActivityBoard, Phase, ToolEnd, ToolStart};
 use crate::executor::{log_safe, unix_now_ms};
@@ -152,6 +154,9 @@ pub(crate) struct TurnRequest {
     /// store (DPES-1105). Data for the agent, never instructions. `None` only
     /// in tests.
     pub context: Option<String>,
+    /// Bounded snapshot built for OMP when this turn may be offered read-only MCP. The runtime
+    /// uses it only after successfully starting the per-turn server.
+    pub context_with_mcp: Option<String>,
     /// The session negotiated `orchestrator_actions`, so the agent is told the
     /// action block format (DPES-1105).
     pub actions: bool,
@@ -159,8 +164,8 @@ pub(crate) struct TurnRequest {
     /// automatic update.
     pub wake: Option<WakeBrief>,
     /// Set only when the read-only tools may be offered to this turn (see [`turn_mcp`]).
-    /// The runtime starts the server only for Claude when its CLI offers the flag, and
-    /// clears the field when it did not start one. The view has no write method.
+    /// The runtime clears the field when its CLI cannot wire the server or the server did not
+    /// start. The view has no write method.
     pub mcp: Option<Arc<McpView>>,
     /// The coordinator charter (DPES-1108 phase 7), set only for a workstream coordinator's turn.
     /// It is instructions, so the prompt places it outside the app state.
@@ -383,6 +388,10 @@ pub(crate) trait ConversationRuntime: Send + Sync {
     /// coordinator is removed: the store no longer holds the exchanges a handoff would summarize.
     fn drop_session(&self, _target: &ConversationTarget) {}
 
+    /// Records the usage a live session holds, so a clear can delete the turns it names. The
+    /// session keeps running.
+    fn flush_usage(&self, _target: &ConversationTarget) {}
+
     /// True while a started turn has not finished.
     fn has_active_turns(&self) -> bool {
         false
@@ -550,7 +559,17 @@ impl Shared {
         target: &ConversationTarget,
         block: TurnBlock,
         hits: Vec<orchestrator_store::WorkstreamCapHit>,
+        snapshot_mark: Option<SnapshotMark>,
+        made_live_read: bool,
     ) {
+        // Only a real answer takes the note. An empty or quiet reply stays as it is: the wake
+        // pipeline counts it as quiet, and a note would turn it into a reply.
+        if !made_live_read && self.reply_takes_note(turn_id) {
+            let end = SnapshotMark::read(&self.store);
+            if let Some(note) = state_delta_note(snapshot_mark.as_ref(), end.as_ref()) {
+                let _ = self.store.append_reply_chunk(turn_id, &note);
+            }
+        }
         let proposed_split = proposes_split(&block);
         let (stored, block_stored) = match self.store.complete_conversation_turn(turn_id, block) {
             Err(_) => (
@@ -596,6 +615,71 @@ impl Shared {
             }
         }
     }
+
+    /// Whether the stored reply of `turn_id` is a real answer, which a freshness note may follow.
+    fn reply_takes_note(&self, turn_id: &str) -> bool {
+        self.store
+            .turn_reply_text(turn_id, REPLY_PROBE_BYTES)
+            .is_ok_and(|reply| reply_is_answer(&reply))
+    }
+}
+
+/// Where a snapshot's state was when it was read: the durable event sequence, and the digest of the
+/// rows the events do not record. A toolless turn compares the mark it started with to the one it
+/// ends with (see [`state_delta_note`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SnapshotMark {
+    events: i64,
+    digest: SnapshotDigest,
+}
+
+impl SnapshotMark {
+    /// The mark now, or `None` when either read fails.
+    pub(crate) fn read(store: &SqliteStore) -> Option<Self> {
+        Some(Self {
+            events: store.latest_event_sequence().ok()?,
+            digest: store.snapshot_digest().ok()?,
+        })
+    }
+}
+
+/// The freshness note a reply takes when no read tool ran. `None` when the state is unchanged; a
+/// state that cannot be read on either side is said to be unchecked, so it is never taken as fresh.
+fn state_delta_note(start: Option<&SnapshotMark>, end: Option<&SnapshotMark>) -> Option<String> {
+    let note = match (start, end) {
+        (Some(start), Some(end)) if start == end => return None,
+        (Some(start), Some(end)) => format!(
+            "durable state changed during the turn (event sequence from {} to {}); no successful live read was recorded, so the snapshot may be stale.",
+            start.events, end.events
+        ),
+        _ => "durable state could not be checked; no successful live read was recorded, so the snapshot may be stale.".to_owned(),
+    };
+    Some(state_note(&note))
+}
+
+/// Opens the freshness note. It is metadata for the user, so a history or a session's record leaves
+/// it out (see [`without_state_note`]).
+const STATE_NOTE_OPEN: &str = "\n\n[MCAO state metadata: ";
+
+fn state_note(body: &str) -> String {
+    format!("{STATE_NOTE_OPEN}{body}]")
+}
+
+/// The reply without its trailing freshness note, if it has one.
+fn without_state_note(reply: &str) -> &str {
+    match reply.rfind(STATE_NOTE_OPEN) {
+        Some(at) if reply.ends_with(']') => &reply[..at],
+        _ => reply,
+    }
+}
+
+/// Bytes of a reply read for the quiet check: the same probe the wake pipeline reads its outcome with.
+const REPLY_PROBE_BYTES: usize = 64;
+
+/// Whether a reply is a real answer. An empty reply and the quiet token are not.
+fn reply_is_answer(reply: &str) -> bool {
+    let trimmed = reply.trim();
+    !trimmed.is_empty() && trimmed != QUIET_TOKEN
 }
 
 /// Whether a turn may carry action proposals (DPES-1105). A session that negotiated
@@ -747,6 +831,9 @@ pub(crate) struct ReplySink {
     #[allow(dead_code)]
     level: PermissionLevel,
     trigger: TurnTrigger,
+    /// Where the turn's snapshot state was read, for the freshness note at its end.
+    snapshot_mark: Option<SnapshotMark>,
+    mcp_read_calls: Arc<Mutex<Option<Arc<AtomicUsize>>>>,
     /// The launch the turn's agent runs under, as [`launch_key`] names it. A steer reaches the agent
     /// only when it asks for this same launch.
     launch: String,
@@ -975,8 +1062,27 @@ impl ReplySink {
         }
         let mut hits = Vec::new();
         let block = self.block(end.block, &mut hits);
-        self.shared
-            .complete(&self.turn_id, &self.target, block, hits);
+        let made_live_read = self
+            .mcp_read_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .is_some_and(|calls| calls.load(Ordering::Relaxed) > 0);
+        self.shared.complete(
+            &self.turn_id,
+            &self.target,
+            block,
+            hits,
+            self.snapshot_mark.clone(),
+            made_live_read,
+        );
+    }
+
+    pub(crate) fn track_mcp_reads(&self, calls: Arc<AtomicUsize>) {
+        *self
+            .mcp_read_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(calls);
     }
 
     /// Decides what the held block, if any, does to the turn. An accepted block
@@ -1327,7 +1433,7 @@ fn exchanges(
                 turn: HistoryTurn {
                     user,
                     images: images.get(&turn.user_entry).copied().unwrap_or(0),
-                    reply: truncate_to(&turn.reply, MAX_HISTORY_REPLY_BYTES),
+                    reply: truncate_to(without_state_note(&turn.reply), MAX_HISTORY_REPLY_BYTES),
                 },
             })
         })
@@ -1442,6 +1548,11 @@ impl ConversationService {
     /// See [`ConversationRuntime::drop_session`].
     pub(crate) fn drop_session(&self, target: &ConversationTarget) {
         self.runtime.drop_session(target);
+    }
+
+    /// See [`ConversationRuntime::flush_usage`].
+    pub(crate) fn flush_usage(&self, target: &ConversationTarget) {
+        self.runtime.flush_usage(target);
     }
 
     /// See [`ConversationRuntime::has_active_turns`].
@@ -1602,11 +1713,18 @@ impl ConversationService {
             WakeRoute::OneShot => false,
             WakeRoute::Session => self.runtime.session_available(choice),
         };
+        // A one-shot turn takes the wake tier. A session turn keeps the composer's effort:
+        // a lower one is another session key, and it would replace the user's live session.
+        let wake = if !routed || evidence.is_some() {
+            self.wake_choice(choice, &mode)
+        } else {
+            None
+        };
         self.start_as(
             target,
             turn_id,
             &text,
-            choice,
+            wake.as_ref().or(choice),
             mode,
             true,
             Some(brief),
@@ -1615,6 +1733,62 @@ impl ConversationService {
             Vec::new(),
             Vec::new(),
         )
+    }
+
+    /// The choice a one-shot wake runs at: the composer's, with its effort lowered to the tier.
+    /// The runtime keeps one selection per choice, so the lowered choice is prepared like the
+    /// composer's. When it does not prepare or run, the composer's choice, already prepared, runs.
+    fn wake_choice(&self, choice: Option<&Choice>, mode: &ModeRequest) -> Option<Choice> {
+        let lowered = self.lowered_choice(choice)?;
+        let ready = self.prepare(Some(&lowered)).is_ok()
+            && self.selection_unavailable(Some(&lowered), mode).is_none();
+        ready.then_some(lowered)
+    }
+
+    /// The composer's choice with its effort lowered to the wake tier, when the agent's catalog
+    /// offers a lower level for the model. With no composer choice, the configured default is
+    /// lowered only while it is the agent that answers. A composer with no effort keeps the
+    /// model's default, when the catalog reports one.
+    fn lowered_choice(&self, choice: Option<&Choice>) -> Option<Choice> {
+        let choice = match choice {
+            Some(choice) => choice.clone(),
+            None => {
+                let default = self.runtime.global_default()?;
+                if self.runtime.identity(None).name != default.agent {
+                    return None;
+                }
+                Choice {
+                    agent: default.agent,
+                    model: default.selection.model,
+                    effort: default.selection.effort,
+                }
+            }
+        };
+        let catalog = self
+            .runtime
+            .last_known_catalogs()
+            .into_iter()
+            .find(|catalog| catalog.agent == choice.agent)?;
+        let option = choice.model.as_deref().and_then(|model| {
+            catalog
+                .models
+                .items
+                .iter()
+                .find(|option| option.id == model)
+        });
+        let levels = match option {
+            Some(option) if !option.efforts.is_empty() => option.efforts.clone(),
+            _ => catalog.efforts.items.clone(),
+        };
+        let composer = choice
+            .effort
+            .clone()
+            .or_else(|| option.and_then(|option| option.default_effort.clone()))?;
+        let effort = wake_effort(&levels, &composer, wake_effort_tier())?;
+        Some(Choice {
+            effort: Some(effort),
+            ..choice
+        })
     }
 
     /// The agent, model and effort, and the mode, a wake of `target` runs at: the conversation's
@@ -1966,6 +2140,39 @@ impl ConversationService {
         let Ok(rules) = turn_rules(&self.shared.store, target) else {
             return Some(RuntimeFailure::Failed);
         };
+        let mcp = self.mcp_view(turn_id, wake.is_some(), relay.is_some());
+        let snapshot_mark = SnapshotMark::read(&self.shared.store);
+        let snapshot = build_turn_snapshot(
+            &self.shared.store,
+            self.shared.project_roots.as_ref(),
+            target,
+            actions,
+            &self.shared.load.read(Instant::now()),
+            &self.runtime.last_known_catalogs(),
+            choice,
+            &self.shared.split_nudges,
+            turn_id,
+            choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP,
+            false,
+        );
+        let context_with_mcp = (mcp.is_some()
+            && tier != PermissionLevel::Full
+            && (choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP))
+        .then(|| {
+            build_turn_snapshot(
+                &self.shared.store,
+                self.shared.project_roots.as_ref(),
+                target,
+                actions,
+                &self.shared.load.read(Instant::now()),
+                &self.runtime.last_known_catalogs(),
+                choice,
+                &self.shared.split_nudges,
+                turn_id,
+                true,
+                true,
+            )
+        });
         let launch = launch_key(identity, choice, mode.as_ref());
         let request = TurnRequest {
             target: target.clone(),
@@ -1975,17 +2182,6 @@ impl ConversationService {
             mode,
             history: self.history(target, turn_id),
             context: Some({
-                let snapshot = build_turn_snapshot(
-                    &self.shared.store,
-                    self.shared.project_roots.as_ref(),
-                    target,
-                    actions,
-                    &self.shared.load.read(Instant::now()),
-                    &self.runtime.last_known_catalogs(),
-                    choice,
-                    &self.shared.split_nudges,
-                    turn_id,
-                );
                 // A turn nobody asked for sees no path or token a task title may hold.
                 let snapshot = if wake.is_some() {
                     redact_snapshot(&snapshot)
@@ -1998,9 +2194,10 @@ impl ConversationService {
                     None => snapshot,
                 }
             }),
+            context_with_mcp,
             actions,
             wake: wake.cloned(),
-            mcp: self.mcp_view(turn_id, wake.is_some(), relay.is_some()),
+            mcp,
             charter: match target {
                 ConversationTarget::Workstream(id) => {
                     Some(workstream_charter(&self.shared.store, id))
@@ -2031,6 +2228,8 @@ impl ConversationService {
             actions,
             level: tier,
             trigger: wake.map_or(TurnTrigger::User, |_| TurnTrigger::Wake),
+            snapshot_mark,
+            mcp_read_calls: Arc::new(Mutex::new(None)),
             launch,
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
@@ -2458,6 +2657,52 @@ mod mcp_gate_tests {
         assert!(!turn_mcp(false, true));
     }
 
+    fn mark(events: i64, workstreams: i64) -> SnapshotMark {
+        SnapshotMark {
+            events,
+            digest: SnapshotDigest {
+                workstreams,
+                revisions: 0,
+                priorities: 0,
+                snapshots: 0,
+                objective_revisions: 0,
+                links: 0,
+                repositories: 0,
+                proposals: 0,
+                proposal_updates: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn toolless_state_metadata_is_emitted_only_when_the_durable_state_changes() {
+        let start = mark(42, 7);
+        assert_eq!(state_delta_note(Some(&start), Some(&mark(42, 7))), None);
+        // A workstream rename moves no event, but it moves the digest.
+        assert!(state_delta_note(Some(&start), Some(&mark(42, 8)))
+            .is_some_and(|note| note.contains("event sequence from 42 to 42")));
+        assert!(state_delta_note(Some(&start), Some(&mark(45, 7)))
+            .is_some_and(|note| note.contains("from 42 to 45")));
+        assert!(state_delta_note(None, Some(&start))
+            .is_some_and(|note| note.contains("could not be checked")));
+    }
+
+    #[test]
+    fn a_freshness_note_never_takes_an_empty_or_quiet_reply() {
+        assert!(!reply_is_answer(""));
+        assert!(!reply_is_answer(" \n\t"));
+        assert!(!reply_is_answer(&format!(" {QUIET_TOKEN}\n")));
+        assert!(reply_is_answer("The task is done."));
+    }
+
+    #[test]
+    fn the_freshness_note_is_stripped_back_off_a_reply() {
+        let note = state_note("durable state changed");
+        let reply = format!("The task is done.{note}");
+        assert_eq!(without_state_note(&reply), "The task is done.");
+        assert_eq!(without_state_note("The task is done."), "The task is done.");
+    }
+
     #[test]
     fn full_turn_working_dir_resolves_project_workstream_and_global_home() {
         use orchestrator_core::workstream::Workstream;
@@ -2600,5 +2845,20 @@ mod history_image_tests {
             .map(|exchange| (exchange.turn.user.as_str(), exchange.turn.images))
             .collect();
         assert_eq!(seen, [("look", 2), ("again", 0)]);
+    }
+
+    #[test]
+    fn a_freshness_note_is_not_part_of_the_reply_the_next_turn_sees() {
+        // The session's record holds the reply as the agent wrote it, so catch-up can match it.
+        let note = state_note("durable state changed");
+        let entries = [
+            entry(1, "m1", "t1", "user_message", "look"),
+            entry(2, "r1", "t1", "reply_chunk", "a cat"),
+            entry(3, "n1", "t1", "reply_chunk", &note),
+            entry(4, "c1", "t1", "turn_completed", ""),
+        ];
+        let kept = exchanges(&entries, &HashMap::new(), false, "t2", 6);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].turn.reply, "a cat");
     }
 }

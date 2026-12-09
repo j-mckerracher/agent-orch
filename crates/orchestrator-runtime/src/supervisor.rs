@@ -217,7 +217,8 @@ pub struct ChildSupervisor {
 impl ChildSupervisor {
     /// Launch and supervise `request` with null stdin.
     pub fn launch(request: &LaunchRequest) -> Result<Self, SupervisorError> {
-        Self::launch_inner(request, std::process::Stdio::null()).map(|(supervisor, _)| supervisor)
+        Self::launch_inner(request, std::process::Stdio::null(), &[])
+            .map(|(supervisor, _)| supervisor)
     }
 
     /// Launch and supervise `request` with piped stdin.
@@ -228,7 +229,16 @@ impl ChildSupervisor {
     pub fn launch_with_stdin(
         request: &LaunchRequest,
     ) -> Result<(Self, StdinWriter), SupervisorError> {
-        let (supervisor, stdin) = Self::launch_inner(request, std::process::Stdio::piped())?;
+        Self::launch_with_stdin_and_env(request, &[])
+    }
+
+    /// [`Self::launch_with_stdin`] with `env` set on the child only. Use it for a secret the child
+    /// needs: argv is visible to other processes, and the parent's environment is never read.
+    pub fn launch_with_stdin_and_env(
+        request: &LaunchRequest,
+        env: &[(String, String)],
+    ) -> Result<(Self, StdinWriter), SupervisorError> {
+        let (supervisor, stdin) = Self::launch_inner(request, std::process::Stdio::piped(), env)?;
         match stdin {
             Some(stdin) => Ok((supervisor, stdin)),
             None => Err(SupervisorError::StdinUnavailable),
@@ -238,6 +248,7 @@ impl ChildSupervisor {
     fn launch_inner(
         request: &LaunchRequest,
         stdin: std::process::Stdio,
+        env: &[(String, String)],
     ) -> Result<(Self, Option<StdinWriter>), SupervisorError> {
         // Refuse here, with a clear message, what the OS would refuse with an
         // opaque spawn error.
@@ -261,6 +272,10 @@ impl ChildSupervisor {
                 .from_process_env(),
             );
         cmd.envs(request.git_guard.env().iter().copied());
+        cmd.envs(
+            env.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        );
         // env_clear above drops inherited values, so the marker is set explicitly.
         let run_marker = RunMarker::new_unique();
         cmd.env(RUN_MARKER_ENV, run_marker.as_str());
@@ -441,16 +456,31 @@ impl ChildSupervisor {
             return None;
         }
         let ev = self.rx.recv().await?;
+        Some(self.observe(ev))
+    }
+
+    /// The next buffered stream line or exit event, without waiting. `None`
+    /// when nothing is buffered or the stream has ended.
+    pub fn try_next_event(&mut self) -> Option<SupervisionEvent> {
+        if self.exited {
+            return None;
+        }
+        let ev = self.rx.try_recv().ok()?;
+        Some(self.observe(ev))
+    }
+
+    /// Records an exit, after which the stream ends.
+    fn observe(&mut self, ev: SupervisionEvent) -> SupervisionEvent {
         match ev {
             SupervisionEvent::Exited { code, .. } => {
                 self.exited = true;
                 self.rx.close();
-                Some(SupervisionEvent::Exited {
+                SupervisionEvent::Exited {
                     code,
                     cancelled: self.cancelled,
-                })
+                }
             }
-            event => Some(event),
+            event => event,
         }
     }
 
@@ -691,6 +721,29 @@ mod tests {
                 cancelled: false
             }
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn try_next_event_yields_buffered_lines_in_order_without_waiting_for_more() {
+        let mut request = request("/bin/sh");
+        request.args.push("-c".into());
+        request.args.push("printf 'one\\ntwo\\n'; sleep 60".into());
+        let mut supervisor = ChildSupervisor::launch(&request).expect("launch");
+        let mut lines = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lines.len() < 2 {
+                match supervisor.try_next_event() {
+                    Some(SupervisionEvent::StdoutLine(line)) => lines.push(line),
+                    Some(other) => panic!("unexpected event: {other:?}"),
+                    None => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .expect("both lines are read");
+        assert_eq!(lines, ["one", "two"]);
+        supervisor.cancel().await;
     }
 
     #[tokio::test]

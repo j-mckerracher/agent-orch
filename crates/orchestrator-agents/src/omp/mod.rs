@@ -12,7 +12,7 @@ pub mod modes;
 pub mod transport;
 pub mod usage;
 
-pub use adapter::{prompt_command, COMMAND_ID_OVERHEAD, LoginProgress, OmpAdapter, OmpHandle};
+pub use adapter::{prompt_command, LoginProgress, OmpAdapter, OmpHandle, COMMAND_ID_OVERHEAD};
 pub use args::{build_argv, AUTO_V1_CONFIG_YAML, RESTRICTED_TOOLS};
 pub use catalog::{
     build_omp_catalog, filter_models_by_providers, parse_login_providers, parse_omp_models,
@@ -93,6 +93,8 @@ pub struct OmpLaunch {
     pub resolved_mode: ResolvedMode,
     pub session: Option<OmpSession>,
     pub auto_config_path: Option<PathBuf>,
+    pub extra_config_paths: Vec<PathBuf>,
+    pub only_mcp: Option<String>,
     pub append_system_prompt: Option<PathBuf>,
 }
 

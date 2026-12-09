@@ -185,7 +185,7 @@ pub use sqlite_worker_status::{
 };
 pub use sqlite_workstream_transfer::{TransferOutcome, TransferRefusal};
 pub use sqlite_workstreams::{
-    CapHitCounts, RepositoryBackfillReport, WorkstreamCapHit, WorkstreamRevision,
+    CapHitCounts, RepositoryBackfillReport, SnapshotDigest, WorkstreamCapHit, WorkstreamRevision,
     WorkstreamStoreError, WorkstreamTask, WorkstreamTasks,
 };
 pub mod audit_batch;

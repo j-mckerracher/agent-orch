@@ -571,6 +571,16 @@ pub(crate) fn open_work_notice(items: &[GlobalOpenItem], limit: usize) -> String
     )
 }
 
+/// The transcript line of a global check that found the open work unchanged. No model turn runs
+/// for it.
+pub(crate) fn quiet_check_notice(open: usize) -> String {
+    if open == 0 {
+        return "Idle check: nothing changed since the last check. No model turn.".to_owned();
+    }
+    let noun = if open == 1 { "item" } else { "items" };
+    format!("Open work unchanged since the last check: {open} open {noun}. No model turn.")
+}
+
 /// One open item as a global check's turn is shown it: its kind and id, how long it has been open
 /// and why, then what it is about. The reason and the summary are agent or remote text, so they
 /// are redacted before they are cut.
