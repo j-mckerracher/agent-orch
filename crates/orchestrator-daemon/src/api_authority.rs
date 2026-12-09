@@ -38,7 +38,8 @@
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
 use orchestrator_core::orchestrator_action::{
-    autonomy_check_with, Action, ActionAuthority, AutonomyRefusal, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check_with, Action, ActionAuthority, ActionKind, AutonomyRefusal,
+    MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
 use orchestrator_core::question::QuestionStance;
 use orchestrator_store::{
@@ -73,16 +74,13 @@ const LOG: &str = "autonomy";
 const TURN_CAP_DETAIL: &str = "Always decide and log: this reply already ran the most actions one reply may run on its own, so this one is refused instead of sent to Review. Propose it again in a later reply if it is still needed.";
 const REQUEST_FULL_DETAIL: &str = "Always decide and log: this routed request already started the most tasks one request may start on its own, so this task is refused instead of sent to Review. Do not propose more for it: follow up on the tasks it started, or answer it with coordinator.report.";
 const OUT_OF_BOUNDS_DETAIL: &str = "Always decide and log: the daemon will not run this on its own, because its repository is not registered or is removed or archived, or the task, question or workstream it names is gone or not yours to act on. It is refused instead of sent to Review. Decide another way, or report what blocks it.";
-const REVISE_DETAIL: &str = "Always decide and log: task.revise is refused instead of sent to Review. Decide yourself: if the task's worker is running or waiting, send the new instruction with task.message; if the task has not started and a replacement may start, cancel it and propose the revised task; otherwise leave the task as it is and report what it misses.";
-const HOLD_DETAIL: &str = "Always decide and log: decision.hold hides the user's cards, so it is refused. Decide the item yourself.";
-const USER_WORD_DETAIL: &str = "Always decide and log: this action needs the user's word and cannot run on its own, so it is refused instead of sent to Review. Decide another way, or report what needs the user in chat.";
 const PULL_REQUEST_DETAIL: &str = "Always decide and log: this pull-request task cannot start unattended under current settings, so it is refused instead of sent to Review. Choose a local delivery mode or report what blocks it in chat.";
 const ELEVATED_PERMISSION_DETAIL: &str = "Always decide and log: this task's permission level cannot start unattended under current settings, so it is refused instead of sent to Review. Choose an allowed permission level or report what blocks it in chat.";
 const WORK_ITEM_DETAIL: &str = "Always decide and log: a task with a work item cannot start unattended, so it is refused instead of sent to Review. Report what blocks it in chat instead of dropping the work item.";
 pub(super) const WEB_CONTENT_DETAIL: &str = "Always decide and log: this reply read web content or an attached file and cannot run actions on its own, so this card is refused instead of sent to Review. Report the blocker in chat; do not retry the action unattended.";
 pub(super) const AUTONOMOUS_OFF_DETAIL: &str = "Always decide and log: autonomous actions are turned off, so this card cannot run on its own and is refused instead of sent to Review. Report what you want done in chat.";
 pub(super) const WORK_PAUSED_DETAIL: &str = "Always decide and log: work is paused, so this card cannot run on its own and is refused instead of sent to Review. Wait for work to resume, or report what is ready in chat.";
-const PENDING_SWEEP_DETAIL: &str = "Always decide and log: pending proposals cannot wait in Review while always decide and log is active, so this card is refused back to its orchestrator. Decide another way or report what blocks it in chat.";
+const PENDING_SWEEP_DETAIL: &str = "Always decide and log: this proposal does not need the user's word, so it is refused back to its orchestrator instead of waiting in Review. Decide another way or report what blocks it in chat.";
 const BREADTH_CAP_DETAIL: &str = "This workstream already has the most sub-workstreams it may hold (8 that are not archived), so this create is refused, whatever approval it gets. Give the work to an existing sub-workstream, or ask the user to archive a finished one.";
 const DEPTH_CAP_DETAIL: &str = "Sub-workstreams go three levels deep at most, so this create is refused, whatever approval it gets. A sub-workstream asks its parent to split sideways into a sibling instead.";
 const PARENT_UNAVAILABLE_DETAIL: &str = "The workstream this create hangs under is archived or gone, so it is refused. Report what you meant to split off in chat.";
@@ -95,22 +93,28 @@ const UNDECLARED_REPOSITORY_DETAIL: &str = "Always decide and log: this workstre
 /// the card, its denial key and the words that say why.
 type Leftover = (ActionProposal, &'static str, Option<String>);
 
-/// Why a card the pass did not run is refused back to its orchestrator under "always decide and
-/// log" instead of waiting in Review. Total over `AutonomyRefusal`, so no unrun card leaks into
-/// the Review queue.
-fn decide_it_yourself(action: &Action, refusal: AutonomyRefusal) -> &'static str {
-    match refusal {
+/// Why a card the pass did not run is refused back, or `None` when it needs the user's word.
+fn decide_it_yourself(refusal: AutonomyRefusal) -> Option<&'static str> {
+    Some(match refusal {
         AutonomyRefusal::TurnCap => TURN_CAP_DETAIL,
-        AutonomyRefusal::UserWord => match action {
-            Action::TaskRevise(_) => REVISE_DETAIL,
-            Action::DecisionHold(_) => HOLD_DETAIL,
-            _ => USER_WORD_DETAIL,
-        },
+        AutonomyRefusal::UserWord => return None,
         AutonomyRefusal::PullRequest => PULL_REQUEST_DETAIL,
         AutonomyRefusal::ElevatedPermission => ELEVATED_PERMISSION_DETAIL,
         AutonomyRefusal::WorkItem => WORK_ITEM_DETAIL,
         AutonomyRefusal::NoUserOrigin | AutonomyRefusal::WebContentRead => WEB_CONTENT_DETAIL,
         AutonomyRefusal::UndeclaredRepository => UNDECLARED_REPOSITORY_DETAIL,
+    })
+}
+
+fn can_refuse_without_user(proposal: &ActionProposal) -> bool {
+    match serde_json::from_str::<Action>(&proposal.params_json) {
+        Ok(action) => action.authority() != ActionAuthority::UserWord,
+        Err(_) => {
+            !matches!(
+                proposal.kind,
+                ActionKind::WorkstreamUpdate | ActionKind::MemorySet | ActionKind::KnowledgeSet
+            ) && proposal.kind.authority() != ActionAuthority::UserWord
+        }
     }
 }
 
@@ -197,8 +201,8 @@ impl DaemonApi {
 
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
     /// returns how many it approved. A card it does not run stays pending for the user, except
-    /// under "always decide and log", where every unrun card that no standing grant takes is
-    /// refused back to its orchestrator with the reason so nothing waits in Review.
+    /// under "always decide and log", where unrun cards that do not need the user's word and that
+    /// no standing grant takes are refused back to their orchestrator with the reason.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
         let (policy, always_decide, may_execute, work_paused) =
             match self.store.orchestrator_settings() {
@@ -233,6 +237,7 @@ impl DaemonApi {
                         proposal.turn_id == turn_id
                             && proposal.state == ProposalState::Pending
                             && proposal.denial.is_none()
+                            && can_refuse_without_user(proposal)
                     })
                     .map(|proposal| (proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())))
                     .collect();
@@ -251,7 +256,8 @@ impl DaemonApi {
             }
         };
         // A turn that fetched web content acts on nothing on its own (DPES-1105 part 3b). Under
-        // "always decide and log", its pending cards are refused back without running standing grants.
+        // "always decide and log", cards not needing the user's word are refused back without
+        // running standing grants.
         if !authority.from_user {
             if always_decide {
                 let leftovers: Vec<Leftover> = proposals
@@ -261,6 +267,7 @@ impl DaemonApi {
                         proposal.turn_id == turn_id
                             && proposal.state == ProposalState::Pending
                             && proposal.denial.is_none()
+                            && can_refuse_without_user(proposal)
                     })
                     .map(|proposal| {
                         (
@@ -297,6 +304,9 @@ impl DaemonApi {
             let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
                 continue;
             };
+            if action.authority() == ActionAuthority::UserWord {
+                continue;
+            }
             // A repository the workstream does not declare is checked before the turn cap so the
             // refusal names the undeclared repository instead of telling the orchestrator to retry.
             match self.undeclared_repository_bound(&proposal, &action) {
@@ -338,11 +348,11 @@ impl DaemonApi {
                 let detail = match refusal {
                     // A full request outlasts the reply, so it is the cause named.
                     AutonomyRefusal::TurnCap if matches!(self.request_full(&action), Ok(true)) => {
-                        REQUEST_FULL_DETAIL
+                        Some(REQUEST_FULL_DETAIL)
                     }
-                    _ => decide_it_yourself(&action, refusal),
+                    _ => decide_it_yourself(refusal),
                 };
-                if always_decide {
+                if let (true, Some(detail)) = (always_decide, detail) {
                     leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
                 }
                 continue;
@@ -415,8 +425,8 @@ impl DaemonApi {
         ran
     }
 
-    /// Under "always decide and log", refuses every pre-existing pending proposal back to its
-    /// orchestrator without executing it so nothing stays in Review on startup or stance change.
+    /// Under "always decide and log", refuses pre-existing pending proposals that do not need the
+    /// user's word back to their orchestrator without executing them.
     /// Callers either run before IPC starts or already hold `idempotency_gate` (`settings.set`).
     pub(super) fn refuse_pending_proposals_for_always_decide(&self) {
         let Ok(settings) = self.store.orchestrator_settings() else {
@@ -433,7 +443,7 @@ impl DaemonApi {
         };
         let leftovers: Vec<Leftover> = pending
             .into_iter()
-            .filter(|proposal| proposal.denial.is_none())
+            .filter(|proposal| proposal.denial.is_none() && can_refuse_without_user(proposal))
             .map(|proposal| {
                 (
                     proposal,
@@ -472,7 +482,32 @@ impl DaemonApi {
     }
 
     fn deny_leftovers(&self, leftovers: Vec<Leftover>, actor: &str) {
+        let Ok(pending) = self.store.pending_action_proposals(usize::MAX) else {
+            self.config
+                .diagnostics
+                .warn(LOG, "always_decide_pending_sweep_unread", &[]);
+            return;
+        };
+        let by_id: std::collections::BTreeMap<_, _> = pending
+            .iter()
+            .map(|proposal| (&proposal.id, proposal))
+            .collect();
+        let mut protected = std::collections::BTreeSet::new();
+        for proposal in pending.iter().filter(|p| !can_refuse_without_user(p)) {
+            let mut parent = proposal.depends_on.as_ref();
+            while let Some(id) = parent {
+                if !protected.insert(id.clone()) {
+                    break;
+                }
+                parent = by_id
+                    .get(id)
+                    .and_then(|proposal| proposal.depends_on.as_ref());
+            }
+        }
         for (proposal, denial, detail) in leftovers {
+            if protected.contains(&proposal.id) {
+                continue;
+            }
             if let Ok(denied) =
                 self.store
                     .deny_action_proposal(&proposal.id, denial, detail.as_deref(), actor)

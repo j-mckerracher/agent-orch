@@ -72,7 +72,7 @@ export const QUESTION_STANCE_OPTIONS: readonly StanceOption[] = [
   {
     value: "always_decide",
     label: "Always decide and log",
-    detail: "Orchestrators answer worker questions themselves, log every decision, and never escalate to Review & Decisions.",
+    detail: "Orchestrators answer worker questions themselves and log every decision. Actions needing your approval wait in Review & Decisions; other unrun actions are refused back.",
   },
 ];
 
