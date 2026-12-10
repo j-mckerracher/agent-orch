@@ -256,13 +256,16 @@ describe("workstream repositories", () => {
     expect(addableRepositories([], registered).map((row) => row.id)).toEqual([A, B]);
   });
 
-  it("flags a linked worktree by its daemon flag or a worktree folder above it, and keeps a repository named worktrees", () => {
+  it("flags a linked worktree by its daemon flag or known pool container, and keeps primary checkouts under a generic worktrees folder", () => {
     expect(isWorktreeProject({ id: "/work/alpha-wt", root_state: "linked_worktree" })).toBe(true);
     expect(isWorktreeProject({ id: "/Users/me/.treehouse/motif-mcao-2e14bb/12/motif-mcao" })).toBe(true);
-    expect(isWorktreeProject({ id: "/work/alpha/worktrees/fix-parser/" })).toBe(true);
+    expect(isWorktreeProject({ id: "/Users/me/.local/share/agent-orch/worktrees/t-1/" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.claude/worktrees/fix-parser/" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.git/worktrees/slot-1" })).toBe(true);
     expect(isWorktreeProject({ id: "/work/alpha/.Worktrees/fix" })).toBe(true);
     expect(isWorktreeProject({ id: "/work/alpha/.worktrees/fix" })).toBe(true);
     expect(isWorktreeProject({ id: "C:\\src\\alpha\\.treehouse\\slot-3" })).toBe(true);
+    expect(isWorktreeProject({ id: "/code/worktrees/service" })).toBe(false);
     expect(isWorktreeProject({ id: "/work/worktrees" })).toBe(false);
     expect(isWorktreeProject({ id: "C:\\work\\worktrees\\" })).toBe(false);
     expect(isWorktreeProject({ id: A, root_state: "not_git" })).toBe(false);
@@ -273,12 +276,13 @@ describe("workstream repositories", () => {
       { id: A },
       { id: "/work/alpha-wt", root_state: "linked_worktree" },
       { id: "/work/alpha/.treehouse/slot-3" },
-      { id: "/work/alpha/worktrees/fix" },
+      { id: "/work/alpha/.claude/worktrees/fix" },
+      { id: "/code/worktrees/service" },
       { id: "/work/worktrees" },
       { id: B },
       { id: "/work/gone", archived: true },
     ];
-    expect(selectableRepositories(rows).map((row) => row.id)).toEqual([A, "/work/worktrees", B]);
+    expect(selectableRepositories(rows).map((row) => row.id)).toEqual([A, "/code/worktrees/service", "/work/worktrees", B]);
   });
 
   it("filters repositories by folder name or path, ignoring case and surrounding spaces, and keeps them all for a blank query", () => {

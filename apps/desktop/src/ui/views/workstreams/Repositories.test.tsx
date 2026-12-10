@@ -347,23 +347,25 @@ describe("New workstream dialog repositories", () => {
     expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
   });
 
-  it("leaves linked worktrees out of the repositories the dialog offers", async () => {
+  it("leaves linked worktrees out of the repositories the dialog offers while keeping primary checkouts beneath a generic worktrees folder", async () => {
     const fake = daemon();
     fake.projects = [
       { id: A },
       { id: B },
+      { id: "/code/worktrees/service" },
       { id: "/work/linked-one", root_state: "linked_worktree" },
       { id: "/work/alpha/.treehouse/slot-3" },
-      { id: "/work/beta/worktrees/fix-parser" },
+      { id: "/work/beta/.claude/worktrees/fix-parser" },
     ];
     const user = await mount(fake);
     await screen.findAllByTestId("ws-row");
     await user.click(screen.getByRole("button", { name: "+ New workstream" }));
     const dialog = await screen.findByRole("dialog", { name: "New workstream" });
     await within(dialog).findByRole("searchbox", { name: "Filter repositories" });
-    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(3);
     expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
     expect(within(dialog).getByRole("checkbox", { name: /beta/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: /service/ })).toBeInTheDocument();
     expect(within(dialog).queryByRole("checkbox", { name: /linked-one/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("checkbox", { name: /slot-3/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("checkbox", { name: /fix-parser/ })).not.toBeInTheDocument();
