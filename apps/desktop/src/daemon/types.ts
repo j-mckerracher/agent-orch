@@ -325,6 +325,10 @@ export interface ProjectDefaultsWire {
   cloud_execution?: boolean;
   /** DPES-1296. Whether the project's tasks may overflow to the cloud; a save without it keeps the stored value. Absent from older daemons. */
   cloud_overflow?: boolean;
+  /** Check commands detected from the repository root's manifests; `[]` when none are recognized. Read-only: never sent back. Absent from older daemons. */
+  suggested_checks?: string[][];
+  /** Whether a stored defaults row exists for the project; `projects.set_defaults` always answers true. Read-only: never sent back. Absent from older daemons. */
+  configured?: boolean;
 }
 
 /** `projects.get_defaults` and `projects.set_defaults` result. */

@@ -1508,6 +1508,10 @@ export interface ProjectDefaults {
   cloudExecution?: boolean;
   /** Whether the project's tasks may overflow to the cloud. Absent from a daemon that cannot change it. */
   cloudOverflow?: boolean;
+  /** Check commands the repository's root manifests suggest. Read-only: never sent back. Absent from a daemon that does not send them. */
+  suggestedChecks?: string[][];
+  /** Whether defaults are saved for this repository. Read-only: never sent back. Absent from a daemon that does not send it. */
+  configured?: boolean;
 }
 export interface ProjectDefaultsReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */

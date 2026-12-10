@@ -718,7 +718,17 @@ function fixtureBrief(nowMs: number): Brief {
 
 /** One fixture project per mode. A fixture id not listed here reads as `local-only`, like a daemon project with no row. */
 export const FIXTURE_PROJECT_DEFAULTS: Readonly<Record<string, ProjectDefaults>> = {
-  "fixture:project-alpha": { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null },
+  "fixture:project-alpha": {
+    mode: "local-only",
+    baseBranch: null,
+    branchPrefix: null,
+    checks: [],
+    mergeMethod: "squash",
+    agent: null,
+    rules: null,
+    suggestedChecks: [["cargo", "test"]],
+    configured: false,
+  },
   "fixture:project-beta": {
     mode: "direct-pr",
     baseBranch: "main",

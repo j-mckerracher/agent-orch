@@ -16,6 +16,7 @@ const DAEMON = { kind: "daemon", id: "D2" } as const;
 const SAVED: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null };
 const SECTION = "Defaults for this repository";
 const SAVE = "Save repository defaults";
+const SUGGESTED_HINT = "Suggested from this repository. Save to apply, edit it, or add more.";
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -226,6 +227,39 @@ describe("project defaults section", () => {
     await user.type(box, "Always run tests.");
     await user.click(saveButton());
     expect(set).toHaveBeenCalledWith(PROJECT, { ...SAVED, rules: "Always run tests." });
+  });
+
+  it("project_detail_defaults_pre_fills_the_detected_check_for_a_repository_never_saved", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, suggestedChecks: [["cargo", "test"]], configured: false }), set));
+    const first = await screen.findByRole("textbox", { name: "Check command 1" });
+    expect(first).toHaveValue("cargo test");
+    expect(screen.getByText(SUGGESTED_HINT)).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Pull request, full verification (no-mistakes)" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+    await user.type(first, " --all");
+    expect(screen.queryByText(SUGGESTED_HINT)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add check command" }));
+    await user.type(screen.getByRole("textbox", { name: "Check command 2" }), "npm run lint");
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ mode: "no-mistakes", checks: [["cargo", "test", "--all"], ["npm", "run", "lint"]] }));
+  });
+
+  it("project_detail_defaults_fills_the_detected_check_when_a_configured_repository_switches_to_no_mistakes", async () => {
+    const user = await page(source(answering({ ...SAVED, suggestedChecks: [["npm", "test"]], configured: true }), vi.fn()));
+    await screen.findByRole("region", { name: SECTION });
+    expect(screen.getByText("No checks. Full verification needs at least one.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use default check" })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Pull request, full verification (no-mistakes)" }));
+    expect(screen.getByRole("textbox", { name: "Check command 1" })).toHaveValue("npm test");
+    expect(screen.getByText(SUGGESTED_HINT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use default check" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove check command 1" }));
+    expect(screen.queryByText(SUGGESTED_HINT)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Use default check" }));
+    expect(screen.getByRole("textbox", { name: "Check command 1" })).toHaveValue("npm test");
+    expect(screen.getByText(SUGGESTED_HINT)).toBeInTheDocument();
   });
 });
 

@@ -17,11 +17,13 @@ import {
   draftOf,
   isSafeBranchName,
   isSafePrefix,
+  isUsingSuggestedChecks,
   saveFailureText,
   splitCommand,
   validateDraft,
   type DefaultsDraft,
 } from "./projectDefaults";
+import type { ProjectDefaults } from "./types";
 
 const PROJECT = "/work/repo";
 const WIRE: ProjectDefaultsWire = {
@@ -33,6 +35,7 @@ const WIRE: ProjectDefaultsWire = {
   agent: null,
 };
 const DRAFT: DefaultsDraft = { mode: "direct-pr", baseBranch: "", branchPrefix: "", checks: ["cargo test"], mergeMethod: "squash", agent: "", rules: "" };
+const SAVED_EMPTY: ProjectDefaults = { mode: "local-only", baseBranch: null, branchPrefix: null, checks: [], mergeMethod: "squash", agent: null, rules: null };
 
 const stops: Array<() => void> = [];
 afterEach(() => {
@@ -94,6 +97,30 @@ describe("project defaults checks", () => {
     const saved = FIXTURE_PROJECT_DEFAULTS["fixture:project-gamma"]!;
     expect(defaultsOf(draftOf(saved))).toEqual(saved);
   });
+
+  it("project_defaults_draft_pre_fills_detected_checks_only_before_the_repository_is_configured", () => {
+    const detected: ProjectDefaults = { ...SAVED_EMPTY, suggestedChecks: [["cargo", "test"]] };
+    expect(draftOf({ ...detected, configured: false }).checks).toEqual(["cargo test"]);
+    expect(draftOf(detected).checks).toEqual(["cargo test"]);
+    expect(draftOf({ ...detected, configured: true }).checks).toEqual([]);
+    expect(draftOf({ ...detected, checks: [["npm", "run", "lint"]], configured: false }).checks).toEqual(["npm run lint"]);
+  });
+
+  it("project_defaults_detected_checks_count_as_unsaved_until_edited_or_saved", () => {
+    const detected: ProjectDefaults = { ...SAVED_EMPTY, suggestedChecks: [["cargo", "test"]] };
+    const draft = draftOf(detected);
+    expect(isUsingSuggestedChecks(detected, draft)).toBe(true);
+    expect(isUsingSuggestedChecks(detected, { ...draft, checks: ["cargo test --all"] })).toBe(false);
+    expect(isUsingSuggestedChecks(detected, { ...draft, checks: [] })).toBe(false);
+    expect(isUsingSuggestedChecks({ ...detected, checks: [["cargo", "test"]] }, draft)).toBe(false);
+  });
+
+  it("project_defaults_saving_a_detected_draft_sends_its_checks_and_none_of_the_detected_fields", () => {
+    const saved = defaultsOf(draftOf({ ...SAVED_EMPTY, suggestedChecks: [["cargo", "test"]], configured: false }));
+    expect(saved.checks).toEqual([["cargo", "test"]]);
+    expect(saved).not.toHaveProperty("suggestedChecks");
+    expect(saved).not.toHaveProperty("configured");
+  });
 });
 
 describe("live project defaults source", () => {
@@ -111,6 +138,13 @@ describe("live project defaults source", () => {
       rules: null,
     });
     expect(fake.callsTo("projects.get_defaults")).toEqual([{ method: "projects.get_defaults", params: { project_id: PROJECT } }]);
+  });
+
+  it("project_defaults_live_read_maps_the_detected_checks_and_the_configured_flag", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.get_defaults", { defaults: { ...WIRE, checks: [], suggested_checks: [["cargo", "test"]], configured: false } });
+    const result = await (await liveSource(fake)).get(PROJECT);
+    expect(result).toMatchObject({ status: "ok", data: { checks: [], suggestedChecks: [["cargo", "test"]], configured: false } });
   });
 
   it("project_defaults_live_reads_a_daemon_without_the_method_as_unsupported", async () => {
@@ -221,6 +255,15 @@ describe("live project defaults source", () => {
     await source.set(PROJECT, defaultsOf(DRAFT));
     const keys = fake.callsTo("projects.set_defaults").map((call) => (call.params as { idempotency_key: string }).idempotency_key);
     expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("project_defaults_detected_checks_and_configured_flag_never_reach_the_daemon", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("projects.set_defaults", { defaults: WIRE });
+    await (await liveSource(fake)).set(PROJECT, { ...defaultsOf(DRAFT), suggestedChecks: [["cargo", "test"]], configured: true });
+    const params = fake.callsTo("projects.set_defaults")[0]?.params;
+    expect(params).not.toHaveProperty("suggested_checks");
+    expect(params).not.toHaveProperty("configured");
   });
 });
 
