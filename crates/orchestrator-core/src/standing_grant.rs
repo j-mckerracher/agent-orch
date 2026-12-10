@@ -420,6 +420,14 @@ mod tests {
             ActionKind::WorkstreamPrioritize,
             // Autonomous on the user's word: it stops a watch and needs no standing grant.
             ActionKind::PullRequestStopWatch,
+            // The queue and plan kinds run on their own, and none is grantable yet: no standing
+            // grant covers them until the user widens the allowlist on purpose.
+            ActionKind::TaskSteer,
+            ActionKind::TaskRecover,
+            ActionKind::WorkstreamSplitTask,
+            ActionKind::WorkstreamCombineTasks,
+            ActionKind::WorkstreamReassignTask,
+            ActionKind::WorkstreamSetTaskPolicy,
         ];
         for kind in ActionKind::ALL {
             let never = NEVER_GRANTABLE.contains(&kind.as_str());

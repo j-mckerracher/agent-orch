@@ -9,7 +9,7 @@
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::orchestrator_action::{parse_block, Action, BlockScope};
 use orchestrator_core::permission::TASK_DEFAULT_PERMISSION;
-use orchestrator_core::task::{Attempt, AuditEvent};
+use orchestrator_core::task::{Attempt, AuditEvent, Session, SessionState, WaitReason};
 use orchestrator_store::{ConversationTarget, ProposalState, TurnBlock, TurnPermission};
 
 use super::actions::{project_code, task_denial, with_default_task_permission};
@@ -1981,4 +1981,366 @@ fn a_cloud_proposal_naming_a_harness_the_protocol_refuses_is_denied_at_approval(
     assert_failed(&result, "action_denied");
     assert_eq!(result["proposal"]["denial"], "contract_invalid");
     assert_eq!(task_count(&api), 0);
+}
+
+/// A second repository, for the tests that filter a bulk cancel by repository.
+const GAMMA: &str = "/private/canary-root/gamma";
+
+/// A queued task in `project`, submitted as `submit_queued` submits one for ALPHA.
+fn submit_queued_in(api: &DaemonApi, project: &str, key: &str) -> String {
+    let submitted = call(
+        api,
+        "tasks.submit",
+        json!({
+            "idempotency_key": key,
+            "contract": {
+                "execution_target": "local",
+                "project_id": project,
+                "parent_id": null,
+                "objective": key,
+                "kind": "Implement",
+                "agent": "codex",
+                "dependencies": [],
+                "verification": "None",
+                "delivery": "ReportOnly",
+                "autonomy": "WorkspaceWrites",
+                "max_retries": 1,
+                "max_repairs": 1,
+                "profile": "standard",
+                "permission": null
+            }
+        }),
+    )
+    .unwrap();
+    submitted["contract"]["id"].as_str().unwrap().to_owned()
+}
+
+/// With no filter, `task.cancel_open` cancels every open task (queued and verifying), leaves the
+/// failed and the cancelled ones alone, and reports how many it cancelled.
+#[test]
+fn cancel_open_cancels_every_open_task_and_leaves_the_finished_ones() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let queued = submit_queued(&api, "s-queued", "Queued work");
+    let verifying = verifying_task(&api, "s-verifying");
+    let failed = failed_task(&api, "s-failed");
+    let cancelled = submit_queued(&api, "s-cancelled", "Cancelled work");
+    call(
+        &api,
+        "tasks.cancel",
+        json!({"task_id": cancelled, "idempotency_key": "c-done"}),
+    )
+    .unwrap();
+    let ids = propose(&api, "t-all", r#"{"kind": "task.cancel_open"}"#);
+
+    let result = resolve(&api, &ids[0], "approve", "k-all").unwrap();
+    assert_executed(&result, "cancelled=2");
+    assert_eq!(api.store.get(&queued).unwrap().state, TaskState::Cancelled);
+    assert_eq!(
+        api.store.get(&verifying).unwrap().state,
+        TaskState::Cancelled
+    );
+    assert_eq!(api.store.get(&failed).unwrap().state, TaskState::Failed);
+    assert_eq!(
+        api.store.get(&cancelled).unwrap().state,
+        TaskState::Cancelled
+    );
+}
+
+/// `task.cancel_open` keeps to the repository, the workstream and the states it names.
+#[test]
+fn cancel_open_keeps_to_the_repository_workstream_and_states_it_names() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    register_project(&api, GAMMA);
+    let linked = submit_queued(&api, "f-linked", "Linked work");
+    let loose = submit_queued(&api, "f-loose", "Loose work");
+    let other_repository = submit_queued_in(&api, GAMMA, "f-gamma");
+    let verifying = verifying_task(&api, "f-verifying");
+    let workstream = create_workstream(&api, "Filtered", "f-ws");
+    link_task(&api, &workstream, &linked, "f-link");
+
+    let ids = propose(
+        &api,
+        "t-repo",
+        &format!(
+            r#"{{"kind": "task.cancel_open", "project": "{}", "states": ["queued"]}}"#,
+            project_code(GAMMA)
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-repo").unwrap();
+    assert_executed(&result, "cancelled=1");
+    assert_eq!(
+        api.store.get(&other_repository).unwrap().state,
+        TaskState::Cancelled
+    );
+    assert_eq!(api.store.get(&linked).unwrap().state, TaskState::Queued);
+
+    let ids = propose(
+        &api,
+        "t-ws",
+        &format!(
+            r#"{{"kind": "task.cancel_open", "workstream_id": "{workstream}", "states": ["queued"]}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-ws").unwrap();
+    assert_executed(&result, "cancelled=1");
+    assert_eq!(api.store.get(&linked).unwrap().state, TaskState::Cancelled);
+    assert_eq!(api.store.get(&loose).unwrap().state, TaskState::Queued);
+
+    let ids = propose(
+        &api,
+        "t-state",
+        r#"{"kind": "task.cancel_open", "states": ["verifying"]}"#,
+    );
+    let result = resolve(&api, &ids[0], "approve", "k-state").unwrap();
+    assert_executed(&result, "cancelled=1");
+    assert_eq!(
+        api.store.get(&verifying).unwrap().state,
+        TaskState::Cancelled
+    );
+    assert_eq!(api.store.get(&loose).unwrap().state, TaskState::Queued);
+}
+
+/// A workstream's `task.cancel_open` names no task outside its own workstream, even one it names
+/// no workstream for.
+#[test]
+fn a_workstream_cancel_open_stays_in_its_own_workstream() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let own = create_workstream(&api, "Own", "w-own");
+    let other = create_workstream(&api, "Other", "w-other");
+    let mine = submit_queued(&api, "w-mine", "My work");
+    let loose = submit_queued(&api, "w-loose", "Loose work");
+    let theirs = submit_queued(&api, "w-theirs", "Their work");
+    link_task(&api, &own, &mine, "w-link-own");
+    link_task(&api, &other, &theirs, "w-link-other");
+
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(own),
+        "w-turn",
+        PermissionLevel::Restricted,
+        r#"{"kind": "task.cancel_open"}"#,
+    );
+    let result = resolve(&api, &ids[0], "approve", "w-k").unwrap();
+    assert_executed(&result, "cancelled=1");
+    assert_eq!(api.store.get(&mine).unwrap().state, TaskState::Cancelled);
+    assert_eq!(api.store.get(&loose).unwrap().state, TaskState::Queued);
+    assert_eq!(api.store.get(&theirs).unwrap().state, TaskState::Queued);
+}
+
+/// `task.interrupt` and `task.steer` need a running worker and `task.recover` needs a running or
+/// waiting one. Without a live worker a queued task is refused as a conflict, and a waiting task
+/// takes the recovery text under the execution key.
+#[test]
+fn interrupt_steer_and_recover_act_on_their_task_or_refuse_it() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let queued = submit_queued(&api, "r-queued", "Queued work");
+    let ids = propose(&api, "r-interrupt", &task_action("task.interrupt", &queued));
+    assert_failed(
+        &resolve(&api, &ids[0], "approve", "r-k1").unwrap(),
+        "conflict",
+    );
+    let ids = propose(
+        &api,
+        "r-steer",
+        &format!(r#"{{"kind": "task.steer", "task_id": "{queued}", "text": "Use main."}}"#),
+    );
+    assert_failed(
+        &resolve(&api, &ids[0], "approve", "r-k2").unwrap(),
+        "conflict",
+    );
+    let ids = propose(
+        &api,
+        "r-recover",
+        &format!(r#"{{"kind": "task.recover", "task_id": "{queued}", "text": "Resume."}}"#),
+    );
+    assert_failed(
+        &resolve(&api, &ids[0], "approve", "r-k3").unwrap(),
+        "conflict",
+    );
+    assert_eq!(api.store.get(&queued).unwrap().state, TaskState::Queued);
+
+    let waiting = waiting_claude_task(&api, "r-waiting");
+    let ids = propose(
+        &api,
+        "r-recover-waiting",
+        &format!(
+            r#"{{"kind": "task.recover", "task_id": "{waiting}", "text": "Resume the export test."}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "r-k4").unwrap();
+    assert_executed(&result, &waiting);
+    assert_eq!(api.store.get(&waiting).unwrap().state, TaskState::Waiting);
+    assert!(api
+        .store
+        .task_message_queued(&idempotency::stable_id("action", &ids[0]))
+        .unwrap());
+}
+
+/// `workstream.split_task` replaces a queued task with linked parts, and its result names the first.
+#[test]
+fn a_split_action_replaces_a_queued_task_with_linked_parts() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Plan", "p-ws");
+    let task = submit_queued(&api, "p-task", "Big work");
+    link_task(&api, &workstream, &task, "p-link");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "p-turn",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.split_task", "workstream_id": "{workstream}", "task_id": "{task}", "objectives": ["First half.", "Second half."]}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "p-k").unwrap();
+    let first = result["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_executed(&result, &first);
+    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Cancelled);
+    assert_eq!(
+        api.store.get(&first).unwrap().contract.objective,
+        "First half."
+    );
+    let link = api.store.workstream_task_link(&first).unwrap().unwrap();
+    assert_eq!(link.workstream_id, workstream);
+    assert_eq!(task_count(&api), 3);
+}
+
+/// `workstream.combine_tasks` replaces the queued tasks it names with one linked task.
+#[test]
+fn a_combine_action_merges_queued_tasks_into_one_linked_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Plan", "c-ws");
+    let first = submit_queued(&api, "c-first", "Part one");
+    let second = submit_queued(&api, "c-second", "Part two");
+    link_task(&api, &workstream, &first, "c-link-1");
+    link_task(&api, &workstream, &second, "c-link-2");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "c-turn",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.combine_tasks", "workstream_id": "{workstream}", "task_ids": ["{first}", "{second}"], "objective": "Do both parts."}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "c-k").unwrap();
+    let combined = result["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_executed(&result, &combined);
+    assert_eq!(api.store.get(&first).unwrap().state, TaskState::Cancelled);
+    assert_eq!(api.store.get(&second).unwrap().state, TaskState::Cancelled);
+    assert_eq!(
+        api.store.get(&combined).unwrap().contract.objective,
+        "Do both parts."
+    );
+    let link = api.store.workstream_task_link(&combined).unwrap().unwrap();
+    assert_eq!(link.workstream_id, workstream);
+}
+
+/// `workstream.remove_task` cancels a queued task and unlinks it from its workstream.
+#[test]
+fn a_remove_task_action_cancels_and_unlinks_a_queued_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Plan", "m-ws");
+    let task = submit_queued(&api, "m-task", "Drop me");
+    link_task(&api, &workstream, &task, "m-link");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "m-turn",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.remove_task", "workstream_id": "{workstream}", "task_id": "{task}"}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "m-k").unwrap();
+    assert_executed(&result, &task);
+    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Cancelled);
+    assert!(api.store.workstream_task_link(&task).unwrap().is_none());
+}
+
+/// `workstream.reassign_task` and `workstream.set_task_policy` each replace a failed task with a new
+/// one that carries the change, and leave the failed task as history.
+#[test]
+fn reassign_and_set_policy_actions_replace_a_failed_task_with_the_change() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let workstream = create_workstream(&api, "Plan", "x-ws");
+    let failed = failed_task(&api, "x-failed");
+    link_task(&api, &workstream, &failed, "x-link");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "x-turn",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.reassign_task", "workstream_id": "{workstream}", "task_id": "{failed}", "agent": "claude-code"}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "x-k1").unwrap();
+    let reassigned = result["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_executed(&result, &reassigned);
+    assert_eq!(
+        api.store.get(&reassigned).unwrap().contract.agent,
+        "claude-code"
+    );
+    assert_eq!(api.store.get(&failed).unwrap().state, TaskState::Failed);
+
+    let other = failed_task(&api, "x-other");
+    link_task(&api, &workstream, &other, "x-link-other");
+    let ids = propose_in(
+        &api,
+        &ConversationTarget::Workstream(workstream.clone()),
+        "x-turn-2",
+        PermissionLevel::Restricted,
+        &format!(
+            r#"{{"kind": "workstream.set_task_policy", "workstream_id": "{workstream}", "task_id": "{other}", "max_retries": 2}}"#
+        ),
+    );
+    let result = resolve(&api, &ids[0], "approve", "x-k2").unwrap();
+    let retried = result["proposal"]["result_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_executed(&result, &retried);
+    assert_eq!(api.store.get(&retried).unwrap().contract.max_retries, 2);
+}
+
+/// A task whose Claude Code worker is waiting. Claude Code resumes at every level a task names, so
+/// the recovery is accepted; Codex at Auto is not (`resume_refusal`).
+fn waiting_claude_task(api: &DaemonApi, key: &str) -> String {
+    let id = running_task(api, key);
+    api.store
+        .add_session(
+            &id,
+            &Session {
+                id: "session-1".into(),
+                attempt_id: "attempt-1".into(),
+                adapter: "claude-code".into(),
+                state: SessionState::Spawning,
+            },
+        )
+        .unwrap();
+    api.store
+        .update_session_state(&id, "session-1", SessionState::Running)
+        .unwrap();
+    api.store
+        .enter_waiting(&id, "attempt-1", "session-1", WaitReason::Blocker, &[])
+        .unwrap();
+    id
 }

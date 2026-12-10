@@ -32,7 +32,11 @@ use orchestrator_store::{
 use super::authority::is_autonomous_actor;
 use super::knowledge::knowledge_owner;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
-use super::projects_defaults::envelope_for;
+use super::projects_defaults::{envelope_for, grant_denial};
+use super::workstream_plan::{
+    replacement_task_id, CombineTasksParams, ReassignTaskParams, RemoveTaskParams,
+    SetTaskPolicyParams, SplitTaskParams,
+};
 use super::workstreams::{
     AddObjectiveParams, CreateParams, GateParams, LinkTaskParams, RepositoryParams,
     ReviseObjectiveParams, UpdateParams,
@@ -217,6 +221,15 @@ enum Execution {
     AddRepository(RepositoryParams),
     RemoveRepository(RepositoryParams),
     Transfer(TransferParams),
+    CancelOpen(CancelOpenParams),
+    Interrupt(TaskKeyParams),
+    Steer(SteerParams),
+    Recover(RecoverParams),
+    SplitTask(PlanExec<SplitTaskParams>),
+    CombineTasks(PlanExec<CombineTasksParams>),
+    RemoveTask(RemoveTaskParams),
+    ReassignTask(PlanExec<ReassignTaskParams>),
+    SetTaskPolicy(PlanExec<SetTaskPolicyParams>),
 }
 
 /// A `task.propose`: the `tasks.submit` request it stands for, and the workstream
@@ -475,6 +488,42 @@ struct ReportParams {
     origin_proposal_id: String,
 }
 
+/// `task.cancel_open`: the bulk cancel's filters. In a workstream conversation the workstream is the
+/// proposal's own.
+#[derive(Serialize)]
+struct CancelOpenParams {
+    project_id: Option<String>,
+    workstream_id: Option<String>,
+    states: Option<Vec<String>>,
+    idempotency_key: String,
+}
+
+/// `task.steer`: the text for a task's running worker, with the conversation scope a conflict question
+/// about it is raised in.
+#[derive(Serialize)]
+struct SteerParams {
+    task_id: String,
+    text: String,
+    scope: String,
+    idempotency_key: String,
+}
+
+/// `task.recover`: the text a running or waiting worker resumes with, queued under the key, with the
+/// conversation scope a conflict question about it is raised in.
+#[derive(Serialize)]
+struct RecoverParams {
+    task_id: String,
+    text: String,
+    scope: String,
+    idempotency_key: String,
+}
+
+/// A plan change (`workstream.*`) with whether no user approved it, which its checks read.
+struct PlanExec<T> {
+    request: T,
+    unattended: bool,
+}
+
 impl Execution {
     /// The method the execution key is claimed under.
     fn method(&self) -> &'static str {
@@ -509,6 +558,15 @@ impl Execution {
             Self::AddRepository(_) => "workstreams.add_repository",
             Self::RemoveRepository(_) => "workstreams.remove_repository",
             Self::Transfer(_) => "workstreams.transfer_work",
+            Self::CancelOpen(_) => "tasks.cancel_open",
+            Self::Interrupt(_) => "tasks.interrupt",
+            Self::Steer(_) => "tasks.steer",
+            Self::Recover(_) => "tasks.recover",
+            Self::SplitTask(_) => "workstreams.split_task",
+            Self::CombineTasks(_) => "workstreams.combine_tasks",
+            Self::RemoveTask(_) => "workstreams.remove_task",
+            Self::ReassignTask(_) => "workstreams.reassign_task",
+            Self::SetTaskPolicy(_) => "workstreams.set_task_policy",
         }
     }
 
@@ -553,6 +611,15 @@ impl Execution {
                 serde_json::to_value(request)
             }
             Self::Transfer(request) => serde_json::to_value(request),
+            Self::CancelOpen(request) => serde_json::to_value(request),
+            Self::Interrupt(request) => serde_json::to_value(request),
+            Self::Steer(request) => serde_json::to_value(request),
+            Self::Recover(request) => serde_json::to_value(request),
+            Self::SplitTask(exec) => serde_json::to_value(&exec.request),
+            Self::CombineTasks(exec) => serde_json::to_value(&exec.request),
+            Self::RemoveTask(request) => serde_json::to_value(request),
+            Self::ReassignTask(exec) => serde_json::to_value(&exec.request),
+            Self::SetTaskPolicy(exec) => serde_json::to_value(&exec.request),
         };
         value.map_err(|_| RpcError::Internal)
     }
@@ -713,51 +780,13 @@ impl Execution {
                 {
                     return Err(RpcError::Conflict.into());
                 }
-                // Firstmate cutover step 3: if an undelivered user order is already queued on this
-                // task (and this execution key was not already queued/delivered), do not silently
-                // overwrite or race — pause behind an open decision question quoting both orders
-                // and interrupt a live worker so work stops until the user resolves it once.
-                if !api.store.task_message_queued(&request.idempotency_key)? {
-                    let pending = api.store.pending_replies(&request.task_id)?;
-                    if let Some(existing) = pending.iter().find(|reply| {
-                        matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage)
-                    }) {
-                        if task.state == TaskState::Running {
-                            if let Some(executor) = &api.executor {
-                                executor.interrupt_task(&request.task_id)?;
-                            }
-                        }
-                        let qid = question_id(&format!("conflict:{}", request.idempotency_key));
-                        let existing_excerpt: String = conflict_order_label(&existing.text)
-                            .chars()
-                            .take(120)
-                            .collect();
-                        let incoming_excerpt: String = request.text.chars().take(120).collect();
-                        let conflict_options = vec![
-                            orchestrator_core::question::QuestionOption::simple(
-                                conflict_order_label(&existing.text),
-                            ),
-                            orchestrator_core::question::QuestionOption::simple(
-                                request.text.clone(),
-                            ),
-                        ];
-                        let raised = api
-                            .ask_inner(
-                                &qid,
-                                Some(&request.task_id),
-                                Some(&request.scope),
-                                None,
-                                &format!(
-                                    "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
-                                    request.task_id, request.scope, existing_excerpt, incoming_excerpt
-                                ),
-                                &conflict_options,
-                                None,
-                                Some("order-conflict"),
-                            )
-                            .map_err(ActionError::from)?;
-                        return Ok(format!("question:{}", raised.id));
-                    }
+                if let Some(question) = api.order_conflict(
+                    &task,
+                    &request.idempotency_key,
+                    &request.text,
+                    &request.scope,
+                )? {
+                    return Ok(format!("question:{question}"));
                 }
                 match api.store.queue_task_message(
                     &request.task_id,
@@ -857,6 +886,74 @@ impl Execution {
                 )
                 .map(|routed| format!("request:{}", routed.id))
                 .map_err(coordinator_error),
+            Self::CancelOpen(request) => api
+                .cancel_open_tasks_inner(
+                    request.project_id.as_deref(),
+                    request.workstream_id.as_deref(),
+                    request.states.as_deref(),
+                    &request.idempotency_key,
+                )
+                .map_err(ActionError::from),
+            Self::Interrupt(request) => api
+                .interrupt_task_inner(&request.task_id)
+                .map(|_| request.task_id.clone())
+                .map_err(ActionError::from),
+            // The orchestrator's words reach the worker attributed to it, not to the user. A pending user
+            // order holds them back, as it holds a task message back (`order_conflict`).
+            Self::Steer(request) => {
+                let task = api.store.get(&request.task_id)?;
+                if let Some(question) = api.order_conflict(
+                    &task,
+                    &request.idempotency_key,
+                    &request.text,
+                    &request.scope,
+                )? {
+                    return Ok(format!("question:{question}"));
+                }
+                api.steer_task_inner(
+                    &request.task_id,
+                    &request.idempotency_key,
+                    &request.text,
+                    MessageAuthor::Orchestrator,
+                )
+                .map(|_| request.task_id.clone())
+                .map_err(ActionError::from)
+            }
+            Self::Recover(request) => {
+                let task = api.store.get(&request.task_id)?;
+                if let Some(question) = api.order_conflict(
+                    &task,
+                    &request.idempotency_key,
+                    &request.text,
+                    &request.scope,
+                )? {
+                    return Ok(format!("question:{question}"));
+                }
+                api.recover_task_inner(
+                    &request.task_id,
+                    &request.idempotency_key,
+                    &request.text,
+                    MessageAuthor::Orchestrator,
+                )
+                .map(|_| request.task_id.clone())
+                .map_err(ActionError::from)
+            }
+            Self::SplitTask(exec) => {
+                replacement_result(api.split_task_locked(&exec.request, exec.unattended))
+            }
+            Self::CombineTasks(exec) => {
+                replacement_result(api.combine_tasks_locked(&exec.request, exec.unattended))
+            }
+            Self::RemoveTask(request) => api
+                .remove_task_locked(request)
+                .map(|_| request.task_id.clone())
+                .map_err(ActionError::from),
+            Self::ReassignTask(exec) => {
+                replacement_result(api.reassign_task_locked(&exec.request, exec.unattended))
+            }
+            Self::SetTaskPolicy(exec) => {
+                replacement_result(api.set_task_policy_locked(&exec.request, exec.unattended))
+            }
             Self::Report(request) => api
                 .store
                 .record_coordinator_report_for_target(
@@ -994,6 +1091,64 @@ impl Execution {
                     .store
                     .routed_request(&request.request_id)?
                     .map(|routed| format!("request:{}", routed.id)));
+            }
+            // A bulk cancel that stopped mid-way is rerun: it cancels what is still open under the
+            // filters the user approved, and each finished task is skipped.
+            Self::CancelOpen(_) => return Ok(None),
+            // The worker is no longer running, which is what the interrupt is for.
+            Self::Interrupt(request) => {
+                return Ok(find_task(api, &request.task_id)?
+                    .filter(|task| task.state != TaskState::Running)
+                    .map(|_| request.task_id.clone()));
+            }
+            // A text is queued under the execution key, so the queue shows whether it went in.
+            Self::Steer(request) => {
+                return Ok(api
+                    .store
+                    .task_message_queued(&request.idempotency_key)?
+                    .then(|| request.task_id.clone()));
+            }
+            Self::Recover(request) => {
+                return Ok(api
+                    .store
+                    .task_message_queued(&request.idempotency_key)?
+                    .then(|| request.task_id.clone()));
+            }
+            Self::SplitTask(exec) => {
+                return replacement_effect(
+                    api,
+                    "workstreams.split_task",
+                    &exec.request.idempotency_key,
+                )
+            }
+            Self::CombineTasks(exec) => {
+                return replacement_effect(
+                    api,
+                    "workstreams.combine_tasks",
+                    &exec.request.idempotency_key,
+                )
+            }
+            Self::ReassignTask(exec) => {
+                return replacement_effect(
+                    api,
+                    "workstreams.reassign_task",
+                    &exec.request.idempotency_key,
+                )
+            }
+            Self::SetTaskPolicy(exec) => {
+                return replacement_effect(
+                    api,
+                    "workstreams.set_task_policy",
+                    &exec.request.idempotency_key,
+                )
+            }
+            // Gone from the workstream: unlinked, or linked to no workstream of this one.
+            Self::RemoveTask(request) => {
+                return Ok(api
+                    .store
+                    .workstream_task_link(&request.task_id)?
+                    .is_none_or(|link| link.workstream_id != request.workstream_id)
+                    .then(|| request.task_id.clone()));
             }
             Self::Report(request) => {
                 return Ok(api
@@ -1355,14 +1510,28 @@ fn cloud_harness_refused(propose: &ProposeTask) -> bool {
     propose.agent != "default" && !CLOUD_HARNESSES.contains(&propose.agent.as_str())
 }
 
-/// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task
-/// proposal can meet one. A grant never starts what the matcher would not have approved.
-fn card_only_code(proposal: &ActionProposal, policy: UnattendedTaskPolicy) -> Option<&'static str> {
-    match serde_json::from_str::<Action>(&proposal.params_json) {
-        Ok(Action::TaskPropose(propose)) => propose
+/// The refusal a grant-approved proposal meets when it must stay a card, or `None`. Only a task proposal or
+/// a plan change can meet one. A grant never starts what the matcher would not have approved.
+fn card_only_code(
+    api: &DaemonApi,
+    proposal: &ActionProposal,
+    policy: UnattendedTaskPolicy,
+) -> Result<Option<&'static str>, RpcError> {
+    let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+        return Ok(None);
+    };
+    match &action {
+        Action::TaskPropose(propose) => Ok(propose
             .card_only_refusal_with(policy)
-            .map(AutonomyRefusal::code),
-        _ => None,
+            .map(AutonomyRefusal::code)),
+        Action::WorkstreamSplitTask(_)
+        | Action::WorkstreamCombineTasks(_)
+        | Action::WorkstreamReassignTask(_)
+        | Action::WorkstreamSetTaskPolicy(_) => api
+            .plan_refusal(&action, policy)
+            .map(|refusal| refusal.map(AutonomyRefusal::code))
+            .map_err(|()| RpcError::Internal),
+        _ => Ok(None),
     }
 }
 
@@ -1578,6 +1747,38 @@ fn retry_effect(api: &DaemonApi, task_id: &str) -> Result<Option<String>, Action
     Ok(retried.then(|| task_id.to_owned()))
 }
 
+/// A plan change that replaces tasks is in place once its first replacement exists: the store writes
+/// every replacement and every cancel of one change in one transaction.
+fn replacement_effect(
+    api: &DaemonApi,
+    method: &str,
+    key: &str,
+) -> Result<Option<String>, ActionError> {
+    Ok(find_task(api, &replacement_task_id(method, key))?.map(|task| task.contract.id))
+}
+
+/// The result of a plan change that replaces tasks: the first task it made. Every change makes one.
+fn replacement_result(reply: Result<Value, RpcError>) -> Result<String, ActionError> {
+    reply?["created"][0]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| ActionError::from(RpcError::Internal))
+}
+
+/// Whether every task it names is linked to `workstream`.
+fn tasks_in_workstream(
+    api: &DaemonApi,
+    task_ids: &[String],
+    workstream: &str,
+) -> Result<bool, ActionError> {
+    for task_id in task_ids {
+        if !api.task_in_workstream(task_id, workstream)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A link's effect is in place when the task already serves the requested target.
 /// The destination, when this proposal's own transfer committed: the destination's history holds a
 /// revision the proposal's actor wrote, and every objective and task it names is in the
@@ -1622,20 +1823,102 @@ fn link_effect(api: &DaemonApi, request: &LinkTaskParams) -> Result<Option<Strin
 }
 
 impl DaemonApi {
-    /// The contract refusal a pending `task.propose` meets on approve: a promotion whose scout moved on, or a dependency that is gone. Local reads only.
-    /// `None` for any other proposal.
+    /// The contract refusal a pending proposal meets on approve: a promotion whose scout moved on, a
+    /// dependency that is gone, or a plan change whose replacement the chat envelope does not grant.
+    /// Local reads only. `None` for any other proposal.
     pub(super) fn recheck_proposal_contract(
         &self,
         proposal: &ActionProposal,
     ) -> Result<Option<orchestrator_core::task_envelope::Denial>, RpcError> {
-        Ok(
-            match serde_json::from_str::<Action>(&proposal.params_json) {
-                Ok(Action::TaskPropose(propose)) => {
-                    task_denial(&self.store, self.project_roots.as_ref(), &propose)
-                }
-                _ => None,
-            },
-        )
+        let Ok(action) = serde_json::from_str::<Action>(&proposal.params_json) else {
+            return Ok(None);
+        };
+        match &action {
+            Action::TaskPropose(propose) => Ok(task_denial(
+                &self.store,
+                self.project_roots.as_ref(),
+                propose,
+            )),
+            Action::WorkstreamSplitTask(_)
+            | Action::WorkstreamCombineTasks(_)
+            | Action::WorkstreamReassignTask(_)
+            | Action::WorkstreamSetTaskPolicy(_) => self.plan_envelope_denial(&action),
+            _ => Ok(None),
+        }
+    }
+
+    /// The envelope's refusal of the replacement a plan change makes: its delivery and execution target must
+    /// be granted for the project of the task it replaces.
+    fn plan_envelope_denial(
+        &self,
+        action: &Action,
+    ) -> Result<Option<orchestrator_core::task_envelope::Denial>, RpcError> {
+        let Some(shape) = self.plan_shape(action).map_err(map_store_error)? else {
+            return Ok(None);
+        };
+        let envelope = envelope_for(&self.store, Some(&shape.project_id), shape.kind)
+            .map_err(map_store_error)?;
+        Ok(grant_denial(
+            &envelope,
+            shape.delivery,
+            shape.execution_target,
+        ))
+    }
+
+    /// The pending-order check a task message makes before its text queues (firstmate cutover step 3). When an
+    /// undelivered user order already waits on the task, the text is not queued: a live worker is interrupted,
+    /// and a conflict question quoting both orders is raised for the user. Returns the question's id, or `None`
+    /// when the text may queue. `task.message`, `task.steer` and `task.recover` all meet it.
+    fn order_conflict(
+        &self,
+        task: &TaskRecord,
+        key: &str,
+        text: &str,
+        scope: &str,
+    ) -> Result<Option<String>, ActionError> {
+        if self.store.task_message_queued(key)? {
+            return Ok(None);
+        }
+        let pending = self.store.pending_replies(&task.contract.id)?;
+        let Some(existing) = pending
+            .iter()
+            .find(|reply| matches!(reply.kind, orchestrator_store::ReplyKind::UserMessage))
+        else {
+            return Ok(None);
+        };
+        if task.state == TaskState::Running {
+            if let Some(executor) = &self.executor {
+                executor.interrupt_task(&task.contract.id)?;
+            }
+        }
+        let qid = question_id(&format!("conflict:{key}"));
+        let existing_excerpt: String = conflict_order_label(&existing.text)
+            .chars()
+            .take(120)
+            .collect();
+        let incoming_excerpt: String = text.chars().take(120).collect();
+        let conflict_options = vec![
+            orchestrator_core::question::QuestionOption::simple(conflict_order_label(
+                &existing.text,
+            )),
+            orchestrator_core::question::QuestionOption::simple(text.to_owned()),
+        ];
+        let raised = self
+            .ask_inner(
+                &qid,
+                Some(&task.contract.id),
+                Some(scope),
+                None,
+                &format!(
+                    "Conflicting orders for task {} (from {}): existing \"{}\" vs incoming \"{}\". Reply with the instruction to apply.",
+                    task.contract.id, scope, existing_excerpt, incoming_excerpt
+                ),
+                &conflict_options,
+                None,
+                Some("order-conflict"),
+            )
+            .map_err(ActionError::from)?;
+        Ok(Some(raised.id))
     }
 
     /// Writes the decision-log row of one resolution of a proposal: what was decided, by whom and
@@ -1966,7 +2249,7 @@ impl DaemonApi {
                 Some(code) => Some(code),
                 None => match self.grant_scope_stop_code(id, proposal)? {
                     Some(code) => Some(code),
-                    None => card_only_code(proposal, self.unattended_policy()?),
+                    None => card_only_code(self, proposal, self.unattended_policy()?)?,
                 },
             },
             None => None,
@@ -1983,16 +2266,16 @@ impl DaemonApi {
         let autonomous = is_autonomous_actor(&approver);
         // No user watched a grant's or the orchestrator's own approval: it runs unattended.
         let unattended = autonomous || grant_id.is_some();
-        if unattended {
-            if self
+        if unattended
+            && !proposal.kind.allowed_while_work_paused()
+            && self
                 .store
                 .orchestrator_settings()
                 .map_err(map_store_error)?
                 .work_paused
-            {
-                // Leave the approved proposal deferred until work resumes.
-                return Ok(());
-            }
+        {
+            // Paused work defers this unattended run. The kinds that stop or hold work run anyway.
+            return Ok(());
         }
         // A claimed key means the execution began before. It is finished, not started anew, so the
         // authority check, which is for a new execution only, does not apply to it.
@@ -2290,6 +2573,20 @@ impl DaemonApi {
             Execution::Report(request) => {
                 request.target == CoordinatorTarget::Workstream(workstream.to_owned())
             }
+            Execution::CancelOpen(request) => request.workstream_id.as_deref() == Some(workstream),
+            Execution::Interrupt(request) => {
+                self.task_in_workstream(&request.task_id, workstream)?
+            }
+            Execution::Steer(request) => self.task_in_workstream(&request.task_id, workstream)?,
+            Execution::Recover(request) => self.task_in_workstream(&request.task_id, workstream)?,
+            Execution::SplitTask(exec) => exec.request.workstream_id == workstream,
+            Execution::CombineTasks(exec) => {
+                exec.request.workstream_id == workstream
+                    && tasks_in_workstream(self, &exec.request.task_ids, workstream)?
+            }
+            Execution::RemoveTask(request) => request.workstream_id == workstream,
+            Execution::ReassignTask(exec) => exec.request.workstream_id == workstream,
+            Execution::SetTaskPolicy(exec) => exec.request.workstream_id == workstream,
             Execution::RegisterProject(_) => false,
             Execution::SetKnowledge(request) => self.knowledge_in_workstream(
                 workstream,
@@ -2710,6 +3007,89 @@ impl DaemonApi {
                     origin_proposal_id: proposal.id.clone(),
                 })
             }
+            Action::TaskCancelOpen(cancel) => Execution::CancelOpen(CancelOpenParams {
+                project_id: cancel
+                    .project
+                    .as_deref()
+                    .map(|code| self.resolve_project(code))
+                    .transpose()?,
+                // A workstream conversation cancels only its own tasks, whatever it named.
+                workstream_id: proposal
+                    .scope_workstream()
+                    .map(str::to_owned)
+                    .or(cancel.workstream_id),
+                states: cancel.states,
+                idempotency_key: key,
+            }),
+            Action::TaskInterrupt(interrupt) => Execution::Interrupt(TaskKeyParams {
+                task_id: interrupt.task_id,
+                idempotency_key: key,
+            }),
+            Action::TaskSteer(steer) => Execution::Steer(SteerParams {
+                task_id: steer.task_id,
+                text: steer.text,
+                scope: proposal.scope.clone(),
+                idempotency_key: key,
+            }),
+            Action::TaskRecover(recover) => Execution::Recover(RecoverParams {
+                task_id: recover.task_id,
+                text: recover.text,
+                scope: proposal.scope.clone(),
+                idempotency_key: key,
+            }),
+            Action::WorkstreamSplitTask(split) => Execution::SplitTask(PlanExec {
+                request: SplitTaskParams {
+                    workstream_id: split.workstream_id,
+                    task_id: split.task_id,
+                    objectives: split.objectives,
+                    idempotency_key: key,
+                },
+                unattended,
+            }),
+            Action::WorkstreamCombineTasks(combine) => Execution::CombineTasks(PlanExec {
+                request: CombineTasksParams {
+                    workstream_id: combine.workstream_id,
+                    task_ids: combine.task_ids,
+                    objective: combine.objective,
+                    idempotency_key: key,
+                },
+                unattended,
+            }),
+            Action::WorkstreamRemoveTask(remove) => Execution::RemoveTask(RemoveTaskParams {
+                workstream_id: remove.workstream_id,
+                task_id: remove.task_id,
+                idempotency_key: key,
+            }),
+            Action::WorkstreamReassignTask(reassign) => Execution::ReassignTask(PlanExec {
+                request: ReassignTaskParams {
+                    workstream_id: reassign.workstream_id,
+                    task_id: reassign.task_id,
+                    agent: reassign.agent,
+                    // A model or effort the proposal names selects it, as `ProposeTask::selection` does.
+                    model_selection: (reassign.model.is_some() || reassign.effort.is_some()).then(
+                        || ModelSelection {
+                            model: reassign.model,
+                            effort: reassign.effort,
+                        },
+                    ),
+                    idempotency_key: key,
+                },
+                unattended,
+            }),
+            Action::WorkstreamSetTaskPolicy(set) => Execution::SetTaskPolicy(PlanExec {
+                request: SetTaskPolicyParams {
+                    workstream_id: set.workstream_id,
+                    task_id: set.task_id,
+                    permission: set.permission,
+                    // The autonomy is left as it is: a proposal never changes it.
+                    autonomy: None,
+                    delivery: set.delivery,
+                    max_retries: set.max_retries,
+                    max_repairs: set.max_repairs,
+                    idempotency_key: key,
+                },
+                unattended,
+            }),
             Action::CoordinatorReport(report) => {
                 let target = proposal
                     .scope_workstream()
@@ -2835,6 +3215,14 @@ impl DaemonApi {
             None => None,
         };
         Ok(Some(Owner { target, request_id }))
+    }
+
+    /// The open routed request a task serves, as `revised_owner` keeps it: `None` for a task that serves none,
+    /// or whose request is answered.
+    pub(super) fn open_request_of(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .revised_owner(task_id)?
+            .and_then(|owner| owner.request_id))
     }
 
     /// The `tasks.submit` request a `task.propose` stands for. Autonomy and verification
@@ -3185,6 +3573,27 @@ impl DaemonApi {
                 }
                 return target;
             }
+            Action::TaskCancelOpen(cancel) => {
+                // The bulk cancel acts in the proposal's own workstream, or the one it names.
+                let workstream_id = proposal
+                    .scope_workstream()
+                    .or(cancel.workstream_id.as_deref());
+                let workstream_title = workstream_id
+                    .and_then(|id| self.store.get_workstream(id).ok())
+                    .map(|workstream| {
+                        cut_at_char(&workstream.title, TARGET_TITLE_BYTES).to_owned()
+                    });
+                let project = cancel
+                    .project
+                    .as_deref()
+                    .and_then(|code| self.resolve_project(code).ok())
+                    .and_then(|id| project_name(&id).map(str::to_owned));
+                return json!({
+                    "workstream_id": workstream_id,
+                    "workstream_title": workstream_title,
+                    "project_name": project,
+                });
+            }
             Action::ProjectRemove(remove) => return self.remove_target(&remove.project),
             Action::WorkstreamAddRepository(add) => return self.repository_target(&add.project),
             Action::KnowledgeSet(SetKnowledge {
@@ -3228,6 +3637,13 @@ impl DaemonApi {
             Action::WorkstreamLinkTask(link) => &link.task_id,
             Action::TaskArchive(archive) => &archive.task_id,
             Action::TaskDiscard(discard) => &discard.task_id,
+            Action::TaskInterrupt(interrupt) => &interrupt.task_id,
+            Action::TaskSteer(steer) => &steer.task_id,
+            Action::TaskRecover(recover) => &recover.task_id,
+            Action::WorkstreamSplitTask(split) => &split.task_id,
+            Action::WorkstreamRemoveTask(remove) => &remove.task_id,
+            Action::WorkstreamReassignTask(reassign) => &reassign.task_id,
+            Action::WorkstreamSetTaskPolicy(set) => &set.task_id,
             _ => return Value::Null,
         };
         match self.store.get(task_id) {
@@ -3422,6 +3838,22 @@ fn action_decision_summary(action: &Action) -> String {
                 .unwrap_or_default(),
             a.work
         ),
+        Action::TaskCancelOpen(a) => a
+            .project
+            .as_deref()
+            .or(a.workstream_id.as_deref())
+            .unwrap_or("all open tasks")
+            .to_owned(),
+        Action::TaskInterrupt(a) => a.task_id.clone(),
+        Action::TaskSteer(a) => a.task_id.clone(),
+        Action::TaskRecover(a) => a.task_id.clone(),
+        Action::WorkstreamSplitTask(a) => format!("{} {}", a.workstream_id, a.task_id),
+        Action::WorkstreamCombineTasks(a) => {
+            format!("{} ({} tasks)", a.workstream_id, a.task_ids.len())
+        }
+        Action::WorkstreamRemoveTask(a) => format!("{} {}", a.task_id, a.workstream_id),
+        Action::WorkstreamReassignTask(a) => format!("{} to {}", a.task_id, a.agent),
+        Action::WorkstreamSetTaskPolicy(a) => a.task_id.clone(),
         Action::CoordinatorReport(a) => format!("{} {}", a.verb.as_str(), a.note),
     };
     let clean = super::wake_events::redact(&subject);

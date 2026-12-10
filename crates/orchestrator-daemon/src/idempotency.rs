@@ -163,6 +163,44 @@ pub(crate) fn complete_interrupted_locked<P: Serialize>(
     finish(store, method, key, &fingerprint, reply)
 }
 
+/// The ids a stored action run acts on. The first call makes them, stores them under `key` before any
+/// effect, and returns them. A later call, a run resumed after a crash, gets the stored ids unchanged.
+/// A claim left open with no ids made no effect yet, so it is refused as in progress.
+pub(crate) fn stored_batch(
+    store: &SqliteStore,
+    method: &str,
+    key: &str,
+    params: &impl Serialize,
+    make: impl FnOnce() -> Result<Vec<String>, RpcError>,
+) -> Result<Vec<String>, RpcError> {
+    let fingerprint = fingerprint(method, params)?;
+    match store
+        .begin_idempotency(key, method, &fingerprint)
+        .map_err(map_store_error)?
+    {
+        IdempotencyStart::Completed(stored) => {
+            serde_json::from_value(stored).map_err(|_| RpcError::Internal)
+        }
+        IdempotencyStart::InProgress => Err(RpcError::IdempotencyInProgress),
+        IdempotencyStart::Started => {
+            let ids = match make() {
+                Ok(ids) => ids,
+                Err(error) => {
+                    store
+                        .release_idempotency(key, method, &fingerprint)
+                        .map_err(map_store_error)?;
+                    return Err(error);
+                }
+            };
+            let stored = serde_json::to_value(&ids).map_err(|_| RpcError::Internal)?;
+            store
+                .complete_idempotency(key, method, &fingerprint, &stored)
+                .map_err(map_store_error)?;
+            Ok(ids)
+        }
+    }
+}
+
 fn finish(
     store: &SqliteStore,
     method: &str,

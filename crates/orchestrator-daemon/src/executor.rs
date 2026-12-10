@@ -1083,6 +1083,14 @@ impl Executor {
             .map_err(|_| RpcError::Conflict)
     }
 
+    /// Whether a steer or an interrupt can reach `task_id` now: its turn is live and its command channel
+    /// has room. A caller checks it before it queues a message for the turn.
+    pub(crate) fn accepts_turn_command(&self, task_id: &str) -> bool {
+        lock(&self.inner.turn_commands)
+            .get(task_id)
+            .is_some_and(|tx| !tx.is_closed() && tx.capacity() > 0)
+    }
+
     /// True while a requested pass has not started, so the daemon cannot idle
     /// out between an admission and its launch.
     pub(crate) fn has_pending_pass(&self) -> bool {

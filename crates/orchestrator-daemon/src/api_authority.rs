@@ -12,6 +12,8 @@
 //!
 //! The bounds (the guard for "never widens"):
 //! - the user's `autonomous_actions` setting is on;
+//! - while work is paused, only the kinds [`ActionKind::allowed_while_work_paused`] names run on
+//!   their own; the rest stay cards, or are refused back under "always decide and log";
 //! - the kind is [`ActionAuthority::Autonomous`] and [`autonomy_check`] passes, at most
 //!   `MAX_AUTONOMOUS_PER_TURN` per turn;
 //! - the turn completed and fetched no web content: a user message or a wake opened it, and
@@ -37,10 +39,12 @@
 //!
 //! [`ActionAuthority::Autonomous`]: orchestrator_core::orchestrator_action::ActionAuthority
 
+use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget, TaskKind};
 use orchestrator_core::orchestrator_action::{
-    autonomy_check_with, Action, ActionAuthority, ActionKind, AutonomyRefusal,
-    MAX_AUTONOMOUS_TASKS_PER_REQUEST,
+    autonomy_check_with, task_shape_refusal, Action, ActionAuthority, ActionKind, AutonomyRefusal,
+    UnattendedTaskPolicy, MAX_AUTONOMOUS_TASKS_PER_REQUEST,
 };
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::question::QuestionStance;
 use orchestrator_store::{
     ActionProposal, ProposalState, TaskOverride, TurnState, TurnTrigger, WorkstreamStoreError,
@@ -190,6 +194,18 @@ pub(super) struct UndeclaredRepository {
     pub(super) project_name: String,
 }
 
+/// What the task a plan change makes in place of its source(s) takes from them. The autonomy and the
+/// envelope checks judge these (see `DaemonApi::plan_shape`).
+pub(super) struct PlanShape {
+    pub(super) project_id: String,
+    pub(super) kind: TaskKind,
+    pub(super) execution_target: Option<ExecutionTarget>,
+    pub(super) delivery: DeliveryPolicy,
+    pub(super) permission: PermissionLevel,
+    /// A split or a combine drops the work item of its source, which only the user's approval confirms.
+    pub(super) work_item: bool,
+}
+
 impl DaemonApi {
     /// Runs the autonomous actions of every turn queued since the last pass. Called by the matcher
     /// thread before its grant pass.
@@ -204,11 +220,12 @@ impl DaemonApi {
     /// that builds one calls it itself.
     pub(crate) fn wire_in_turn_actions(self: &Arc<Self>) {
         let weak: std::sync::Weak<Self> = Arc::downgrade(self);
-        self.conversations.on_in_turn_card(Box::new(move |turn_id, card| {
-            if let Some(api) = weak.upgrade() {
-                api.run_autonomous(turn_id, &[card.to_owned()], crate::executor::unix_now_ms());
-            }
-        }));
+        self.conversations
+            .on_in_turn_card(Box::new(move |turn_id, card| {
+                if let Some(api) = weak.upgrade() {
+                    api.run_autonomous(turn_id, &[card.to_owned()], crate::executor::unix_now_ms());
+                }
+            }));
     }
 
     /// Runs, for one completed turn, each of `proposals` the bounds allow, in block order, and
@@ -216,12 +233,12 @@ impl DaemonApi {
     /// under "always decide and log", where unrun cards that do not need the user's word and that
     /// no standing grant takes are refused back to their orchestrator with the reason.
     pub(super) fn run_autonomous(&self, turn_id: &str, proposals: &[String], now_ms: u64) -> usize {
-        let (policy, always_decide, may_execute, work_paused) =
+        let (policy, always_decide, autonomous, work_paused) =
             match self.store.orchestrator_settings() {
                 Ok(settings) => (
                     settings.unattended_task_policy(),
                     settings.question_stance == QuestionStance::AlwaysDecide,
-                    settings.autonomous_actions && !settings.work_paused,
+                    settings.autonomous_actions,
                     settings.work_paused,
                 ),
                 Err(_) => {
@@ -231,7 +248,7 @@ impl DaemonApi {
                     return 0;
                 }
             };
-        if !may_execute {
+        if !autonomous {
             if always_decide {
                 let actor = match self.turn_authority(turn_id) {
                     Ok(Some(authority)) => authority.actor,
@@ -330,6 +347,18 @@ impl DaemonApi {
             if action.authority() == ActionAuthority::UserWord {
                 continue;
             }
+            // Paused work runs only the kinds that stop or hold work, or that act on it without starting
+            // any. The rest wait for the user; under "always decide and log" they are refused back.
+            if work_paused && !action.kind().allowed_while_work_paused() {
+                if always_decide {
+                    leftovers.push((
+                        proposal,
+                        ALWAYS_DECIDE_REFUSED,
+                        Some(WORK_PAUSED_DETAIL.to_owned()),
+                    ));
+                }
+                continue;
+            }
             // A repository the workstream does not declare is checked before the turn cap so the
             // refusal names the undeclared repository instead of telling the orchestrator to retry.
             match self.undeclared_repository_bound(&proposal, &action) {
@@ -382,6 +411,22 @@ impl DaemonApi {
                 }
                 continue;
             }
+            // A plan change that would make a task the user has not let run unattended stays a card.
+            match self.plan_refusal(&action, policy) {
+                Ok(None) => {}
+                Ok(Some(refusal)) => {
+                    if let (true, Some(detail)) = (always_decide, decide_it_yourself(refusal)) {
+                        leftovers.push((proposal, ALWAYS_DECIDE_REFUSED, Some(detail.to_owned())));
+                    }
+                    continue;
+                }
+                Err(()) => {
+                    self.config
+                        .diagnostics
+                        .warn(LOG, "autonomy_bounds_unread", &[]);
+                    continue;
+                }
+            }
             let outside = match (self.request_full(&action), self.inside_bounds(&action)) {
                 (Ok(true), _) => Some(REQUEST_FULL_DETAIL),
                 (Ok(false), Ok(false)) => Some(OUT_OF_BOUNDS_DETAIL),
@@ -404,7 +449,10 @@ impl DaemonApi {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             match self.store.orchestrator_settings() {
-                Ok(settings) if settings.autonomous_actions && !settings.work_paused => {}
+                Ok(settings)
+                    if settings.autonomous_actions
+                        && (!settings.work_paused || action.kind().allowed_while_work_paused()) => {
+                }
                 Ok(_) => break,
                 Err(_) => {
                     self.config
@@ -446,7 +494,8 @@ impl DaemonApi {
                     .warn(LOG, "autonomy_execute_failed", &[]);
             }
         }
-        self.refuse_back(leftovers, authority.actor, now_ms, true);
+        // Standing grants do not run while work is paused, so a refusal back to the orchestrator skips them.
+        self.refuse_back(leftovers, authority.actor, now_ms, !work_paused);
         ran
     }
 
@@ -614,6 +663,40 @@ impl DaemonApi {
     /// executions refuse most of these too; checking first keeps a refused action a card the user
     /// can read instead of a failed run.
     fn inside_bounds(&self, action: &Action) -> Result<bool, ()> {
+        // A plan change names the workstream it acts in, which must exist and not be archived.
+        let named_workstream = match action {
+            Action::TaskCancelOpen(cancel) => cancel.workstream_id.as_deref(),
+            Action::WorkstreamSplitTask(split) => Some(split.workstream_id.as_str()),
+            Action::WorkstreamCombineTasks(combine) => Some(combine.workstream_id.as_str()),
+            Action::WorkstreamRemoveTask(remove) => Some(remove.workstream_id.as_str()),
+            Action::WorkstreamReassignTask(reassign) => Some(reassign.workstream_id.as_str()),
+            Action::WorkstreamSetTaskPolicy(set) => Some(set.workstream_id.as_str()),
+            _ => None,
+        };
+        if let Some(workstream_id) = named_workstream {
+            match self.store.get_workstream(workstream_id) {
+                Ok(workstream) => {
+                    if workstream.state == orchestrator_core::workstream::WorkstreamState::Archived
+                    {
+                        return Ok(false);
+                    }
+                }
+                Err(WorkstreamStoreError::NotFound { .. }) => return Ok(false),
+                Err(_) => return Err(()),
+            }
+        }
+        // Every task a combine replaces must be in a repository that is not removed.
+        if let Action::WorkstreamCombineTasks(_) = action {
+            for task_id in action.combined_tasks() {
+                let Some(project) = self.task_project(task_id)? else {
+                    return Ok(false);
+                };
+                if !self.project_open(&project)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         let project = match action {
             Action::TaskPropose(propose) => {
                 match project_id_for_code(&self.store, &propose.project) {
@@ -659,6 +742,14 @@ impl DaemonApi {
                     None => return Ok(false),
                 }
             }
+            // A bulk cancel that names no repository reaches tasks in every repository.
+            Action::TaskCancelOpen(cancel) => match cancel.project.as_deref() {
+                Some(code) => match project_id_for_code(&self.store, code) {
+                    Some(project) => project,
+                    None => return Ok(false),
+                },
+                None => return Ok(true),
+            },
             other => match other.target_task() {
                 Some(task_id) => match self.task_project(task_id)? {
                     Some(project) => project,
@@ -667,7 +758,12 @@ impl DaemonApi {
                 None => return Ok(true),
             },
         };
-        match self.store.project_is_archived(&project) {
+        self.project_open(&project)
+    }
+
+    /// Whether `project` is registered and not removed. A project the store cannot find is not open.
+    fn project_open(&self, project: &str) -> Result<bool, ()> {
+        match self.store.project_is_archived(project) {
             Ok(archived) => Ok(!archived),
             Err(StoreError::RecordNotFound { .. }) => Ok(false),
             Err(_) => Err(()),
@@ -692,6 +788,35 @@ impl DaemonApi {
         proposal: &ActionProposal,
         action: &Action,
     ) -> Result<Option<UndeclaredRepository>, ()> {
+        // A plan change writes in the repository of each task it replaces, whatever scope proposed it.
+        let replaced = match action {
+            Action::WorkstreamSplitTask(split) => {
+                Some((split.workstream_id.as_str(), vec![split.task_id.as_str()]))
+            }
+            Action::WorkstreamCombineTasks(combine) => Some((
+                combine.workstream_id.as_str(),
+                combine.task_ids.iter().map(String::as_str).collect(),
+            )),
+            Action::WorkstreamReassignTask(reassign) => Some((
+                reassign.workstream_id.as_str(),
+                vec![reassign.task_id.as_str()],
+            )),
+            Action::WorkstreamSetTaskPolicy(set) => {
+                Some((set.workstream_id.as_str(), vec![set.task_id.as_str()]))
+            }
+            _ => None,
+        };
+        if let Some((workstream_id, task_ids)) = replaced {
+            for task_id in task_ids {
+                let Some(project_id) = self.task_project(task_id)? else {
+                    continue;
+                };
+                if let Some(found) = self.undeclared_in(workstream_id, &project_id)? {
+                    return Ok(Some(found));
+                }
+            }
+            return Ok(None);
+        }
         let (workstream_id, project_id) = match (proposal.scope_workstream(), action) {
             (Some(workstream), Action::TaskPropose(propose)) => (
                 workstream.to_owned(),
@@ -703,6 +828,14 @@ impl DaemonApi {
             (Some(_), Action::WorkstreamLinkTask(link)) => (
                 link.workstream_id.clone(),
                 self.task_project(&link.task_id)?,
+            ),
+            // A bulk cancel in a workstream checks the repository only when it names one.
+            (Some(workstream), Action::TaskCancelOpen(cancel)) => (
+                workstream.to_owned(),
+                match &cancel.project {
+                    Some(code) => project_id_for_code(&self.store, code),
+                    None => return Ok(None),
+                },
             ),
             (Some(_), _) => return Ok(None),
             (None, Action::TaskPropose(propose)) => {
@@ -731,7 +864,17 @@ impl DaemonApi {
         let Some(project_id) = project_id else {
             return Ok(None);
         };
-        let workstream = match self.store.get_workstream(&workstream_id) {
+        self.undeclared_in(&workstream_id, &project_id)
+    }
+
+    /// The repository `project_id` when `workstream_id` does not declare it, as the bound reads it. `None`
+    /// when the workstream declares it, or when the workstream is gone (the executor refuses that).
+    fn undeclared_in(
+        &self,
+        workstream_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UndeclaredRepository>, ()> {
+        let workstream = match self.store.get_workstream(workstream_id) {
             Ok(workstream) => workstream,
             Err(WorkstreamStoreError::NotFound { .. }) => return Ok(None),
             Err(_) => return Err(()),
@@ -739,18 +882,81 @@ impl DaemonApi {
         if workstream
             .repositories
             .iter()
-            .any(|declared| declared == &project_id)
+            .any(|declared| declared == project_id)
         {
             return Ok(None);
         }
-        let code = project_code(&project_id);
+        let code = project_code(project_id);
         Ok(Some(UndeclaredRepository {
             workstream_id: workstream.id,
             workstream_title: workstream.title,
             workstream_revision: workstream.revision,
-            project_name: project_name(&project_id).unwrap_or(&code).to_owned(),
+            project_name: project_name(project_id).unwrap_or(&code).to_owned(),
             project_code: code,
         }))
+    }
+
+    /// What the task a plan change makes in place of its source(s) takes from them. A combine builds from
+    /// its first task, and a policy change takes its own values over the source's. `None` when a source is
+    /// gone: the bounds and the executor refuse that.
+    pub(super) fn plan_shape(&self, action: &Action) -> Result<Option<PlanShape>, StoreError> {
+        let (source_ids, drops_work_item, delivery, permission) = match action {
+            Action::WorkstreamSplitTask(split) => (vec![split.task_id.as_str()], true, None, None),
+            Action::WorkstreamCombineTasks(combine) => (
+                combine.task_ids.iter().map(String::as_str).collect(),
+                true,
+                None,
+                None,
+            ),
+            Action::WorkstreamReassignTask(reassign) => {
+                (vec![reassign.task_id.as_str()], false, None, None)
+            }
+            Action::WorkstreamSetTaskPolicy(set) => (
+                vec![set.task_id.as_str()],
+                false,
+                set.delivery,
+                set.permission,
+            ),
+            _ => return Ok(None),
+        };
+        let mut sources = Vec::with_capacity(source_ids.len());
+        for task_id in source_ids {
+            match self.store.get(task_id) {
+                Ok(task) => sources.push(task),
+                Err(StoreError::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        let Some(first) = sources.first() else {
+            return Ok(None);
+        };
+        let contract = &first.contract;
+        Ok(Some(PlanShape {
+            project_id: contract.project_id.clone(),
+            kind: contract.kind,
+            execution_target: contract.execution_target,
+            delivery: delivery.unwrap_or(contract.delivery),
+            permission: permission.unwrap_or(contract.permission),
+            work_item: drops_work_item
+                && sources.iter().any(|task| task.contract.work_item.is_some()),
+        }))
+    }
+
+    /// The refusal that keeps a plan change a card under `policy`: the task it makes would run at a level or
+    /// delivery the user has not let run unattended, or would drop a source's work item. `Err` when the store
+    /// cannot be read.
+    pub(super) fn plan_refusal(
+        &self,
+        action: &Action,
+        policy: UnattendedTaskPolicy,
+    ) -> Result<Option<AutonomyRefusal>, ()> {
+        let Some(shape) = self.plan_shape(action).map_err(|_| ())? else {
+            return Ok(None);
+        };
+        if let Some(refusal) = task_shape_refusal(shape.permission, shape.delivery, policy) {
+            return Ok(Some(refusal));
+        }
+        Ok(shape.work_item.then_some(AutonomyRefusal::WorkItem))
     }
 
     /// Fails a card that breaks the tree's bounds, then writes its cap hit. It holds the gate and
@@ -953,6 +1159,11 @@ impl DaemonApi {
             autonomy_check_with(&action, from_user, 0, settings.unattended_task_policy())
         {
             return Ok(Some(refusal.code()));
+        }
+        match self.plan_refusal(&action, settings.unattended_task_policy()) {
+            Ok(Some(refusal)) => return Ok(Some(refusal.code())),
+            Ok(None) => {}
+            Err(()) => return Err(RpcError::Internal),
         }
         match self.hierarchy_bound(proposal, &action, None) {
             Ok(Some(bound)) => return Ok(Some(bound.refusal.code())),

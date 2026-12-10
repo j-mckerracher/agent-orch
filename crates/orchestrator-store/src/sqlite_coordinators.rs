@@ -311,6 +311,50 @@ async fn require_active_target(
     }
 }
 
+/// Associates `task_id`, linked to `workstream_id`, with the open routed request `request_id` of that
+/// workstream, within the caller's transaction. Idempotent on the same request; another is refused.
+pub(crate) async fn set_task_request_in(
+    connection: &mut SqliteConnection,
+    task_id: &str,
+    workstream_id: &str,
+    request_id: &str,
+) -> Result<(), StoreError> {
+    let linked: Option<String> =
+        sqlx::query_scalar("SELECT workstream_id FROM workstream_tasks WHERE task_id = ?")
+            .bind(task_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    if linked.as_deref() != Some(workstream_id) {
+        return Err(CoordinatorError::WrongOwner.into());
+    }
+    let current: Option<Option<String>> =
+        sqlx::query_scalar("SELECT routed_request_id FROM tasks WHERE id = ?")
+            .bind(task_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    let current = current.ok_or_else(|| StoreError::NotFound(task_id.to_owned()))?;
+    if current.as_deref() == Some(request_id) {
+        return Ok(());
+    }
+    if current.is_some() {
+        return Err(CoordinatorError::WrongOwner.into());
+    }
+    let target = CoordinatorTarget::Workstream(workstream_id.to_owned());
+    require_active_target(connection, &target).await?;
+    let open = load_request(connection, request_id)
+        .await?
+        .is_some_and(|found| found.target == target && !found.answered);
+    if !open {
+        return Err(CoordinatorError::RequestNotOpen.into());
+    }
+    sqlx::query("UPDATE tasks SET routed_request_id = ? WHERE id = ?")
+        .bind(request_id)
+        .bind(task_id)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 /// Whether `workstream_id` owns unfinished routed tasks or a sub-workstream that is not archived.
 /// The same test as the archive trigger.
 pub(crate) async fn workstream_has_open_work(
@@ -446,40 +490,7 @@ impl SqliteStore {
         );
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let linked: Option<String> =
-                sqlx::query_scalar("SELECT workstream_id FROM workstream_tasks WHERE task_id = ?")
-                    .bind(&task_id)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-            if linked.as_deref() != Some(workstream_id.as_str()) {
-                return Err(CoordinatorError::WrongOwner.into());
-            }
-            let current: Option<Option<String>> =
-                sqlx::query_scalar("SELECT routed_request_id FROM tasks WHERE id = ?")
-                    .bind(&task_id)
-                    .fetch_optional(&mut *transaction)
-                    .await?;
-            let current = current.ok_or_else(|| StoreError::NotFound(task_id.clone()))?;
-            if current.as_deref() == Some(request_id.as_str()) {
-                transaction.commit().await?;
-                return Ok(());
-            }
-            if current.is_some() {
-                return Err(CoordinatorError::WrongOwner.into());
-            }
-            let target = CoordinatorTarget::Workstream(workstream_id);
-            require_active_target(&mut transaction, &target).await?;
-            let open = load_request(&mut transaction, &request_id)
-                .await?
-                .is_some_and(|found| found.target == target && !found.answered);
-            if !open {
-                return Err(CoordinatorError::RequestNotOpen.into());
-            }
-            sqlx::query("UPDATE tasks SET routed_request_id = ? WHERE id = ?")
-                .bind(&request_id)
-                .bind(&task_id)
-                .execute(&mut *transaction)
-                .await?;
+            set_task_request_in(&mut transaction, &task_id, &workstream_id, &request_id).await?;
             transaction.commit().await?;
             Ok(())
         })

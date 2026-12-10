@@ -389,7 +389,22 @@ fn run_at_once(store: &SqliteStore, target: &ConversationTarget) -> String {
         }
     };
     if settings.work_paused {
-        return "Work assignment: paused by the user. Do not assign or start new work for agents until the user resumes work. Every action waits for the user's approval.".to_owned();
+        if !settings.autonomous_actions {
+            return "Work assignment: paused by the user. Do not assign or start new work for agents until the user resumes work. Every action waits for the user's approval.".to_owned();
+        }
+        // Paused work runs the kinds that stop, hold or only act on existing work. The rest wait.
+        let sub = is_sub_workstream(store, target);
+        let kinds: Vec<&str> = ActionKind::ALL
+            .into_iter()
+            .filter(|kind| kind.authority() == ActionAuthority::Autonomous)
+            .filter(|kind| kind.allowed_while_work_paused())
+            .filter(|kind| offered(target, *kind) && !(sub && splits_work(*kind)))
+            .map(ActionKind::as_str)
+            .collect();
+        return format!(
+            "Work assignment: paused by the user. Do not assign or start new work for agents until the user resumes work. Run at once while paused: {}, at most {MAX_AUTONOMOUS_PER_TURN} a reply. Every other action waits for the user's approval.",
+            kinds.join(", ")
+        );
     }
     if !settings.autonomous_actions {
         return "Run at once: none. Every action waits for the user's approval.".to_owned();
@@ -1280,7 +1295,10 @@ fn outcome_line(outcome: &TurnActionOutcome) -> String {
     }
     if let Some(result_ref) = outcome.result_ref.as_deref() {
         line.push_str(" -> ");
-        line.push_str(&field(&crate::mcp_server::safe_result_ref(result_ref), TEXT_BYTES));
+        line.push_str(&field(
+            &crate::mcp_server::safe_result_ref(result_ref),
+            TEXT_BYTES,
+        ));
     }
     line
 }
@@ -1665,6 +1683,17 @@ fn proposal_detail(kind: ActionKind, params: &serde_json::Value) -> Option<Strin
         | ActionKind::TaskArchive
         | ActionKind::TaskDiscard => text("task_id", TEXT_BYTES),
         ActionKind::WorkstreamPrioritize => text("workstream_id", TEXT_BYTES),
+        ActionKind::TaskInterrupt
+        | ActionKind::TaskSteer
+        | ActionKind::TaskRecover
+        | ActionKind::WorkstreamSplitTask
+        | ActionKind::WorkstreamRemoveTask
+        | ActionKind::WorkstreamReassignTask
+        | ActionKind::WorkstreamSetTaskPolicy => text("task_id", TEXT_BYTES),
+        ActionKind::TaskCancelOpen => Some(text("workstream_id", TEXT_BYTES).map_or_else(
+            || "every open task".to_owned(),
+            |workstream| format!("open tasks of {workstream}"),
+        )),
         // The document and key, so a refused shared write names what to report up. Never the
         // text: the documents themselves are listed below.
         ActionKind::MemorySet => Some(format!(
@@ -2622,7 +2651,10 @@ mod tests {
                 "task.revise, delivery.merge, project.remove, project.register, task.archive, ",
                 "task.discard, memory.remove, workstream.unlink_task, workstream.prioritize, ",
                 "decision.hold, decision.ask, decision.answer, decision.escalate, task.message, memory.set, knowledge.set, knowledge.remove, coordinator.route, ",
-                "workstream.add_repository, workstream.remove_repository, pr.stop_watch\n"
+                "workstream.add_repository, workstream.remove_repository, pr.stop_watch, ",
+                "task.cancel_open, task.interrupt, task.steer, task.recover, workstream.split_task, ",
+                "workstream.combine_tasks, workstream.remove_task, workstream.reassign_task, ",
+                "workstream.set_task_policy\n"
             )),
             "{actions}"
         );

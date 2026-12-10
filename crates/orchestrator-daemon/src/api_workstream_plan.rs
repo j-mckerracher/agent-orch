@@ -14,13 +14,15 @@
 //! The executor takes no gate: if it starts an old task between the checks and the cancel,
 //! the cancel asks the running task to stop, as `tasks.cancel` does.
 
+use orchestrator_core::contract::TaskContract;
 use orchestrator_core::workstream::{WorkstreamRuleError, WorkstreamState};
 use orchestrator_store::{
-    LineageError, ReplaceError, ReplacementTask, TaskRecord, TaskReplacement, WorkstreamStoreError,
-    WorkstreamTask,
+    CoordinatorError, LineageError, ReplaceError, ReplacementTask, TaskRecord, TaskReplacement,
+    WorkstreamStoreError, WorkstreamTask,
 };
 
 use super::cloud::cloud_refusal;
+use super::projects_defaults::{envelope_for, grant_denial};
 use super::workstreams::{map_workstream_error, LinkTaskParams};
 use super::*;
 
@@ -39,57 +41,57 @@ struct AddTaskParams {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SplitTaskParams {
-    workstream_id: String,
-    task_id: String,
-    objectives: Vec<String>,
-    idempotency_key: String,
+pub(super) struct SplitTaskParams {
+    pub(super) workstream_id: String,
+    pub(super) task_id: String,
+    pub(super) objectives: Vec<String>,
+    pub(super) idempotency_key: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CombineTasksParams {
-    workstream_id: String,
-    task_ids: Vec<String>,
-    objective: String,
-    idempotency_key: String,
+pub(super) struct CombineTasksParams {
+    pub(super) workstream_id: String,
+    pub(super) task_ids: Vec<String>,
+    pub(super) objective: String,
+    pub(super) idempotency_key: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RemoveTaskParams {
-    workstream_id: String,
-    task_id: String,
-    idempotency_key: String,
+pub(super) struct RemoveTaskParams {
+    pub(super) workstream_id: String,
+    pub(super) task_id: String,
+    pub(super) idempotency_key: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReassignTaskParams {
-    workstream_id: String,
-    task_id: String,
-    agent: String,
+pub(super) struct ReassignTaskParams {
+    pub(super) workstream_id: String,
+    pub(super) task_id: String,
+    pub(super) agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_selection: Option<ModelSelection>,
-    idempotency_key: String,
+    pub(super) model_selection: Option<ModelSelection>,
+    pub(super) idempotency_key: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SetTaskPolicyParams {
-    workstream_id: String,
-    task_id: String,
+pub(super) struct SetTaskPolicyParams {
+    pub(super) workstream_id: String,
+    pub(super) task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    permission: Option<PermissionLevel>,
+    pub(super) permission: Option<PermissionLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    autonomy: Option<AutonomyPolicy>,
+    pub(super) autonomy: Option<AutonomyPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    delivery: Option<DeliveryPolicy>,
+    pub(super) delivery: Option<DeliveryPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_retries: Option<u32>,
+    pub(super) max_retries: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_repairs: Option<u32>,
-    idempotency_key: String,
+    pub(super) max_repairs: Option<u32>,
+    pub(super) idempotency_key: String,
 }
 
 impl SetTaskPolicyParams {
@@ -133,6 +135,16 @@ struct NewTask {
     submission: TaskSubmission,
     source: String,
     note: String,
+}
+
+/// How a replacement checks the tasks it makes. A person's request checks the model selection against
+/// the catalog it read before the gate was taken, as `resolve_submission` does. Action execution holds
+/// the gate already, so it probes no CLI and reads no catalog, as `ProposeExec` does; the executor
+/// rechecks before it launches. `unattended` is whether no user approved the change.
+#[derive(Clone, Copy)]
+enum Admission<'a> {
+    Person(Option<&'a orchestrator_agents::AgentCatalog>),
+    Action { unattended: bool },
 }
 
 impl DaemonApi {
@@ -208,11 +220,7 @@ impl DaemonApi {
 
     pub(super) fn workstreams_split_task(&self, params: Value) -> Result<Value, RpcError> {
         let request: SplitTaskParams = parse_params(params)?;
-        if !(2..=MAX_PLAN_TASKS).contains(&request.objectives.len())
-            || request.objectives.iter().any(|text| text.trim().is_empty())
-        {
-            return Err(RpcError::InvalidParams);
-        }
+        check_split(&request)?;
         let catalog = self.source_catalog(&request.task_id)?;
         let key = request.idempotency_key.clone();
         idempotency::run_guarded(
@@ -221,53 +229,65 @@ impl DaemonApi {
             "workstreams.split_task",
             &key,
             &request,
-            || {
-                let source = self.store.get(&request.task_id).map_err(map_store_error)?;
-                self.replacement_permission(&resubmission(&source))
-            },
-            || {
-                let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
-                let (old, link) = &sources[0];
-                let count = request.objectives.len();
-                let tasks = request
-                    .objectives
-                    .iter()
-                    .enumerate()
-                    .map(|(index, objective)| {
-                        let mut submission = resubmission(old);
-                        submission.objective = objective.clone();
-                        submission.work_item = None;
-                        NewTask {
-                            submission,
-                            source: old.contract.id.clone(),
-                            note: format!("split into {count} tasks: part {}", index + 1),
-                        }
-                    })
-                    .collect();
-                self.replace(
-                    "workstreams.split_task",
-                    &key,
-                    &sources,
-                    link.objective_id.clone(),
-                    tasks,
-                    catalog.as_ref(),
-                    false,
-                )
-            },
+            || self.split_guard(&request.task_id),
+            || self.split_under_gate(&request, Admission::Person(catalog.as_ref())),
+        )
+    }
+
+    /// `workstreams.split_task` for action execution, which holds the gate already. It runs the same
+    /// checks and writes as the request does, without reading a catalog.
+    pub(super) fn split_task_locked(
+        &self,
+        request: &SplitTaskParams,
+        unattended: bool,
+    ) -> Result<Value, RpcError> {
+        check_split(request)?;
+        self.split_guard(&request.task_id)?;
+        self.split_under_gate(request, Admission::Action { unattended })
+    }
+
+    fn split_guard(&self, task_id: &str) -> Result<(), RpcError> {
+        let source = self.store.get(task_id).map_err(map_store_error)?;
+        self.replacement_permission(&resubmission(&source))
+    }
+
+    fn split_under_gate(
+        &self,
+        request: &SplitTaskParams,
+        admission: Admission<'_>,
+    ) -> Result<Value, RpcError> {
+        let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
+        let (old, link) = &sources[0];
+        let count = request.objectives.len();
+        let tasks = request
+            .objectives
+            .iter()
+            .enumerate()
+            .map(|(index, objective)| {
+                let mut submission = resubmission(old);
+                submission.objective = objective.clone();
+                submission.work_item = None;
+                NewTask {
+                    submission,
+                    source: old.contract.id.clone(),
+                    note: format!("split into {count} tasks: part {}", index + 1),
+                }
+            })
+            .collect();
+        self.replace(
+            "workstreams.split_task",
+            &request.idempotency_key,
+            &sources,
+            link.objective_id.clone(),
+            tasks,
+            admission,
+            false,
         )
     }
 
     pub(super) fn workstreams_combine_tasks(&self, params: Value) -> Result<Value, RpcError> {
         let request: CombineTasksParams = parse_params(params)?;
-        let mut distinct = request.task_ids.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        if !(2..=MAX_PLAN_TASKS).contains(&request.task_ids.len())
-            || distinct.len() != request.task_ids.len()
-            || request.objective.trim().is_empty()
-        {
-            return Err(RpcError::InvalidParams);
-        }
+        check_combine(&request)?;
         let catalog = self.source_catalog(&request.task_ids[0])?;
         let key = request.idempotency_key.clone();
         idempotency::run_guarded(
@@ -276,52 +296,69 @@ impl DaemonApi {
             "workstreams.combine_tasks",
             &key,
             &request,
-            || {
-                let first = self
-                    .store
-                    .get(&request.task_ids[0])
-                    .map_err(map_store_error)?;
-                self.replacement_permission(&resubmission(&first))
-            },
-            || {
-                let ids: Vec<&str> = request.task_ids.iter().map(String::as_str).collect();
-                let sources = self.replaceable(&request.workstream_id, &ids)?;
-                let first = &sources[0].0.contract;
-                let compatible = sources.iter().all(|(task, _)| {
-                    task.contract.project_id == first.project_id
-                        && task.contract.kind == first.kind
-                        && task.contract.execution_target == first.execution_target
-                });
-                if !compatible {
-                    return Err(RpcError::InvalidParams);
-                }
-                let mut submission = resubmission(&sources[0].0);
-                submission.profile = sources
-                    .iter()
-                    .map(|(task, _)| profile_for_copy(task.assignment.as_ref()))
-                    .max();
-                submission.objective = request.objective.clone();
-                submission.work_item = None;
-                submission.dependencies = combined_dependencies(&sources, &request.task_ids);
-                let objective_id = sources[0].1.objective_id.clone();
-                let shared = sources
-                    .iter()
-                    .all(|(_, link)| link.objective_id == objective_id);
-                let task = NewTask {
-                    submission,
-                    source: first.id.clone(),
-                    note: format!("combined from {}", request.task_ids.join(", ")),
-                };
-                self.replace(
-                    "workstreams.combine_tasks",
-                    &key,
-                    &sources,
-                    objective_id.filter(|_| shared),
-                    vec![task],
-                    catalog.as_ref(),
-                    false,
-                )
-            },
+            || self.combine_guard(&request.task_ids[0]),
+            || self.combine_under_gate(&request, Admission::Person(catalog.as_ref())),
+        )
+    }
+
+    /// `workstreams.combine_tasks` for action execution, which holds the gate already (see
+    /// `split_task_locked`).
+    pub(super) fn combine_tasks_locked(
+        &self,
+        request: &CombineTasksParams,
+        unattended: bool,
+    ) -> Result<Value, RpcError> {
+        check_combine(request)?;
+        self.combine_guard(&request.task_ids[0])?;
+        self.combine_under_gate(request, Admission::Action { unattended })
+    }
+
+    fn combine_guard(&self, first_id: &str) -> Result<(), RpcError> {
+        let first = self.store.get(first_id).map_err(map_store_error)?;
+        self.replacement_permission(&resubmission(&first))
+    }
+
+    fn combine_under_gate(
+        &self,
+        request: &CombineTasksParams,
+        admission: Admission<'_>,
+    ) -> Result<Value, RpcError> {
+        let ids: Vec<&str> = request.task_ids.iter().map(String::as_str).collect();
+        let sources = self.replaceable(&request.workstream_id, &ids)?;
+        let first = &sources[0].0.contract;
+        let compatible = sources.iter().all(|(task, _)| {
+            task.contract.project_id == first.project_id
+                && task.contract.kind == first.kind
+                && task.contract.execution_target == first.execution_target
+        });
+        if !compatible {
+            return Err(RpcError::InvalidParams);
+        }
+        let mut submission = resubmission(&sources[0].0);
+        submission.profile = sources
+            .iter()
+            .map(|(task, _)| profile_for_copy(task.assignment.as_ref()))
+            .max();
+        submission.objective = request.objective.clone();
+        submission.work_item = None;
+        submission.dependencies = combined_dependencies(&sources, &request.task_ids);
+        let objective_id = sources[0].1.objective_id.clone();
+        let shared = sources
+            .iter()
+            .all(|(_, link)| link.objective_id == objective_id);
+        let task = NewTask {
+            submission,
+            source: first.id.clone(),
+            note: format!("combined from {}", request.task_ids.join(", ")),
+        };
+        self.replace(
+            "workstreams.combine_tasks",
+            &request.idempotency_key,
+            &sources,
+            objective_id.filter(|_| shared),
+            vec![task],
+            admission,
+            false,
         )
     }
 
@@ -334,36 +371,39 @@ impl DaemonApi {
             "workstreams.remove_task",
             &key,
             &request,
-            || {
-                let (task, _) = self.linked_task(&request.workstream_id, &request.task_id)?;
-                self.refuse_gate_evidence(&request.workstream_id, &[&request.task_id])?;
-                let cancel = match task.state {
-                    TaskState::Created
-                    | TaskState::Queued
-                    | TaskState::Waiting
-                    | TaskState::Verifying => true,
-                    TaskState::Succeeded
-                    | TaskState::Failed
-                    | TaskState::VerificationFailed
-                    | TaskState::Cancelled => false,
-                    TaskState::Running => return Err(RpcError::Conflict),
-                };
-                if cancel {
-                    self.refuse_live_sessions(&task)?;
-                    self.refuse_unfinished_dependents(&[&request.task_id])?;
-                    self.cancel_task_record(&request.task_id)?;
-                }
-                let removed = self
-                    .store
-                    .unlink_task(&request.workstream_id, &request.task_id)
-                    .map_err(map_workstream_error)?;
-                Ok(json!({
-                    "task_id": request.task_id,
-                    "cancelled": cancel,
-                    "removed": removed,
-                }))
-            },
+            || self.remove_task_locked(&request),
         )
+    }
+
+    /// `workstreams.remove_task` for a caller that holds the gate: action execution, and the request
+    /// above.
+    pub(super) fn remove_task_locked(&self, request: &RemoveTaskParams) -> Result<Value, RpcError> {
+        let (task, _) = self.linked_task(&request.workstream_id, &request.task_id)?;
+        self.refuse_gate_evidence(&request.workstream_id, &[&request.task_id])?;
+        let cancel = match task.state {
+            TaskState::Created | TaskState::Queued | TaskState::Waiting | TaskState::Verifying => {
+                true
+            }
+            TaskState::Succeeded
+            | TaskState::Failed
+            | TaskState::VerificationFailed
+            | TaskState::Cancelled => false,
+            TaskState::Running => return Err(RpcError::Conflict),
+        };
+        if cancel {
+            self.refuse_live_sessions(&task)?;
+            self.refuse_unfinished_dependents(&[&request.task_id])?;
+            self.cancel_task_record(&request.task_id)?;
+        }
+        let removed = self
+            .store
+            .unlink_task(&request.workstream_id, &request.task_id)
+            .map_err(map_workstream_error)?;
+        Ok(json!({
+            "task_id": request.task_id,
+            "cancelled": cancel,
+            "removed": removed,
+        }))
     }
 
     pub(super) fn workstreams_reassign_task(&self, params: Value) -> Result<Value, RpcError> {
@@ -393,42 +433,71 @@ impl DaemonApi {
             &request,
             || self.replacement_permission(&submission),
             || {
-                let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
-                let (old, link) = &sources[0];
-                if old.contract.agent == request.agent
-                    && old.contract.model_selection == resolved.model_selection
-                {
-                    return Err(RpcError::InvalidParams);
-                }
-                let mut submission = resubmission(old);
-                submission.agent = request.agent.clone();
-                submission.model_selection = resolved.model_selection.clone();
-                let task = NewTask {
-                    submission,
-                    source: old.contract.id.clone(),
-                    note: format!(
-                        "reassigned from {} to {}",
-                        old.contract.agent, request.agent
-                    ),
-                };
-                self.replace(
-                    "workstreams.reassign_task",
-                    &key,
-                    &sources,
-                    link.objective_id.clone(),
-                    vec![task],
-                    catalog.as_ref(),
-                    false,
+                self.reassign_under_gate(
+                    &request,
+                    resolved.model_selection.clone(),
+                    Admission::Person(catalog.as_ref()),
                 )
             },
         )
     }
 
-    pub(super) fn workstreams_set_task_policy(&self, params: Value) -> Result<Value, RpcError> {
-        let request: SetTaskPolicyParams = parse_params(params)?;
-        if request.is_empty_patch() {
+    /// `workstreams.reassign_task` for action execution, which holds the gate already. The agent is
+    /// checked as a request's is: a task agent by name, and a cloud task's by the cloud guard. The
+    /// selection takes the saved dispatch defaults, with no CLI probe.
+    pub(super) fn reassign_task_locked(
+        &self,
+        request: &ReassignTaskParams,
+        unattended: bool,
+    ) -> Result<Value, RpcError> {
+        let mut submission =
+            resubmission(&self.store.get(&request.task_id).map_err(map_store_error)?);
+        submission.agent = task_agent_id(&request.agent)?.to_owned();
+        submission.model_selection = request.model_selection.clone();
+        let resolved = self.resolve_dispatch_defaults(&submission)?;
+        submission.model_selection = resolved.model_selection.clone();
+        self.replacement_permission(&submission)?;
+        self.reassign_under_gate(
+            request,
+            resolved.model_selection,
+            Admission::Action { unattended },
+        )
+    }
+
+    fn reassign_under_gate(
+        &self,
+        request: &ReassignTaskParams,
+        selection: Option<ModelSelection>,
+        admission: Admission<'_>,
+    ) -> Result<Value, RpcError> {
+        let agent = task_agent_id(&request.agent)?;
+        let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
+        let (old, link) = &sources[0];
+        if old.contract.agent == agent && old.contract.model_selection == selection {
             return Err(RpcError::InvalidParams);
         }
+        let mut submission = resubmission(old);
+        submission.agent = agent.to_owned();
+        submission.model_selection = selection;
+        let task = NewTask {
+            submission,
+            source: old.contract.id.clone(),
+            note: format!("reassigned from {} to {}", old.contract.agent, agent),
+        };
+        self.replace(
+            "workstreams.reassign_task",
+            &request.idempotency_key,
+            &sources,
+            link.objective_id.clone(),
+            vec![task],
+            admission,
+            false,
+        )
+    }
+
+    pub(super) fn workstreams_set_task_policy(&self, params: Value) -> Result<Value, RpcError> {
+        let request: SetTaskPolicyParams = parse_params(params)?;
+        check_policy(&request)?;
         let catalog = self.source_catalog(&request.task_id)?;
         let key = request.idempotency_key.clone();
         idempotency::run_guarded(
@@ -437,31 +506,51 @@ impl DaemonApi {
             "workstreams.set_task_policy",
             &key,
             &request,
-            || {
-                let source = self.store.get(&request.task_id).map_err(map_store_error)?;
-                self.replacement_permission(&request.apply(&source))
-            },
-            || {
-                let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
-                let (old, link) = &sources[0];
-                if !request.changes(&old.contract) {
-                    return Err(RpcError::InvalidParams);
-                }
-                let task = NewTask {
-                    submission: request.apply(old),
-                    source: old.contract.id.clone(),
-                    note: "execution policy changed".to_owned(),
-                };
-                self.replace(
-                    "workstreams.set_task_policy",
-                    &key,
-                    &sources,
-                    link.objective_id.clone(),
-                    vec![task],
-                    catalog.as_ref(),
-                    true,
-                )
-            },
+            || self.policy_guard(&request),
+            || self.policy_under_gate(&request, Admission::Person(catalog.as_ref())),
+        )
+    }
+
+    /// `workstreams.set_task_policy` for action execution, which holds the gate already (see
+    /// `split_task_locked`).
+    pub(super) fn set_task_policy_locked(
+        &self,
+        request: &SetTaskPolicyParams,
+        unattended: bool,
+    ) -> Result<Value, RpcError> {
+        check_policy(request)?;
+        self.policy_guard(request)?;
+        self.policy_under_gate(request, Admission::Action { unattended })
+    }
+
+    fn policy_guard(&self, request: &SetTaskPolicyParams) -> Result<(), RpcError> {
+        let source = self.store.get(&request.task_id).map_err(map_store_error)?;
+        self.replacement_permission(&request.apply(&source))
+    }
+
+    fn policy_under_gate(
+        &self,
+        request: &SetTaskPolicyParams,
+        admission: Admission<'_>,
+    ) -> Result<Value, RpcError> {
+        let sources = self.replaceable(&request.workstream_id, &[&request.task_id])?;
+        let (old, link) = &sources[0];
+        if !request.changes(&old.contract) {
+            return Err(RpcError::InvalidParams);
+        }
+        let task = NewTask {
+            submission: request.apply(old),
+            source: old.contract.id.clone(),
+            note: "execution policy changed".to_owned(),
+        };
+        self.replace(
+            "workstreams.set_task_policy",
+            &request.idempotency_key,
+            &sources,
+            link.objective_id.clone(),
+            vec![task],
+            admission,
+            true,
         )
     }
 
@@ -491,10 +580,11 @@ impl DaemonApi {
         sources: &[(TaskRecord, WorkstreamTask)],
         objective_id: Option<String>,
         tasks: Vec<NewTask>,
-        catalog: Option<&orchestrator_agents::AgentCatalog>,
+        admission: Admission<'_>,
         journal_policy_change: bool,
     ) -> Result<Value, RpcError> {
         let workstream_id = sources[0].1.workstream_id.clone();
+        let routed_request = self.source_request(sources)?;
         let mut replacements = Vec::with_capacity(tasks.len());
         for (index, task) in tasks.into_iter().enumerate() {
             let submit = TaskSubmitParams {
@@ -502,12 +592,21 @@ impl DaemonApi {
                 contract: task.submission,
             };
             let seed = task_seed(method, key, index);
-            let admission = self.checked_contract(&submit, &seed, catalog)?;
+            let checked = match admission {
+                Admission::Person(catalog) => self.checked_contract(&submit, &seed, catalog)?,
+                Admission::Action { unattended } => {
+                    let checked =
+                        self.checked_contract_without_catalog(&submit, &seed, unattended)?;
+                    self.replacement_envelope(&checked.contract)?;
+                    checked
+                }
+            };
             replacements.push(ReplacementTask {
-                contract: admission.contract,
-                assignment: admission.assignment,
+                contract: checked.contract,
+                assignment: checked.assignment,
                 source_task_id: task.source,
                 note: task.note,
+                routed_request: routed_request.clone(),
             });
         }
         let cancel = sources
@@ -533,10 +632,12 @@ impl DaemonApi {
                 ReplaceError::Workstream(error) => map_workstream_error(error),
                 ReplaceError::SourceStarted(_) => RpcError::Conflict,
                 ReplaceError::Cloud(refusal) => cloud_refusal(refusal),
-                ReplaceError::Store(error) => match LineageError::of(&error) {
-                    Some(_) => RpcError::Conflict,
-                    None => map_store_error(error),
-                },
+                ReplaceError::Store(error) => {
+                    match (LineageError::of(&error), CoordinatorError::of(&error)) {
+                        (None, None) => map_store_error(error),
+                        _ => RpcError::Conflict,
+                    }
+                }
             })?;
         self.wake_executor();
         let replaced: Vec<&str> = sources
@@ -544,6 +645,42 @@ impl DaemonApi {
             .map(|(task, _)| task.contract.id.as_str())
             .collect();
         Ok(json!({"created": created, "replaced": replaced}))
+    }
+
+    /// The open routed request the sources serve, which each replacement keeps serving. One task cannot
+    /// serve two requests, so sources that serve different ones refuse the change.
+    fn source_request(
+        &self,
+        sources: &[(TaskRecord, WorkstreamTask)],
+    ) -> Result<Option<String>, RpcError> {
+        let mut requests: Vec<String> = Vec::new();
+        for (task, _) in sources {
+            if let Some(request) = self
+                .open_request_of(&task.contract.id)
+                .map_err(map_store_error)?
+            {
+                if !requests.contains(&request) {
+                    requests.push(request);
+                }
+            }
+        }
+        match requests.len() {
+            0 => Ok(None),
+            1 => Ok(requests.pop()),
+            _ => Err(RpcError::Conflict),
+        }
+    }
+
+    /// Refuses a replacement the chat envelope does not grant, when an action makes it. The approval of
+    /// the plan change refuses it too (`recheck_proposal_contract`). A person's own request is not bound
+    /// by the envelope, so only `Admission::Action` checks it.
+    fn replacement_envelope(&self, contract: &TaskContract) -> Result<(), RpcError> {
+        let envelope = envelope_for(&self.store, Some(&contract.project_id), contract.kind)
+            .map_err(map_store_error)?;
+        match grant_denial(&envelope, contract.delivery, contract.execution_target) {
+            None => Ok(()),
+            Some(_) => Err(RpcError::Conflict),
+        }
     }
 
     /// The tasks a replace may take, with their links, in request order. Each must be linked
@@ -744,4 +881,42 @@ fn combined_dependencies(
 /// same ids, and two methods never share one.
 fn task_seed(method: &str, key: &str, index: usize) -> String {
     format!("{method}:{key}:{index}")
+}
+
+/// The id of the first task a replacement makes under `method` and `key`. Every task of one replacement
+/// commits in one transaction, so this task's existence shows the whole change is in place.
+pub(super) fn replacement_task_id(method: &str, key: &str) -> String {
+    idempotency::stable_id("task", &task_seed(method, key, 0))
+}
+
+/// The objectives a split names: two to `MAX_PLAN_TASKS`, none blank.
+fn check_split(request: &SplitTaskParams) -> Result<(), RpcError> {
+    if !(2..=MAX_PLAN_TASKS).contains(&request.objectives.len())
+        || request.objectives.iter().any(|text| text.trim().is_empty())
+    {
+        return Err(RpcError::InvalidParams);
+    }
+    Ok(())
+}
+
+/// The tasks a combine names: two to `MAX_PLAN_TASKS`, all distinct, and an objective.
+fn check_combine(request: &CombineTasksParams) -> Result<(), RpcError> {
+    let mut distinct = request.task_ids.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if !(2..=MAX_PLAN_TASKS).contains(&request.task_ids.len())
+        || distinct.len() != request.task_ids.len()
+        || request.objective.trim().is_empty()
+    {
+        return Err(RpcError::InvalidParams);
+    }
+    Ok(())
+}
+
+/// A policy change names at least one value: an empty patch is refused.
+fn check_policy(request: &SetTaskPolicyParams) -> Result<(), RpcError> {
+    if request.is_empty_patch() {
+        return Err(RpcError::InvalidParams);
+    }
+    Ok(())
 }

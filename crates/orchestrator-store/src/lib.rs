@@ -218,7 +218,7 @@ mod sqlite_usage;
 pub mod usage_prices;
 pub use sqlite::SqliteStore;
 pub use sqlite_ops::{
-    CancellationOwner, CancellationStatus, EventJournalEntry, OpenTask, TaskOverview,
+    CancellationOwner, CancellationStatus, EventJournalEntry, OpenTask, TaskOverview, TaskSummary,
 };
 pub use sqlite_record::{DecisionRecord, SessionHandoff, WorktreeCleanupCandidates, WorktreeSlot};
 pub use sqlite_retention::{ConversationRetentionStatus, WorktreeBytes};

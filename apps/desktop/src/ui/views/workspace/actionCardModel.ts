@@ -58,6 +58,15 @@ const KINDS: Readonly<Record<string, KindCopy>> = {
   "delivery.merge": { heading: "Merge pull request", done: "Merged" },
   "coordinator.route": { heading: "Route work to a workstream", done: "Routed" },
   "coordinator.report": { heading: "Report to the orchestrator", done: "Reported" },
+  "task.cancel_open": { heading: "Cancel open tasks", done: "Cancellations requested" },
+  "task.interrupt": { heading: "Interrupt task", done: "Interrupt requested" },
+  "task.steer": { heading: "Steer running worker", done: "Sent" },
+  "task.recover": { heading: "Recover worker", done: "Recovery started" },
+  "workstream.split_task": { heading: "Split planned task", done: "Split" },
+  "workstream.combine_tasks": { heading: "Combine planned tasks", done: "Combined" },
+  "workstream.remove_task": { heading: "Remove task from workstream", done: "Removed" },
+  "workstream.reassign_task": { heading: "Reassign planned task", done: "Reassigned" },
+  "workstream.set_task_policy": { heading: "Change task policy", done: "Updated" },
 };
 
 /** A `memory.set` heading by its `document` param. */
@@ -95,7 +104,30 @@ function knowledgeTargetField(p: ActionProposal, names: WorkstreamNames, parent:
 }
 
 /** The kinds that act on a task. Their failures read in task words. */
-const TASK_KINDS: readonly string[] = ["task.propose", "task.cancel", "task.retry", "workstream.link_task"];
+const TASK_KINDS: readonly string[] = [
+  "task.propose",
+  "task.cancel",
+  "task.retry",
+  "workstream.link_task",
+  "task.cancel_open",
+  "task.interrupt",
+  "task.steer",
+  "task.recover",
+  "workstream.split_task",
+  "workstream.combine_tasks",
+  "workstream.remove_task",
+  "workstream.reassign_task",
+  "workstream.set_task_policy",
+];
+
+/** The task states a `task.cancel_open` card names, in card words. */
+const OPEN_STATE_WORDS: Readonly<Record<string, string>> = {
+  created: "Created",
+  queued: "Queued",
+  running: "Running",
+  waiting: "Waiting",
+  verifying: "Verifying",
+};
 
 const FAILURE_TEXT: Readonly<Record<string, string>> = {
   stale_revision: "A newer change to this workstream exists. Ask the orchestrator to propose again.",
@@ -128,6 +160,26 @@ const KIND_FAILURE_TEXT: Readonly<Record<string, Readonly<Record<string, string>
     conflict: "The task has already finished, so it cannot be revised. Ask the orchestrator to create a new task instead. Nothing was changed.",
     invalid:
       "The app could not revise this task: the request is outside this conversation, or the task text would be too long. Nothing was changed.",
+  },
+  "task.cancel_open": {
+    not_found: "The repository or workstream this names was not found. Nothing was changed.",
+    conflict: "The repository or workstream is not in a state that allows this, for example it is archived. Nothing was changed.",
+  },
+  "task.interrupt": {
+    not_found: "The task is gone. Nothing was changed.",
+    conflict: "The worker is not running, so there is no turn to stop. Nothing was changed.",
+  },
+  "task.steer": {
+    not_found: "The task is gone. Nothing was sent.",
+    conflict: "The worker is not running, so there is no turn to steer. Nothing was sent.",
+  },
+  "task.recover": {
+    not_found: "The task is gone. Nothing was changed.",
+    conflict: "The task is neither running nor waiting, or its agent cannot resume it at this permission level. Nothing was changed.",
+  },
+  "workstream.remove_task": {
+    not_found: "The task is not linked to this workstream, or it is gone. Nothing was changed.",
+    conflict: "The task cannot be removed now, for example it is running or other unfinished work depends on it. Nothing was changed.",
   },
   "decision.answer": {
     not_found: "The question is gone. Nothing was changed.",
@@ -263,6 +315,18 @@ const KNOWLEDGE_REMOVE_EFFECT = "The document is archived and leaves this workst
 const REPOSITORY_REFERENCE_EFFECT = "The document is saved to this repository. Its old text, if it had any, goes under Removed documents.";
 const REPOSITORY_REMOVE_EFFECT = "The document is archived and leaves this repository. Restore brings it back from Removed documents.";
 
+const CANCEL_OPEN_EFFECT = "Each open task in this scope is asked to stop. It stops when its agent confirms.";
+const INTERRUPT_EFFECT = "The worker stops its current turn and the task waits. Its session is kept.";
+const STEER_EFFECT =
+  "The worker stops its current turn and queues this message for the turn that resumes next. While the work is paused, that resume stays blocked.";
+const RECOVER_EFFECT = "The worker resumes with this message. Its worktree and uncommitted changes are kept, and a running turn stops first.";
+const SPLIT_EFFECT = "The planned task is replaced by one new task for each objective. A task that has not started is cancelled first.";
+const COMBINE_EFFECT = "The planned tasks are replaced by one new task with this objective. Tasks that have not started are cancelled first.";
+const REASSIGN_EFFECT = "The planned task is replaced by a new task for the agent shown. A task that has not started is cancelled first.";
+const POLICY_EFFECT = "The planned task is replaced by a new task with these settings. A task that has not started is cancelled first.";
+const REMOVE_TASK_EFFECT =
+  "A task that has not finished is cancelled, then taken out of the workstream. A finished task is only taken out. A running task is not removed.";
+
 /** What approving does, for each kind whose card says it above its details (DPES-1105). */
 const EFFECT_OF: Readonly<Record<string, string>> = {
   "task.revise": REVISE_EFFECT,
@@ -280,6 +344,14 @@ const EFFECT_OF: Readonly<Record<string, string>> = {
   "task.discard": "The task's work is marked as not wanted.",
   "memory.remove": "The entry is archived and leaves its document.",
   "knowledge.remove": KNOWLEDGE_REMOVE_EFFECT,
+  "task.interrupt": INTERRUPT_EFFECT,
+  "task.steer": STEER_EFFECT,
+  "task.recover": RECOVER_EFFECT,
+  "workstream.split_task": SPLIT_EFFECT,
+  "workstream.combine_tasks": COMBINE_EFFECT,
+  "workstream.remove_task": REMOVE_TASK_EFFECT,
+  "workstream.reassign_task": REASSIGN_EFFECT,
+  "workstream.set_task_policy": POLICY_EFFECT,
 };
 
 /** What approving does, in card words. A `knowledge.set` names the document it saves, so its effect depends on that. */
@@ -289,7 +361,14 @@ function effectOf(p: ActionProposal): string | null {
     return isRepositoryKnowledge(p.params) ? REPOSITORY_REFERENCE_EFFECT : REFERENCE_EFFECT;
   }
   if (p.kind === "knowledge.remove" && isRepositoryKnowledge(p.params)) return REPOSITORY_REMOVE_EFFECT;
+  if (p.kind === "task.cancel_open") return cancelOpenEffect(p);
   return lookup(EFFECT_OF, p.kind);
+}
+
+/** Approving a bulk cancel names the repository and workstream it is limited to, when the card names one. */
+function cancelOpenEffect(p: ActionProposal): string {
+  const scope = subjectOf(p, NO_NAMES);
+  return scope === "" ? CANCEL_OPEN_EFFECT : `Each open task in “${scope}” is asked to stop. It stops when its agent confirms.`;
 }
 
 /** The reason a card shows while it waits, when the orchestrator gave none. */
@@ -447,6 +526,17 @@ function denialText(p: ActionProposal): string {
   return lookup(DENIAL_TEXT, p.denial) ?? fallback;
 }
 
+/** The workstream a `task.cancel_open` card scopes to: its params', else the one the daemon read for the card. */
+function cancelWorkstreamIdOf(p: ActionProposal): string {
+  return text(p.params.workstream_id) || text(p.target?.workstreamId);
+}
+
+/** The counts a bulk cancel's result reports, `cancelled=N` or `cancelled=N,skipped=M`. Null for any other text. */
+function cancelCountsOf(resultRef: string | null): { cancelled: number; skipped: number } | null {
+  const match = /^cancelled=(\d+)(?:,skipped=(\d+))?$/.exec(resultRef ?? "");
+  return match === null ? null : { cancelled: Number(match[1]), skipped: Number(match[2] ?? 0) };
+}
+
 /**
  * The name of what a proposal changes: a title for a create or an objective, the workstream's title for an update,
  * the start of the objective for a new task, and the task's title (else its id) for a cancel, retry or link.
@@ -467,7 +557,14 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
     p.kind === "decision.ask" ||
     p.kind === "task.message" ||
     p.kind === "task.archive" ||
-    p.kind === "task.discard"
+    p.kind === "task.discard" ||
+    p.kind === "task.interrupt" ||
+    p.kind === "task.steer" ||
+    p.kind === "task.recover" ||
+    p.kind === "workstream.split_task" ||
+    p.kind === "workstream.remove_task" ||
+    p.kind === "workstream.reassign_task" ||
+    p.kind === "workstream.set_task_policy"
   ) {
     return shorten(p.target?.taskTitle || text(p.params.task_id));
   }
@@ -480,6 +577,14 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
     return shorten(p.target?.workstreamTitle || names.get(id) || id || text(p.params.project) || "new workstream");
   }
   if (p.kind === "workstream.transfer_work") return names.get(text(p.params.target_workstream_id)) ?? "the new sub-workstream";
+  if (p.kind === "workstream.combine_tasks") return shorten(text(p.params.objective));
+  if (p.kind === "task.cancel_open") {
+    const project = text(p.params.project);
+    const repository = project === "" ? "" : p.target?.projectName || project;
+    const workstream = cancelWorkstreamIdOf(p);
+    const workstreamName = workstream === "" ? "" : (names.get(workstream) ?? p.target?.workstreamTitle ?? workstream);
+    return shorten([repository, workstreamName].filter((part) => part !== "").join(" in "));
+  }
   if (p.kind === "coordinator.report") return text(p.params.request) || shorten(text(p.params.note));
   // The number and the commit name the merge in a button, so the title (remote text) stays out of it.
   if (p.kind === "delivery.merge") return `${text(p.params.pr_number)} at commit ${shortSha(text(p.params.head_sha))}`;
@@ -758,6 +863,7 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
     }
     case "task.cancel":
     case "task.retry":
+    case "task.interrupt":
       return [
         field("Task title", p.target?.taskTitle ?? "(not available)"),
         field("Task state now", p.target?.taskState ?? "(not available)"),
@@ -815,6 +921,8 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
         field("Reason", linesOf(text(x.reason))),
       ];
     case "task.message":
+    case "task.steer":
+    case "task.recover":
       return [
         field("Task title", p.target?.taskTitle ?? "(not available)"),
         field("Task state now", p.target?.taskState ?? "(not available)"),
@@ -904,6 +1012,72 @@ function kindFieldsOf(p: ActionProposal, names: WorkstreamNames, parent: ActionP
           objectiveIds.map((id) => names.get(id) ?? "(title not available)"),
         ),
         field("Unstarted tasks", unstartedTasksText(taskCount, objectiveIds.length > 0)),
+      ];
+    }
+    case "task.cancel_open": {
+      const project = text(x.project);
+      const name = p.target?.projectName;
+      const workstream = cancelWorkstreamIdOf(p);
+      const states = idList(x.states).map((state) => lookup(OPEN_STATE_WORDS, state) ?? state);
+      return [
+        ...(project !== "" ? [field("Repository", name ? `${name} (${project})` : project)] : []),
+        ...(workstream !== "" ? [field("Workstream", names.get(workstream) ?? p.target?.workstreamTitle ?? workstream)] : []),
+        ...(project === "" && workstream === "" ? [field("Repository", "All repositories")] : []),
+        field("Task states", states.length > 0 ? states : "All open states"),
+      ];
+    }
+    case "workstream.split_task": {
+      const id = text(x.workstream_id);
+      const objectives = idList(x.objectives);
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field("Task title", p.target?.taskTitle ?? "(not available)"),
+        field("Task state now", p.target?.taskState ?? "(not available)"),
+        field("Task id", text(x.task_id)),
+        field(`New tasks (${objectives.length})`, objectives),
+      ];
+    }
+    case "workstream.combine_tasks": {
+      const id = text(x.workstream_id);
+      const taskIds = idList(x.task_ids);
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field(`Tasks to combine (${taskIds.length})`, taskIds),
+        field("New task", linesOf(text(x.objective))),
+      ];
+    }
+    case "workstream.remove_task": {
+      const id = text(x.workstream_id);
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field("Task title", p.target?.taskTitle ?? "(not available)"),
+        field("Task state now", p.target?.taskState ?? "(not available)"),
+        field("Task id", text(x.task_id)),
+      ];
+    }
+    case "workstream.reassign_task": {
+      const id = text(x.workstream_id);
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field("Task title", p.target?.taskTitle ?? "(not available)"),
+        field("Task state now", p.target?.taskState ?? "(not available)"),
+        field("Task id", text(x.task_id)),
+        field("New agent", text(x.agent)),
+        ...(text(x.model) !== "" ? [field("Model", text(x.model))] : []),
+        ...(text(x.effort) !== "" ? [field("Effort", text(x.effort))] : []),
+      ];
+    }
+    case "workstream.set_task_policy": {
+      const id = text(x.workstream_id);
+      return [
+        field("Workstream", names.get(id) ?? id),
+        field("Task title", p.target?.taskTitle ?? "(not available)"),
+        field("Task state now", p.target?.taskState ?? "(not available)"),
+        field("Task id", text(x.task_id)),
+        ...(text(x.permission) !== "" ? [field("Permission", text(x.permission))] : []),
+        ...(text(x.delivery) !== "" ? [field("Delivery", deliveryWords(text(x.delivery)))] : []),
+        ...(text(x.max_retries) !== "" ? [field("Max retries", text(x.max_retries))] : []),
+        ...(text(x.max_repairs) !== "" ? [field("Max repairs", text(x.max_repairs))] : []),
       ];
     }
     default:
@@ -1014,6 +1188,15 @@ export function openWorkstreamId(p: ActionProposal, parent: ActionProposal | nul
       return text(p.params.workstream_id) || parent?.resultRef || null;
     case "workstream.link_task":
       return text(p.params.workstream_id) || null;
+    case "workstream.split_task":
+    case "workstream.combine_tasks":
+    case "workstream.remove_task":
+    case "workstream.reassign_task":
+    case "workstream.set_task_policy":
+      return text(p.params.workstream_id) || null;
+    case "task.cancel_open":
+      // A workstream conversation's bulk cancel is limited to its workstream when the card names none.
+      return cancelWorkstreamIdOf(p) || targetWorkstream;
     case "workstream.transfer_work":
       return text(p.params.target_workstream_id) || parent?.resultRef || null;
     case "knowledge.set":
@@ -1035,6 +1218,9 @@ export function openTaskId(p: ActionProposal): string | null {
     case "decision.ask":
     case "task.message":
     case "delivery.merge":
+    case "task.interrupt":
+    case "task.steer":
+    case "task.recover":
       return text(p.params.task_id) || null;
     case "task.revise":
       // The new task: the daemon's result is its id.
@@ -1042,6 +1228,24 @@ export function openTaskId(p: ActionProposal): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * The line an executed bulk cancel shows, built from the counts its result reports, so it never claims more
+ * cancellations than happened.
+ */
+function cancelOpenDoneText(p: ActionProposal, names: WorkstreamNames): string {
+  const subject = subjectOf(p, names);
+  const scope = subject === "" ? "" : ` in “${subject}”`;
+  const counts = cancelCountsOf(p.resultRef);
+  if (counts === null) return `Cancellation requested for matching open tasks${scope}.`;
+  const { cancelled, skipped } = counts;
+  if (cancelled === 0) {
+    return skipped === 0 ? `No open tasks matched${scope}.` : `No open tasks cancelled${scope} (${skipped} skipped).`;
+  }
+  const tasks = `${cancelled} open ${cancelled === 1 ? "task" : "tasks"}`;
+  const skippedText = skipped === 0 ? "" : `; ${skipped} skipped`;
+  return `Cancellation requested for ${tasks}${scope}${skippedText}. Each task stops when its agent confirms.`;
 }
 
 function executedText(p: ActionProposal, names: WorkstreamNames): string {
@@ -1114,6 +1318,24 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Updated workstream “${subjectOf(p, names)}”.`;
     case "objective.revise":
       return `Revised objective “${text(p.params.objective_id)}”.`;
+    case "task.cancel_open":
+      return cancelOpenDoneText(p, names);
+    case "task.interrupt":
+      return `Interrupted the worker of “${subjectOf(p, names)}”. Its session is kept.`;
+    case "task.steer":
+      return `Stopped the current turn of “${subjectOf(p, names)}”. The message is queued for the turn that resumes next.`;
+    case "task.recover":
+      return `Recovery started for “${subjectOf(p, names)}”. The worker resumes with the message.`;
+    case "workstream.split_task":
+      return `Split “${subjectOf(p, names)}” into ${idList(p.params.objectives).length} new tasks.`;
+    case "workstream.combine_tasks":
+      return `Combined the planned tasks into “${subjectOf(p, names)}”.`;
+    case "workstream.remove_task":
+      return `Removed “${subjectOf(p, names)}” from the workstream.`;
+    case "workstream.reassign_task":
+      return `Reassigned “${subjectOf(p, names)}” to ${text(p.params.agent)}.`;
+    case "workstream.set_task_policy":
+      return `Changed the policy of “${subjectOf(p, names)}”.`;
     default:
       return "The daemon ran this action.";
   }
@@ -1190,12 +1412,18 @@ export function viewOf(p: ActionProposal, parent: ActionProposal | null, ctx: Vi
               : "The daemon is running this action.",
         },
       );
-    case "executed":
-      return closedView(
-        state,
-        { tone: "ok", text: p.autonomous === true ? "Done on its own" : (copyOf(p.kind)?.done ?? "Executed") },
-        { tone: "ok", text: executedText(p, ctx.names) },
-      );
+    case "executed": {
+      // A bulk cancel that cancelled nothing must not read as "Cancellations requested". Skipped tasks warn in the message.
+      const cancel = p.kind === "task.cancel_open" ? cancelCountsOf(p.resultRef) : null;
+      const pill: CardView["pill"] =
+        cancel !== null && cancel.cancelled === 0
+          ? { tone: "neutral", text: "Nothing cancelled" }
+          : { tone: "ok", text: p.autonomous === true ? "Done on its own" : (copyOf(p.kind)?.done ?? "Executed") };
+      return closedView(state, pill, {
+        tone: cancel !== null && cancel.skipped > 0 ? "warn" : "ok",
+        text: executedText(p, ctx.names),
+      });
+    }
     case "rejected":
       return closedView(state, { tone: "neutral", text: "Rejected" }, { tone: "neutral", text: "You rejected this. Nothing was changed." });
     case "failed": {

@@ -1805,12 +1805,6 @@ fn revert_refused_overflow(
     }
 }
 
-/// Whether a task runs in the cloud: its contract targets cloud, or overflow placed it there (DPES-1296).
-fn targets_cloud(store: &SqliteStore, task: &TaskRecord) -> bool {
-    task.contract.execution_target == Some(ExecutionTarget::Cloud)
-        || matches!(store.cloud_placement(&task.contract.id), Ok(Some(_)))
-}
-
 /// A task's claim, held by its worker until the worker returns. Dropping it releases the claim, so a worker that
 /// never starts releases it too (DPES-882). An upload claim is taken through `take_upload`, which holds the run room
 /// and the bound.

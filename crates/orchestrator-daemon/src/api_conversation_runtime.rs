@@ -307,7 +307,11 @@ enum StoredMode {
 /// The launch an agent runs under, as the text two requests are compared by: who answers, the
 /// selection, and the resolved mode. A steer reaches a running process only when it asks for the
 /// same launch, so the comparison sees every field that shapes the launched process.
-fn launch_key(identity: &RuntimeIdentity, choice: Option<&Choice>, mode: Option<&ResolvedMode>) -> String {
+fn launch_key(
+    identity: &RuntimeIdentity,
+    choice: Option<&Choice>,
+    mode: Option<&ResolvedMode>,
+) -> String {
     let mode = mode.map(|mode| (mode.tier, &mode.profile, mode.permission, &mode.flags));
     serde_json::to_string(&(&identity.name, &identity.version, choice, mode)).unwrap_or_default()
 }
@@ -614,7 +618,11 @@ impl Shared {
                 let mut proposals = proposals;
                 // In-turn cards still pending were not run at admission, so they are checked here,
                 // when the turn's trust state is final (DPES-1360).
-                for id in self.store.in_turn_pending_cards(turn_id).unwrap_or_default() {
+                for id in self
+                    .store
+                    .in_turn_pending_cards(turn_id)
+                    .unwrap_or_default()
+                {
                     if !proposals.contains(&id) {
                         proposals.push(id);
                     }
@@ -787,7 +795,15 @@ impl Shared {
                         && !request.answered
                 })
         });
-        objective_in_scope && task_in_scope && request_open
+        // Every task a combine replaces must be linked to this workstream, as a single task must be.
+        let combined_in_scope = action.combined_tasks().iter().all(|task_id| {
+            store
+                .workstream_task_link(task_id)
+                .ok()
+                .flatten()
+                .is_some_and(|link| link.workstream_id == workstream_id)
+        });
+        objective_in_scope && task_in_scope && combined_in_scope && request_open
     }
 
     /// One action a running turn proposed through `propose_action` (DPES-1360). It is parsed and
@@ -835,8 +851,7 @@ impl Shared {
             Err(_) => return failed(STORE_FAILED_REASON),
         };
         if let (ConversationTarget::Workstream(id), true) = (target, splits) {
-            self.split_nudges
-                .settle(id, turn_id, true, unix_now_ms());
+            self.split_nudges.settle(id, turn_id, true, unix_now_ms());
         }
         // The autonomy pass reads the trust state the agent events of the turn set, so it runs only
         // once those events are applied. A turn that cannot confirm that leaves the card pending.
@@ -2393,21 +2408,21 @@ impl ConversationService {
         let context_with_mcp = (mcp.is_some()
             && tier != PermissionLevel::Full
             && (choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP))
-        .then(|| {
-            build_turn_snapshot(
-                &self.shared.store,
-                self.shared.project_roots.as_ref(),
-                target,
-                actions,
-                &self.shared.load.read(Instant::now()),
-                &self.runtime.last_known_catalogs(),
-                choice,
-                &self.shared.split_nudges,
-                turn_id,
-                true,
-                true,
-            )
-        });
+            .then(|| {
+                build_turn_snapshot(
+                    &self.shared.store,
+                    self.shared.project_roots.as_ref(),
+                    target,
+                    actions,
+                    &self.shared.load.read(Instant::now()),
+                    &self.runtime.last_known_catalogs(),
+                    choice,
+                    &self.shared.split_nudges,
+                    turn_id,
+                    true,
+                    true,
+                )
+            });
         let launch = launch_key(identity, choice, mode.as_ref());
         let request = TurnRequest {
             target: target.clone(),

@@ -2020,7 +2020,11 @@ fn an_undeclared_repository_card_after_the_turn_cap_reports_undeclared_under_alw
     let mut actions: Vec<String> = (1..=5)
         .map(|i| workstream_task(&workstream, BETA, &format!("In-bounds task {i}.")))
         .collect();
-    actions.push(workstream_task(&workstream, ALPHA, "Out-of-bounds sixth task."));
+    actions.push(workstream_task(
+        &workstream,
+        ALPHA,
+        "Out-of-bounds sixth task.",
+    ));
     let ids = complete_workstream_turn(&api, &workstream, "ws-cap", &actions.join(", "));
 
     assert_eq!(api.run_autonomous("ws-cap", &ids, 1_000), 5);
@@ -2029,7 +2033,11 @@ fn an_undeclared_repository_card_after_the_turn_cap_reports_undeclared_under_alw
     }
     let sixth = proposal(&api, &ids[5]);
     assert_eq!(sixth.state, ProposalState::Failed, "{sixth:?}");
-    assert_eq!(sixth.denial.as_deref(), Some("always_decide_refused"), "{sixth:?}");
+    assert_eq!(
+        sixth.denial.as_deref(),
+        Some("always_decide_refused"),
+        "{sixth:?}"
+    );
     assert!(
         sixth
             .error_detail
@@ -2139,7 +2147,11 @@ fn an_invalid_in_turn_action_is_refused_with_its_reason() {
     let (_directory, api) = new_api();
     let api = wired(api);
     begin_turn_at(&api, "turn-bad", Opened::User, PermissionLevel::Restricted);
-    let blank = in_turn(&api, "turn-bad", r#"{"kind":"workstream.create","title":"  "}"#);
+    let blank = in_turn(
+        &api,
+        "turn-bad",
+        r#"{"kind":"workstream.create","title":"  "}"#,
+    );
     assert_eq!(blank.outcome, "refused");
     assert_eq!(blank.proposal_id, None);
     assert_eq!(
@@ -2186,9 +2198,71 @@ fn the_turn_cap_counts_in_turn_calls_and_the_turns_block_together() {
 /// did not negotiate actions, and never OMP below Auto, whose approval list does not name it.
 #[test]
 fn only_a_turn_that_may_propose_is_offered_the_action_tool() {
-    assert!(offers_action_tool(true, false, false, PermissionLevel::Restricted));
+    assert!(offers_action_tool(
+        true,
+        false,
+        false,
+        PermissionLevel::Restricted
+    ));
     assert!(offers_action_tool(true, false, true, PermissionLevel::Auto));
-    assert!(!offers_action_tool(true, true, false, PermissionLevel::Auto));
-    assert!(!offers_action_tool(false, false, false, PermissionLevel::Auto));
-    assert!(!offers_action_tool(true, false, true, PermissionLevel::Restricted));
+    assert!(!offers_action_tool(
+        true,
+        true,
+        false,
+        PermissionLevel::Auto
+    ));
+    assert!(!offers_action_tool(
+        false,
+        false,
+        false,
+        PermissionLevel::Auto
+    ));
+    assert!(!offers_action_tool(
+        true,
+        false,
+        true,
+        PermissionLevel::Restricted
+    ));
+}
+
+/// While work is paused, an autonomous pass still runs the cards that stop work: `task.cancel` and
+/// `task.cancel_open` run at once, and a new task waits for the user as it did before.
+#[test]
+fn a_paused_pass_runs_the_cards_that_stop_work_and_holds_a_new_task() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            autonomous_actions: Some(true),
+            work_paused: Some(true),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+
+    let stopped = submit_queued(&api, "paused-stop", "Stop this one.");
+    let ids = turn(
+        &api,
+        "paused-1",
+        Opened::User,
+        &format!(
+            r#"{{"kind": "task.cancel", "task_id": "{stopped}"}}, {}"#,
+            propose_task(&code, "Start while paused.", "LocalReview")
+        ),
+    );
+    assert_eq!(run(&api, "paused-1", &ids), 1);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(api.store.get(&stopped).unwrap().state, TaskState::Cancelled);
+    assert_eq!(state(&api, &ids[1]), ProposalState::Pending);
+
+    let queued = submit_queued(&api, "paused-queued", "Cancel with the rest.");
+    let ids = turn(
+        &api,
+        "paused-2",
+        Opened::User,
+        r#"{"kind": "task.cancel_open", "states": ["queued"]}"#,
+    );
+    assert_eq!(run(&api, "paused-2", &ids), 1);
+    assert_eq!(state(&api, &ids[0]), ProposalState::Executed);
+    assert_eq!(api.store.get(&queued).unwrap().state, TaskState::Cancelled);
 }

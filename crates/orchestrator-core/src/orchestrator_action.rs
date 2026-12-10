@@ -16,7 +16,7 @@ use crate::assignment_profile::AssignmentProfile;
 use crate::authorization::Authorization;
 use crate::contract::{
     limits, CloudOverflowConsent, ContractError, DeliveryPolicy, ExecutionTarget, ModelSelection,
-    TaskKind,
+    TaskKind, CLOUD_HARNESSES,
 };
 use crate::knowledge::{DocumentKind, KnowledgeField, KnowledgeOwnerKind, KnowledgeRefusal};
 use crate::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
@@ -52,18 +52,22 @@ pub const MAX_PULL_REQUEST_NUMBER: u64 = 999_999;
 /// Agents a chat proposal may name. Mirrors `canonicalAgentId` in
 /// `apps/desktop/src/ui/submission.ts`.
 pub const TASK_AGENTS: [&str; 4] = ["omp", "codex", "claude-code", "github-copilot"];
-/// Wire names of the kinds no grant may ever cover. Names, not [`ActionKind`]
-/// values, so a kind that is planned but not parsed yet is already refused.
-/// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and
-/// that grant may name no other kind.
 /// Longest path a `project.register` may name.
 const MAX_REGISTER_PATH_BYTES: usize = 4096;
 
-pub const NEVER_GRANTABLE: [&str; 4] = [
+/// Wire names of the kinds no grant may ever cover. Names, not [`ActionKind`]
+/// values, so a kind that is planned but not parsed yet is already refused.
+/// `delivery.merge` is not here: only a merge grant covers it (see `standing_grant`), and
+/// that grant may name no other kind. The queue operations that stop or drop work are here,
+/// as `task.cancel` is.
+pub const NEVER_GRANTABLE: [&str; 7] = [
     "project.remove",
     "task.cancel",
     "task.revise",
     "task.discard",
+    "task.cancel_open",
+    "task.interrupt",
+    "workstream.remove_task",
 ];
 /// Most actions one turn may run on its own. The rest of its block stays cards for the user.
 pub const MAX_AUTONOMOUS_PER_TURN: usize = 5;
@@ -159,6 +163,11 @@ pub fn autonomy_check_with(
             return Err(refusal);
         }
     }
+    if let Action::WorkstreamSetTaskPolicy(set) = action {
+        if let Some(refusal) = set.card_only_refusal_with(policy) {
+            return Err(refusal);
+        }
+    }
     if ran >= MAX_AUTONOMOUS_PER_TURN {
         return Err(AutonomyRefusal::TurnCap);
     }
@@ -198,6 +207,28 @@ const fn permission_above_auto(level: PermissionLevel) -> bool {
     }
 }
 
+/// Whether a task at `level` waits for the user under `policy`. Full waits unless the user allowed
+/// it. Extended is never unlocked: no setting reaches it.
+fn permission_needs_user(level: PermissionLevel, policy: UnattendedTaskPolicy) -> bool {
+    match level {
+        PermissionLevel::Full => !policy.allow_full_permission,
+        level => permission_above_auto(level),
+    }
+}
+
+/// The refusal that keeps a task at `permission` and `delivery` a card under `policy`. A plan change
+/// judges the level and delivery its replacement would take, whatever the change names.
+pub fn task_shape_refusal(
+    permission: PermissionLevel,
+    delivery: DeliveryPolicy,
+    policy: UnattendedTaskPolicy,
+) -> Option<AutonomyRefusal> {
+    if delivery == DeliveryPolicy::PullRequest && !policy.allow_pull_request {
+        return Some(AutonomyRefusal::PullRequest);
+    }
+    permission_needs_user(permission, policy).then_some(AutonomyRefusal::ElevatedPermission)
+}
+
 impl ProposeTask {
     /// The refusal that keeps this proposal a card whatever approves it: a pull request, a level
     /// above Auto, or a work item whose criteria only the user's approval confirms. The autonomous
@@ -213,13 +244,7 @@ impl ProposeTask {
             return Some(AutonomyRefusal::PullRequest);
         }
         // A task that names no level takes the policy's default, so the default is judged here too.
-        let elevated = match self.permission.unwrap_or(policy.default_permission) {
-            // Full waits for the user unless the user allowed it. Extended is never unlocked: no
-            // setting reaches it.
-            PermissionLevel::Full => !policy.allow_full_permission,
-            level => permission_above_auto(level),
-        };
-        if elevated {
+        if permission_needs_user(self.permission.unwrap_or(policy.default_permission), policy) {
             return Some(AutonomyRefusal::ElevatedPermission);
         }
         self.work_item
@@ -281,11 +306,20 @@ pub enum ActionKind {
     WorkstreamRemoveRepository,
     WorkstreamTransferWork,
     PullRequestStopWatch,
+    TaskCancelOpen,
+    TaskInterrupt,
+    TaskSteer,
+    TaskRecover,
+    WorkstreamSplitTask,
+    WorkstreamCombineTasks,
+    WorkstreamRemoveTask,
+    WorkstreamReassignTask,
+    WorkstreamSetTaskPolicy,
 }
 
 impl ActionKind {
     /// Every kind, in wire order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 40] = [
         Self::WorkstreamCreate,
         Self::WorkstreamUpdate,
         Self::ObjectiveAdd,
@@ -317,6 +351,15 @@ impl ActionKind {
         Self::WorkstreamRemoveRepository,
         Self::WorkstreamTransferWork,
         Self::PullRequestStopWatch,
+        Self::TaskCancelOpen,
+        Self::TaskInterrupt,
+        Self::TaskSteer,
+        Self::TaskRecover,
+        Self::WorkstreamSplitTask,
+        Self::WorkstreamCombineTasks,
+        Self::WorkstreamRemoveTask,
+        Self::WorkstreamReassignTask,
+        Self::WorkstreamSetTaskPolicy,
     ];
 
     /// Wire name, such as `workstream.create`.
@@ -353,6 +396,15 @@ impl ActionKind {
             Self::WorkstreamRemoveRepository => "workstream.remove_repository",
             Self::WorkstreamTransferWork => "workstream.transfer_work",
             Self::PullRequestStopWatch => "pr.stop_watch",
+            Self::TaskCancelOpen => "task.cancel_open",
+            Self::TaskInterrupt => "task.interrupt",
+            Self::TaskSteer => "task.steer",
+            Self::TaskRecover => "task.recover",
+            Self::WorkstreamSplitTask => "workstream.split_task",
+            Self::WorkstreamCombineTasks => "workstream.combine_tasks",
+            Self::WorkstreamRemoveTask => "workstream.remove_task",
+            Self::WorkstreamReassignTask => "workstream.reassign_task",
+            Self::WorkstreamSetTaskPolicy => "workstream.set_task_policy",
         }
     }
 
@@ -380,7 +432,61 @@ impl ActionKind {
                 | Self::CoordinatorRoute
                 | Self::CoordinatorReport
                 | Self::WorkstreamTransferWork
+                | Self::TaskCancelOpen
+                | Self::TaskInterrupt
+                | Self::TaskSteer
+                | Self::TaskRecover
+                | Self::WorkstreamRemoveTask
+                | Self::WorkstreamReassignTask
+                | Self::WorkstreamSetTaskPolicy
         )
+    }
+
+    /// Whether the kind runs while the user has paused work (`work_paused`). The match has no
+    /// wildcard, so a new kind must be classed here.
+    pub const fn allowed_while_work_paused(self) -> bool {
+        match self {
+            Self::TaskCancel
+            | Self::TaskCancelOpen
+            | Self::TaskInterrupt
+            | Self::TaskSteer
+            | Self::TaskMessage
+            | Self::TaskArchive
+            | Self::WorkstreamRemoveTask
+            | Self::WorkstreamUnlinkTask
+            | Self::WorkstreamLinkTask
+            | Self::WorkstreamUpdate
+            | Self::WorkstreamPrioritize
+            | Self::WorkstreamRemoveRepository
+            | Self::WorkstreamTransferWork
+            | Self::ObjectiveAdd
+            | Self::ObjectiveRevise
+            | Self::DecisionAnswer
+            | Self::DecisionEscalate
+            | Self::DecisionAsk
+            | Self::CoordinatorReport
+            | Self::PullRequestStopWatch
+            | Self::MemorySet
+            | Self::KnowledgeSet => true,
+            Self::TaskPropose
+            | Self::TaskRetry
+            | Self::TaskRevise
+            | Self::TaskRecover
+            | Self::CoordinatorRoute
+            | Self::WorkstreamCreate
+            | Self::WorkstreamSplitTask
+            | Self::WorkstreamCombineTasks
+            | Self::WorkstreamReassignTask
+            | Self::WorkstreamSetTaskPolicy
+            | Self::DeliveryMerge
+            | Self::ProjectRemove
+            | Self::ProjectRegister
+            | Self::WorkstreamAddRepository
+            | Self::TaskDiscard
+            | Self::MemoryRemove
+            | Self::KnowledgeRemove
+            | Self::DecisionHold => false,
+        }
     }
 
     /// Who may make an action of this kind happen. One match with no wildcard, so a new kind
@@ -417,6 +523,9 @@ impl ActionKind {
     ///
     /// `pr.stop_watch` is autonomous: it stops only a watch the user asked to stop, and it never
     /// writes to the forge.
+    ///
+    /// The queue and plan kinds are autonomous. `task.cancel_open`, `task.interrupt` and
+    /// `workstream.remove_task` are also never grantable, as `task.cancel` is.
     pub const fn authority(self) -> ActionAuthority {
         match self {
             Self::WorkstreamCreate
@@ -440,7 +549,16 @@ impl ActionKind {
             | Self::CoordinatorRoute
             | Self::CoordinatorReport
             | Self::PullRequestStopWatch
-            | Self::WorkstreamTransferWork => ActionAuthority::Autonomous,
+            | Self::WorkstreamTransferWork
+            | Self::TaskCancelOpen
+            | Self::TaskInterrupt
+            | Self::TaskSteer
+            | Self::TaskRecover
+            | Self::WorkstreamSplitTask
+            | Self::WorkstreamCombineTasks
+            | Self::WorkstreamRemoveTask
+            | Self::WorkstreamReassignTask
+            | Self::WorkstreamSetTaskPolicy => ActionAuthority::Autonomous,
             Self::TaskRevise
             | Self::DeliveryMerge
             | Self::ProjectRemove
@@ -527,6 +645,24 @@ pub enum Action {
     WorkstreamTransferWork(TransferWork),
     #[serde(rename = "pr.stop_watch")]
     PullRequestStopWatch(StopPullRequestWatch),
+    #[serde(rename = "task.cancel_open")]
+    TaskCancelOpen(CancelOpenTasks),
+    #[serde(rename = "task.interrupt")]
+    TaskInterrupt(InterruptTask),
+    #[serde(rename = "task.steer")]
+    TaskSteer(SteerTask),
+    #[serde(rename = "task.recover")]
+    TaskRecover(RecoverTask),
+    #[serde(rename = "workstream.split_task")]
+    WorkstreamSplitTask(SplitWorkstreamTask),
+    #[serde(rename = "workstream.combine_tasks")]
+    WorkstreamCombineTasks(CombineWorkstreamTasks),
+    #[serde(rename = "workstream.remove_task")]
+    WorkstreamRemoveTask(RemoveWorkstreamTask),
+    #[serde(rename = "workstream.reassign_task")]
+    WorkstreamReassignTask(ReassignWorkstreamTask),
+    #[serde(rename = "workstream.set_task_policy")]
+    WorkstreamSetTaskPolicy(SetWorkstreamTaskPolicy),
 }
 
 /// `workstream.create`. `ref` names the workstream for later actions in the block.
@@ -834,6 +970,121 @@ pub struct StopPullRequestWatch {
     pub task_id: String,
     /// 1 to [`MAX_PULL_REQUEST_NUMBER`]. Must be the task's open pull request.
     pub pr_number: u64,
+}
+
+/// `task.cancel_open`. Cancels every open task the filters match. A workstream conversation scopes
+/// one that names no workstream to its own. Never grantable.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelOpenTasks {
+    /// The `p-xxxxxxxx` code, as in [`ProposeTask::project`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_id: Option<String>,
+    /// Each of `created`, `queued`, `running`, `waiting` or `verifying`, none repeated. Absent
+    /// matches every state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<String>>,
+}
+
+/// `task.interrupt`. Stops a task's running worker. Never grantable.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterruptTask {
+    pub task_id: String,
+}
+
+/// `task.steer`. Text for a task's running worker.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteerTask {
+    pub task_id: String,
+    /// The text, as the worker reads it: [`crate::question::check_reply`].
+    pub text: String,
+}
+
+/// `task.recover`. Resumes a task's worker with text.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverTask {
+    pub task_id: String,
+    /// The text, as the worker reads it: [`crate::question::check_reply`].
+    pub text: String,
+}
+
+/// `workstream.split_task`. Splits one task of the workstream into one task per objective.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitWorkstreamTask {
+    pub workstream_id: String,
+    pub task_id: String,
+    /// Two to [`MAX_TASK_GROUP`] objectives, each checked as a proposed objective is.
+    pub objectives: Vec<String>,
+}
+
+/// `workstream.combine_tasks`. Replaces two to [`MAX_TASK_GROUP`] distinct tasks of the
+/// workstream with one task for `objective`. Each task must belong to the workstream: see
+/// [`Action::combined_tasks`].
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombineWorkstreamTasks {
+    pub workstream_id: String,
+    pub task_ids: Vec<String>,
+    pub objective: String,
+}
+
+/// `workstream.remove_task`. Takes one task out of its workstream. Never grantable.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveWorkstreamTask {
+    pub workstream_id: String,
+    pub task_id: String,
+}
+
+/// `workstream.reassign_task`. Sets the agent a task runs on from its next run. The model and
+/// effort are optional, and checked as a proposal's are.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReassignWorkstreamTask {
+    pub workstream_id: String,
+    pub task_id: String,
+    /// A local task agent or a cloud harness. The daemon checks which one the task runs on.
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// `workstream.set_task_policy`. Changes a task's permission, delivery or attempt limits. At
+/// least one of them is named.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetWorkstreamTaskPolicy {
+    pub workstream_id: String,
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<DeliveryPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_repairs: Option<u32>,
+}
+
+impl SetWorkstreamTaskPolicy {
+    /// The refusal that keeps this change a card whatever approves it: a pull request, or a level
+    /// above Auto that the user has not allowed. A change that names no level is not elevated.
+    pub fn card_only_refusal_with(&self, policy: UnattendedTaskPolicy) -> Option<AutonomyRefusal> {
+        if self.delivery == Some(DeliveryPolicy::PullRequest) && !policy.allow_pull_request {
+            return Some(AutonomyRefusal::PullRequest);
+        }
+        self.permission
+            .is_some_and(|level| permission_needs_user(level, policy))
+            .then_some(AutonomyRefusal::ElevatedPermission)
+    }
 }
 
 /// `project.remove`. Stops using a project. Never grantable.
@@ -1877,12 +2128,122 @@ fn check_fields(action: &Action) -> Result<(), BlockError> {
             &remove.project,
         ),
         Action::WorkstreamTransferWork(transfer) => check_transfer(transfer),
+        Action::TaskCancelOpen(cancel) => {
+            if cancel
+                .project
+                .as_deref()
+                .is_some_and(|project| !is_project_code(project))
+            {
+                return Err(BlockError::InvalidField("project"));
+            }
+            if let Some(workstream_id) = &cancel.workstream_id {
+                check(validate_id("workstream_id", workstream_id), "workstream_id")?;
+            }
+            check_states(cancel.states.as_deref())
+        }
+        Action::TaskInterrupt(interrupt) => {
+            check(validate_id("task_id", &interrupt.task_id), "task_id")
+        }
+        Action::TaskSteer(steer) => {
+            check(validate_id("task_id", &steer.task_id), "task_id")?;
+            crate::question::check_reply(&steer.text).map_err(|_| BlockError::InvalidField("text"))
+        }
+        Action::TaskRecover(recover) => {
+            check(validate_id("task_id", &recover.task_id), "task_id")?;
+            crate::question::check_reply(&recover.text)
+                .map_err(|_| BlockError::InvalidField("text"))
+        }
+        Action::WorkstreamSplitTask(split) => {
+            check(
+                validate_id("workstream_id", &split.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &split.task_id), "task_id")?;
+            if !(2..=MAX_TASK_GROUP).contains(&split.objectives.len())
+                || !split
+                    .objectives
+                    .iter()
+                    .all(|objective| is_valid_objective(objective))
+            {
+                return Err(BlockError::InvalidField("objectives"));
+            }
+            Ok(())
+        }
+        Action::WorkstreamCombineTasks(combine) => {
+            check(
+                validate_id("workstream_id", &combine.workstream_id),
+                "workstream_id",
+            )?;
+            let mut seen = std::collections::BTreeSet::new();
+            if !(2..=MAX_TASK_GROUP).contains(&combine.task_ids.len())
+                || !combine
+                    .task_ids
+                    .iter()
+                    .all(|id| validate_id("task_ids", id).is_ok() && seen.insert(id))
+            {
+                return Err(BlockError::InvalidField("task_ids"));
+            }
+            if !is_valid_objective(&combine.objective) {
+                return Err(BlockError::InvalidField("objective"));
+            }
+            Ok(())
+        }
+        Action::WorkstreamRemoveTask(remove) => {
+            check(
+                validate_id("workstream_id", &remove.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &remove.task_id), "task_id")
+        }
+        Action::WorkstreamReassignTask(reassign) => {
+            check(
+                validate_id("workstream_id", &reassign.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &reassign.task_id), "task_id")?;
+            let agent = reassign.agent.as_str();
+            if !TASK_AGENTS.contains(&agent) && !CLOUD_HARNESSES.contains(&agent) {
+                return Err(BlockError::InvalidField("agent"));
+            }
+            if reassign.model.is_some() || reassign.effort.is_some() {
+                check_selection(&ModelSelection {
+                    model: reassign.model.clone(),
+                    effort: reassign.effort.clone(),
+                })?;
+            }
+            Ok(())
+        }
+        Action::WorkstreamSetTaskPolicy(set) => {
+            check(
+                validate_id("workstream_id", &set.workstream_id),
+                "workstream_id",
+            )?;
+            check(validate_id("task_id", &set.task_id), "task_id")?;
+            if set.permission.is_none()
+                && set.delivery.is_none()
+                && set.max_retries.is_none()
+                && set.max_repairs.is_none()
+            {
+                return Err(BlockError::InvalidField("changes"));
+            }
+            if set.max_retries.is_some_and(|n| n > limits::MAX_RETRIES) {
+                return Err(BlockError::InvalidField("max_retries"));
+            }
+            if set.max_repairs.is_some_and(|n| n > limits::MAX_REPAIRS) {
+                return Err(BlockError::InvalidField("max_repairs"));
+            }
+            Ok(())
+        }
     }
 }
 
 /// Most objectives, and most tasks, one `workstream.transfer_work` names. Keeps the stored
 /// parameters inside the proposal's size limit.
 const MAX_TRANSFER_IDS: usize = 20;
+
+/// Most objectives a `workstream.split_task` names, and most tasks a `workstream.combine_tasks`
+/// names. Each names at least two.
+const MAX_TASK_GROUP: usize = 8;
 
 /// Applies the `workstream.transfer_work` field rules. The id and ref pairing is checked earlier,
 /// in `resolve_refs`.
@@ -1908,16 +2269,48 @@ fn check_transfer(transfer: &TransferWork) -> Result<(), BlockError> {
     Ok(())
 }
 
+/// Whether `text` is a proposed task objective: not blank, at most [`MAX_TASK_OBJECTIVE_BYTES`]
+/// bytes, and free of the characters a proposal refuses.
+fn is_valid_objective(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= MAX_TASK_OBJECTIVE_BYTES
+        && !text.chars().any(is_disallowed_objective_char)
+}
+
+/// The model and effort a proposal or a reassignment names, checked by the contract.
+fn check_selection(selection: &ModelSelection) -> Result<(), BlockError> {
+    selection.validate().map_err(|error| match error {
+        ContractError::InvalidEffort => BlockError::InvalidField("effort"),
+        _ => BlockError::InvalidField("model"),
+    })
+}
+
+/// The task states a `task.cancel_open` may name. Each is a task that has not finished.
+const CANCEL_STATES: [&str; 5] = ["created", "queued", "running", "waiting", "verifying"];
+
+/// The states a `task.cancel_open` names: at least one, none repeated. Absent means every state.
+fn check_states(states: Option<&[String]>) -> Result<(), BlockError> {
+    let Some(states) = states else {
+        return Ok(());
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if states.is_empty()
+        || !states
+            .iter()
+            .all(|state| CANCEL_STATES.contains(&state.as_str()) && seen.insert(state))
+    {
+        return Err(BlockError::InvalidField("states"));
+    }
+    Ok(())
+}
+
 /// Applies the `task.propose` field rules. The workstream and ref pairing is
 /// checked earlier, in `resolve_refs`.
 fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
     if !is_project_code(&propose.project) {
         return Err(BlockError::InvalidField("project"));
     }
-    if propose.objective.trim().is_empty()
-        || propose.objective.len() > MAX_TASK_OBJECTIVE_BYTES
-        || propose.objective.chars().any(is_disallowed_objective_char)
-    {
+    if !is_valid_objective(&propose.objective) {
         return Err(BlockError::InvalidField("objective"));
     }
     if let Some(title) = &propose.title {
@@ -1941,10 +2334,7 @@ fn check_propose(propose: &ProposeTask) -> Result<(), BlockError> {
         if propose.agent == "default" {
             return Err(BlockError::InvalidField("agent"));
         }
-        selection.validate().map_err(|error| match error {
-            ContractError::InvalidEffort => BlockError::InvalidField("effort"),
-            _ => BlockError::InvalidField("model"),
-        })?;
+        check_selection(&selection)?;
     }
     // The same rule as a model: a permission on the Settings agent would apply to whichever agent
     // the user later chose.
@@ -2185,8 +2575,13 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         Action::TaskPropose(propose) => {
             propose.workstream_ref.is_none() && propose.workstream_id.as_deref() == Some(workstream)
         }
-        // The workstream that owns a cancelled, retried or stopped task is checked against the store.
-        Action::TaskCancel(_) | Action::TaskRetry(_) | Action::PullRequestStopWatch(_) => true,
+        // The workstream that owns a task this acts on is checked against the store.
+        Action::TaskCancel(_)
+        | Action::TaskRetry(_)
+        | Action::PullRequestStopWatch(_)
+        | Action::TaskInterrupt(_)
+        | Action::TaskSteer(_)
+        | Action::TaskRecover(_) => true,
         Action::WorkstreamLinkTask(link) => link.workstream_id == workstream,
         // The owning workstream of a revised, held or merged task is checked against the store.
         Action::TaskRevise(_)
@@ -2220,6 +2615,16 @@ fn workstream_scope(action: &Action, workstream: &str) -> bool {
         }
         Action::WorkstreamAddRepository(add) => add.workstream_id == workstream,
         Action::WorkstreamRemoveRepository(remove) => remove.workstream_id == workstream,
+        // A bulk cancel that names no workstream is scoped to this one by the daemon.
+        Action::TaskCancelOpen(cancel) => cancel
+            .workstream_id
+            .as_deref()
+            .is_none_or(|workstream_id| workstream_id == workstream),
+        Action::WorkstreamSplitTask(split) => split.workstream_id == workstream,
+        Action::WorkstreamCombineTasks(combine) => combine.workstream_id == workstream,
+        Action::WorkstreamRemoveTask(remove) => remove.workstream_id == workstream,
+        Action::WorkstreamReassignTask(reassign) => reassign.workstream_id == workstream,
+        Action::WorkstreamSetTaskPolicy(set) => set.workstream_id == workstream,
     }
 }
 
@@ -2266,6 +2671,15 @@ impl Action {
             Self::WorkstreamRemoveRepository(_) => ActionKind::WorkstreamRemoveRepository,
             Self::WorkstreamTransferWork(_) => ActionKind::WorkstreamTransferWork,
             Self::PullRequestStopWatch(_) => ActionKind::PullRequestStopWatch,
+            Self::TaskCancelOpen(_) => ActionKind::TaskCancelOpen,
+            Self::TaskInterrupt(_) => ActionKind::TaskInterrupt,
+            Self::TaskSteer(_) => ActionKind::TaskSteer,
+            Self::TaskRecover(_) => ActionKind::TaskRecover,
+            Self::WorkstreamSplitTask(_) => ActionKind::WorkstreamSplitTask,
+            Self::WorkstreamCombineTasks(_) => ActionKind::WorkstreamCombineTasks,
+            Self::WorkstreamRemoveTask(_) => ActionKind::WorkstreamRemoveTask,
+            Self::WorkstreamReassignTask(_) => ActionKind::WorkstreamReassignTask,
+            Self::WorkstreamSetTaskPolicy(_) => ActionKind::WorkstreamSetTaskPolicy,
         }
     }
 
@@ -2328,10 +2742,10 @@ impl Action {
         }
     }
 
-    /// The task a `task.cancel`, `task.retry`, `task.revise`, `delivery.merge` or `decision.hold` names, which must already
-    /// belong to the conversation's workstream: the daemon's workstream-scope
-    /// check. A `workstream.link_task` is not listed, because the task it
-    /// names is not linked yet.
+    /// The task a single-task action names, which must already belong to the conversation's
+    /// workstream: the daemon's workstream-scope check. A `workstream.link_task` is not listed,
+    /// because the task it names is not linked yet. A `workstream.combine_tasks` names several:
+    /// see [`Self::combined_tasks`].
     pub fn target_task(&self) -> Option<&str> {
         match self {
             Self::TaskCancel(cancel) => Some(cancel.task_id.as_str()),
@@ -2344,7 +2758,23 @@ impl Action {
             Self::DecisionAsk(ask) => ask.task_id.as_deref(),
             Self::TaskMessage(message) => Some(message.task_id.as_str()),
             Self::PullRequestStopWatch(stop) => Some(stop.task_id.as_str()),
+            Self::TaskInterrupt(interrupt) => Some(interrupt.task_id.as_str()),
+            Self::TaskSteer(steer) => Some(steer.task_id.as_str()),
+            Self::TaskRecover(recover) => Some(recover.task_id.as_str()),
+            Self::WorkstreamSplitTask(split) => Some(split.task_id.as_str()),
+            Self::WorkstreamRemoveTask(remove) => Some(remove.task_id.as_str()),
+            Self::WorkstreamReassignTask(reassign) => Some(reassign.task_id.as_str()),
+            Self::WorkstreamSetTaskPolicy(set) => Some(set.task_id.as_str()),
             _ => None,
+        }
+    }
+
+    /// The tasks a `workstream.combine_tasks` names, each of which must already belong to the
+    /// conversation's workstream. Empty for any other kind.
+    pub fn combined_tasks(&self) -> &[String] {
+        match self {
+            Self::WorkstreamCombineTasks(combine) => combine.task_ids.as_slice(),
+            _ => &[],
         }
     }
 
@@ -2542,6 +2972,56 @@ impl Action {
                     format!("coordinator.report:{}:{}", verb.as_str(), hex(&digest))
                 }
             },
+            // A newer bulk cancel for the same filters replaces one the user has not approved yet.
+            // The states are sorted, so the order they are named in is not another card.
+            Self::TaskCancelOpen(cancel) => {
+                let states = match &cancel.states {
+                    None => "*".to_owned(),
+                    Some(states) => {
+                        let mut sorted: Vec<&str> = states.iter().map(String::as_str).collect();
+                        sorted.sort_unstable();
+                        sorted.join(",")
+                    }
+                };
+                format!(
+                    "task.cancel_open:{}:{}:{}",
+                    cancel.project.as_deref().unwrap_or("*"),
+                    cancel.workstream_id.as_deref().unwrap_or("*"),
+                    states,
+                )
+            }
+            Self::TaskInterrupt(interrupt) => format!("task.interrupt:{}", interrupt.task_id),
+            Self::TaskSteer(steer) => format!("task.steer:{}", steer.task_id),
+            Self::TaskRecover(recover) => format!("task.recover:{}", recover.task_id),
+            // A newer split of a task replaces one the user has not approved yet.
+            Self::WorkstreamSplitTask(split) => format!("workstream.split_task:{}", split.task_id),
+            // Hashed: eight ids of up to 128 characters would not fit the store's subject limit.
+            Self::WorkstreamCombineTasks(combine) => {
+                let mut ids: Vec<&str> = combine.task_ids.iter().map(String::as_str).collect();
+                ids.sort_unstable();
+                let mut hash = Sha256::new();
+                for id in ids {
+                    hash.update(id.as_bytes());
+                    hash.update(b"\0");
+                }
+                format!(
+                    "workstream.combine_tasks:{}:{}",
+                    combine.workstream_id,
+                    hex(&hash.finalize())
+                )
+            }
+            Self::WorkstreamRemoveTask(remove) => {
+                format!(
+                    "workstream.remove_task:{}:{}",
+                    remove.workstream_id, remove.task_id
+                )
+            }
+            Self::WorkstreamReassignTask(reassign) => {
+                format!("workstream.reassign_task:{}", reassign.task_id)
+            }
+            Self::WorkstreamSetTaskPolicy(set) => {
+                format!("workstream.set_task_policy:{}", set.task_id)
+            }
         }
     }
 }
@@ -2891,7 +3371,11 @@ mod tests {
                 // Stops a watch the user asked to stop; it writes nothing to the forge.
                 | "pr.stop_watch"
                 // Acts on the user's own finished or existing work. Only a user-origin turn runs it.
-                | "task.archive" | "workstream.unlink_task" | "workstream.prioritize" => Autonomous,
+                | "task.archive" | "workstream.unlink_task" | "workstream.prioritize"
+                // The queue and plan kinds run on their own, as a cancel does.
+                | "task.cancel_open" | "task.interrupt" | "task.steer" | "task.recover"
+                | "workstream.split_task" | "workstream.combine_tasks" | "workstream.remove_task"
+                | "workstream.reassign_task" | "workstream.set_task_policy" => Autonomous,
                 "task.revise" | "delivery.merge" | "project.remove"
                 | "decision.hold" | "project.register" | "workstream.add_repository"
                 | "task.discard" | "memory.remove" | "knowledge.remove" => UserWord,
@@ -2901,14 +3385,20 @@ mod tests {
         }
     }
 
-    /// Nothing a grant may never cover, and no merge, can run on its own, except a cancel: it
-    /// runs on its own while the user's autonomy switch is on, and no grant covers it when the
-    /// switch is off.
+    /// Nothing a grant may never cover, and no merge, can run on its own, except the queue
+    /// operations that stop or drop work: they run on their own while the user's autonomy switch
+    /// is on, and no grant covers them when the switch is off.
     #[test]
     fn never_grantable_kinds_and_merge_need_the_users_word() {
         for kind in ActionKind::ALL {
-            if kind == ActionKind::TaskCancel {
-                assert_eq!(kind.authority(), ActionAuthority::Autonomous);
+            if matches!(
+                kind,
+                ActionKind::TaskCancel
+                    | ActionKind::TaskCancelOpen
+                    | ActionKind::TaskInterrupt
+                    | ActionKind::WorkstreamRemoveTask
+            ) {
+                assert_eq!(kind.authority(), ActionAuthority::Autonomous, "{kind:?}");
             } else if NEVER_GRANTABLE.contains(&kind.as_str()) || kind == ActionKind::DeliveryMerge
             {
                 assert_eq!(kind.authority(), ActionAuthority::UserWord, "{kind:?}");
@@ -3642,7 +4132,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_kind_list_names_all_thirty_one_kinds() {
+    fn the_action_kind_list_names_all_forty_kinds() {
         let names = ActionKind::ALL.map(ActionKind::as_str);
         assert_eq!(
             names,
@@ -3678,6 +4168,15 @@ mod tests {
                 "workstream.remove_repository",
                 "workstream.transfer_work",
                 "pr.stop_watch",
+                "task.cancel_open",
+                "task.interrupt",
+                "task.steer",
+                "task.recover",
+                "workstream.split_task",
+                "workstream.combine_tasks",
+                "workstream.remove_task",
+                "workstream.reassign_task",
+                "workstream.set_task_policy",
             ]
         );
         assert_eq!(
@@ -4693,14 +5192,18 @@ mod tests {
     fn the_never_grantable_list_is_exactly_the_reviewed_set() {
         // Changing this list changes what runs without a per-action approval. A change to the
         // constant fails here until a person edits this pin in the same diff. `task.discard` joined
-        // in DPES-1105 part 4: discarding work must never be covered by a standing grant.
+        // in DPES-1105 part 4: discarding work must never be covered by a standing grant. The queue
+        // operations that stop or drop work joined in DPES-940.
         assert_eq!(
             NEVER_GRANTABLE,
             [
                 "project.remove",
                 "task.cancel",
                 "task.revise",
-                "task.discard"
+                "task.discard",
+                "task.cancel_open",
+                "task.interrupt",
+                "workstream.remove_task"
             ]
         );
         assert!(!ActionKind::TaskDiscard.is_grantable());
@@ -6187,8 +6690,14 @@ mod tests {
     fn a_repository_change_runs_on_its_own_only_from_a_user_turn() {
         let add = action(&repository_change("workstream.add_repository", "ws-1"));
         assert_eq!(add.authority(), ActionAuthority::UserWord);
-        assert_eq!(autonomy_check(&add, true, 0), Err(AutonomyRefusal::UserWord));
-        assert_eq!(autonomy_check(&add, false, 0), Err(AutonomyRefusal::UserWord));
+        assert_eq!(
+            autonomy_check(&add, true, 0),
+            Err(AutonomyRefusal::UserWord)
+        );
+        assert_eq!(
+            autonomy_check(&add, false, 0),
+            Err(AutonomyRefusal::UserWord)
+        );
 
         let remove = action(&repository_change("workstream.remove_repository", "ws-1"));
         assert_eq!(remove.authority(), ActionAuthority::Autonomous);
@@ -6197,6 +6706,295 @@ mod tests {
             autonomy_check(&remove, false, 0),
             Err(AutonomyRefusal::NoUserOrigin)
         );
+    }
+
+    /// A `workstream.set_task_policy` action with `fields` set over the base task.
+    fn set_policy(fields: &[(&str, Value)]) -> String {
+        let mut action = json!({
+            "kind": "workstream.set_task_policy",
+            "workstream_id": "ws-1",
+            "task_id": "task-1",
+        });
+        for (key, value) in fields {
+            action[*key] = value.clone();
+        }
+        action.to_string()
+    }
+
+    #[test]
+    fn the_queue_and_plan_kinds_parse_under_their_wire_names() {
+        let valid = [
+            (r#"{"kind":"task.cancel_open"}"#, "task.cancel_open"),
+            (
+                r#"{"kind":"task.cancel_open","project":"p-3fa9c1d2","workstream_id":"ws-1","states":["queued","running"]}"#,
+                "task.cancel_open",
+            ),
+            (
+                r#"{"kind":"task.interrupt","task_id":"task-1"}"#,
+                "task.interrupt",
+            ),
+            (
+                r#"{"kind":"task.steer","task_id":"task-1","text":"Use the main branch."}"#,
+                "task.steer",
+            ),
+            (
+                r#"{"kind":"task.recover","task_id":"task-1","text":"Retry the export test."}"#,
+                "task.recover",
+            ),
+            (
+                r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["Fix the parser.","Add the tests."]}"#,
+                "workstream.split_task",
+            ),
+            (
+                r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-1","task_ids":["task-1","task-2"],"objective":"Fix the export."}"#,
+                "workstream.combine_tasks",
+            ),
+            (
+                r#"{"kind":"workstream.remove_task","workstream_id":"ws-1","task_id":"task-1"}"#,
+                "workstream.remove_task",
+            ),
+            (
+                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"pi","model":"gemini-3.8-flash","effort":"medium"}"#,
+                "workstream.reassign_task",
+            ),
+            (
+                r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-1","task_id":"task-1","max_retries":2}"#,
+                "workstream.set_task_policy",
+            ),
+        ];
+        let scope = BlockScope::Workstream("ws-1");
+        for (text, wire) in valid {
+            assert_eq!(action(text).kind().as_str(), wire, "{text}");
+            assert_eq!(sole_refusal(&block(text), scope), Ok(()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_queue_or_plan_action_names_the_fields_it_needs() {
+        let refused = [
+            (
+                r#"{"kind":"task.cancel_open","project":"p-XYZ"}"#,
+                "project",
+            ),
+            (r#"{"kind":"task.cancel_open","states":[]}"#, "states"),
+            (
+                r#"{"kind":"task.cancel_open","states":["running","running"]}"#,
+                "states",
+            ),
+            (r#"{"kind":"task.cancel_open","states":["done"]}"#, "states"),
+            (
+                r#"{"kind":"task.steer","task_id":"task-1","text":"   "}"#,
+                "text",
+            ),
+            (
+                r#"{"kind":"task.recover","task_id":"task-1","text":""}"#,
+                "text",
+            ),
+            (
+                r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["Only one."]}"#,
+                "objectives",
+            ),
+            (
+                r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["a","b","c","d","e","f","g","h","i"]}"#,
+                "objectives",
+            ),
+            (
+                r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-1","task_ids":["task-1","task-1"],"objective":"Fix."}"#,
+                "task_ids",
+            ),
+            (
+                r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-1","task_ids":["task-1","task-2"],"objective":" "}"#,
+                "objective",
+            ),
+            (
+                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"default"}"#,
+                "agent",
+            ),
+            (
+                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"gpt"}"#,
+                "agent",
+            ),
+            (
+                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"codex","effort":"High"}"#,
+                "effort",
+            ),
+            (
+                r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-1","task_id":"task-1"}"#,
+                "changes",
+            ),
+            (
+                r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-1","task_id":"task-1","max_retries":11}"#,
+                "max_retries",
+            ),
+            (
+                r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-1","task_id":"task-1","max_repairs":11}"#,
+                "max_repairs",
+            ),
+        ];
+        let scope = BlockScope::Workstream("ws-1");
+        for (text, field) in refused {
+            assert_eq!(
+                sole_refusal(&block(text), scope),
+                Err(BlockError::InvalidField(field)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queue_or_plan_action_names_only_its_own_workstream() {
+        let own = BlockScope::Workstream("ws-1");
+        for text in [
+            r#"{"kind":"task.cancel_open","workstream_id":"ws-2"}"#,
+            r#"{"kind":"workstream.split_task","workstream_id":"ws-2","task_id":"task-1","objectives":["a","b"]}"#,
+            r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-2","task_ids":["task-1","task-2"],"objective":"Fix."}"#,
+            r#"{"kind":"workstream.remove_task","workstream_id":"ws-2","task_id":"task-1"}"#,
+            r#"{"kind":"workstream.reassign_task","workstream_id":"ws-2","task_id":"task-1","agent":"codex"}"#,
+            r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-2","task_id":"task-1","max_retries":1}"#,
+        ] {
+            assert_eq!(
+                sole_refusal(&block(text), own),
+                Err(BlockError::OutOfScope),
+                "{text}"
+            );
+        }
+        // A task named by an interrupt, steer or recovery is checked against the store instead.
+        for text in [
+            r#"{"kind":"task.cancel_open","workstream_id":"ws-1"}"#,
+            r#"{"kind":"task.cancel_open"}"#,
+            r#"{"kind":"task.interrupt","task_id":"task-9"}"#,
+            r#"{"kind":"task.steer","task_id":"task-9","text":"Use main."}"#,
+            r#"{"kind":"task.recover","task_id":"task-9","text":"Resume."}"#,
+            r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["a","b"]}"#,
+        ] {
+            assert_eq!(sole_refusal(&block(text), own), Ok(()), "{text}");
+        }
+        // A sub-workstream may split one of its own tasks: the depth cap stops only work that
+        // creates or routes to another workstream.
+        let sub = BlockScope::SubWorkstream("ws-1");
+        let split = r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["a","b"]}"#;
+        assert_eq!(sole_refusal(&block(split), sub), Ok(()));
+    }
+
+    #[test]
+    fn a_turn_without_a_user_origin_may_run_the_queue_kinds_that_act_on_existing_work() {
+        for text in [
+            r#"{"kind":"task.cancel_open","workstream_id":"ws-1","states":["queued"]}"#,
+            r#"{"kind":"task.interrupt","task_id":"task-1"}"#,
+            r#"{"kind":"task.steer","task_id":"task-1","text":"Use main."}"#,
+            r#"{"kind":"task.recover","task_id":"task-1","text":"Resume."}"#,
+            r#"{"kind":"workstream.remove_task","workstream_id":"ws-1","task_id":"task-1"}"#,
+            r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"codex"}"#,
+            r#"{"kind":"workstream.set_task_policy","workstream_id":"ws-1","task_id":"task-1","max_retries":1}"#,
+        ] {
+            assert_eq!(autonomy_check(&action(text), false, 0), Ok(()), "{text}");
+        }
+        // Splitting and combining reshape work, so a turn with no user origin leaves them as cards.
+        for text in [
+            r#"{"kind":"workstream.split_task","workstream_id":"ws-1","task_id":"task-1","objectives":["a","b"]}"#,
+            r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-1","task_ids":["task-1","task-2"],"objective":"Fix."}"#,
+        ] {
+            assert_eq!(
+                autonomy_check(&action(text), false, 0),
+                Err(AutonomyRefusal::NoUserOrigin),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_policy_change_to_a_pull_request_or_an_elevated_level_waits_for_the_user() {
+        let pull_request = action(&set_policy(&[("delivery", json!("PullRequest"))]));
+        let pull_allowed = UnattendedTaskPolicy {
+            allow_pull_request: true,
+            ..UnattendedTaskPolicy::default()
+        };
+        assert_eq!(
+            autonomy_check(&pull_request, true, 0),
+            Err(AutonomyRefusal::PullRequest)
+        );
+        assert_eq!(
+            autonomy_check_with(&pull_request, true, 0, pull_allowed),
+            Ok(())
+        );
+
+        let full = action(&set_policy(&[("permission", json!("full"))]));
+        let full_allowed = UnattendedTaskPolicy {
+            allow_full_permission: true,
+            ..UnattendedTaskPolicy::default()
+        };
+        assert_eq!(
+            autonomy_check(&full, true, 0),
+            Err(AutonomyRefusal::ElevatedPermission)
+        );
+        assert_eq!(autonomy_check_with(&full, true, 0, full_allowed), Ok(()));
+
+        // Extended is never unlocked, whatever the user allowed.
+        let extended = action(&set_policy(&[("permission", json!("extended"))]));
+        assert_eq!(
+            autonomy_check_with(&extended, true, 0, full_allowed),
+            Err(AutonomyRefusal::ElevatedPermission)
+        );
+
+        let auto = action(&set_policy(&[("permission", json!("auto"))]));
+        assert_eq!(autonomy_check(&auto, true, 0), Ok(()));
+    }
+
+    #[test]
+    fn the_pause_admits_the_stops_and_holds_the_resumes_and_new_plans() {
+        for kind in [
+            ActionKind::TaskCancelOpen,
+            ActionKind::TaskInterrupt,
+            ActionKind::TaskSteer,
+            ActionKind::WorkstreamRemoveTask,
+        ] {
+            assert!(kind.allowed_while_work_paused(), "{kind:?}");
+        }
+        for kind in [
+            ActionKind::TaskRecover,
+            ActionKind::WorkstreamSplitTask,
+            ActionKind::WorkstreamCombineTasks,
+            ActionKind::WorkstreamReassignTask,
+            ActionKind::WorkstreamSetTaskPolicy,
+        ] {
+            assert!(!kind.allowed_while_work_paused(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_bulk_cancel_is_one_card_whatever_order_its_states_are_named_in() {
+        let forward = action(
+            r#"{"kind":"task.cancel_open","project":"p-3fa9c1d2","states":["queued","running"]}"#,
+        )
+        .canonical(None);
+        let reversed = action(
+            r#"{"kind":"task.cancel_open","project":"p-3fa9c1d2","states":["running","queued"]}"#,
+        )
+        .canonical(None);
+        assert_eq!(
+            forward.subject,
+            "task.cancel_open:p-3fa9c1d2:*:queued,running"
+        );
+        assert_eq!(reversed.subject, forward.subject);
+    }
+
+    #[test]
+    fn the_scope_check_reads_the_task_a_queue_action_names_and_every_task_of_a_combine() {
+        let interrupt = action(r#"{"kind":"task.interrupt","task_id":"task-1"}"#);
+        assert_eq!(interrupt.target_task(), Some("task-1"));
+        let combine = action(
+            r#"{"kind":"workstream.combine_tasks","workstream_id":"ws-1","task_ids":["task-1","task-2"],"objective":"Fix."}"#,
+        );
+        assert_eq!(combine.target_task(), None);
+        let named: Vec<&str> = combine
+            .combined_tasks()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(named, ["task-1", "task-2"]);
+        assert!(action(r#"{"kind":"task.cancel_open"}"#)
+            .combined_tasks()
+            .is_empty());
     }
 }
 
@@ -6294,12 +7092,10 @@ mod coordinator_tests {
             BlockError::Malformed
         );
         // A caveat or a blocker needs no request.
-        assert!(
-            in_workstream(
-                r#"{"kind":"coordinator.report","verb":"caveat","note":"Slow CI.","key":"ci-slow"}"#
-            )
-            .is_ok()
-        );
+        assert!(in_workstream(
+            r#"{"kind":"coordinator.report","verb":"caveat","note":"Slow CI.","key":"ci-slow"}"#
+        )
+        .is_ok());
     }
 
     #[test]

@@ -2343,6 +2343,15 @@ impl Store for SqliteStore {
     }
 }
 
+/// One task's id, project, state and workstream link, as a listing reads them from the task rows
+/// alone: no attempts, sessions or events are loaded.
+pub struct TaskSummary {
+    pub task_id: String,
+    pub project_id: String,
+    pub state: TaskState,
+    pub workstream_id: Option<String>,
+}
+
 impl SqliteStore {
     /// Every task whose effective target is local, in task-id order. The local scheduler reads
     /// these and no other cloud-target record (DPES-882, DPES-1296).
@@ -2382,6 +2391,29 @@ impl SqliteStore {
             }
             let count: i64 = query.fetch_one(&pool).await?;
             Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
+    /// Every task's id, project, state and workstream link, in task-id order, read from the task rows
+    /// alone. A listing that needs no attempts, sessions or events reads these, not `Store::list`.
+    pub fn task_summaries(&self) -> Result<Vec<TaskSummary>, StoreError> {
+        self.call(move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT t.id, t.project_id, t.state, l.workstream_id FROM tasks t \
+                 LEFT JOIN workstream_tasks l ON l.task_id = t.id ORDER BY t.id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            rows.iter()
+                .map(|row| -> Result<TaskSummary, StoreError> {
+                    Ok(TaskSummary {
+                        task_id: row.try_get("id")?,
+                        project_id: row.try_get("project_id")?,
+                        state: decode(&row.try_get::<String, _>("state")?)?,
+                        workstream_id: row.try_get("workstream_id")?,
+                    })
+                })
+                .collect()
         })
     }
 

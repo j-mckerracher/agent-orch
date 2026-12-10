@@ -359,6 +359,14 @@ impl DaemonApi {
         {
             return Ok(TryDecision::NotMatched);
         }
+        // A plan change that would make a task the user has not let run unattended stays a card.
+        if self
+            .plan_refusal(&action, policy)
+            .map_err(|_| ())?
+            .is_some()
+        {
+            return Ok(TryDecision::NotMatched);
+        }
         let Some(touched) = self.touched(&action)? else {
             return Ok(TryDecision::NotMatched);
         };
@@ -538,8 +546,18 @@ impl DaemonApi {
             | Action::KnowledgeRemove(_)
             | Action::WorkstreamUnlinkTask(_)
             | Action::WorkstreamPrioritize(_)
-            // A move names two workstreams, and a grant is pinned to one, so none covers it.
-            | Action::WorkstreamTransferWork(_) => return Ok(None),
+            // A move names two workstreams, and a grant is pinned to one, so none covers it. The queue
+            // and plan kinds are off the grant allowlist, so no standing grant covers them either.
+            | Action::WorkstreamTransferWork(_)
+            | Action::TaskCancelOpen(_)
+            | Action::TaskInterrupt(_)
+            | Action::TaskSteer(_)
+            | Action::TaskRecover(_)
+            | Action::WorkstreamSplitTask(_)
+            | Action::WorkstreamCombineTasks(_)
+            | Action::WorkstreamRemoveTask(_)
+            | Action::WorkstreamReassignTask(_)
+            | Action::WorkstreamSetTaskPolicy(_) => return Ok(None),
         }
         Ok(Some(found))
     }

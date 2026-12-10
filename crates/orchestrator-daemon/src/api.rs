@@ -540,9 +540,11 @@ impl DaemonApi {
         // A stage that expired while the daemon was down is removed before any request runs.
         let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);
         if let Err(error) = crate::skill_install::sweep_stale(data_dir, now) {
-            config
-                .diagnostics
-                .warn("skills", "stage_sweep_failed", &[("cause", &format!("{error:?}"))]);
+            config.diagnostics.warn(
+                "skills",
+                "stage_sweep_failed",
+                &[("cause", &format!("{error:?}"))],
+            );
         }
         let feed = config.load_feed.then(|| config.load.clone());
         let host = host::HostService::new(data_dir, feed);
@@ -2616,6 +2618,49 @@ fn task_agent_id(agent: &str) -> Result<&'static str, RpcError> {
     })
 }
 
+/// The states of open work, which `task.cancel_open` cancels. A failed task runs nothing until a retry, so
+/// it is not open.
+const OPEN_STATES: [TaskState; 5] = [
+    TaskState::Created,
+    TaskState::Queued,
+    TaskState::Running,
+    TaskState::Waiting,
+    TaskState::Verifying,
+];
+
+/// The method a `task.cancel_open` batch is stored under (see `idempotency::stored_batch`).
+const CANCEL_BATCH_METHOD: &str = "tasks.cancel_open.batch";
+
+/// What `cancel_task_record_if_state` did with a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelOutcome {
+    Cancelled,
+    /// The task is no longer in a state the caller allowed: it moved on since the caller listed it.
+    StateChanged,
+}
+
+/// The agent a task's worker resumes as: the adapter of its last session, or the task's own agent before any
+/// session ran.
+fn resume_agent_of(task: &orchestrator_store::TaskRecord) -> &str {
+    task.sessions
+        .last()
+        .map_or(task.contract.agent.as_str(), |session| {
+            session.adapter.as_str()
+        })
+}
+
+/// Whether `state` is the one a `task.cancel_open` names by its wire name.
+fn named_state(state: TaskState, name: &str) -> bool {
+    match name {
+        "created" => state == TaskState::Created,
+        "queued" => state == TaskState::Queued,
+        "running" => state == TaskState::Running,
+        "waiting" => state == TaskState::Waiting,
+        "verifying" => state == TaskState::Verifying,
+        _ => false,
+    }
+}
+
 impl DaemonApi {
     /// Archives finished tasks, all or none. An unknown id is `NotFound`; a task that is not
     /// finished is `Conflict`, and nothing is written. Replies with the ids this call archived.
@@ -2701,7 +2746,12 @@ impl DaemonApi {
                     None => None,
                 };
                 if delivery == TaskMessageDelivery::Steer {
-                    return self.steer_running_task(&task, &request.idempotency_key, &request.text);
+                    return self.steer_running_task(
+                        &task,
+                        &request.idempotency_key,
+                        &request.text,
+                        MessageAuthor::User,
+                    );
                 }
                 let finished = matches!(
                     task.state,
@@ -2793,18 +2843,21 @@ impl DaemonApi {
             "tasks.interrupt",
             &key,
             &request,
-            || {
-                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
-                if task.state != TaskState::Running {
-                    return Err(RpcError::Conflict);
-                }
-                let Some(executor) = &self.executor else {
-                    return Err(RpcError::Conflict);
-                };
-                executor.interrupt_task(&request.task_id)?;
-                Ok(json!({"task_id": request.task_id, "interrupted": true}))
-            },
+            || self.interrupt_task_inner(&request.task_id),
         )
+    }
+
+    /// The interrupt write, shared with action execution. The caller holds the idempotency gate.
+    pub(super) fn interrupt_task_inner(&self, task_id: &str) -> Result<Value, RpcError> {
+        let task = self.store.get(task_id).map_err(map_store_error)?;
+        if task.state != TaskState::Running {
+            return Err(RpcError::Conflict);
+        }
+        let Some(executor) = &self.executor else {
+            return Err(RpcError::Conflict);
+        };
+        executor.interrupt_task(task_id)?;
+        Ok(json!({"task_id": task_id, "interrupted": true}))
     }
 
     fn steer_task(&self, params: Value) -> Result<Value, RpcError> {
@@ -2817,10 +2870,27 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
-                self.steer_running_task(&task, &request.idempotency_key, &request.text)
+                self.steer_task_inner(
+                    &request.task_id,
+                    &request.idempotency_key,
+                    &request.text,
+                    MessageAuthor::User,
+                )
             },
         )
+    }
+
+    /// The steer write, shared with action execution. The author is who the text is attributed to:
+    /// the user for `tasks.steer`, the orchestrator for `task.steer`. The caller holds the gate.
+    pub(super) fn steer_task_inner(
+        &self,
+        task_id: &str,
+        key: &str,
+        text: &str,
+        author: MessageAuthor,
+    ) -> Result<Value, RpcError> {
+        let task = self.store.get(task_id).map_err(map_store_error)?;
+        self.steer_running_task(&task, key, text, author)
     }
 
     fn steer_running_task(
@@ -2828,6 +2898,7 @@ impl DaemonApi {
         task: &orchestrator_store::TaskRecord,
         key: &str,
         text: &str,
+        author: MessageAuthor,
     ) -> Result<Value, RpcError> {
         if task.state != TaskState::Running {
             return Err(RpcError::Conflict);
@@ -2835,8 +2906,19 @@ impl DaemonApi {
         let Some(executor) = &self.executor else {
             return Err(RpcError::Conflict);
         };
+        // A steer stops the worker and resumes it, so an agent that cannot resume at its level is refused
+        // before anything is written, as `recover` refuses it.
+        if orchestrator_agents::resume_refusal(resume_agent_of(task), task.contract.permission)
+            .is_some()
+        {
+            return Err(RpcError::Conflict);
+        }
+        // The text queues only once the executor can take the steer, so a refused steer leaves none behind.
+        if !executor.accepts_turn_command(&task.contract.id) {
+            return Err(RpcError::Conflict);
+        }
         self.store
-            .queue_message(&task.contract.id, key, text, MessageAuthor::User, false)
+            .queue_message(&task.contract.id, key, text, author, false)
             .map_err(map_wait_error)?;
         executor.steer_task(&task.contract.id, text.to_owned())?;
         self.wake_resumes();
@@ -2858,94 +2940,97 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let task = self.store.get(&request.task_id).map_err(map_store_error)?;
-                if task.state != TaskState::Running && task.state != TaskState::Waiting {
+                self.recover_task_inner(
+                    &request.task_id,
+                    &request.idempotency_key,
+                    &request.text,
+                    MessageAuthor::User,
+                )
+            },
+        )
+    }
+
+    /// The recover write, shared with action execution. The author is the user for `tasks.recover`
+    /// and the orchestrator for `task.recover`. The caller holds the idempotency gate.
+    pub(super) fn recover_task_inner(
+        &self,
+        task_id: &str,
+        key: &str,
+        text: &str,
+        author: MessageAuthor,
+    ) -> Result<Value, RpcError> {
+        let task = self.store.get(task_id).map_err(map_store_error)?;
+        if task.state != TaskState::Running && task.state != TaskState::Waiting {
+            return Err(RpcError::Conflict);
+        }
+        if orchestrator_agents::resume_refusal(resume_agent_of(&task), task.contract.permission)
+            .is_some()
+        {
+            return Err(RpcError::Conflict);
+        }
+        let mut parked = false;
+        if task.state == TaskState::Running {
+            if let Some(executor) = &self.executor {
+                // As `steer_running_task`: the text queues only once the executor can take the interrupt.
+                if !executor.accepts_turn_command(task_id) {
                     return Err(RpcError::Conflict);
-                }
-                let run_agent = task
-                    .sessions
-                    .last()
-                    .map_or(task.contract.agent.as_str(), |session| {
-                        session.adapter.as_str()
-                    });
-                if orchestrator_agents::resume_refusal(run_agent, task.contract.permission)
-                    .is_some()
-                {
-                    return Err(RpcError::Conflict);
-                }
-                let mut parked = false;
-                if task.state == TaskState::Running {
-                    if let Some(executor) = &self.executor {
-                        self.store
-                            .queue_message(
-                                &request.task_id,
-                                &request.idempotency_key,
-                                &request.text,
-                                MessageAuthor::User,
-                                false,
-                            )
-                            .map_err(map_wait_error)?;
-                        executor.interrupt_task(&request.task_id)?;
-                        self.wake_resumes();
-                        let workspaces = self
-                            .store
-                            .workspaces_for_task(&request.task_id)
-                            .map_err(map_store_error)?;
-                        return Ok(json!({
-                            "task_id": request.task_id,
-                            "recovered": true,
-                            "parked_from_running": false,
-                            "interrupt_requested": true,
-                            "preserved_workspaces": workspaces.len(),
-                        }));
-                    }
-                    let attempt_id = task
-                        .attempts
-                        .iter()
-                        .rev()
-                        .find(|a| a.state == AttemptState::Running)
-                        .or_else(|| task.attempts.last())
-                        .map(|a| a.id.clone())
-                        .ok_or(RpcError::Conflict)?;
-                    let session_id = task
-                        .sessions
-                        .iter()
-                        .rev()
-                        .find(|s| s.attempt_id == attempt_id)
-                        .map(|s| s.id.clone())
-                        .ok_or(RpcError::Conflict)?;
-                    self.store
-                        .interrupt_running_to_waiting(
-                            &request.task_id,
-                            &attempt_id,
-                            &session_id,
-                            WaitReason::Blocker,
-                        )
-                        .map_err(map_store_error)?;
-                    parked = true;
                 }
                 self.store
-                    .queue_message(
-                        &request.task_id,
-                        &request.idempotency_key,
-                        &request.text,
-                        MessageAuthor::User,
-                        false,
-                    )
+                    .queue_message(task_id, key, text, author, false)
                     .map_err(map_wait_error)?;
+                executor.interrupt_task(task_id)?;
                 self.wake_resumes();
                 let workspaces = self
                     .store
-                    .workspaces_for_task(&request.task_id)
+                    .workspaces_for_task(task_id)
                     .map_err(map_store_error)?;
-                Ok(json!({
-                    "task_id": request.task_id,
+                return Ok(json!({
+                    "task_id": task_id,
                     "recovered": true,
-                    "parked_from_running": parked,
+                    "parked_from_running": false,
+                    "interrupt_requested": true,
                     "preserved_workspaces": workspaces.len(),
-                }))
-            },
-        )
+                }));
+            }
+            let attempt_id = task
+                .attempts
+                .iter()
+                .rev()
+                .find(|a| a.state == AttemptState::Running)
+                .or_else(|| task.attempts.last())
+                .map(|a| a.id.clone())
+                .ok_or(RpcError::Conflict)?;
+            let session_id = task
+                .sessions
+                .iter()
+                .rev()
+                .find(|s| s.attempt_id == attempt_id)
+                .map(|s| s.id.clone())
+                .ok_or(RpcError::Conflict)?;
+            self.store
+                .interrupt_running_to_waiting(
+                    task_id,
+                    &attempt_id,
+                    &session_id,
+                    WaitReason::Blocker,
+                )
+                .map_err(map_store_error)?;
+            parked = true;
+        }
+        self.store
+            .queue_message(task_id, key, text, author, false)
+            .map_err(map_wait_error)?;
+        self.wake_resumes();
+        let workspaces = self
+            .store
+            .workspaces_for_task(task_id)
+            .map_err(map_store_error)?;
+        Ok(json!({
+            "task_id": task_id,
+            "recovered": true,
+            "parked_from_running": parked,
+            "preserved_workspaces": workspaces.len(),
+        }))
     }
 
     /// Archives the finished tasks in one store transaction, without the idempotency gate (the
@@ -3036,7 +3121,106 @@ impl DaemonApi {
         self.task_json(&record)
     }
 
+    /// The bulk cancel `task.cancel_open` runs, shared with action execution. The caller holds the idempotency
+    /// gate. It cancels the open tasks the filters keep, in task-id order. The set is stored under `key` before
+    /// the first cancel, so a run resumed after a crash cancels that set and no task submitted since. A task
+    /// that cannot be cancelled now (it finished or moved on, or a cloud run needs `cloud.cancel`) is skipped
+    /// and logged, so one refusal does not stop the rest. Replies with the counts.
+    pub(super) fn cancel_open_tasks_inner(
+        &self,
+        project_id: Option<&str>,
+        workstream_id: Option<&str>,
+        states: Option<&[String]>,
+        key: &str,
+    ) -> Result<String, RpcError> {
+        let open: Vec<TaskState> = OPEN_STATES
+            .into_iter()
+            .filter(|state| {
+                states.is_none_or(|names| names.iter().any(|name| named_state(*state, name)))
+            })
+            .collect();
+        let params = json!({
+            "project_id": project_id,
+            "workstream_id": workstream_id,
+            "states": states,
+        });
+        let batch = idempotency::stored_batch(
+            &self.store,
+            CANCEL_BATCH_METHOD,
+            &idempotency::stable_id("cancel-batch", key),
+            &params,
+            || {
+                let archived = self.store.archived_task_ids().map_err(map_store_error)?;
+                let in_workstream = match workstream_id {
+                    Some(workstream_id) => Some(
+                        self.store
+                            .list_workstream_tasks(workstream_id)
+                            .map_err(workstreams::map_workstream_error)?
+                            .into_iter()
+                            .map(|link| link.task_id)
+                            .collect::<HashSet<String>>(),
+                    ),
+                    None => None,
+                };
+                Ok(self
+                    .store
+                    .task_summaries()
+                    .map_err(map_store_error)?
+                    .into_iter()
+                    .filter(|summary| {
+                        open.contains(&summary.state)
+                            && !archived.contains(&summary.task_id)
+                            && project_id.is_none_or(|project| project == summary.project_id)
+                            && in_workstream
+                                .as_ref()
+                                .is_none_or(|tasks| tasks.contains(&summary.task_id))
+                    })
+                    .map(|summary| summary.task_id)
+                    .collect())
+            },
+        )?;
+        let mut cancelled = 0;
+        let mut skipped = 0;
+        for task_id in &batch {
+            match self.cancel_task_record_if_state(task_id, Some(&open)) {
+                Ok(CancelOutcome::Cancelled) => cancelled += 1,
+                Ok(CancelOutcome::StateChanged) => {
+                    skipped += 1;
+                    self.config.diagnostics.warn(
+                        "api",
+                        "cancel_open_state_changed",
+                        &[("task_id", task_id)],
+                    );
+                }
+                Err(error) => {
+                    skipped += 1;
+                    let reason = format!("{error:?}");
+                    self.config.diagnostics.warn(
+                        "api",
+                        "cancel_open_skipped",
+                        &[("task_id", task_id), ("error", &reason)],
+                    );
+                }
+            }
+        }
+        Ok(match skipped {
+            0 => format!("cancelled={cancelled}"),
+            _ => format!("cancelled={cancelled},skipped={skipped}"),
+        })
+    }
+
     fn cancel_task_record(&self, task_id: &str) -> Result<(), RpcError> {
+        self.cancel_task_record_if_state(task_id, None).map(|_| ())
+    }
+
+    /// Cancels `task_id` as `tasks.cancel` does. With `allowed` states, the task is cancelled only while it is in
+    /// one of them, as read again under the uploads lock. A task that moved on since the caller listed it is left
+    /// alone and reported as `StateChanged`.
+    fn cancel_task_record_if_state(
+        &self,
+        task_id: &str,
+        allowed: Option<&[TaskState]>,
+    ) -> Result<CancelOutcome, RpcError> {
         let task = self.store.get(task_id).map_err(map_store_error)?;
         // A cloud task that may still be queued is cancelled under the uploads lock, which its claim takes too
         // (DPES-882). The state is read again under the lock: a worker may have moved it on since the read above.
@@ -3046,6 +3230,20 @@ impl DaemonApi {
         } else {
             task
         };
+        if allowed.is_some_and(|states| !states.contains(&task.state)) {
+            return Ok(CancelOutcome::StateChanged);
+        }
+        self.apply_cancel(task_id, &task)?;
+        Ok(CancelOutcome::Cancelled)
+    }
+
+    /// The cancel of a task as read: how it is cancelled depends on its state (DPES-882, DPES-1296). The caller
+    /// holds the uploads lock where one applies.
+    fn apply_cancel(
+        &self,
+        task_id: &str,
+        task: &orchestrator_store::TaskRecord,
+    ) -> Result<(), RpcError> {
         match task.state {
             TaskState::Running => {
                 // A placed task's run is cancelled in the cloud. Its cancelled answer settles the task as Cancelled
@@ -4004,10 +4202,10 @@ mod monitoring;
 mod output;
 #[path = "pr_adopt.rs"]
 mod pr_adopt;
-#[path = "pr_hold.rs"]
-mod pr_hold;
 #[path = "api_pr_create.rs"]
 mod pr_create;
+#[path = "pr_hold.rs"]
+mod pr_hold;
 #[path = "api_pr_settle.rs"]
 mod pr_settle;
 #[path = "pr_watch.rs"]
@@ -4169,11 +4367,11 @@ mod routing_tests;
 #[path = "api_steer_tests.rs"]
 mod steer_tests;
 #[cfg(test)]
-#[path = "api_sub_workstream_tests.rs"]
-mod sub_workstream_tests;
-#[cfg(test)]
 #[path = "api_sub_workstream_snapshot_tests.rs"]
 mod sub_workstream_snapshot_tests;
+#[cfg(test)]
+#[path = "api_sub_workstream_tests.rs"]
+mod sub_workstream_tests;
 #[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;

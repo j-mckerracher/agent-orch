@@ -378,6 +378,7 @@ fn synthetic_sensitive_content_never_reaches_the_receiver_on_any_attempt() {
                 contract: replacement,
                 source_task_id: TASK.into(),
                 note: NOTE.into(),
+                routed_request: None,
             }],
             journal_policy_change: true,
             cloud_queue_limit: 100,

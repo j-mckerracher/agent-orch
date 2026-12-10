@@ -1201,7 +1201,16 @@ export type ActionKindWire =
   | "coordinator.route"
   | "coordinator.report"
   | "knowledge.set"
-  | "knowledge.remove";
+  | "knowledge.remove"
+  | "task.cancel_open"
+  | "task.interrupt"
+  | "task.steer"
+  | "task.recover"
+  | "workstream.split_task"
+  | "workstream.combine_tasks"
+  | "workstream.remove_task"
+  | "workstream.reassign_task"
+  | "workstream.set_task_policy";
 
 /** An action proposal's state on the wire (DPES-1105). Unknown states arrive as strings. */
 export type ProposalStateWire = "pending" | "approved" | "executed" | "failed" | "rejected" | "superseded" | "expired";

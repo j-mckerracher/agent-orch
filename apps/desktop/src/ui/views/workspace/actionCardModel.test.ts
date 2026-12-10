@@ -1423,3 +1423,272 @@ describe("sub-workstream cards", () => {
     ]);
   });
 });
+
+describe("task control and plan edit card copy", () => {
+  const TARGET = { taskTitle: "Add refresh-token expiry", taskState: "Queued" };
+  const cancelOpenCard = proposal({
+    id: "proposal-30",
+    kind: "task.cancel_open",
+    params: { project: "p-3fa9c1d2", workstream_id: "ws-1", states: ["queued", "running"] },
+    target: { projectName: "alpha" },
+  });
+  const interruptCard = proposal({
+    id: "proposal-31",
+    kind: "task.interrupt",
+    params: { task_id: "task-0123" },
+    target: RUNNING_TASK,
+  });
+  const steerCard = proposal({
+    id: "proposal-32",
+    kind: "task.steer",
+    params: { task_id: "task-0123", text: "Use the v2 endpoint.\nKeep the cache." },
+    target: RUNNING_TASK,
+  });
+  const recoverCard = proposal({
+    id: "proposal-33",
+    kind: "task.recover",
+    params: { task_id: "task-0123", text: "Resume from the failing test." },
+    target: { taskTitle: "Add refresh-token expiry", taskState: "Waiting" },
+  });
+  const splitCard = proposal({
+    id: "proposal-34",
+    kind: "workstream.split_task",
+    params: { workstream_id: "ws-1", task_id: "task-0123", objectives: ["Add the expiry check.", "Add the refresh test."] },
+    target: TARGET,
+  });
+  const combineCard = proposal({
+    id: "proposal-35",
+    kind: "workstream.combine_tasks",
+    params: { workstream_id: "ws-1", task_ids: ["task-0123", "task-0124"], objective: "Cover the refresh flow end to end." },
+  });
+  const removeCard = proposal({
+    id: "proposal-36",
+    kind: "workstream.remove_task",
+    params: { workstream_id: "ws-1", task_id: "task-0123" },
+    target: TARGET,
+  });
+  const reassignCard = proposal({
+    id: "proposal-37",
+    kind: "workstream.reassign_task",
+    params: { workstream_id: "ws-1", task_id: "task-0123", agent: "claude-code", model: "opus", effort: "high" },
+    target: TARGET,
+  });
+  const policyCard = proposal({
+    id: "proposal-38",
+    kind: "workstream.set_task_policy",
+    params: { workstream_id: "ws-1", task_id: "task-0123", permission: "full", delivery: "PullRequest", max_retries: 2 },
+    target: TARGET,
+  });
+  const NEW_CARDS = [cancelOpenCard, interruptCard, steerCard, recoverCard, splitCard, combineCard, removeCard, reassignCard, policyCard];
+
+  it("names each new kind's heading, button phrase and done label", () => {
+    expect(NEW_CARDS.map((p) => cardTitle(p.kind, p.params))).toEqual([
+      "Proposed: Cancel open tasks",
+      "Proposed: Interrupt task",
+      "Proposed: Steer running worker",
+      "Proposed: Recover worker",
+      "Proposed: Split planned task",
+      "Proposed: Combine planned tasks",
+      "Proposed: Remove task from workstream",
+      "Proposed: Reassign planned task",
+      "Proposed: Change task policy",
+    ]);
+    expect(actionPhrase(cancelOpenCard, NAMES)).toBe("cancel open tasks alpha in Alpha stream");
+    expect(actionPhrase(splitCard, NAMES)).toBe("split planned task Add refresh-token expiry");
+    expect(NEW_CARDS.map((p) => viewOf({ ...p, state: "executed" }, null, LIVE).pill.text)).toEqual([
+      "Cancellations requested",
+      "Interrupt requested",
+      "Sent",
+      "Recovery started",
+      "Split",
+      "Combined",
+      "Removed",
+      "Reassigned",
+      "Updated",
+    ]);
+  });
+
+  it("shows each new kind's fields in words", () => {
+    expect(fieldsOf(cancelOpenCard, NAMES, null)).toEqual([
+      { label: "Repository", value: "alpha (p-3fa9c1d2)" },
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task states", value: ["Queued", "Running"] },
+    ]);
+    expect(fieldsOf({ ...cancelOpenCard, params: {} }, NAMES, null)).toEqual([
+      { label: "Repository", value: "All repositories" },
+      { label: "Task states", value: "All open states" },
+    ]);
+    expect(fieldsOf(interruptCard, NAMES, null)).toEqual([
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Running" },
+      { label: "Task id", value: "task-0123" },
+    ]);
+    expect(fieldsOf(steerCard, NAMES, null)).toEqual([
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Running" },
+      { label: "Message", value: ["Use the v2 endpoint.", "Keep the cache."] },
+      { label: "Task id", value: "task-0123" },
+    ]);
+    expect(fieldsOf(recoverCard, NAMES, null)).toEqual([
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Waiting" },
+      { label: "Message", value: ["Resume from the failing test."] },
+      { label: "Task id", value: "task-0123" },
+    ]);
+    expect(fieldsOf(splitCard, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Queued" },
+      { label: "Task id", value: "task-0123" },
+      { label: "New tasks (2)", value: ["Add the expiry check.", "Add the refresh test."] },
+    ]);
+    expect(fieldsOf(combineCard, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Tasks to combine (2)", value: ["task-0123", "task-0124"] },
+      { label: "New task", value: ["Cover the refresh flow end to end."] },
+    ]);
+    expect(fieldsOf(removeCard, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Queued" },
+      { label: "Task id", value: "task-0123" },
+    ]);
+    expect(fieldsOf(reassignCard, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Queued" },
+      { label: "Task id", value: "task-0123" },
+      { label: "New agent", value: "claude-code" },
+      { label: "Model", value: "opus" },
+      { label: "Effort", value: "high" },
+    ]);
+    expect(fieldsOf(policyCard, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task title", value: "Add refresh-token expiry" },
+      { label: "Task state now", value: "Queued" },
+      { label: "Task id", value: "task-0123" },
+      { label: "Permission", value: "full" },
+      { label: "Delivery", value: "pull request" },
+      { label: "Max retries", value: "2" },
+    ]);
+  });
+
+  it("explains a refused control or plan edit in task words, and says what was kept or not sent", () => {
+    expect(failureText(failedWith(steerCard, "conflict"))).toBe(
+      "The worker is not running, so there is no turn to steer. Nothing was sent.",
+    );
+    expect(failureText(failedWith(interruptCard, "conflict"))).toBe(
+      "The worker is not running, so there is no turn to stop. Nothing was changed.",
+    );
+    expect(failureText(failedWith(removeCard, "conflict"))).toBe(
+      "The task cannot be removed now, for example it is running or other unfinished work depends on it. Nothing was changed.",
+    );
+    expect(failureText(failedWith(splitCard, "conflict"))).toBe(
+      "The task, workstream or link is not in a state that allows this (for example the task is already running or finished). Nothing was changed.",
+    );
+  });
+
+  it("opens the task or workstream a change named, once it has executed", () => {
+    expect(openTaskId(interruptCard)).toBe("task-0123");
+    expect(openTaskId(steerCard)).toBe("task-0123");
+    expect(openTaskId(recoverCard)).toBe("task-0123");
+    expect(openTaskId(splitCard)).toBeNull();
+    expect(openWorkstreamId(cancelOpenCard, null, null)).toBe("ws-1");
+    expect(openWorkstreamId({ ...cancelOpenCard, params: {} }, null, null)).toBeNull();
+    expect(openWorkstreamId(policyCard, null, null)).toBe("ws-1");
+  });
+
+  it("says what each change did and what approving it does", () => {
+    const executed = (p: ActionProposal) => viewOf({ ...p, state: "executed" }, null, LIVE).message.text;
+    expect(executed(steerCard)).toBe("Stopped the current turn of “Add refresh-token expiry”. The message is queued for the turn that resumes next.");
+    expect(executed(splitCard)).toBe("Split “Add refresh-token expiry” into 2 new tasks.");
+    expect(executed({ ...cancelOpenCard, resultRef: "cancelled=2" })).toBe(
+      "Cancellation requested for 2 open tasks in “alpha in Alpha stream”. Each task stops when its agent confirms.",
+    );
+    expect(briefOf(interruptCard).approve).toBe("The worker stops its current turn and the task waits. Its session is kept.");
+    expect(briefOf(removeCard).approve).toBe(
+      "A task that has not finished is cancelled, then taken out of the workstream. A finished task is only taken out. A running task is not removed.",
+    );
+  });
+});
+
+describe("bulk cancel scope, outcome and steer copy", () => {
+  const bulkCancel = (over: Partial<ActionProposal>): ActionProposal =>
+    proposal({ id: "proposal-40", kind: "task.cancel_open", params: { states: ["queued"] }, ...over });
+  // A workstream conversation omits the workstream: the daemon scopes the cancel to it and the card reads it from the target.
+  const scoped = bulkCancel({ target: { workstreamId: "ws-1", workstreamTitle: "Alpha stream" } });
+  const outcome = (resultRef: string | null) => viewOf({ ...scoped, state: "executed", resultRef }, null, LIVE);
+
+  it("names the workstream the card scopes to, and shows all repositories only when neither is named", () => {
+    expect(fieldsOf(scoped, NAMES, null)).toEqual([
+      { label: "Workstream", value: "Alpha stream" },
+      { label: "Task states", value: ["Queued"] },
+    ]);
+    expect(fieldsOf(scoped, new Map(), null)[0]).toEqual({ label: "Workstream", value: "Alpha stream" });
+    expect(fieldsOf(bulkCancel({ target: null }), NAMES, null)).toEqual([
+      { label: "Repository", value: "All repositories" },
+      { label: "Task states", value: ["Queued"] },
+    ]);
+  });
+
+  it("names the repository by its folder and code, and only when the params name it", () => {
+    const inRepo = (over: Partial<ActionProposal>) => bulkCancel({ params: { project: "p-3fa9c1d2", states: ["queued"] }, ...over });
+    expect(fieldsOf(inRepo({ target: { projectName: "alpha" } }), NAMES, null)[0]).toEqual({
+      label: "Repository",
+      value: "alpha (p-3fa9c1d2)",
+    });
+    expect(fieldsOf(inRepo({ target: null }), NAMES, null)[0]).toEqual({ label: "Repository", value: "p-3fa9c1d2" });
+    // A folder name with no project in the params does not limit the cancel, so the card must not name one.
+    expect(fieldsOf(bulkCancel({ target: { projectName: "alpha" } }), NAMES, null)[0]).toEqual({
+      label: "Repository",
+      value: "All repositories",
+    });
+  });
+
+  it("uses the card's workstream in its subject, approve copy, outcome and navigation", () => {
+    expect(actionPhrase(scoped, NAMES)).toBe("cancel open tasks Alpha stream");
+    expect(briefOf(scoped).approve).toBe("Each open task in “Alpha stream” is asked to stop. It stops when its agent confirms.");
+    expect(outcome("cancelled=2").message.text).toBe(
+      "Cancellation requested for 2 open tasks in “Alpha stream”. Each task stops when its agent confirms.",
+    );
+    expect(openWorkstreamId(scoped, null, null)).toBe("ws-1");
+    // Neither the params nor the card name a workstream, so the conversation's own workstream is where the outcome opens.
+    expect(openWorkstreamId(bulkCancel({}), null, "ws-2")).toBe("ws-2");
+    expect(openWorkstreamId(bulkCancel({}), null, null)).toBeNull();
+  });
+
+  it("says what a bulk cancel stopped, from the counts its result reports", () => {
+    expect(outcome("cancelled=2").pill).toEqual({ tone: "ok", text: "Cancellations requested" });
+    expect(outcome("cancelled=2").message).toEqual({
+      tone: "ok",
+      text: "Cancellation requested for 2 open tasks in “Alpha stream”. Each task stops when its agent confirms.",
+    });
+    expect(outcome("cancelled=1,skipped=2").message).toEqual({
+      tone: "warn",
+      text: "Cancellation requested for 1 open task in “Alpha stream”; 2 skipped. Each task stops when its agent confirms.",
+    });
+    expect(outcome("cancelled=0,skipped=5").pill).toEqual({ tone: "neutral", text: "Nothing cancelled" });
+    expect(outcome("cancelled=0,skipped=5").message).toEqual({
+      tone: "warn",
+      text: "No open tasks cancelled in “Alpha stream” (5 skipped).",
+    });
+    expect(outcome("cancelled=0").message).toEqual({ tone: "ok", text: "No open tasks matched in “Alpha stream”." });
+    // A result this app does not read cannot say how many were cancelled, so the line claims no count.
+    expect(outcome("queued=3").pill).toEqual({ tone: "ok", text: "Cancellations requested" });
+    expect(outcome("queued=3").message.text).toBe("Cancellation requested for matching open tasks in “Alpha stream”.");
+    expect(outcome(null).message.text).toBe("Cancellation requested for matching open tasks in “Alpha stream”.");
+  });
+
+  it("says what approving a steer or a bulk cancel does, without promising live delivery", () => {
+    const steer = proposal({
+      id: "proposal-41",
+      kind: "task.steer",
+      params: { task_id: "task-0123", text: "Use the v2 endpoint." },
+      target: { taskTitle: "Add refresh-token expiry", taskState: "Running" },
+    });
+    expect(briefOf(steer).approve).toBe(
+      "The worker stops its current turn and queues this message for the turn that resumes next. While the work is paused, that resume stays blocked.",
+    );
+    expect(briefOf(bulkCancel({ params: {} })).approve).toBe("Each open task in this scope is asked to stop. It stops when its agent confirms.");
+  });
+});

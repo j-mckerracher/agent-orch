@@ -1680,7 +1680,14 @@ pub(super) async fn check_chat_provider(
                     config.copilot_credit_cap,
                     &CliGuardProjection::default(),
                 ),
-                OMP => Some(omp_chat_argv(None, None, &mode, Path::new("."), None, false)),
+                OMP => Some(omp_chat_argv(
+                    None,
+                    None,
+                    &mode,
+                    Path::new("."),
+                    None,
+                    false,
+                )),
                 _ => None,
             };
             if let Some(args) = args {
@@ -1934,6 +1941,7 @@ pr.stop_watch (task_id, pr_number) stops babysitting one open pull request when 
 Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its repository allows cloud tasks.
 memory.set also takes document brief (where this conversation stands; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once kept).
 knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, summary, body; document reference or instructions) and knowledge.remove (same owner; key) edit knowledge. Repositories allow reference only, and a workstream only declared repositories. Instructions set and remove wait for approval; knowledge never changes gates, bounds, grants or settings.
+Queue and plan kinds: task.cancel_open (project, workstream_id, states: created, queued, running, waiting or verifying; cancels every open task they match); task.interrupt (task_id; a running task); task.steer (task_id, text; a running task); task.recover (task_id, text; a running or waiting task); workstream.split_task (workstream_id, task_id, objectives: 2 to 8); workstream.combine_tasks (workstream_id, task_ids: 2 to 8, objective); workstream.remove_task (workstream_id, task_id; unlinks it, cancelling it first unless it finished or runs); workstream.reassign_task (workstream_id, task_id, agent, model, effort); workstream.set_task_policy (workstream_id, task_id, permission, delivery, max_retries, max_repairs). Split, combine, reassign and set_task_policy replace a task that has not started or has failed.
 Kinds: workstream.create (title, summary, repositories: one or more p-xxxxxxxx codes, ref; in a workstream: its sub-workstream, at most 8, repositories it declares); workstream.transfer_work (target_workstream_id or _ref, objective_ids, task_ids: unstarted; top-level only); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path: a git repository's absolute folder; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with options (and recommended) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Repositories list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default; ReportOnly for Investigate) or PullRequest (only in a pull-request repository with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
@@ -1960,11 +1968,16 @@ pub(crate) static INSTRUCTIONS_WITH_ACTION_TOOL: LazyLock<String> =
 /// `task.message` no longer fit; DPES-1105 part 3b raised it to 6 KiB for the new action kinds
 /// (see docs/design/firstmate-behavior-decisions.md); DPES-1105 review cards raised it to 7 KiB
 /// for the per-action why; DPES-1294 raised it to 7.5 KiB for `pr.stop_watch`; DPES-940 raised it
-/// to 8 KiB for repository-based workstream rules. The prompt budget below still holds every
-/// agent's command line.
-pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
+/// to 8 KiB for repository-based workstream rules and to 8.5 KiB for the queue and plan kinds
+/// alongside the longer tool-offered action rule (DPES-1360), checked by the assert below. The
+/// prompt budget below still holds every agent's command line.
+pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024 + 512;
 const _: () = assert!(INSTRUCTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 const _: () = assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
+const _: () = assert!(
+    INSTRUCTIONS_WITH_ACTIONS.len() - ACTION_RULE_FENCE.len() + ACTION_RULE_TOOL.len()
+        <= MAX_INSTRUCTIONS_BYTES
+);
 
 /// Budget for the prompt arguments on one command line, in UTF-16 units. It
 /// leaves room under the 32,767-unit Windows limit for the program path,
@@ -2780,8 +2793,7 @@ async fn apply(
             out.phase(Phase::Replying);
             let mut piece = sanitize(&text);
             // Codex and Copilot report whole messages; Claude Code reports fragments.
-            if matches!(agent, CODEX | GITHUB_COPILOT) && state.messages > 0 && !piece.is_empty()
-            {
+            if matches!(agent, CODEX | GITHUB_COPILOT) && state.messages > 0 && !piece.is_empty() {
                 piece.insert_str(0, "\n\n");
             }
             if !piece.is_empty() {
@@ -2803,8 +2815,7 @@ async fn apply(
             }
             let mut piece = sanitize(&text);
             // Codex and Copilot report whole items; Claude Code reports fragments.
-            if matches!(agent, CODEX | GITHUB_COPILOT) && state.thoughts > 0 && !piece.is_empty()
-            {
+            if matches!(agent, CODEX | GITHUB_COPILOT) && state.thoughts > 0 && !piece.is_empty() {
                 piece.insert_str(0, "\n\n");
             }
             if !piece.is_empty() {
@@ -3218,7 +3229,10 @@ pub(super) fn stage_omp_dir(
             project.join(OMP_MCP_FILE),
             omp_mcp_project_config(server, wiring),
         )?;
-        std::fs::write(dir.join(OMP_MCP_CONFIG), omp_mcp_overlay(server, wiring.propose))?;
+        std::fs::write(
+            dir.join(OMP_MCP_CONFIG),
+            omp_mcp_overlay(server, wiring.propose),
+        )?;
     }
     Ok(())
 }

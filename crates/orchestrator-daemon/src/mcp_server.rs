@@ -15,7 +15,7 @@
 //! on, at every permission level, and never for a wake turn or a report relay
 //! (`api_conversation_runtime`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -640,7 +640,9 @@ impl Turn<'_> {
             "tools/call" => {
                 let result = self.call(params);
                 // An action is a write, so a call that proposes one is not the turn's live read.
-                let proposes = params.and_then(|params| params.get("name")).and_then(Value::as_str)
+                let proposes = params
+                    .and_then(|params| params.get("name"))
+                    .and_then(Value::as_str)
                     == Some(PROPOSE_TOOL);
                 successful_read = result.is_ok() && !proposes;
                 result
@@ -651,8 +653,8 @@ impl Turn<'_> {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             Err(fail) => error_line(&id, fail),
         };
-        let limited = line.len() > self.limits.max_response
-            || self.sent + line.len() > self.limits.max_total;
+        let limited =
+            line.len() > self.limits.max_response || self.sent + line.len() > self.limits.max_total;
         let line = if limited {
             error_line(&id, Fail::Limit)
         } else {
@@ -693,7 +695,17 @@ impl Turn<'_> {
                 self.task_report(task_id(arguments)?)?
             }
             "tasks_list" => {
-                only_keys(arguments, &["state", "project"])?;
+                only_keys(
+                    arguments,
+                    &[
+                        "state",
+                        "project",
+                        "workstream_id",
+                        "open_only",
+                        "offset",
+                        "limit",
+                    ],
+                )?;
                 self.tasks_list(arguments)?
             }
             "projects_list" => {
@@ -862,9 +874,12 @@ impl Turn<'_> {
         })
     }
 
-    /// Tasks in store order, filtered by `state` and `project`. A workstream conversation sees
-    /// only the tasks linked to its own workstream: a task outside it is skipped, as `task_detail`
-    /// answers it `NotFound`, while a store failure still fails the call.
+    /// Tasks in store order, filtered by `state`, `project`, `workstream_id` and `open_only`,
+    /// and paged by `offset` and `limit`. `total` counts every match and `more` says rows follow
+    /// the reply. A workstream conversation sees only the tasks linked to its own workstream or a
+    /// direct sub-workstream's: a task outside it is skipped, as `task_detail` answers it
+    /// `NotFound`, while a store failure still fails the call. A `workstream_id` this conversation
+    /// cannot read is `NotFound`, as `reports_list` answers it.
     fn tasks_list(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let state = match arguments.get("state") {
             None => None,
@@ -874,40 +889,86 @@ impl Turn<'_> {
             None => None,
             Some(value) => Some(value.as_str().ok_or(Fail::Invalid)?.to_owned()),
         };
+        let only_workstream = self.readable_workstream(arguments)?;
+        let open_only = match arguments.get("open_only") {
+            None => false,
+            Some(value) => value.as_bool().ok_or(Fail::Invalid)?,
+        };
+        let offset = offset_arg(arguments)?;
+        let limit = match arguments.get("limit") {
+            None => usize::MAX,
+            Some(value) => value
+                .as_u64()
+                .and_then(|limit| usize::try_from(limit).ok())
+                .filter(|limit| (1..=MAX_LISTED).contains(limit))
+                .ok_or(Fail::Invalid)?,
+        };
         // Archived tasks are left out, as `tasks.list` leaves them out.
         let archived = self
             .view
             .store
             .archived_task_ids()
             .map_err(Fail::from_store)?;
-        let mut rows = Vec::new();
-        for record in self.view.store.list().map_err(Fail::from_store)? {
-            let task_id = record.contract.id.clone();
-            if archived.contains(&task_id) {
-                continue;
+        // A workstream conversation reads its own tasks and its direct sub-workstreams' tasks, as `scope`
+        // decides. Their ids are read once here, not per task.
+        let visible = match self.target {
+            ConversationTarget::Global => None,
+            ConversationTarget::Workstream(own) => {
+                let mut visible: HashSet<String> = self
+                    .view
+                    .store
+                    .list_child_workstreams(own)
+                    .map_err(|_| Fail::Internal)?
+                    .into_iter()
+                    .map(|child| child.id)
+                    .collect();
+                visible.insert(own.to_string());
+                Some(visible)
             }
-            let workstream = match self.scope(&task_id) {
-                Ok(workstream) => workstream,
-                Err(Fail::NotFound) => continue,
-                Err(other) => return Err(other),
-            };
-            if state.is_some_and(|wanted| tag(&record.state) != wanted) {
-                continue;
-            }
-            if project
-                .as_deref()
-                .is_some_and(|code| !project_matches(&record.contract.project_id, code))
+        };
+        let mut total = 0;
+        let mut page = Vec::new();
+        // The task rows alone: a listing needs no attempts, sessions or events.
+        for summary in self.view.store.task_summaries().map_err(Fail::from_store)? {
+            let task_id = &summary.task_id;
+            // Cheap filters go first.
+            if (open_only && !is_open_state(summary.state))
+                || state.is_some_and(|wanted| tag(&summary.state) != wanted)
+                || project
+                    .as_deref()
+                    .is_some_and(|code| !project_matches(&summary.project_id, code))
+                || archived.contains(task_id)
             {
                 continue;
             }
-            rows.push(json!({
-                "task_id": task_id,
-                "state": tag(&record.state),
-                "project": project_label(&record.contract.project_id),
-                "workstream_id": workstream,
-            }));
+            let workstream = summary.workstream_id.as_deref();
+            if visible.as_ref().is_some_and(|visible| {
+                !workstream.is_some_and(|workstream| visible.contains(workstream))
+            }) {
+                continue;
+            }
+            if only_workstream
+                .as_deref()
+                .is_some_and(|wanted| workstream != Some(wanted))
+            {
+                continue;
+            }
+            total += 1;
+            if total > offset && page.len() < limit {
+                page.push(json!({
+                    "task_id": task_id,
+                    "state": tag(&summary.state),
+                    "project": project_label(&summary.project_id),
+                    "workstream_id": workstream,
+                }));
+            }
         }
-        Ok(cut_list("tasks", rows))
+        let mut body = cut_list("tasks", page);
+        let shown = body["tasks"].as_array().map_or(0, Vec::len);
+        let more = offset.saturating_add(shown) < total;
+        body["total"] = json!(total);
+        body["more"] = json!(more);
+        Ok(body)
     }
 
     /// The project folder names, codes and modes, never a root path.
@@ -1817,6 +1878,19 @@ fn list_state(value: &str) -> Result<&'static str, Fail> {
         .ok_or(Fail::Invalid)
 }
 
+/// The states `open_only` keeps, as the store counts open work (`OPEN_TASK_STATES`). A failed
+/// task runs nothing until a retry, so it is not open.
+fn is_open_state(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Created
+            | TaskState::Queued
+            | TaskState::Running
+            | TaskState::Waiting
+            | TaskState::Verifying
+    )
+}
+
 /// The newest reports of every project, newest first, at most `MAX_LISTED`. This is the loop
 /// `api_reports::newest_matching` runs for `reports.list`, which is private to the `api` module,
 /// so it is repeated here over the same store queries.
@@ -1918,12 +1992,16 @@ fn tools() -> Value {
         },
         {
             "name": "tasks_list",
-            "description": "List tasks with their state, repository code (for example p-3fa9c1d2) and workstream. Filter by state or repository code. In a workstream conversation, only that workstream's tasks. Read-only.",
+            "description": "List tasks with their state, repository code (for example p-3fa9c1d2) and workstream. Filter by state, repository code, workstream_id, or open_only, which keeps only created, queued, running, waiting and verifying tasks. In a workstream conversation, only that workstream's tasks. A long list comes in pages of limit (at most 200) from offset: total counts every match, more says rows follow, and the next offset is offset plus the tasks returned. Read-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "state": {"type": "string", "enum": TASK_STATE_TAGS},
-                    "project": {"type": "string", "minLength": 1, "maxLength": 32}
+                    "project": {"type": "string", "minLength": 1, "maxLength": 32},
+                    "workstream_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "open_only": {"type": "boolean"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200}
                 },
                 "additionalProperties": false
             }

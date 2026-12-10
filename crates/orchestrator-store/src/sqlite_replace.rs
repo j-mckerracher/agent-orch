@@ -14,6 +14,7 @@ use serde_json::json;
 use sqlx::{Sqlite, Transaction};
 
 use crate::sqlite_cloud::count_cloud_tasks_on;
+use crate::sqlite_coordinators::set_task_request_in;
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_lineage::{add_task_lineage_in, LineageRelation};
 use crate::sqlite_ops::{
@@ -29,6 +30,9 @@ pub struct ReplacementTask {
     pub assignment: TaskAssignment,
     pub source_task_id: String,
     pub note: String,
+    /// The open routed request the replacement keeps serving, which its source served. It is written
+    /// in the same transaction as the admission.
+    pub routed_request: Option<String>,
 }
 
 /// The sources to cancel and the replacements to admit, applied in one transaction.
@@ -122,6 +126,9 @@ async fn apply_replacement(
             replace.objective_id.as_deref(),
         )
         .await?;
+        if let Some(request_id) = &replacement.routed_request {
+            set_task_request_in(transaction, task_id, &replace.workstream_id, request_id).await?;
+        }
         add_task_lineage_in(
             transaction,
             task_id,

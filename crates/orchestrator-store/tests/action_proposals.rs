@@ -588,7 +588,10 @@ fn an_approved_action_that_fails_reads_as_failed_not_refused() {
         .unwrap();
     let failed = store.turn_action_outcomes(&turn).unwrap();
     assert_eq!(failed[0].disposition, ActionDisposition::Failed);
-    assert_eq!(failed[0].reason.as_deref(), Some("stale_revision: the workstream moved on"));
+    assert_eq!(
+        failed[0].reason.as_deref(),
+        Some("stale_revision: the workstream moved on")
+    );
 }
 
 #[test]
@@ -1431,8 +1434,8 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         ]
     );
 
-    // Core knows exactly these thirty kinds, and the database takes each of them.
-    const KINDS: [&str; 31] = [
+    // Core knows exactly these kinds, and the database takes each of them.
+    const KINDS: [&str; 40] = [
         "workstream.create",
         "workstream.update",
         "objective.add",
@@ -1464,6 +1467,15 @@ fn the_new_kinds_pass_the_kind_check_and_an_unknown_kind_does_not() {
         "workstream.remove_repository",
         "workstream.transfer_work",
         "pr.stop_watch",
+        "task.cancel_open",
+        "task.interrupt",
+        "task.steer",
+        "task.recover",
+        "workstream.split_task",
+        "workstream.combine_tasks",
+        "workstream.remove_task",
+        "workstream.reassign_task",
+        "workstream.set_task_policy",
     ];
     const RAW_KIND: &str = "INSERT INTO action_proposals \
         (id, scope, turn_id, idx, kind, params_json, digest, subject) \
@@ -2432,6 +2444,11 @@ fn an_in_turn_refusal_is_recorded_and_an_ended_turn_records_nothing_more() {
     assert_eq!(outcomes[0].disposition, ActionDisposition::Refused);
     assert_eq!(
         outcomes[1],
-        unlinked(None, None, ActionDisposition::ParseFailed, "invalid_field:key")
+        unlinked(
+            None,
+            None,
+            ActionDisposition::ParseFailed,
+            "invalid_field:key"
+        )
     );
 }

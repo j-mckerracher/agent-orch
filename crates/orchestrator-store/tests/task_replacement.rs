@@ -86,6 +86,7 @@ fn policy_replace() -> TaskReplacement {
             contract: contract(REPLACEMENT),
             source_task_id: SOURCE.into(),
             note: NOTE.into(),
+            routed_request: None,
         }],
         journal_policy_change: true,
         cloud_queue_limit: 100,
@@ -231,6 +232,7 @@ fn a_replacement_batch_larger_than_the_cloud_queue_is_refused_permanently_and_ro
             contract,
             source_task_id: SOURCE.into(),
             note: NOTE.into(),
+            routed_request: None,
         }
     };
     let mut batch = policy_replace();

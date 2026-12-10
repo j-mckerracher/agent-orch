@@ -22,7 +22,9 @@
 use std::path::Path;
 
 use orchestrator_core::authorization::Authorization;
-use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy};
+use orchestrator_core::contract::{
+    DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
+};
 use orchestrator_core::orchestrator_action::{Action, ProposeTask};
 use orchestrator_core::policy_layers::{
     resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
@@ -210,17 +212,23 @@ pub(super) fn revise_denial(
 /// The refusal of a `task.revise` of `old` under `envelope`: its delivery and its execution target
 /// must both still be granted, and a task with no target is refused (DPES-882).
 fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<Denial> {
-    if !envelope.delivery_grants(old.delivery) {
-        Some(Denial::Delivery)
-    } else if old.execution_target.is_none() {
-        Some(Denial::ExecutionTargetMissing)
-    } else if !old
-        .execution_target
-        .is_some_and(|target| envelope.execution_grants(target))
-    {
-        Some(Denial::Execution)
-    } else {
-        None
+    grant_denial(envelope, old.delivery, old.execution_target)
+}
+
+/// The refusal of a task that would run with `delivery` on `target` under `envelope`, as
+/// `revise_grant_denial` judges one. A plan change that replaces a task meets it too.
+pub(super) fn grant_denial(
+    envelope: &Authorization,
+    delivery: DeliveryPolicy,
+    target: Option<ExecutionTarget>,
+) -> Option<Denial> {
+    if !envelope.delivery_grants(delivery) {
+        return Some(Denial::Delivery);
+    }
+    match target {
+        None => Some(Denial::ExecutionTargetMissing),
+        Some(target) if !envelope.execution_grants(target) => Some(Denial::Execution),
+        Some(_) => None,
     }
 }
 
